@@ -283,8 +283,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned to 1.99.1 in this job only. Cargo 1.100 changed the build-directory layout
+      # (`build/<pkg>/<hash>/out` instead of `build/<pkg>-<hash>/out`). The locked
+      # tauri-build 2.6.2 finds the target directory by walking up a fixed number of
+      # levels from OUT_DIR, so on 1.100 it stages `bundle.resources` one level too deep
+      # (under `target/release/build/`) and the Windows staging assertion below fails.
+      # tauri-build 2.7.0 fixes this upstream. Return to `stable` once the Tauri crates
+      # are upgraded past it.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
 
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
