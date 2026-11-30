@@ -2,8 +2,10 @@
 //!
 //! Three rules, each learned the hard way by some other app:
 //!
-//! - **Reading never writes.** A missing or unreadable file reads as the defaults, and the file
-//!   is left exactly as it was — an unreadable config is usually a half-edited one.
+//! - **Reading never writes, and never guesses.** A missing file reads as the defaults. One that
+//!   is there but cannot be read or understood is an error, not the defaults — those would be
+//!   saved over it — and is left exactly as it was: it is usually a half-edited config, or one
+//!   another program has locked for an instant.
 //! - **Writing is atomic.** The new content goes to a temp file in the same directory and is
 //!   renamed over the old one, so a crash mid-write leaves the old config, not half a new one.
 //! - **Unknown fields survive.** Fields this build does not know (written by a newer build, or
@@ -93,39 +95,55 @@ impl Default for AppConfig {
     }
 }
 
-/// The config in `dir`, or the defaults when there is none or it cannot be read. Never writes.
-pub fn load_from(dir: &Path) -> AppConfig {
+/// The config in `dir`, or the defaults when there is none. Never writes. A file that cannot be
+/// read, or is not a config, is an error: the defaults would be saved over it.
+pub fn load_from(dir: &Path) -> Result<AppConfig, String> {
     let path = dir.join(FILE_NAME);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                log::warn!(
-                    "config: cannot read {}: {e}; using defaults",
-                    path.display()
-                );
-            }
-            return AppConfig::default();
-        }
+    let bytes = match read_existing(dir) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(AppConfig::default()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    match serde_json::from_str(&text) {
-        Ok(config) => config,
-        Err(e) => {
-            log::warn!(
-                "config: {} is not a valid config ({e}); using defaults and leaving the file alone",
-                path.display()
-            );
-            AppConfig::default()
-        }
+    parse(&bytes).map_err(|e| format!("{} is not a valid config: {e}", path.display()))
+}
+
+/// The content of the config file in `dir`, or `None` when there is no such file. Not being able
+/// to get at the place it would be in is an error, although the system may call that "not found".
+fn read_existing(dir: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::ErrorKind;
+
+    let error = match std::fs::read(dir.join(FILE_NAME)) {
+        Ok(bytes) => return Ok(Some(bytes)),
+        Err(e) => e,
+    };
+    // On Windows "not found" is also what a network share that cannot be reached is. No such file
+    // and no such directory are 2 and 3.
+    if error.kind() != ErrorKind::NotFound
+        || (cfg!(windows) && !matches!(error.raw_os_error(), Some(2 | 3)))
+    {
+        return Err(error);
     }
+    // And 3 is what a drive that is not there is: the first run, with no directory for the config
+    // yet, differs from that in having a drive.
+    let root = dir.ancestors().last().filter(|r| r.has_root());
+    match root.map(std::fs::metadata) {
+        Some(Err(e)) if e.kind() != ErrorKind::PermissionDenied => Err(e),
+        _ => Ok(None),
+    }
+}
+
+/// A config file's content. A UTF-8 byte order mark, which some Windows editors put at the front
+/// of every file, is not part of it.
+fn parse(bytes: &[u8]) -> serde_json::Result<AppConfig> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
 }
 
 /// Write `config` to `dir` atomically, creating `dir` if needed.
 ///
-/// If the file being replaced exists but could not have been read by [`load_from`] — so the UI
-/// was shown defaults and is now saving them over it — the old file is first copied aside as
-/// `config.json.unreadable-<n>`. Reading never destroys a config; this keeps writing from
-/// doing it by proxy.
+/// If the file being replaced exists but is not a config [`load_from`] accepts, it is first
+/// copied aside as `config.json.unreadable-<n>`; if it cannot even be read for that, nothing is
+/// written. The UI does not save after a failed read, so this is for a file that went bad after
+/// it was read. Reading never destroys a config; this keeps writing from doing it by proxy.
 pub fn save_to(dir: &Path, config: &AppConfig) -> Result<(), String> {
     static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 
@@ -133,8 +151,8 @@ pub fn save_to(dir: &Path, config: &AppConfig) -> Result<(), String> {
         .map_err(|e| format!("cannot create the config directory {}: {e}", dir.display()))?;
     let path = dir.join(FILE_NAME);
 
-    if let Ok(existing) = std::fs::read(&path) {
-        if serde_json::from_slice::<AppConfig>(&existing).is_err() {
+    match read_existing(dir) {
+        Ok(Some(existing)) if parse(&existing).is_err() => {
             let backup = backup_path(dir);
             std::fs::write(&backup, &existing).map_err(|e| {
                 format!(
@@ -143,6 +161,13 @@ pub fn save_to(dir: &Path, config: &AppConfig) -> Result<(), String> {
                 )
             })?;
         }
+        Err(e) => {
+            return Err(format!(
+                "cannot read {}, so it was not replaced: {e}",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
     }
 
     let mut json = serde_json::to_vec_pretty(config)
@@ -198,7 +223,8 @@ fn backup_path(dir: &Path) -> PathBuf {
         .expect("an unbounded range always yields a free name")
 }
 
-/// Serialises writers: two `config_set` calls must not interleave their temp files and renames.
+/// Serialises the commands: two `config_set` calls must not interleave their temp files and
+/// renames, and a `config_get` must not fail because it met one halfway through its rename.
 #[derive(Default)]
 pub struct ConfigStore {
     write_lock: Mutex<()>,
@@ -212,10 +238,13 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// `config_get {} -> AppConfig`
 #[tauri::command]
-pub async fn config_get(app: AppHandle) -> Result<AppConfig, String> {
-    Ok(config_dir(&app)
-        .map(|dir| load_from(&dir))
-        .unwrap_or_default())
+pub async fn config_get(
+    app: AppHandle,
+    store: tauri::State<'_, ConfigStore>,
+) -> Result<AppConfig, String> {
+    let dir = config_dir(&app)?;
+    let _reading = store.write_lock.lock().unwrap();
+    load_from(&dir)
 }
 
 /// `config_set { config }`
@@ -308,17 +337,17 @@ mod tests {
     #[test]
     fn a_missing_file_reads_as_defaults_and_is_not_created() {
         let dir = tmp();
-        assert_eq!(load_from(&dir), AppConfig::default());
+        assert_eq!(load_from(&dir).unwrap(), AppConfig::default());
         assert!(names(&dir).is_empty(), "reading must not write");
 
         // Nor is a missing directory created.
         let missing = dir.join("not-there");
-        assert_eq!(load_from(&missing), AppConfig::default());
+        assert_eq!(load_from(&missing).unwrap(), AppConfig::default());
         assert!(!missing.exists());
     }
 
     #[test]
-    fn an_unreadable_file_reads_as_defaults_and_is_left_untouched() {
+    fn an_unreadable_file_is_an_error_and_is_left_untouched() {
         for garbage in [
             "{ \"version\": 1, \"workspaces\": [",
             "not json at all",
@@ -329,10 +358,93 @@ mod tests {
             let dir = tmp();
             let path = dir.join(FILE_NAME);
             fs::write(&path, garbage).unwrap();
-            assert_eq!(load_from(&dir), AppConfig::default(), "for {garbage:?}");
+            // Not the defaults: the UI would go on to save them over the operator's file.
+            let err = load_from(&dir).expect_err(garbage);
+            assert!(err.contains(FILE_NAME), "which file: {err}");
             assert_eq!(fs::read_to_string(&path).unwrap(), garbage);
             assert_eq!(names(&dir), [FILE_NAME]);
         }
+
+        // Nor is text in some other encoding the defaults.
+        let dir = tmp();
+        fs::write(dir.join(FILE_NAME), b"\xff\xfe{\0}\0").unwrap();
+        assert!(load_from(&dir).is_err());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_error() {
+        // Something is there under the config's name, and it is not "no config".
+        let dir = tmp();
+        fs::create_dir_all(dir.join(FILE_NAME)).unwrap();
+        let err = load_from(&dir).unwrap_err();
+        assert!(err.contains("cannot read"), "{err}");
+    }
+
+    /// What an editor, a sync client or a virus scanner does for an instant.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_locked_is_neither_defaulted_nor_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tmp();
+        let path = dir.join(FILE_NAME);
+        let config = AppConfig {
+            default_profile_id: "shell".into(),
+            ..Default::default()
+        };
+        save_to(&dir, &config).unwrap();
+
+        // No reading, but renaming over it is allowed: FILE_SHARE_DELETE.
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(4)
+            .open(&path)
+            .unwrap();
+        let err = load_from(&dir).unwrap_err();
+        assert!(err.contains("cannot read"), "{err}");
+        assert!(
+            save_to(&dir, &AppConfig::default()).is_err(),
+            "there is no telling what it would replace, and no way to keep a copy"
+        );
+        drop(locked);
+
+        assert_eq!(load_from(&dir).unwrap(), config);
+        assert_eq!(names(&dir), [FILE_NAME]);
+    }
+
+    /// A profile on a network share, with the share away for a moment. The config is not missing;
+    /// what is missing is the place it would be in.
+    #[cfg(windows)]
+    #[test]
+    fn a_config_on_a_share_or_drive_that_is_not_there_is_an_error() {
+        let unmapped = ('D'..='Z')
+            .map(|letter| format!(r"{letter}:\"))
+            .find(|root| fs::metadata(root).is_err())
+            .expect("a free drive letter");
+        for dir in [
+            format!(r"\\localhost\cc-no-such-share-{}\app", std::process::id()),
+            format!(r"\\localhost\cc-no-such-share-{}", std::process::id()),
+            format!(r"{unmapped}Users\me\app"),
+            unmapped,
+        ] {
+            let err = load_from(Path::new(&dir)).expect_err(&dir);
+            assert!(err.contains("cannot read") && err.contains(&dir), "{err}");
+        }
+    }
+
+    /// Windows PowerShell and Notepad put one at the front of a file they save.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_config() {
+        let dir = tmp();
+        let path = dir.join(FILE_NAME);
+        fs::write(&path, "\u{feff}{ \"defaultProfileId\": \"shell\" }").unwrap();
+        let mut config = load_from(&dir).unwrap();
+        assert_eq!(config.default_profile_id, "shell");
+
+        config.default_profile_id = "claude".into();
+        save_to(&dir, &config).unwrap();
+        assert_eq!(load_from(&dir).unwrap(), config);
+        assert_eq!(names(&dir), [FILE_NAME], "a readable file needs no backup");
     }
 
     #[test]
@@ -350,13 +462,13 @@ mod tests {
         config.ui.insert("sidebarWidth".into(), json!(320));
 
         save_to(&dir, &config).unwrap();
-        assert_eq!(load_from(&dir), config);
+        assert_eq!(load_from(&dir).unwrap(), config);
         assert_eq!(names(&dir), [FILE_NAME]);
 
         // Saving again replaces the file in place.
         config.default_profile_id = "claude".into();
         save_to(&dir, &config).unwrap();
-        assert_eq!(load_from(&dir), config);
+        assert_eq!(load_from(&dir).unwrap(), config);
         assert_eq!(names(&dir), [FILE_NAME]);
 
         // What is on disk is the contract's JSON, for a person to read.
@@ -376,7 +488,7 @@ mod tests {
             r#"{ "defaultProfileId": "codex", "workspaces": [{ "path": "D:/x" }], "profiles": [{ "id": "codex", "program": "codex" }] }"#,
         )
         .unwrap();
-        let config = load_from(&dir);
+        let config = load_from(&dir).unwrap();
         let defaults = AppConfig::default();
 
         assert_eq!(config.version, 1);
@@ -400,7 +512,7 @@ mod tests {
 
         // An empty object is every default.
         fs::write(dir.join(FILE_NAME), "{}").unwrap();
-        assert_eq!(load_from(&dir), defaults);
+        assert_eq!(load_from(&dir).unwrap(), defaults);
     }
 
     #[test]
@@ -426,7 +538,7 @@ mod tests {
         fs::write(dir.join(FILE_NAME), original.to_string()).unwrap();
 
         // The UI receives the config as JSON and sends it back as JSON.
-        let to_ui = serde_json::to_value(load_from(&dir)).unwrap();
+        let to_ui = serde_json::to_value(load_from(&dir).unwrap()).unwrap();
         assert_eq!(to_ui, original);
         let from_ui: AppConfig = serde_json::from_value(to_ui).unwrap();
         save_to(&dir, &from_ui).unwrap();
@@ -465,7 +577,7 @@ mod tests {
             });
             fs::write(dir.join(FILE_NAME), original.to_string()).unwrap();
 
-            let config = load_from(&dir);
+            let config = load_from(&dir).unwrap();
             assert_eq!(config.default_profile_id, "codex", "read, not defaulted");
             assert_eq!(config.workspaces[0].path, "D:/x");
 
@@ -486,7 +598,7 @@ mod tests {
         fs::write(&path, "{ half an edit").unwrap();
 
         save_to(&dir, &AppConfig::default()).unwrap();
-        assert_eq!(load_from(&dir), AppConfig::default());
+        assert_eq!(load_from(&dir).unwrap(), AppConfig::default());
         assert_eq!(
             names(&dir),
             [FILE_NAME.to_owned(), format!("{FILE_NAME}.unreadable-1")]
@@ -526,7 +638,7 @@ mod tests {
         assert!(save_to(&squatted, &AppConfig::default()).is_err());
         assert_eq!(names(&squatted), [FILE_NAME], "no temp file is left behind");
 
-        assert_eq!(load_from(&dir), config);
+        assert_eq!(load_from(&dir).unwrap(), config);
     }
 
     #[test]
