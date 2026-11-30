@@ -4,7 +4,9 @@
   import { untrack } from 'svelte';
   import { statusBar, type StatusItem } from '../shell/statusbar.svelte';
   import type { Standing } from './attention';
-  import { sessionTab, type SessionsStore } from './store.svelte';
+  import { displayText } from './format';
+  import { sessionTab, type ByPointer, type SessionsStore } from './store.svelte';
+  import { goTo } from './switcher-go';
 
   interface Props {
     store: SessionsStore;
@@ -12,11 +14,18 @@
   let { store }: Props = $props();
 
   /** Opens the session after the one in front in `list`, so repeated clicks walk through them all. */
-  function openNext(list: readonly Standing[]) {
+  function openNext(list: readonly Standing[], { pointer = false }: ByPointer = {}) {
     const at = list.findIndex((s) => sessionTab(s.id) === store.inFront);
     const next = list[(at + 1) % list.length];
-    if (next) store.openSession(next.id, { preview: true, pointer: true });
+    if (next) void goTo(store, () => store.openSession(next.id, { preview: true, pointer }));
   }
+
+  /** The folder of what is in front. */
+  const folder = $derived.by(() => {
+    const tab = store.inFront === null ? null : store.selected;
+    if (!tab) return '';
+    return displayText(tab.kind === 'session' ? store.folderOf(tab.sessionId) : tab.pty.cwd);
+  });
 
   let lastSignature = '';
   $effect(() => {
@@ -28,7 +37,7 @@
         text: `${running.length} working`,
         title: 'Sessions where the agent is busy. Click to open one.',
         tone: 'working',
-        onclick: () => openNext(store.sections.running),
+        onclick: (by) => openNext(store.sections.running, by),
       });
     }
     if (waiting.length) {
@@ -37,9 +46,10 @@
         text: `${waiting.length} waiting on you`,
         title: 'Sessions waiting for a reply or an approval. Click to open one.',
         tone: 'waiting',
-        onclick: () => openNext(store.sections.waiting),
+        onclick: (by) => openNext(store.sections.waiting, by),
       });
     }
+    if (folder) items.push({ id: 'folder', text: folder, title: `Folder: ${folder}`, mono: true, side: 'right' });
     const signature = items.map((i) => `${i.id}=${i.text}`).join('|');
     if (signature === lastSignature) return;
     lastSignature = signature;

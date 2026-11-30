@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NewSessionDialog from './NewSessionDialog.svelte';
+import { defaultConfig } from '../config.svelte';
 import { SessionsStore } from './store.svelte';
-import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle } from './testkit';
+import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
 import type { PtyInfo } from './types';
 
 afterEach(cleanup);
@@ -72,5 +73,120 @@ describe('New session: what it shows', () => {
     expect(container.querySelector('.path')?.textContent).toContain('\\u{202e}fdp.exe\\u{200d}');
     await start();
     expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: folder });
+  });
+});
+
+describe('New session: choosing a folder and a profile', () => {
+  async function dialog({ folder, folders = 3 }: { folder?: string; folders?: number } = {}) {
+    const api = fakeApi({
+      sessions: Array.from({ length: folders }, (_, n) => summary({ id: `s${n}`, projectDir: `C:/work/folder-${n}`, lastActivityMs: T0 - n * 1000 })),
+    });
+    const [claude, shell] = defaultConfig().profiles;
+    const { store: config } = memoryConfig({ profiles: [{ ...claude, badge: { text: 'CC', shape: 'filled' } }, shell] });
+    const store = new SessionsStore({ api, clock: new FakeClock(), config });
+    await store.start();
+    const onclose = vi.fn();
+    render(NewSessionDialog, { props: { store, folder, onclose } });
+    return { api, store, onclose };
+  }
+  const field = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'Folder' });
+  const options = () => screen.queryAllByTestId('folder-option');
+  const chosen = () => options().find((o) => o.getAttribute('aria-selected') === 'true')?.dataset.path;
+  const type = (value: string) => fireEvent.input(field(), { target: { value } });
+  const submit = async () => {
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    await settle();
+  };
+
+  it('starts with the keyboard in the field and the folder’s name selected, so that typing searches', async () => {
+    await dialog({ folder: 'C:/work/folder-1' });
+    expect(document.activeElement).toBe(field());
+    expect(field().value).toBe('folder-1');
+    expect([field().selectionStart, field().selectionEnd]).toEqual([0, 8]);
+    expect(options()[0].dataset.path).toBe('C:/work/folder-1');
+    expect(field().getAttribute('aria-activedescendant')).toBe(options()[0].id);
+  });
+
+  it('searches as is typed and starts in the one that is shown as chosen', async () => {
+    const { api } = await dialog({ folders: 30 });
+    await type('folder-2');
+    expect(options().map((o) => o.dataset.path)).toEqual(['C:/work/folder-2', ...Array.from({ length: 10 }, (_, n) => `C:/work/folder-2${n}`)]);
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    expect(chosen()).toBe('C:/work/folder-20');
+    expect(document.getElementById(field().getAttribute('aria-describedby')!)!.textContent).toContain('C:/work/folder-20');
+    await submit();
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'C:/work/folder-20' });
+  });
+
+  it('the arrow keys go through the list, which stays in its order, and stop at its ends', async () => {
+    await dialog({ folder: 'C:/work/folder-2' });
+    const order = options().map((o) => o.dataset.path);
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    expect(chosen()).toBe('C:/work/folder-0');
+    expect(field().value).toBe('folder-0');
+    expect(options().map((o) => o.dataset.path)).toEqual(order);
+    await fireEvent.keyDown(field(), { key: 'PageDown' });
+    await fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    expect(chosen()).toBe('C:/work/folder-1');
+    await fireEvent.keyDown(field(), { key: 'PageUp' });
+    expect(chosen()).toBe('C:/work/folder-2');
+  });
+
+  it('draws a part of many folders and says how many more there are', async () => {
+    await dialog({ folders: 250 });
+    expect(options()).toHaveLength(60);
+    expect(screen.getByTestId('new-session-form').textContent).toContain('190 more');
+  });
+
+  it('starts nothing for an Enter that is still held down from opening it', async () => {
+    await dialog();
+    expect(await fireEvent.keyDown(field(), { key: 'Enter', repeat: true })).toBe(false);
+    expect(await fireEvent.keyDown(field(), { key: 'Enter' })).toBe(true); // the form's own
+  });
+
+  it('cannot start when nothing matches', async () => {
+    const { api } = await dialog();
+    await type('no such folder');
+    expect(screen.getByTestId('new-session-form').textContent).toContain('No folder matches');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start' }).disabled).toBe(true);
+    await submit();
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+  });
+
+  it('starts in a path that is pasted, and asks first when that is on another computer', async () => {
+    const { api, store } = await dialog();
+    await type('"E:\\fresh\\start"');
+    expect(chosen()).toBe('E:/fresh/start');
+    expect(options()[0].textContent).toContain('not used yet');
+    await type('\\\\server\\share\\x');
+    await submit();
+    expect(store.networkPrompt?.host).toBe('server');
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    store.networkPrompt!.answer(false);
+    expect((await screen.findByRole('alert')).textContent).toContain('was not allowed');
+    await type('E:/fresh/start');
+    await submit();
+    expect(api.callsTo('ptySpawn').map(([req]) => (req as { cwd: string }).cwd)).toEqual(['E:/fresh/start']);
+  });
+
+  it('a browsed folder is asked about no more, as the operator chose it in the system’s own dialog', async () => {
+    const { api } = await dialog();
+    api.pickImpl = async () => '\\\\server\\share\\x';
+    await fireEvent.click(screen.getByRole('button', { name: 'Browse…' }));
+    await settle();
+    expect(chosen()).toBe('//server/share/x');
+    await submit();
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: '//server/share/x' });
+  });
+
+  it('shows the operator’s marks on the profiles, which are named by their labels', async () => {
+    const { api } = await dialog();
+    const claude = screen.getByRole<HTMLInputElement>('radio', { name: 'Claude Code' });
+    expect(claude.checked).toBe(true);
+    expect(within(claude.closest('label')!).getByTestId('profile-badge').textContent).toContain('CC');
+    await fireEvent.click(screen.getByRole('radio', { name: 'Terminal' }));
+    expect(screen.getByTestId('new-session-form').textContent).toContain('A plain terminal');
+    await submit();
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ profileId: 'shell', sessionId: null });
   });
 });

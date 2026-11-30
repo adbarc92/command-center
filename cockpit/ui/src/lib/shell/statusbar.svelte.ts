@@ -17,7 +17,10 @@ export interface StatusItem {
   /** Colours a leading dot; omit for plain text. */
   tone?: StatusTone;
   side?: 'left' | 'right';
-  onclick?: () => void;
+  /** In the typeface for paths. */
+  mono?: boolean;
+  /** y: whether a mouse clicked it, or a key. */
+  onclick?: (by?: { pointer: boolean }) => void;
 }
 
 class StatusBarStore {

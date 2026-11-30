@@ -14,11 +14,12 @@ describe('Sessions view: starting', () => {
     const { api } = await mountView();
     await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
     const dialog = screen.getByRole('dialog', { name: 'New session' });
-    const folder = within(dialog).getByLabelText('Folder') as HTMLSelectElement;
-    expect(Array.from(folder.options).map((o) => o.value)).toEqual(['C:/work/beta', 'C:/work/alpha']);
-    expect((within(dialog).getByLabelText('Start with') as HTMLSelectElement).value).toBe('claude');
+    const options = () => within(dialog).getAllByTestId('folder-option');
+    expect(options().map((o) => [o.dataset.path, o.getAttribute('aria-selected')])).toEqual([['C:/work/beta', 'true'], ['C:/work/alpha', 'false']]);
+    const profiles = within(within(dialog).getByRole('group', { name: 'Start with' })).getAllByRole<HTMLInputElement>('radio');
+    expect(profiles.find((p) => p.checked)?.value).toBe('claude');
 
-    await fireEvent.change(folder, { target: { value: 'C:/work/alpha' } });
+    await fireEvent.click(options()[1]);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
 
@@ -38,8 +39,10 @@ describe('Sessions view: starting', () => {
     await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
     const dialog = screen.getByRole('dialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Browse…' }));
-    await waitFor(() => expect((within(dialog).getByLabelText('Folder') as HTMLSelectElement).value).toBe('D:/scratch/new thing'));
-    await fireEvent.change(within(dialog).getByLabelText('Start with'), { target: { value: 'shell' } });
+    const chosen = () => within(dialog).getAllByTestId('folder-option').find((o) => o.getAttribute('aria-selected') === 'true');
+    await waitFor(() => expect(chosen()?.dataset.path).toBe('D:/scratch/new thing'));
+    expect(dialog.textContent).toContain('D:/scratch/new thing');
+    await fireEvent.click(within(dialog).getByRole('radio', { name: 'Terminal' }));
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
     await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
 
