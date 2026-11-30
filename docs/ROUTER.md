@@ -2,7 +2,7 @@
 # command-center — router
 
 A lightweight Tauri/Svelte desktop app that organises coding-agent sessions across project folders.
-On 2026-11-29 the fleet engine, the Projects board and the plugin runtime were removed from this repository. The first build is on `feat/session-organizer`: not merged, not watched by a person, and its machine checks predate the removal. STATUS.md and ROADMAP.md were last updated 2026-11-29.
+On 2026-11-29 the fleet engine, the Projects board and the plugin runtime were removed from this repository. The first build is on `feat/session-organizer`: reviewed by several automated passes, its automated checks and a scripted run of the packaged app pass on Windows (except one Clippy lint on current stable Rust), not operated by a person, not merged. A design pass is next. STATUS.md and ROADMAP.md were last updated 2026-11-29.
 
 Full list: [index](index.md). Carried-over facts: [state](state.md).
 
@@ -13,8 +13,8 @@ Full list: [index](index.md). Carried-over facts: [state](state.md).
 - [command-center-vision.md](command-center-vision.md): what the product is and why; the earlier vision as history.
 - [quickstart.md](quickstart.md): fresh clone to the running app.
 - [superpowers/specs/](superpowers/specs/): design specs of the session-state plugin; plans sit in [superpowers/plans/](superpowers/plans/).
-- [testing/PLAN.md](testing/PLAN.md): test-gap register; it has no entries yet for the session organizer's own code.
-- [handoff/](handoff/): June-July 2026 handoffs, most marked superseded 2026-06-25; [handoffs/](handoffs/): August 2026 session handoffs. Both are frozen history and mostly about removed parts.
+- [testing/PLAN.md](testing/PLAN.md): test-gap register; it has no entries yet for the session organizer's own code, and a rescan is due.
+- [handoff/](handoff/): June-July 2026 handoffs, most marked superseded 2026-06-25; [handoffs/](handoffs/): August 2026 session handoffs. Both are frozen history and mostly about removed parts; current state is in [STATUS.md](STATUS.md).
 
 ## Read first, by task
 

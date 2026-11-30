@@ -112,7 +112,8 @@ through the external-source contract, with the adapter on the engine's side.
 ### Terminals are hosted by the app
 
 Each live session runs in a terminal that the app owns. The window can be closed without
-ending the session; it hides to the system tray while sessions are live.
+ending the session: while sessions are live it hides to the system tray, or is minimised where a
+tray icon may not be visible.
 
 The app shows the agent's own terminal interface and does not draw its own chat view.
 That gives every feature of the agent on the first day, and it works for any agent that

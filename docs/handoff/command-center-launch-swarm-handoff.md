@@ -9,7 +9,7 @@
 integration/reconcile. You are the orchestrator — you do NOT write lane code yourself; you fan it out
 and integrate.
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center` (Windows, PowerShell + Bash available).
+**Repo:** `d:/work/command-center` (Windows, PowerShell + Bash available).
 **Date context:** planned 2026-06-09.
 
 ---
@@ -77,7 +77,7 @@ it to that worktree + the verbatim lane brief from the swarm doc + the rules of 
    brief copied verbatim from `docs/swarm/2026-06-09-launch-readiness.md`, then the rules of the road:
 
    > You are dispatched as **Lane <X>** of the launch-readiness swarm. Your worktree ALREADY EXISTS at
-   > `D:/MajorProjects/CURRENT/command-center/.claude/worktrees/<dir>` on branch `<branch>` (off
+   > `D:/work/command-center/.claude/worktrees/<dir>` on branch `<branch>` (off
    > `main`). FIRST: `cd` there. Skip any `git worktree add`. Never `cd` out, never edit the repo root
    > or other worktrees, never commit to `main`. **Build-ordering rule:** run `npm run sidecar` before
    > any `cargo build`/`tauri build`/`tauri dev`. When done, COMMIT on your branch (no push, no PR);

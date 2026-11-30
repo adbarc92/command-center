@@ -54,7 +54,7 @@ AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @announce/web dev     # http:
 #    /compose renders 200 (the spike points here). /dashboard, /queue, /calendar need the api service.
 
 # 2) Cockpit harness — the WORKTREE, not the main checkout
-cd "/d/MajorProjects/CURRENT/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
+cd "/d/work/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
 npm run sidecar          # builds the fleetd-serve sidecar (required before tauri)
 npm run tauri dev        # ~1.5 min cached; opens the GUI; fleetd on :8787
 ```

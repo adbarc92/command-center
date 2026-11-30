@@ -5,11 +5,12 @@
 > [`docs/command-center-vision.md`](./command-center-vision.md) records the decisions
 > behind it. This guide is the *how*.
 >
-> **Status.** The app is unreleased and has not yet had a watched smoke run (a person
-> working through the running app by hand and recording each result). Read every step as
-> what is *expected* to happen, not as something confirmed. Only Windows has been
-> exercised so far, and that was before the fleet engine, the Projects board and the plugin
-> runtime were removed on 2026-11-29. Commands, labels and paths come from the code.
+> **Status.** The app is unreleased and no person has worked through it by hand. Automated
+> checks and a scripted run of the packaged app pass on Windows, except for one Clippy
+> lint on current stable Rust. No interactive agent
+> session has run inside it, macOS has not been tried, and on Linux only the tests have
+> run. Read every step as what is *expected* to happen, not as something confirmed.
+> Commands, labels and paths come from the code.
 
 ---
 
@@ -100,7 +101,9 @@ is recorded for a plain terminal, so it has no cache or status readout.
 read only, with a "Resume" button at the top. Resume runs `claude --resume <session id>`
 in the folder the session ran in, and the tab becomes its terminal. If the bar says the
 session looks active in another window, leave it: resuming would run it twice. The
-Details pane shows the same command under "Resume from any terminal", ready to copy.
+Details pane shows the same command, ready to copy, under "Resume from PowerShell" on
+Windows and "Resume from bash or zsh" elsewhere. It is quoted for that shell, so paste it
+into that shell.
 
 **Close tabs freely.** Closing a tab does not end a running session. The session stays
 in the sidebar, marked with a small plug icon while it is running in this window. To end
@@ -146,13 +149,15 @@ hosting reads "Working: Active in another window" if its transcript changed in t
 ## 6. Closing the window
 
 While any terminal the app hosts is still running, closing the window does not end it.
-The window is hidden and an icon appears in the system tray. Click the icon to bring the
-window back. Its right-click menu has "Show Command Center" and a Quit item that says
-how many live sessions quitting will end.
+On Windows and macOS the window is hidden and an icon appears in the system tray (the menu
+bar on macOS). Click the icon to bring the window back. Its right-click menu has "Show
+Command Center" and a Quit item that says how many live sessions quitting will end. On
+Linux the window is always minimised instead of hidden, because a tray icon can be created
+there without being visible anywhere.
 
 Quitting from the tray, or closing the window when nothing is running, exits the app and
-ends the processes it hosts. Transcripts are kept, so those sessions can be resumed. If
-the tray icon cannot be created, the window is minimised instead of hidden.
+ends the processes it hosts. Transcripts are kept, so those sessions can be resumed. On
+Windows and macOS too, the window is minimised if the tray icon cannot be created.
 
 ## 7. Settings
 
@@ -201,7 +206,7 @@ or deleted, or that no launch profile has resume arguments for it.
 
 **The window disappeared when I closed it.**
 A session was still running, so the window was hidden. Look for the Command Center icon
-in the system tray (step 6).
+in the system tray (step 6). On Linux, look for the minimised window.
 
 ---
 

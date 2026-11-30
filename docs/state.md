@@ -8,7 +8,7 @@ Everything here comes from the project's own docs; follow the links for detail.
 
 - The Command Center is only a session organizer (decided 2026-11-29): a single-window desktop app for coding-agent sessions across project folders. See [command-center-vision.md](command-center-vision.md).
 - The fleet engine, the Projects board and the plugin runtime were removed from this repository on 2026-11-29; the engine went, with its history, to its own private repository. See [STATUS.md](STATUS.md).
-- The session organizer's first build is on `feat/session-organizer`. Its machine checks on Windows predate the removal and must be re-run; no person has watched or operated it, macOS and Linux are untested, and nothing is merged or released. See [STATUS.md](STATUS.md).
+- The session organizer's first build is on `feat/session-organizer`. Automated reviews are done; its automated checks and a scripted run of the packaged app pass on Windows (except one Clippy lint on current stable Rust); no person has operated it, no interactive agent session has run inside it, macOS is untried and Linux only partly tried, and nothing is merged or released. See [STATUS.md](STATUS.md).
 - Build order (set 2026-11-29): first build, UI design pass (next), hardening and watched smoke, notifications and plan usage, session daemon, external-source contract, more sources and launch profiles, Remote Control. See [ROADMAP.md](ROADMAP.md).
 - The repo is public and `main` is branch-protected; `cargo test (workspace)` is the only required check and must keep that name. See [ROADMAP.md](ROADMAP.md).
 - The feedback service once built here moved to its own private repository on 2026-08-30; the adapter that read it was removed with the Projects board. See [the pivot handoff](handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md).
@@ -30,8 +30,8 @@ Everything here comes from the project's own docs; follow the links for detail.
 
 ## Open
 
-- Finish the removal and re-run the checks, then the UI design pass, then a watched smoke run on Windows, macOS and Linux. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
+- Open the pull request, then the UI design pass (the owner is choosing among three directions), then a watched smoke run on Windows, macOS and Linux. See [ROADMAP.md](ROADMAP.md) and [STATUS.md](STATUS.md).
 - GitHub issues #55 and #61 belong to removed features and await the owner's decision; #72-#74 and #81-#95 were transferred. See [STATUS.md](STATUS.md).
-- A GitHub Support ticket to garbage-collect unreachable old digest objects. See [STATUS.md](STATUS.md).
+- The repository clean-up tracked in #52, which needs the owner's account. See [STATUS.md](STATUS.md).
 - Testing-plan items await human ratification, and a rescan is due. See [testing/PLAN.md](testing/PLAN.md).
 - Human-gated tasks: the watched smoke, the history rewrite decision, and signing certs. See [ROADMAP.md](ROADMAP.md).

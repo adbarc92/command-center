@@ -1,14 +1,17 @@
 # Bundle signing & auto-updates (Tauri)
 
-How the Command Center app is signed and how its auto-updater is wired, plus
-**the exact list of CI secrets** the release workflow consumes. Certificate and
+How the Command Center app is signed and how far its auto-updater is wired, plus
+**the exact list of CI secrets** the release workflow consumes. **None of the signing
+paths has been run: no certificate exists.** Certificate and
 key *procurement* is a human/external task (Apple Developer Program, a Windows
 Authenticode cert) — this document only describes the wiring and what to obtain.
 
 > **Contract for Lane C (CI):** the secret names in
 > [§4 Secrets reference](#4-secrets-reference) are canonical. Reference them as
 > `${{ secrets.<NAME> }}` in the release workflow; do not invent new signing
-> config in the workflow that belongs in `tauri.conf.json`.
+> config in the workflow that belongs in `tauri.conf.json`. The one value the workflow
+> supplies itself is the Windows certificate's thumbprint (§2.2), which is read from the
+> secret.
 
 The relevant config lives in
 [`cockpit/ui/src-tauri/tauri.conf.json`](../../cockpit/ui/src-tauri/tauri.conf.json):
@@ -25,15 +28,15 @@ keeps working with no certs present.
 
 | OS      | Targets         | Notes                                              |
 | ------- | --------------- | -------------------------------------------------- |
-| Windows | `msi`, `nsis`   | MSI (WiX) + NSIS installer. Authenticode-signed.   |
-| macOS   | `app`, `dmg`    | `.app` bundle + `.dmg`. Developer ID + notarized.  |
-| Linux   | `appimage`, `deb` | AppImage + Debian package. Not code-signed (the updater signature still applies — see §3). |
+| Windows | `msi`, `nsis`   | MSI (WiX) + NSIS installer. Authenticode-signed when the secrets are set. |
+| macOS   | `app`, `dmg`    | `.app` bundle + `.dmg`. Developer ID + notarized when the secrets are set. |
+| Linux   | `appimage`, `deb` | AppImage + Debian package. Not code-signed. |
 
 Each target is only producible on its native OS runner, so the release workflow
 fans out across `windows-latest`, `macos-latest`, and `ubuntu-latest`.
 
-`bundle.createUpdaterArtifacts` is `true`, so every build also emits the
-`.sig` + updater archive consumed by the auto-updater (§3).
+`bundle.createUpdaterArtifacts` is not set, so no build emits the `.sig` files the
+auto-updater would need (§3).
 
 ---
 
@@ -63,6 +66,10 @@ Wiring:
   certificate itself is provided via env (§4), not hard-coded here.
 - Notarization is driven entirely by the `APPLE_*` env vars at build time;
   Tauri staples the ticket automatically.
+- `release.yml` checks the five `APPLE_*` secrets before building. All five set: Tauri
+  signs and notarizes. None set: the build runs with `--no-sign`. This is needed because
+  an unset secret reaches the job as an empty variable, and Tauri tries to import an empty
+  `APPLE_CERTIFICATE` and fails. Some set: the job fails and names the missing ones.
 
 ### 2.2 Windows — Authenticode
 
@@ -70,22 +77,36 @@ Requires a **code-signing certificate** from a CA (DigiCert, Sectigo, etc.).
 An EV certificate gives the best SmartScreen reputation but a standard OV cert
 also works.
 
+The workflow handles a certificate that can be exported as a `.pfx` file. Since June 2023
+CAs issue publicly trusted code-signing certificates on hardware tokens or cloud key
+services, whose key cannot be exported. Such a certificate needs
+`bundle.windows.signCommand` (see
+[Tauri's Windows signing guide](https://v2.tauri.app/distribute/sign/windows/)) and a
+change to `release.yml`; neither is written.
+
 What to obtain:
 
-1. The certificate as a password-protected `.pfx` / `.p12` (or, for an HSM/EV
-   token, a thumbprint of the installed cert).
+1. The certificate as a password-protected `.pfx` / `.p12`.
 
 Wiring:
 
 - `tauri.conf.json` → `bundle.windows.certificateThumbprint` is `null`
   (unsigned dev build), with `digestAlgorithm: "sha256"` and a DigiCert
   `timestampUrl` so signatures remain valid after the cert expires.
-- In CI, the `WINDOWS_CERTIFICATE` `.pfx` is imported and Tauri signs `msi` +
-  `nsis` with it. Provided via env (§4).
+- Neither Tauri nor tauri-action reads a Windows certificate variable. So `release.yml`
+  decodes `WINDOWS_CERTIFICATE`, imports it into the runner's certificate store, and
+  passes its thumbprint to the build in a config file given with `--config`. Tauri then
+  signs the program and the `msi` and `nsis` installers.
+- With neither Windows secret set the build is unsigned and the job prints a warning.
+  With only one set, or with a certificate that cannot be read, the job fails.
 
 ---
 
 ## 3. Auto-updater
+
+**Not in use.** The updater plugin is registered and configured, but nothing in the app
+asks it to check for an update, the endpoint is a placeholder, and no updater artifacts
+are built. The app does not update itself.
 
 Configured under `plugins.updater` in `tauri.conf.json`:
 
@@ -103,33 +124,30 @@ Configured under `plugins.updater` in `tauri.conf.json`:
 The updater uses its **own** signing keypair, independent of OS code signing:
 
 - **Public key** (`pubkey`) ships inside the app and verifies update archives.
-  It is committed **empty** (`""`) on purpose: a non-empty pubkey makes Tauri
-  attempt to *sign* updater artifacts at build time, which fails an unsigned
-  local build that has no private key. Generate the keypair with
+  It is committed **empty** (`""`) because no keypair exists. Generate the keypair with
   `npm run tauri signer generate -- -w ~/.tauri/cc-updater.key`; the printed
   **public** key is what goes here. (Committing the public key is fine — it is
   public by design.)
 - **Private key** signs the updater artifacts at build time and is provided via
   `TAURI_SIGNING_PRIVATE_KEY` (+ password). **Never commit it.**
 
-For **release builds**, CI must (a) inject the real public key — either by
-patching `pubkey` or passing `--config` to `tauri build` — and (b) opt into
-updater artifacts with `tauri build --` flags / `createUpdaterArtifacts`, so the
-`.sig` + update archive are produced and signed with `TAURI_SIGNING_PRIVATE_KEY`.
-Local unsigned builds leave `pubkey` empty and skip all of this.
+To turn the updater on, someone must (a) set the real public key in `pubkey`, (b) set
+`bundle.createUpdaterArtifacts` to `true` for release builds, so the `.sig` files are
+produced and signed with `TAURI_SIGNING_PRIVATE_KEY`, (c) replace the endpoint, and
+(d) write the code that checks for an update. `release.yml` does none of these. It passes
+the private key through, and Tauri does not read it while `createUpdaterArtifacts` is
+unset. Once that is set, a build without the private key fails, so set it through
+`--config` in the release workflow and leave local builds as they are.
 
 `endpoints` is a placeholder host — replace `releases.command-center.example`
 with the real update server / static bucket that serves the `latest.json`
 manifest per `{{target}}`/`{{arch}}`/`{{current_version}}`.
 
-> **Activation note:** the runtime is **wired**. The app depends on
-> `tauri-plugin-updater` (Rust crate + `@tauri-apps/plugin-updater` JS) and
-> registers it in `src-tauri/src/lib.rs` (`.plugin(tauri_plugin_updater::Builder
-> ::new().build())`, with the `updater:default` capability granted), so the
-> `plugins.updater` block above is now backed by a live runtime that can check
-> for and install updates. What remains is **release-time only**: inject the real
-> `pubkey` and provide `TAURI_SIGNING_PRIVATE_KEY` (§4) so signed updater
-> artifacts are produced. Unsigned local builds are unaffected (empty `pubkey`).
+> **Activation note:** the app depends on `tauri-plugin-updater` (Rust crate and
+> `@tauri-apps/plugin-updater` for JavaScript) and registers it in `src-tauri/src/lib.rs`,
+> with the `updater:default` capability granted. That is all. Nothing in
+> `cockpit/ui/src` imports the JavaScript package and no Rust code calls `check()`, so no
+> update check ever happens.
 
 ---
 
@@ -153,10 +171,10 @@ secrets; the release workflow (Lane C) references them as
 
 | Secret                          | What it is                                   | Where to get it |
 | ------------------------------- | -------------------------------------------- | --------------- |
-| `WINDOWS_CERTIFICATE`           | Code-signing cert, base64-encoded `.pfx`     | CA (DigiCert/Sectigo/…); `base64 -i cert.pfx` |
-| `WINDOWS_CERTIFICATE_PASSWORD`  | Password protecting that `.pfx`              | Set when exporting / issued by CA |
+| `WINDOWS_CERTIFICATE`           | Code-signing cert, base64-encoded `.pfx`     | CA (DigiCert/Sectigo/…), if it issues an exportable one; plain base64 or the output of `certutil -encode` |
+| `WINDOWS_CERTIFICATE_PASSWORD`  | Password protecting that `.pfx`              | Set when exporting / issued by CA. Must not be empty. |
 
-### Updater (Tauri signing keypair — all platforms)
+### Updater (Tauri signing keypair — all platforms; not used yet, see §3)
 
 | Secret                              | What it is                                              | Where to get it |
 | ----------------------------------- | ------------------------------------------------------ | --------------- |
@@ -180,5 +198,5 @@ npm run tauri build    # produces UNSIGNED dev bundles
 
 Because every signing identity in `tauri.conf.json` is `null`/placeholder,
 the build skips signing and notarization and produces installable (if
-OS-untrusted) artifacts. Signing only kicks in when the §4 secrets are present
-(i.e. in CI).
+OS-untrusted) artifacts. Signing only happens in `release.yml`, when the §4 secrets
+are present. `ci.yml` never signs.

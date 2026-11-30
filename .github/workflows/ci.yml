@@ -167,6 +167,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # This job was pinned to Rust 1.99.1 while the bundle had resources: from Cargo 1.100
+      # the locked tauri-build 2.6.2 stages `bundle.resources` and `bundle.externalBin` in the
+      # wrong directory (fixed in tauri-build 2.7.0). The app has neither now, so `stable`
+      # works. Adding either means upgrading the Tauri crates, or pinning again, first.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

@@ -55,7 +55,7 @@ AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @announce/web dev      # -> h
 #    500 without the api service: /dashboard, /queue, /calendar.
 
 # 2) Cockpit harness — the P3 WORKTREE, not the main checkout.
-cd "/d/MajorProjects/CURRENT/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
+cd "/d/work/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
 npm run sidecar          # builds the fleetd-serve sidecar (required before tauri)
 npm run tauri dev        # ~1.5 min cached; opens the GUI; fleetd on :8787
 ```
@@ -101,7 +101,7 @@ real `tauri build` artifact — both must pass.
 ### Runbook
 
 ```bash
-cd /d/MajorProjects/CURRENT/command-center/cockpit/ui
+cd /d/work/command-center/cockpit/ui
 # DEV — click "⌬ VP SPIKE" (bottom-right) → "▶ RUN 100-RELOAD HANDSHAKE", watch the scoreboard.
 npm run desktop
 # PACKAGED — same buttons, in an installed bundle (must ALSO pass).

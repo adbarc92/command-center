@@ -54,7 +54,7 @@ Two durable record kinds live in the timeline (`auto` boundary, `rich` narrative
   "type": "auto",                          // "auto" (boundary) | "rich" (narrative)
   "source": "SessionEnd:other",            // provenance: which trigger wrote it (§4)
   "session_id": "ad8502f9-…",             // always present from hook stdin; null only for CLI
-  "repo": "D:/MajorProjects/CURRENT/command-center",  // CANONICAL repo root (§3); cwd if non-git
+  "repo": "D:/work/command-center",  // CANONICAL repo root (§3); cwd if non-git
   "git": {                                  // the WHOLE key is null when cwd is not a git repo
     "branch": "main",                       // null when detached (don't trust "HEAD")
     "detached": false,                      // true when HEAD is detached

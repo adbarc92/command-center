@@ -21,8 +21,8 @@ tier_map:
     runners: ["cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml"]
     globs:   [cockpit/ui/src-tauri/**]
     trust:   reports-dne
-    in_ci:   true           # 2026-09-11: #60 added jobs.test-cockpit (`cargo test (cockpit)`).
-                            # ADVISORY ONLY — not a required status check; see GAP-133.
+    in_ci:   true           # 2026-11-29: jobs.test (`cargo test (workspace)`) runs these tests and
+                            # is the one REQUIRED status check. jobs.test-cockpit is gone.
     parse_spec:
       ok: '^test (?<test>\S+) \.\.\. ok$'
       summary: '^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out'
@@ -32,6 +32,7 @@ tier_map:
     trust:   reports-dne
     in_ci:   true           # 2026-09-11: #60 added jobs.test-ui (`vitest (cockpit/ui)`).
                             # ADVISORY ONLY — not a required status check; see GAP-133.
+                            # 2026-11-29: both still true.
     parse_spec:
       ok: '^ . (?<file>src/\S+) \((?<n>\d+) tests?\)'
       summary: '^\s*Tests\s+(\d+) passed \((\d+)\)$'
@@ -110,8 +111,8 @@ about the removed code for the most part and were taken out with the entries.
   covers the session organizer's own code** (the session index, the terminal host, the configuration
   file, the Sessions and Settings views). A rescan is due.
 - No score, status or human-owned field of a kept entry was changed. Kept entries may name files that
-  are gone; four carry a dated note saying so (`GAP-012`, `GAP-057`, `GAP-069`, `GAP-132`). Any other
-  mention of a retired `GAP` is a pointer into git history.
+  are gone; six carry a dated note saying so (`GAP-012`, `GAP-057`, `GAP-069`, `GAP-125`, `GAP-132`,
+  `GAP-133`). Any other mention of a retired `GAP` is a pointer into git history.
 - The manual results in `spikes/SPIKE-RESULTS.md` were about the engine and the plugin runtime; that
   file moved or was removed with them, so the manual tier has no checklist home (see R4).
 - Two automated suites in the tree were still run by no CI job at the last scan: the session-state
@@ -301,6 +302,8 @@ crate cannot silently drop out.
 
 **Note 2026-11-29 (scope decision; not a rescan).** The root cargo workspace held only the engine and
 is removed, so the app crate is the only Rust crate left. The modules named in the rationale are gone.
+The title no longer holds: `jobs.test` (`cargo test (workspace)`, the required check) runs this crate's
+tests, and the root `Cargo.toml` the anchors name is gone. The guard in the concrete test does not exist.
 A rescan should decide whether this entry is still open.
 
 ### GAP-068 — The updater is registered against an empty pubkey and a `.example` endpoint
@@ -832,6 +835,11 @@ origin referenced by a `<link>`/`<script>` is permitted by the directive that go
 today. Pair with a human check: launch the packaged app offline and confirm the typography is
 intentional rather than accidental fallback.
 
+**Note 2026-11-29 (read against the tree; not a rescan).** The title no longer holds: `index.html` has no
+font link, and the fonts are bundled from `@fontsource` packages. The content security policy still has
+no `font-src`, so bundled fonts load under `default-src 'self'`. The concrete test does not exist. A
+rescan should decide whether this entry is still open.
+
 ### GAP-126 — The PowerShell hooks Claude Code actually executes are tested by nothing, in any repo language
 
 | field | value |
@@ -1144,6 +1152,11 @@ contexts expected to be *required*; fail when a job exists that is not in it. Th
 precedent for managing this deliberately — branch protection was edited when the `embargo guard`
 required check was deleted.
 
+**Note 2026-11-29 (read against the tree and the branch protection; not a rescan).** `jobs.test-cockpit`
+is gone, so that anchor points at nothing. `cargo test (workspace)` is still the one required context,
+and its job now runs the app crate's tests, so those do block a merge. What stands: `lint`, `check`,
+`test-ui` and the `build` matrix are advisory, and nothing asserts the list of required contexts.
+
 ## 6. Change log
 
 Append-only, newest first. One dated, commit-stamped block per run.
@@ -1155,6 +1168,9 @@ were retired and their text taken out (§1, §5). R5 and R10, the per-tier resul
 the engine and plugin rows of the front matter, and the 2026-08-16 reconciliation block went with them.
 No kept entry's score, status or human-owned field was changed. Nothing was scanned or run. Earlier
 entries of this log are unchanged and name retired IDs and deleted files.
+
+Later the same day the `tier_map` comments were corrected against `ci.yml`, and dated notes were added to
+`GAP-057`, `GAP-125` and `GAP-133`. No score or status was changed.
 
 ### 2026-09-11 @ `10150fd` — second run (first real re-scan)
 
