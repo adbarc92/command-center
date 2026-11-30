@@ -12,15 +12,17 @@
 //!
 //! The JSON shapes here are the contract in `src/lib/sessions/types.ts`.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// The `source` of every session [`ClaudeCodeSource`] returns.
@@ -36,9 +38,35 @@ const TAIL_BYTES: u64 = 128 * 1024;
 const TAIL_WIDE_BYTES: u64 = 1024 * 1024;
 /// `session_transcript` reads backwards from the end in windows, starting here.
 const TRANSCRIPT_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+/// The furthest back `session_transcript` ever reads, however large the file claims to be: the
+/// reply is what was found inside it.
+const TRANSCRIPT_WINDOW_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// The JSON size of one `session_transcript` reply. The newest entries that fit are kept.
+const TRANSCRIPT_REPLY_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The JSON size of one entry's blocks; the rest are replaced by a marker. A quarter of the
+/// reply, so the newest entries always fit in it.
+const ENTRY_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// JSON values in the content of one transcript line. Each costs up to 600 bytes of memory, which
+/// makes a window full of tiny ones cost gigabytes; a line past this is skipped as malformed.
+const LINE_MAX_VALUES: usize = 500_000;
 
 const TITLE_MAX_CHARS: usize = 120;
 const PREVIEW_MAX_CHARS: usize = 2000;
+/// One text or thinking block, marker included.
+const TEXT_MAX_CHARS: usize = 64 * 1024;
+/// How a cut text or thinking block ends.
+const TRUNCATED_MARKER: &str = "\n[… truncated]";
+/// Short values shown as they are: branch, model, permission mode, stop reason, tool name, uuid.
+const LABEL_MAX_CHARS: usize = 256;
+/// A working directory longer than any system's path limit is not one. It is never cut: a cut
+/// path names a different folder.
+const DIR_MAX_BYTES: usize = 32 * 1024;
+/// A session id is handed to the agent CLI as an argument.
+const ID_MAX_CHARS: usize = 128;
+/// The furthest a JavaScript `Date` reaches either side of the epoch, in milliseconds.
+const DATE_MAX_MS: i64 = 8_640_000_000_000_000;
+/// JavaScript's `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const DEFAULT_TRANSCRIPT_ENTRIES: usize = 400;
 const MAX_TRANSCRIPT_ENTRIES: usize = 5000;
 
@@ -303,7 +331,7 @@ impl ClaudeCodeSource {
                 let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
                     continue;
                 };
-                if id.is_empty() {
+                if !is_session_id(id) {
                     continue;
                 }
                 // On Windows the directory listing already carries size and mtime, so this is
@@ -327,6 +355,9 @@ impl ClaudeCodeSource {
     fn transcript_path(&self, store_key: &str, id: &str) -> Result<PathBuf, String> {
         validate_component(store_key, "storeKey")?;
         validate_component(id, "id")?;
+        if !is_session_id(id) {
+            return Err(format!("invalid id: {id:?}"));
+        }
         Ok(self.root.join(store_key).join(format!("{id}.jsonl")))
     }
 }
@@ -448,11 +479,29 @@ fn validate_component(value: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `^[0-9A-Za-z][0-9A-Za-z_-]*$`: an id reaches the agent CLI's command line, so a file named
+/// like an option (`--dangerously-skip-permissions.jsonl`) is not a session.
+fn is_session_id(id: &str) -> bool {
+    id.len() <= ID_MAX_CHARS
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
 fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
+        .map_or(0, date_ms)
+}
+
+/// Milliseconds since the epoch, or 0 when a JavaScript `Date` cannot hold them. Some Unix file
+/// systems can record such a time; Windows cannot.
+fn date_ms(since_epoch: Duration) -> i64 {
+    i64::try_from(since_epoch.as_millis())
+        .ok()
+        .filter(|ms| *ms <= DATE_MAX_MS)
         .unwrap_or(0)
 }
 
@@ -484,18 +533,43 @@ struct RawLine {
     query_source: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum RawTimestamp {
     Iso(String),
     EpochMs(f64),
+}
+
+/// By hand because an `untagged` enum builds whatever it is given before it looks at it.
+impl<'de> Deserialize<'de> for RawTimestamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TimestampVisitor;
+        impl Visitor<'_> for TimestampVisitor {
+            type Value = RawTimestamp;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a timestamp")
+            }
+            fn visit_str<E>(self, text: &str) -> Result<RawTimestamp, E> {
+                Ok(RawTimestamp::Iso(text.to_owned()))
+            }
+            fn visit_u64<E>(self, ms: u64) -> Result<RawTimestamp, E> {
+                Ok(RawTimestamp::EpochMs(ms as f64))
+            }
+            fn visit_i64<E>(self, ms: i64) -> Result<RawTimestamp, E> {
+                Ok(RawTimestamp::EpochMs(ms as f64))
+            }
+            fn visit_f64<E>(self, ms: f64) -> Result<RawTimestamp, E> {
+                Ok(RawTimestamp::EpochMs(ms))
+            }
+        }
+        deserializer.deserialize_any(TimestampVisitor)
+    }
 }
 
 impl RawTimestamp {
     fn ms(&self) -> Option<i64> {
         match self {
             RawTimestamp::Iso(s) => parse_iso8601_ms(s),
-            RawTimestamp::EpochMs(n) if n.is_finite() => Some(*n as i64),
+            // NaN compares false, so it is dropped with everything out of range.
+            RawTimestamp::EpochMs(n) if n.abs() <= DATE_MAX_MS as f64 => Some(*n as i64),
             RawTimestamp::EpochMs(_) => None,
         }
     }
@@ -548,10 +622,16 @@ impl RawUsage {
         self.cache_creation_input_tokens.unwrap_or(0)
     }
     fn cached(&self) -> u64 {
-        self.cache_read_input_tokens.unwrap_or(0) + self.written()
+        self.cache_read_input_tokens
+            .unwrap_or(0)
+            .saturating_add(self.written())
+            .min(MAX_SAFE_INTEGER)
     }
     fn context(&self) -> u64 {
-        self.input_tokens.unwrap_or(0) + self.cached()
+        self.input_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cached())
+            .min(MAX_SAFE_INTEGER)
     }
     fn written_1h(&self) -> u64 {
         self.cache_creation
@@ -572,6 +652,12 @@ impl RawUsage {
 impl RawLine {
     fn is_main_chain(&self) -> bool {
         self.is_sidechain != Some(true)
+    }
+
+    fn usable_cwd(&self) -> Option<String> {
+        self.cwd
+            .clone()
+            .filter(|c| !c.is_empty() && c.len() <= DIR_MAX_BYTES)
     }
 
     /// The prompt a person typed on this `user` line, if it holds one: not a tool result, not a
@@ -648,7 +734,7 @@ impl Summariser {
             self.started_at_ms = line.timestamp.as_ref().and_then(RawTimestamp::ms);
         }
         if self.head_cwd.is_none() {
-            self.head_cwd = line.cwd.clone().filter(|c| !c.is_empty());
+            self.head_cwd = line.usable_cwd();
         }
         if self.head_git_branch.is_none() {
             self.head_git_branch = line.git_branch.clone().filter(|b| !b.is_empty());
@@ -669,7 +755,7 @@ impl Summariser {
             self.last_ts_ms = Some(self.last_ts_ms.map_or(ts, |prev| prev.max(ts)));
         }
         if self.tail_cwd.is_none() {
-            self.tail_cwd = line.cwd.clone().filter(|c| !c.is_empty());
+            self.tail_cwd = line.usable_cwd();
         }
         if let Some(branch) = line.git_branch.as_ref().filter(|b| !b.is_empty()) {
             self.git_branch = Some(branch.clone());
@@ -729,13 +815,13 @@ impl Summariser {
             Some("ai-title") => {
                 if let Some(title) = line.ai_title.as_deref().map(str::trim) {
                     if !title.is_empty() {
-                        self.ai_title = Some(title.to_owned());
+                        self.ai_title = Some(cut_title(title, TITLE_MAX_CHARS));
                     }
                 }
             }
             Some("last-prompt") => {
                 if let Some(prompt) = line.last_prompt.as_ref().filter(|p| !p.is_empty()) {
-                    self.last_prompt = Some(prompt.clone());
+                    self.last_prompt = Some(truncate_chars(prompt, PREVIEW_MAX_CHARS));
                 }
             }
             Some("cost-state") => {
@@ -801,6 +887,7 @@ impl Summariser {
             ttl_seconds: self.ttl_seconds.unwrap_or(300),
             cached_tokens: usage.cached(),
         });
+        let label = |text: Option<String>| text.map(|t| truncate_chars(&t, LABEL_MAX_CHARS));
         SessionSummary {
             id: file.id.clone(),
             source: CLAUDE_CODE.to_owned(),
@@ -814,15 +901,15 @@ impl Summariser {
                 .unwrap_or_default(),
             title: self.ai_title.or(self.first_prompt),
             last_prompt: self.last_prompt,
-            git_branch: self.git_branch.or(self.head_git_branch),
-            model: self.model,
-            permission_mode: self.permission_mode.or(self.head_permission_mode),
+            git_branch: label(self.git_branch.or(self.head_git_branch)),
+            model: label(self.model),
+            permission_mode: label(self.permission_mode.or(self.head_permission_mode)),
             started_at_ms: self.started_at_ms,
             last_activity_ms: self.last_ts_ms.unwrap_or(file.mtime_ms),
             file_mtime_ms: file.mtime_ms,
             file_size_bytes: file.size,
             last_entry: self.last_entry,
-            last_stop_reason: self.last_stop_reason,
+            last_stop_reason: label(self.last_stop_reason),
             cache,
             context_tokens: self.last_usage.map(|u| u.context()),
             total_cost_usd: self.total_cost_usd,
@@ -907,7 +994,7 @@ fn read_range(file: &mut File, start: u64, len: u64) -> std::io::Result<Vec<u8>>
     Ok(bytes)
 }
 
-fn non_empty_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+fn non_empty_lines(bytes: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
     bytes
         .split(|b| *b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -919,16 +1006,21 @@ fn parse_lines(bytes: &[u8]) -> impl Iterator<Item = RawLine> + '_ {
     non_empty_lines(bytes).filter_map(|line| serde_json::from_slice::<RawLine>(line).ok())
 }
 
-/// Forward slashes whatever the platform, and an upper-case drive letter: the same folder is
-/// recorded as `d:\…` by one entrypoint and `D:\…` by another, and must group as one project.
+/// A Windows directory — `X:`, `X:\…`, `X:/…` or `\\server\…` — with forward slashes and an
+/// upper-case drive letter: the same folder is recorded as `d:\…` by one entrypoint and `D:\…`
+/// by another, and must group as one project. Anything else is returned untouched: elsewhere a
+/// backslash is an ordinary character in a name. The path's shape decides, not the host, and
+/// nothing is trimmed: the result is where the session is resumed.
 pub fn normalise_dir(dir: &str) -> String {
-    let mut out = dir.replace('\\', "/");
-    let bytes = out.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_lowercase() {
-        let upper = bytes[0].to_ascii_uppercase() as char;
-        out.replace_range(0..1, &upper.to_string());
+    match dir.as_bytes() {
+        [drive, b':'] | [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
+            let mut out = dir.replace('\\', "/");
+            out[..1].make_ascii_uppercase();
+            out
+        }
+        [b'\\', b'\\', ..] => dir.replace('\\', "/"),
+        _ => dir.to_owned(),
     }
-    out
 }
 
 /// Collapse whitespace runs and cut to `max` characters.
@@ -1064,7 +1156,74 @@ struct TranscriptLine {
 #[serde(default)]
 struct TranscriptMessage {
     model: Option<String>,
-    content: Option<Value>,
+    content: Option<Content>,
+}
+
+/// A line's content as JSON, of at most [`LINE_MAX_VALUES`] values.
+///
+/// Not `Value`'s own `Deserialize`: with serde_json's `raw_value` feature, which Tauri turns on,
+/// that parses the string in `{"$serde_json::private::RawValue":"…"}` as more JSON, with a fresh
+/// recursion limit.
+struct Content(Value);
+
+impl<'de> Deserialize<'de> for Content {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let left = Cell::new(LINE_MAX_VALUES);
+        ValueSeed(&left).deserialize(deserializer).map(Content)
+    }
+}
+
+/// Builds one JSON value, and everything in it, while any of the values allowed are left.
+#[derive(Clone, Copy)]
+struct ValueSeed<'a>(&'a Cell<usize>);
+
+impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        let left = self.0.get().checked_sub(1);
+        self.0
+            .set(left.ok_or_else(|| D::Error::custom("too many values"))?);
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ValueSeed<'_> {
+    type Value = Value;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(self)? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            fields.insert(key, map.next_value_seed(self)?);
+        }
+        Ok(Value::Object(fields))
+    }
 }
 
 /// The last `max_entries` main-chain user/assistant entries, oldest first.
@@ -1082,17 +1241,76 @@ fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntr
     loop {
         let bytes = read_tail(&mut file, window, size)
             .map_err(|e| format!("cannot read transcript: {e}"))?;
-        let mut entries: Vec<TranscriptEntry> = non_empty_lines(&bytes)
+        // Newest first, so no more is ever built than the reply may hold.
+        let mut entries: Vec<TranscriptEntry> = Vec::new();
+        let mut reply_bytes = 2; // the array's brackets
+        let mut full = false;
+        for entry in non_empty_lines(&bytes)
+            .rev()
             .filter_map(|line| serde_json::from_slice::<TranscriptLine>(line).ok())
             .filter_map(transcript_entry)
-            .collect();
-        if entries.len() >= max_entries || window >= size {
-            let excess = entries.len().saturating_sub(max_entries);
-            entries.drain(..excess);
+        {
+            reply_bytes += json_len(&entry) + 1; // and a comma
+            full = entries.len() >= max_entries || reply_bytes > TRANSCRIPT_REPLY_MAX_BYTES;
+            if full {
+                break;
+            }
+            entries.push(entry);
+        }
+        if full
+            || entries.len() >= max_entries
+            || window >= size
+            || window >= TRANSCRIPT_WINDOW_MAX_BYTES
+        {
+            entries.reverse();
             return Ok(entries);
         }
-        window = window.saturating_mul(4);
+        window = window.saturating_mul(4).min(TRANSCRIPT_WINDOW_MAX_BYTES);
     }
+}
+
+/// How many bytes `value` takes as JSON.
+fn json_len<T: Serialize>(value: &T) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Neither the display types nor this writer can fail.
+    let _ = serde_json::to_writer(&mut count, value);
+    count.0
+}
+
+/// At most [`TEXT_MAX_CHARS`] characters, saying so when something was cut.
+fn cut_text(text: &str) -> String {
+    if text.char_indices().nth(TEXT_MAX_CHARS).is_none() {
+        return text.to_owned();
+    }
+    let keep = TEXT_MAX_CHARS - TRUNCATED_MARKER.chars().count();
+    text.chars().take(keep).collect::<String>() + TRUNCATED_MARKER
+}
+
+/// The first blocks that fit in [`ENTRY_MAX_BYTES`], saying how many were left out.
+fn limit_blocks(mut blocks: Vec<TranscriptBlock>) -> Vec<TranscriptBlock> {
+    let mut bytes = 0;
+    let fit = blocks.iter().position(|block| {
+        bytes += json_len(block);
+        bytes > ENTRY_MAX_BYTES
+    });
+    if let Some(fit) = fit {
+        let left_out = blocks.len() - fit;
+        blocks.truncate(fit);
+        blocks.push(TranscriptBlock::Text {
+            text: format!("[… truncated: {left_out} more blocks]"),
+        });
+    }
+    blocks
 }
 
 fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
@@ -1106,16 +1324,19 @@ fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
         _ => return None,
     };
     let message = line.message?;
-    let blocks = transcript_blocks(message.content.as_ref()?);
+    let blocks = limit_blocks(transcript_blocks(&message.content?.0));
     // An assistant line that holds only a redacted (empty) thinking block has nothing to show.
     if blocks.is_empty() {
         return None;
     }
     Some(TranscriptEntry {
-        uuid: line.uuid.unwrap_or_default(),
+        uuid: truncate_chars(&line.uuid.unwrap_or_default(), LABEL_MAX_CHARS),
         timestamp_ms: line.timestamp.as_ref().and_then(RawTimestamp::ms),
         role,
-        model: message.model.filter(|_| role == "assistant"),
+        model: message
+            .model
+            .filter(|_| role == "assistant")
+            .map(|model| truncate_chars(&model, LABEL_MAX_CHARS)),
         blocks,
     })
 }
@@ -1123,7 +1344,7 @@ fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
 fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
     let text_block = |text: &str| {
         (!text.trim().is_empty()).then(|| TranscriptBlock::Text {
-            text: text.to_owned(),
+            text: cut_text(text),
         })
     };
     match content {
@@ -1137,11 +1358,14 @@ fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
                     "thinking" => {
                         let text = str_field("thinking")?;
                         (!text.trim().is_empty()).then(|| TranscriptBlock::Thinking {
-                            text: text.to_owned(),
+                            text: cut_text(text),
                         })
                     }
                     "tool_use" => Some(TranscriptBlock::ToolUse {
-                        name: str_field("name").unwrap_or_default().to_owned(),
+                        name: truncate_chars(
+                            str_field("name").unwrap_or_default(),
+                            LABEL_MAX_CHARS,
+                        ),
                         input_preview: truncate_chars(
                             &block
                                 .get("input")
@@ -2024,6 +2248,507 @@ mod tests {
             "abc",
             "no trailing space when cut at a gap"
         );
+    }
+
+    /// What a reply costs on the wire.
+    fn json_bytes<T: Serialize>(value: &T) -> usize {
+        serde_json::to_vec(value).unwrap().len()
+    }
+
+    fn text_of(block: &TranscriptBlock) -> &str {
+        match block {
+            TranscriptBlock::Text { text } | TranscriptBlock::Thinking { text } => text,
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transcript_never_reads_more_than_its_total_window() {
+        // 70 MiB that is not JSON sits between an old entry and the recent ones: the old one is
+        // further back than the reader may go, so the reply is what the last 64 MiB hold.
+        let (source, path) = store_with(&[&user("2026-01-01T10:00:00Z", r#""too far back""#)]);
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..70 {
+            f.write_all(&chunk).unwrap();
+        }
+        writeln!(f).unwrap();
+        writeln!(f, "{}", user("2026-01-01T10:00:01Z", r#""recent""#)).unwrap();
+        writeln!(
+            f,
+            "{}",
+            assistant("2026-01-01T10:00:02Z", TEXT, "end_turn", USAGE_1H)
+        )
+        .unwrap();
+        drop(f);
+
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        fs::remove_file(&path).unwrap();
+        let texts: Vec<&str> = all.iter().map(|e| text_of(&e.blocks[0])).collect();
+        assert_eq!(texts, ["recent", "done"]);
+    }
+
+    #[test]
+    fn text_and_thinking_blocks_are_cut_with_a_visible_marker() {
+        let long = "é".repeat(100_000);
+        let fits = "f".repeat(65_536);
+        let (source, _) = store_with(&[
+            &user("2026-01-01T10:00:01Z", &format!(r#""{long}""#)),
+            &assistant(
+                "2026-01-01T10:00:02Z",
+                &format!(
+                    r#"{{"type":"thinking","thinking":"{long}"}},{{"type":"text","text":"{long}"}},{{"type":"text","text":"{fits}"}}"#
+                ),
+                "end_turn",
+                USAGE_1H,
+            ),
+        ]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        for block in [&all[0].blocks[0], &all[1].blocks[0], &all[1].blocks[1]] {
+            let text = text_of(block);
+            assert_eq!(text.chars().count(), 65_536);
+            assert!(text.starts_with("ééé"));
+            assert!(text.ends_with("\n[… truncated]"), "the cut must be visible");
+        }
+        assert_eq!(text_of(&all[1].blocks[2]), fits, "exactly the cap is kept");
+    }
+
+    #[test]
+    fn a_transcript_reply_is_bounded_and_keeps_the_newest_entries() {
+        // 20 entries of about 1.2 MB each, every block within its own cap: 24 MB in all.
+        let block = format!(r#"{{"type":"text","text":"{}"}}"#, "x".repeat(60_000));
+        let blocks = vec![block; 20].join(",");
+        let lines: Vec<String> = (0..20)
+            .map(|i| {
+                assistant(
+                    &format!("2026-01-01T10:00:{i:02}Z"),
+                    &blocks,
+                    "end_turn",
+                    USAGE_1H,
+                )
+            })
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (source, _) = store_with(&refs);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert!(json_bytes(&all) <= 16 * 1024 * 1024, "{}", json_bytes(&all));
+        assert_eq!(all.len(), 13, "as many whole entries as fit");
+        for (offset, entry) in all.iter().rev().enumerate() {
+            assert_eq!(
+                entry.uuid,
+                format!("a-2026-01-01T10:00:{:02}Z", 19 - offset)
+            );
+        }
+    }
+
+    #[test]
+    fn one_entry_cannot_fill_the_whole_reply() {
+        let block = format!(r#"{{"type":"text","text":"{}"}}"#, "x".repeat(60_000));
+        let (source, _) = store_with(&[
+            &user("2026-01-01T10:00:01Z", r#""before""#),
+            &assistant(
+                "2026-01-01T10:00:02Z",
+                &vec![block; 300].join(","),
+                "end_turn",
+                USAGE_1H,
+            ),
+        ]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all.len(), 2);
+        let last = &all[1];
+        assert!(json_bytes(last) <= 4 * 1024 * 1024 + 4096);
+        assert!(last.blocks.len() > 60);
+        assert_eq!(
+            text_of(last.blocks.last().unwrap()),
+            format!(
+                "[… truncated: {} more blocks]",
+                300 - (last.blocks.len() - 1)
+            )
+        );
+    }
+
+    #[test]
+    fn short_labels_in_a_transcript_are_capped() {
+        let long = "n".repeat(10_000);
+        let line = assistant(
+            "2026-01-01T10:00:02Z",
+            &format!(r#"{{"type":"tool_use","name":"{long}","input":{{}}}}"#),
+            "tool_use",
+            USAGE_1H,
+        )
+        .replace("claude-fable-5", &long)
+        .replace("a-2026-01-01T10:00:02Z", &long);
+        let (source, _) = store_with(&[&line]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all[0].uuid.chars().count(), 256);
+        assert_eq!(all[0].model.as_ref().unwrap().chars().count(), 256);
+        match &all[0].blocks[..] {
+            [TranscriptBlock::ToolUse { name, .. }] => assert_eq!(name.chars().count(), 256),
+            other => panic!("expected one tool_use block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_line_made_of_countless_tiny_values_is_skipped() {
+        // Each `{"":0}` is 7 bytes on disk and over 600 parsed, so a window full of them would
+        // take gigabytes. The same bytes inside a string are just text.
+        let bomb = vec![r#"{"":0}"#; 600_000].join(",");
+        let quoted = r#"{\"\":0},"#.repeat(600_000);
+        let (source, _) = store_with(&[
+            &user("2026-01-01T10:00:01Z", r#""before""#),
+            &user(
+                "2026-01-01T10:00:02Z",
+                &format!(r#"[{{"type":"text","text":"bomb"}},{bomb}]"#),
+            ),
+            &user("2026-01-01T10:00:03Z", &format!(r#""{quoted}""#)),
+        ]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(text_of(&all[0].blocks[0]), "before");
+        assert!(text_of(&all[1].blocks[0]).starts_with(r#"{"":0},{"":0}"#));
+    }
+
+    /// An object serde_json's own `Value` replaces by the JSON inside its string when Tauri turns
+    /// on the `raw_value` feature.
+    fn smuggle(json: &str) -> String {
+        format!(
+            r#"{{"$serde_json::private::RawValue":{}}}"#,
+            serde_json::to_string(json).unwrap()
+        )
+    }
+
+    #[test]
+    fn json_inside_a_string_is_never_parsed() {
+        let hidden = smuggle(r#"{"type":"text","text":"smuggled"}"#);
+        let (source, _) = store_with(&[&assistant(
+            "2026-01-01T10:00:02Z",
+            &[
+                hidden.as_str(),
+                // The same key, spelled so that a search for its bytes misses it.
+                &hidden.replace('$', r"\u0024"),
+                &format!(r#"{{"type":"tool_use","name":"Bash","input":{hidden}}}"#),
+                TEXT,
+            ]
+            .join(","),
+            "end_turn",
+            USAGE_1H,
+        )]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(
+            all[0].blocks,
+            [
+                TranscriptBlock::ToolUse {
+                    name: "Bash".into(),
+                    input_preview: hidden,
+                },
+                TranscriptBlock::Text {
+                    text: "done".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn json_inside_strings_cannot_overflow_the_stack() {
+        // Each string parsed on the way in would start a fresh 128-level recursion limit.
+        let deep = |inner: &str| format!("{}{inner}{}", "[".repeat(110), "]".repeat(110));
+        let mut content = deep("0");
+        for _ in 0..14 {
+            content = deep(&smuggle(&content));
+        }
+        let (source, _) = store_with(&[
+            &assistant("2026-01-01T10:00:01Z", &content, "end_turn", USAGE_1H),
+            &assistant(
+                "2026-01-01T10:00:02Z",
+                &format!("{content},{TEXT}"),
+                "end_turn",
+                USAGE_1H,
+            ),
+            // One string's worth of nesting past the limit is a malformed line, as ever.
+            &user(
+                "2026-01-01T10:00:03Z",
+                &format!("{}{}", "[".repeat(1000), "]".repeat(1000)),
+            ),
+        ]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(text_of(&all[0].blocks[0]), "done");
+    }
+
+    #[test]
+    fn content_is_built_as_serde_json_builds_it() {
+        let deepest = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        for json in [
+            "null",
+            "true",
+            "0",
+            "-1",
+            "-0",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-9223372036854775808",
+            "1e3",
+            "-1.5",
+            r#""é\u00e9\n\ud83d\ude00""#,
+            "[]",
+            "{}",
+            r#"[1,[null,"x"],{"b":[{}],"a":{"":false}}]"#,
+            r#"{"a":1,"b":2,"a":3}"#,
+            deepest.as_str(),
+        ] {
+            let built = serde_json::from_str::<Content>(json).unwrap().0;
+            assert_eq!(
+                built,
+                serde_json::from_str::<Value>(json).unwrap(),
+                "{json}"
+            );
+        }
+        let too_deep = format!("[{deepest}]");
+        for json in [
+            "1e999",
+            "[1,]",
+            r#"{"a"}"#,
+            r#""\ud800""#,
+            too_deep.as_str(),
+        ] {
+            assert!(serde_json::from_str::<Content>(json).is_err(), "{json}");
+        }
+    }
+    #[test]
+    fn values_the_reader_never_builds_do_not_hide_an_entry() {
+        let rows = vec!["1"; LINE_MAX_VALUES + 1].join(",");
+        // Commas in a string are text, whatever quotes it holds.
+        let commas = format!(r#"\"{}"#, ",".repeat(LINE_MAX_VALUES + 1));
+        let (source, _) = store_with(&[
+            &user("2026-01-01T10:00:01Z", r#""visible""#).replace(
+                r#""type":"user""#,
+                &format!(r#""type":"user","toolUseResult":{{"rows":[{rows}]}}"#),
+            ),
+            &user("2026-01-01T10:00:02Z", &format!(r#""{commas}""#)),
+        ]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(text_of(&all[0].blocks[0]), "visible");
+        assert!(text_of(&all[1].blocks[0]).starts_with("\",,,"));
+    }
+
+    #[test]
+    fn a_line_may_hold_exactly_the_value_limit() {
+        // The content array, one block, and its three fields, the last an array of the rest.
+        let line = |values: usize| {
+            user(
+                "2026-01-01T10:00:01Z",
+                &format!(
+                    r#"[{{"type":"tool_use","name":"n","input":[{}]}}]"#,
+                    vec!["0"; values - 5].join(",")
+                ),
+            )
+        };
+        for (values, entries) in [(LINE_MAX_VALUES, 1), (LINE_MAX_VALUES + 1, 0)] {
+            let (source, _) = store_with(&[&line(values)]);
+            let all = source.transcript("d--proj", ID, 400).unwrap();
+            assert_eq!(all.len(), entries, "{values} values");
+        }
+    }
+
+    #[test]
+    fn a_timestamp_of_the_wrong_type_is_refused_without_being_built() {
+        let pulled = std::cell::Cell::new(0);
+        let items = (0..1000u32).inspect(|_| pulled.set(pulled.get() + 1));
+        let list = serde::de::value::SeqDeserializer::<_, serde::de::value::Error>::new(items);
+        assert!(RawTimestamp::deserialize(list).is_err());
+        assert_eq!(pulled.get(), 0);
+
+        let ms = |json: &str| {
+            serde_json::from_str::<RawTimestamp>(json)
+                .ok()
+                .map(|t| t.ms())
+        };
+        assert_eq!(ms(r#""1970-01-01T00:00:00.001Z""#), Some(Some(1)));
+        assert_eq!(ms(r#""1970-01-01T00:00:00\u002e001Z""#), Some(Some(1)));
+        assert_eq!(ms("12"), Some(Some(12)));
+        assert_eq!(ms("-12"), Some(Some(-12)));
+        assert_eq!(ms("12.9"), Some(Some(12)));
+        assert_eq!(ms(r#""never""#), Some(None));
+        for wrong in ["true", "[]", "{}", r#"{"a":1}"#] {
+            assert_eq!(ms(wrong), None, "{wrong}");
+        }
+    }
+    #[test]
+    fn summary_labels_are_capped_and_an_impossible_cwd_is_ignored() {
+        let long = "b".repeat(100_000);
+        let huge_cwd = user("2026-01-01T10:00:00Z", r#""hi""#)
+            .replace(r"d:\\Work\\proj", &format!("/{long}"))
+            .replace(r#""gitBranch":"main""#, &format!(r#""gitBranch":"{long}""#))
+            .replace(
+                r#""permissionMode":"auto""#,
+                &format!(r#""permissionMode":"{long}""#),
+            );
+        let (source, _) = store_with(&[
+            &huge_cwd,
+            &assistant("2026-01-01T10:00:02Z", TEXT, &long, USAGE_1H)
+                .replace("claude-fable-5", &long)
+                .replace(r#""gitBranch":"feat/x""#, r#""gitBranch":"""#),
+        ]);
+        let s = only(&source);
+        assert_eq!(s.project_dir, "D:/Work/proj", "the next line's cwd is used");
+        for label in [s.git_branch, s.permission_mode, s.model, s.last_stop_reason] {
+            assert_eq!(label.unwrap().chars().count(), 256);
+        }
+    }
+
+    #[test]
+    fn timestamps_a_javascript_date_cannot_hold_are_dropped() {
+        let ms = |n: f64| RawTimestamp::EpochMs(n).ms();
+        assert_eq!(ms(1e30), None);
+        assert_eq!(ms(-1e30), None);
+        assert_eq!(ms(9e15), None);
+        assert_eq!(ms(-9e15), None);
+        assert_eq!(ms(f64::NAN), None);
+        assert_eq!(ms(f64::INFINITY), None);
+        assert_eq!(ms(8.64e15), Some(8_640_000_000_000_000));
+        assert_eq!(ms(-8.64e15), Some(-8_640_000_000_000_000));
+        assert_eq!(ms(1_795_996_928_146.0), Some(1_795_996_928_146));
+
+        let numeric = |n: &str| {
+            user("2026-01-01T10:00:01Z", r#""hi""#).replace(
+                r#""timestamp":"2026-01-01T10:00:01Z""#,
+                &format!(r#""timestamp":{n}"#),
+            )
+        };
+        let (source, _) = store_with(&[&numeric("1e30"), &numeric("9e15")]);
+        let s = only(&source);
+        assert_eq!(s.started_at_ms, None);
+        assert_eq!(s.last_activity_ms, s.file_mtime_ms);
+        let all = source.transcript("d--proj", ID, 10).unwrap();
+        assert_eq!(all.len(), 2, "the entry is still shown");
+        assert!(all.iter().all(|e| e.timestamp_ms.is_none()));
+    }
+
+    #[test]
+    fn file_times_a_javascript_date_cannot_hold_are_dropped() {
+        // No file can carry such a time on Windows, so the rule is tested on the number.
+        assert_eq!(date_ms(Duration::ZERO), 0);
+        assert_eq!(
+            date_ms(Duration::from_millis(1_795_996_928_146)),
+            1_795_996_928_146
+        );
+        assert_eq!(
+            date_ms(Duration::from_millis(8_640_000_000_000_000)),
+            8_640_000_000_000_000
+        );
+        assert_eq!(date_ms(Duration::from_millis(8_640_000_000_000_001)), 0);
+        assert_eq!(date_ms(Duration::MAX), 0);
+    }
+
+    #[test]
+    fn token_sums_saturate_within_javascripts_safe_integers() {
+        const MAX_SAFE: u64 = (1 << 53) - 1;
+        let max = u64::MAX;
+        let usage = |input: u64, written: u64, read: u64| {
+            format!(
+                r#"{{"input_tokens":{input},"cache_creation_input_tokens":{written},"cache_read_input_tokens":{read}}}"#
+            )
+        };
+        for (input, written, read) in [(max, max, max), (0, max, 1), (1, 0, max), (max, 1, 0)] {
+            let (source, _) = store_with(&[&assistant(
+                "2026-01-01T10:00:02Z",
+                TEXT,
+                "end_turn",
+                &usage(input, written, read),
+            )]);
+            let s = only(&source);
+            assert_eq!(s.context_tokens, Some(MAX_SAFE));
+            assert!(s.cache.unwrap().cached_tokens <= MAX_SAFE);
+        }
+        // A single out-of-range count is clamped too; an ordinary sum is exact.
+        let one = RawUsage {
+            cache_read_input_tokens: Some(MAX_SAFE + 2),
+            ..RawUsage::default()
+        };
+        assert_eq!(one.cached(), MAX_SAFE);
+        let exact = RawUsage {
+            input_tokens: Some(MAX_SAFE - 2),
+            cache_read_input_tokens: Some(1),
+            ..RawUsage::default()
+        };
+        assert_eq!(exact.context(), MAX_SAFE - 1);
+    }
+
+    #[test]
+    fn only_ids_that_cannot_be_options_are_listed_or_read() {
+        let (source, path) = store_with(&[&user("2026-01-01T10:00:01Z", r#""hi""#)]);
+        let store = path.parent().unwrap();
+        let too_long = "a".repeat(129);
+        let bad = [
+            "--dangerously-skip-permissions",
+            "-p",
+            "_x",
+            "a b",
+            "a.b",
+            "a&b",
+            "a%b",
+            "é",
+            "a\u{202e}b",
+            too_long.as_str(),
+        ];
+        for id in bad {
+            fs::write(store.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        }
+        let longest = "a".repeat(128);
+        for id in ["agent-a1_b2", "7", longest.as_str()] {
+            fs::write(store.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        }
+
+        let mut ids: Vec<String> = source.scan(None).into_iter().map(|s| s.id).collect();
+        ids.sort();
+        assert_eq!(ids, [ID, "7", longest.as_str(), "agent-a1_b2"]);
+        for id in bad {
+            assert!(
+                source.transcript("d--proj", id, 10).is_err(),
+                "{id:?} must not be read"
+            );
+        }
+        assert!(source.transcript("d--proj", "agent-a1_b2", 10).is_ok());
+    }
+
+    #[test]
+    fn only_windows_shaped_directories_are_rewritten() {
+        // The shape decides, not the host: the same on Windows, macOS and Linux.
+        assert_eq!(
+            normalise_dir(r"d:\Work\a b & 100% ^!(x)'"),
+            "D:/Work/a b & 100% ^!(x)'"
+        );
+        assert_eq!(normalise_dir(r"d:/Work\proj"), "D:/Work/proj");
+        assert_eq!(normalise_dir("d:"), "D:");
+        assert_eq!(normalise_dir(r"\\server\share\proj"), "//server/share/proj");
+
+        // A backslash is an ordinary character in a Unix folder name.
+        assert_eq!(normalise_dir(r"/home/me/we\ird"), r"/home/me/we\ird");
+        assert_eq!(normalise_dir(r"~/we\ird"), r"~/we\ird");
+        assert_eq!(normalise_dir(r"c:we\ird"), r"c:we\ird");
+        assert_eq!(normalise_dir(r"é:\x"), r"é:\x");
+
+        // Whitespace is part of the name.
+        assert_eq!(normalise_dir("/home/me/trailing "), "/home/me/trailing ");
+        assert_eq!(normalise_dir(" /home/me"), " /home/me");
+        let (source, _) = store_with(&[&user("2026-01-01T10:00:01Z", r#""hi""#)
+            .replace(r"d:\\Work\\proj", r"/home/me/we\\ird ")]);
+        assert_eq!(only(&source).project_dir, r"/home/me/we\ird ");
+    }
+
+    #[test]
+    fn titles_and_last_prompts_are_capped() {
+        let long = "word ".repeat(2_000);
+        let (source, _) = store_with(&[
+            &format!(r#"{{"type":"ai-title","aiTitle":" {long}"}}"#),
+            &format!(r#"{{"type":"last-prompt","lastPrompt":"{long}"}}"#),
+        ]);
+        let s = only(&source);
+        assert_eq!(s.title.unwrap(), "word ".repeat(24).trim_end());
+        let prompt = s.last_prompt.unwrap();
+        assert_eq!(prompt.chars().count(), 2000);
+        assert!(prompt.ends_with('…'));
     }
 
     /// Scans the real `~/.claude/projects` and prints counts and timing. Not part of the
