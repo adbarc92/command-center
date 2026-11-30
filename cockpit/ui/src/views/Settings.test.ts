@@ -3,6 +3,7 @@ import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import Settings from './Settings.svelte';
 import { AppConfigStore, appConfig, defaultConfig } from '../lib/config.svelte';
+import { COMMANDS } from '../lib/sessions/keys';
 import { settle } from '../lib/sessions/testkit';
 import type { AppConfig } from '../lib/sessions/types';
 
@@ -42,18 +43,53 @@ describe('Settings: loading and errors', () => {
     expect(queryByTestId('profiles')).toBeNull();
   });
 
-  it('shows the config store’s error, and says once that changes save by themselves', () => {
+  // The reason and Retry are the shell's, above every view (App.shell.test.ts).
+  it('says once that changes save by themselves, or else that they do not', async () => {
+    const { getByTestId, queryByTestId, queryByText } = render(Settings);
+    expect(getByTestId('settings-saved').textContent).toBe('Changes are saved automatically.');
+    expect(queryByTestId('settings-error')).toBeNull();
+
     appConfig.error = 'Could not save settings: disk full';
-    const { getByTestId, getAllByText } = render(Settings);
-    const error = getByTestId('settings-error');
-    expect(error.textContent).toContain('Could not save settings: disk full');
-    expect(error.getAttribute('role')).toBe('alert');
-    expect(getAllByText('Changes are saved automatically.')).toHaveLength(1);
+    flushSync();
+    expect(getByTestId('settings-error').textContent).toContain('The last change was not saved.');
+    expect(queryByText('Changes are saved automatically.')).toBeNull();
+
+    appConfig.readFailed = true;
+    flushSync();
+    expect(getByTestId('settings-error').textContent).toContain('Changes are not being saved.');
+    appConfig.readFailed = false;
   });
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
     expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
+  });
+});
+
+describe('Settings: getting around', () => {
+  it('goes to a section from the list on the left, which marks it', async () => {
+    const { getByTestId, getByRole } = render(Settings);
+    const nav = within(getByTestId('settings-nav'));
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
+    await fireEvent.click(nav.getByText('Keyboard'));
+    expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
+    expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
+    expect(document.activeElement).toBe(getByRole('heading', { name: 'Keyboard' }));
+  });
+
+  it('takes the keyboard when what had it is gone, and not otherwise', async () => {
+    const hidden = document.body.appendChild(document.createElement('div'));
+    const field = hidden.appendChild(document.createElement('input'));
+    field.focus();
+    const first = render(Settings);
+    await settle();
+    expect(document.activeElement).toBe(field);
+    first.unmount();
+
+    hidden.hidden = true; // as the Sessions view is when Settings is opened by a key in a terminal
+    const { getByRole } = render(Settings);
+    await vi.waitFor(() => expect(document.activeElement).toBe(getByRole('heading', { level: 1 })));
+    hidden.remove();
   });
 });
 
@@ -202,6 +238,201 @@ describe('Settings: launch profiles', () => {
     await fireEvent.click(claude.getByTestId('profile-delete-yes'));
     expect(appConfig.value.profiles.map((p) => p.id)).toEqual(['shell']);
     expect(appConfig.value.defaultProfileId).toBe('shell');
+  });
+});
+
+describe('Settings: profile badges', () => {
+  it('shows each profile with the badge its sessions wear; the default has none unless given one', async () => {
+    appConfig.value.profiles.push({ id: 'cx', label: 'Codex', program: 'codex', newArgs: [], resumeArgs: null, source: null, badge: { text: 'CX', shape: 'filled' } });
+    const { getAllByTestId } = render(Settings);
+    const badges = getAllByTestId('profile').map((r) => within(r).queryByTestId('profile-badge'));
+    expect(badges[0]).toBeNull();
+    expect(badges[1]!.textContent).toContain('TE');
+    expect([badges[2]!.dataset.shape, badges[2]!.textContent]).toEqual(['filled', expect.stringContaining('CX')]);
+    expect(badges[2]!.textContent).toContain('Codex.'); // for screen readers
+  });
+
+  it('sets one in the form, shows how it will look, and takes it away again', async () => {
+    const { getAllByTestId } = render(Settings);
+    const row = within(getAllByTestId('profile')[0]);
+    await fireEvent.click(row.getByTestId('profile-edit'));
+    const text = row.getByTestId('profile-badge-text') as HTMLInputElement;
+    const shape = row.getByTestId('profile-badge-shape') as HTMLSelectElement;
+    const preview = row.getByTestId('profile-badge-preview');
+    expect(preview.textContent).toContain('No badge');
+    expect(shape.disabled).toBe(true);
+
+    await fireEvent.input(text, { target: { value: 'CCX' } });
+    expect(within(preview).getByTestId('profile-badge').textContent).toContain('CC');
+    expect(shape.disabled).toBe(false);
+    expect(appConfig.value.profiles[0].badge).toBeUndefined(); // not while typing
+    await fireEvent.change(text);
+    flushSync();
+    expect(text.value).toBe('CC');
+    await fireEvent.change(shape, { target: { value: 'rounded' } });
+    expect(appConfig.value.profiles[0].badge).toEqual({ text: 'CC', shape: 'rounded' });
+
+    await type(text, '');
+    expect(appConfig.value.profiles[0].badge).toBeUndefined();
+    expect(preview.textContent).toContain('No badge');
+  });
+
+  it('says when another profile looks the same', async () => {
+    const { getAllByTestId } = render(Settings);
+    const row = within(getAllByTestId('profile')[0]);
+    await fireEvent.click(row.getByTestId('profile-edit'));
+    expect(row.queryByTestId('profile-badge-twin')).toBeNull();
+    await fireEvent.input(row.getByTestId('profile-badge-text'), { target: { value: 'TE' } });
+    expect(row.getByTestId('profile-badge-twin').textContent).toContain('Terminal');
+  });
+
+  it('adds a profile with a badge', async () => {
+    const { getByTestId } = render(Settings);
+    await fireEvent.click(getByTestId('profile-add'));
+    await type(getByTestId('profile-name'), 'Local model');
+    expect(getByTestId('profile-badge-preview').textContent).toContain('LM');
+    await type(getByTestId('profile-badge-text'), 'L');
+    await fireEvent.change(getByTestId('profile-badge-shape'), { target: { value: 'notched' } });
+    await fireEvent.click(getByTestId('profile-add-save'));
+    expect(appConfig.value.profiles.at(-1)!.badge).toEqual({ text: 'L', shape: 'notched' });
+  });
+});
+
+describe('Settings: the keyboard in the profiles', () => {
+  const at = () => (document.activeElement as HTMLElement).dataset.testid;
+
+  it('goes into a form that opens in place of its button, and back to what it was about', async () => {
+    const { getByTestId, getByText } = render(Settings);
+    getByTestId('profile-add').focus();
+    await fireEvent.click(getByTestId('profile-add'));
+    await settle();
+    expect(at()).toBe('profile-name');
+    await fireEvent.click(getByText('Cancel'));
+    await settle();
+    expect(at()).toBe('profile-add');
+
+    await fireEvent.click(getByTestId('profile-add'));
+    await type(getByTestId('profile-name'), 'Codex');
+    await fireEvent.click(getByTestId('profile-add-save'));
+    await settle();
+    expect(document.activeElement).toBe(getByText('Codex').closest('li')!.querySelector('[data-testid="profile-edit"]'));
+  });
+
+  it('goes back to Edit from a form that is done', async () => {
+    const { getAllByTestId } = render(Settings);
+    const row = within(getAllByTestId('profile')[1]);
+    await fireEvent.click(row.getByTestId('profile-edit'));
+    await fireEvent.click(row.getByTestId('profile-done'));
+    await settle();
+    expect(document.activeElement).toBe(row.getByTestId('profile-edit'));
+  });
+
+  it('is asked before deleting with the safe answer first; Escape keeps the profile', async () => {
+    const { getAllByTestId, queryByTestId } = render(Settings);
+    const row = within(getAllByTestId('profile')[1]);
+    await fireEvent.click(row.getByTestId('profile-delete'));
+    await settle();
+    expect(at()).toBe('profile-delete-no');
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await settle();
+    expect(queryByTestId('profile-delete-confirm')).toBeNull();
+    expect(document.activeElement).toBe(row.getByTestId('profile-delete'));
+
+    await fireEvent.click(row.getByTestId('profile-delete'));
+    await fireEvent.click(row.getByTestId('profile-delete-yes'));
+    await settle();
+    expect(document.activeElement).toBe(within(getAllByTestId('profile')[0]).getByTestId('profile-edit'));
+  });
+});
+
+describe('Settings: appearance and holding keys', () => {
+  const choice = (group: HTMLElement, value: string) => group.querySelector<HTMLInputElement>(`input[value="${value}"]`)!;
+
+  it('follows the system unless told otherwise, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('theme');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['system', 'dark', 'light']);
+    expect(choice(group, 'system').checked).toBe(true);
+    await fireEvent.click(choice(group, 'light'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ theme: 'light' });
+    expect(choice(group, 'light').checked).toBe(true);
+    expect(within(group).getByRole('radio', { name: 'Light' })).toBe(choice(group, 'light'));
+  });
+
+  it('says what each way of holding keys does, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('guard-mode');
+    expect(group.tagName).toBe('FIELDSET');
+    expect(choice(group, 'approval').checked).toBe(true);
+    for (const radio of within(group).getAllByRole('radio')) {
+      expect(document.getElementById(radio.getAttribute('aria-describedby')!)!.textContent).not.toBe('');
+    }
+    expect(getByTestId('settings-guard').textContent).toContain('never sent later');
+    await fireEvent.click(choice(group, 'every'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'every' });
+    await fireEvent.click(choice(group, 'never'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'never' });
+  });
+});
+
+describe('Settings: keyboard', () => {
+  const keyRow = (id: string) => document.querySelector<HTMLElement>(`[data-testid="key-row"][data-command="${id}"]`)!;
+  const bind = (keys: Record<string, unknown>) => {
+    appConfig.value = { ...appConfig.value, ui: { workbench: { keys } } };
+  };
+
+  it('lists every key the app takes, once', () => {
+    const { getAllByTestId } = render(Settings);
+    const listed = getAllByTestId('key-row').map((r) => r.dataset.command!);
+    expect(listed.sort()).toEqual(COMMANDS.map((c) => c.id).sort());
+    for (const { id, label } of COMMANDS) {
+      expect(keyRow(id).querySelector('th')!.textContent).toContain(label);
+      expect(keyRow(id).querySelector('kbd')!.textContent).not.toBe('');
+    }
+  });
+
+  it('gives a key to the terminal and takes it back', async () => {
+    render(Settings);
+    const box = () => within(keyRow('switcher')).getByRole('checkbox', { name: /^Send to terminal instead: Ctrl\+K/ }) as HTMLInputElement;
+    expect(box().checked).toBe(false);
+    await fireEvent.click(box());
+    expect(appConfig.value.ui.workbench).toMatchObject({ keys: { switcher: { terminal: true } } });
+    expect(box().checked).toBe(true);
+    await fireEvent.click(box());
+    expect(appConfig.value.ui.workbench).toMatchObject({ keys: { switcher: { terminal: false } } });
+  });
+
+  it('has no switch for the one key that leads out of a terminal', () => {
+    render(Settings);
+    expect(within(keyRow('leave')).queryByRole('checkbox')).toBeNull();
+    expect(keyRow('leave').textContent).toContain('Always the app');
+  });
+
+  it('says when two commands share a key, on the rows too, and puts the usual key back', async () => {
+    bind({ next: { chord: 'Ctrl+Shift+P', terminal: true } });
+    const { getByTestId, queryByTestId } = render(Settings);
+    expect(getByTestId('key-clash').textContent).toMatch(/Ctrl\+Shift\+P is the key for “Run a command” and “Next session/);
+    expect(keyRow('next').hasAttribute('data-clash') && keyRow('commands').hasAttribute('data-clash')).toBe(true);
+    expect(keyRow('split').hasAttribute('data-clash')).toBe(false);
+
+    await fireEvent.click(within(keyRow('next')).getByTestId('key-default'));
+    expect(queryByTestId('key-clash')).toBeNull();
+    expect(keyRow('next').querySelector('kbd')!.textContent).toBe('Ctrl+Shift+J');
+    expect(queryByTestId('key-default')).toBeNull();
+    expect((within(keyRow('next')).getByRole('checkbox') as HTMLInputElement).checked).toBe(true); // that stays
+  });
+
+  it('says when a key is not the app’s to take', () => {
+    bind({ next: { chord: 'Ctrl+C' } });
+    const { getByTestId } = render(Settings);
+    expect(getByTestId('key-clash').textContent).toContain('Ctrl+C belongs to the terminal or the system');
+  });
+
+  it('shows a command without a key as that', () => {
+    bind({ details: { chord: '' } });
+    render(Settings);
+    expect(keyRow('details').textContent).toContain('None');
+    expect(within(keyRow('details')).queryByRole('checkbox')).toBeNull();
   });
 });
 

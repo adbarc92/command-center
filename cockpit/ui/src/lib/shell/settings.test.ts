@@ -3,6 +3,7 @@ import { defaultConfig } from '../config.svelte';
 import {
   addProfile,
   applyDraft,
+  badgeTwin,
   draftOf,
   emptyDraft,
   joinArgs,
@@ -95,6 +96,8 @@ describe('launch profiles', () => {
       newArgs: '--session-id {sessionId} --add-dir "{cwd}/my docs"',
       resumeArgs: '',
       source: 'claude-code',
+      badgeText: '',
+      badgeShape: 'outline',
     });
     expect(id).toBe('claude-code');
     expect(new Set(config.profiles.map((p) => p.id)).size).toBe(config.profiles.length);
@@ -118,6 +121,8 @@ describe('launch profiles', () => {
       newArgs: '--session-id {sessionId}',
       resumeArgs: '--resume {sessionId}',
       source: 'claude-code',
+      badgeText: '',
+      badgeShape: 'outline',
     });
 
     applyDraft(claude, { ...draft, label: '  ', program: '', resumeArgs: ' ', source: '' });
@@ -133,6 +138,34 @@ describe('launch profiles', () => {
     config.profiles[0].env = { FOO: 'bar' };
     applyDraft(config.profiles[0], { ...draftOf(config.profiles[0]), program: 'claude-next' });
     expect(config.profiles[0].env).toEqual({ FOO: 'bar' });
+  });
+
+  it('saves a badge of at most two characters that can be seen, and none when it is blank', () => {
+    const { profiles } = defaultConfig();
+    const [, shell] = profiles;
+    applyDraft(shell, { ...draftOf(shell), badgeText: ' a\u200bbc', badgeShape: 'notched' });
+    expect(shell.badge).toEqual({ text: 'ab', shape: 'notched' });
+    expect(draftOf(shell)).toMatchObject({ badgeText: 'ab', badgeShape: 'notched' });
+    applyDraft(shell, { ...draftOf(shell), badgeText: ' ' });
+    expect('badge' in shell).toBe(false);
+  });
+
+  it('leaves a saved badge as it is when something else is edited', () => {
+    const { profiles } = defaultConfig();
+    const [, shell] = profiles;
+    shell.badge = { text: 'X', shape: 'of a later version' };
+    applyDraft(shell, { ...draftOf(shell), label: 'Other' });
+    expect(shell).toMatchObject({ label: 'Other', badge: { text: 'X', shape: 'of a later version' } });
+    applyDraft(shell, { ...draftOf(shell), badgeShape: 'rounded' });
+    expect(shell.badge).toEqual({ text: 'X', shape: 'rounded' });
+  });
+
+  it('finds another profile that looks the same, also by the letters of its name', () => {
+    const config = defaultConfig();
+    expect(badgeTwin(config, 'claude', { text: 'TE', shape: 'outline' })).toBe('Terminal');
+    expect(badgeTwin(config, 'claude', { text: 'TE', shape: 'filled' })).toBeNull();
+    expect(badgeTwin(config, 'shell', { text: 'TE', shape: 'outline' })).toBeNull();
+    expect(badgeTwin(config, null, null)).toBeNull();
   });
 
   it('refuses to remove the default profile and removes any other', () => {

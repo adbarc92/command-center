@@ -7,9 +7,11 @@ vi.mock('./views/Sessions.svelte', async () => ({
 }));
 
 import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import App from './App.svelte';
 import { appConfig } from './lib/config.svelte';
 import { statusBar } from './lib/shell/statusbar.svelte';
+import { theme } from './lib/shell/theme.svelte';
 
 // The frame: top bar, the view in front, status bar. Pins which destinations exist,
 // that exactly one is in front, and that Sessions is never unmounted.
@@ -31,6 +33,7 @@ describe('App shell: frame', () => {
     expect(getByTestId('sessions-view').getAttribute('data-active')).toBe('true');
     expect(getByTestId('view-sessions').hidden).toBe(false);
     expect(getByTestId('status-bar')).not.toBeNull();
+    expect(getByTestId('sessions-view').closest('main')).not.toBeNull();
     // Nothing else is mounted until it is opened.
     expect(queryByTestId('view-settings')).toBeNull();
   });
@@ -115,6 +118,51 @@ describe('App shell: switching views', () => {
   });
 });
 
+describe('App shell: the theme', () => {
+  const chosen = () => document.documentElement.dataset.theme;
+  const choose = (theme: string) => {
+    appConfig.value = { ...appConfig.value, ui: { workbench: { theme } } };
+  };
+  afterEach(() => {
+    choose('system');
+    appConfig.loaded = true;
+    appConfig.readFailed = false;
+    theme.apply('system');
+  });
+
+  it('is the one in Settings, and is remembered for the next time the window opens', async () => {
+    render(App);
+    await appConfig.load();
+    choose('light');
+    await waitFor(() => expect(chosen()).toBe('light'));
+    expect(localStorage.getItem('command-center.theme')).toBe('light');
+    choose('system');
+    await waitFor(() => expect(chosen()).toBeUndefined());
+  });
+
+  it('stays the remembered one until the settings have been read', async () => {
+    theme.remember('light');
+    theme.restore();
+    appConfig.loaded = false;
+    render(App);
+    await tick();
+    expect(chosen()).toBe('light');
+  });
+
+  it('stays that also while they cannot be read; one chosen then is not remembered', async () => {
+    theme.remember('light');
+    theme.restore();
+    appConfig.value = { ...appConfig.value, ui: {} };
+    appConfig.readFailed = true;
+    render(App);
+    await tick();
+    expect(chosen()).toBe('light');
+    choose('dark');
+    await waitFor(() => expect(chosen()).toBe('dark'));
+    expect(localStorage.getItem('command-center.theme')).toBe('light');
+  });
+});
+
 describe('App shell: settings that could not be read or saved', () => {
   afterEach(() => {
     appConfig.error = null;
@@ -129,6 +177,9 @@ describe('App shell: settings that could not be read or saved', () => {
     appConfig.error = 'Could not read the saved settings, so changes will not be saved: locked';
     await waitFor(() => expect(getByTestId('config-error').textContent).toContain('locked'));
     expect(getByTestId('config-error').getAttribute('role')).toBe('alert');
+    appConfig.readFailed = true;
+    await waitFor(() => expect(getByTestId('config-error').textContent).toMatch(/locked\.\s+Until they can be read/));
+    appConfig.readFailed = false;
     await fireEvent.click(getByTestId('nav-settings'));
     expect(queryByTestId('config-error')).not.toBeNull();
     await fireEvent.click(getByTestId('nav-sessions'));

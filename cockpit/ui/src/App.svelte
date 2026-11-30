@@ -6,8 +6,10 @@
   //                                        live terminals, and merely hidden when not in front
   //   Settings  (views/Settings.svelte)   mounted while in front
   import { onMount } from 'svelte';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
   import { Preferences } from './lib/preferences.svelte';
+  import { errorText } from './lib/sessions/format';
   import StatusBar from './lib/shell/StatusBarView.svelte';
   import { theme } from './lib/shell/theme.svelte';
   import TopBar, { type NavEntry } from './lib/shell/TopBar.svelte';
@@ -33,7 +35,14 @@
       unregister();
     };
   });
-  $effect(() => theme.apply(prefs.theme));
+  // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
+  // is while they cannot be read, unless one is chosen meanwhile.
+  const chosen = $derived((appConfig.value.ui.workbench as { theme?: unknown } | undefined)?.theme !== undefined);
+  $effect(() => {
+    if (!appConfig.loaded || (appConfig.readFailed && !chosen)) return;
+    theme.apply(prefs.theme);
+    if (!appConfig.readFailed) theme.remember(prefs.theme);
+  });
 
   let retrying = $state(false);
   async function retryConfig() {
@@ -48,15 +57,18 @@
   {#if appConfig.error}
     <!-- Above every view: while it shows, what the operator changes is not being kept. -->
     <div class="config-error" role="alert" data-testid="config-error">
+      <TriangleAlert size={14} aria-hidden="true" />
       <span class="text">
-        {appConfig.error}
+        {appConfig.error.replace(/[.\s]*$/, '.')}
         {#if appConfig.readFailed}Until they can be read, the built-in launch profiles are used.{/if}
       </span>
-      <button type="button" class="ui-btn" data-testid="config-retry" disabled={retrying} onclick={retryConfig}>Retry</button>
+      <button type="button" class="ui-btn small" data-testid="config-retry" disabled={retrying} onclick={retryConfig}>
+        {retrying ? 'Retrying…' : 'Retry'}
+      </button>
     </div>
   {/if}
 
-  <div class="views">
+  <main class="views">
     <!-- Sessions is always mounted: it hosts live terminals. It is told when it is not in
          front so it can stop taking focus and doing layout work. -->
     <div class="view" hidden={view !== 'sessions'} data-testid="view-sessions">
@@ -65,10 +77,21 @@
 
     {#if view === 'settings'}
       <div class="view" data-testid="view-settings">
-        <Settings />
+        <!-- Only this one: a view that fails is taken down, and Sessions holds the terminals. -->
+        <svelte:boundary>
+          <Settings />
+          {#snippet failed(error, reset)}
+            <div class="ui-empty" role="alert" data-testid="settings-failed">
+              <h2>Settings could not be shown</h2>
+              <p>{errorText(error)}</p>
+              <p>Your sessions keep running.</p>
+              <button type="button" class="ui-btn" onclick={reset}>Try again</button>
+            </div>
+          {/snippet}
+        </svelte:boundary>
       </div>
     {/if}
-  </div>
+  </main>
 
   <StatusBar
     onactivate={(owner) => {
