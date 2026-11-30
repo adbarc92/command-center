@@ -1,9 +1,9 @@
 # Current Design State — "FLEET COMMAND" Tactical HUD
 
-> **Kept as history (note added 2026-11-29).** This audit describes the "Fleet Command" tactical
-> HUD, which has been retired. The interface is now IDE-style (activity bar, sidebar, tabbed main
-> area, inspector, status bar) and is defined by the tokens in `cockpit/ui/src/app.css`. Nothing
-> below this note has been changed.
+> **Kept as history (note added 2026-11-29, updated 2026-11-30).** This audit describes the "Fleet
+> Command" tactical HUD, which has been retired. The interface is now the Workbench design (top bar,
+> explorer, tabs in groups, status bar; item D in [`docs/ROADMAP.md`](../ROADMAP.md)), defined by the
+> rules and tokens in `cockpit/ui/src/app.css`. Nothing below this note has been changed.
 
 _Baseline audit of the cockpit UI (`cockpit/ui/`) as of 2026-07-07, captured as the
 starting point for a new design language. Scope: the Command Center's core face —
