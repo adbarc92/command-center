@@ -31,13 +31,54 @@ export function resumeProfileFor(
   return able[0] ?? null;
 }
 
-function quoteArg(arg: string): string {
-  return /^[A-Za-z0-9_\-./:=@]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`;
+/** The shells a copied command can be written for. */
+export type ShellKind = 'posix' | 'powershell';
+
+export function platformShell(userAgent: string = navigator.userAgent): ShellKind {
+  return /\bWindows\b/.test(userAgent) ? 'powershell' : 'posix';
 }
 
-/** A command line the operator can paste into any shell to resume the session by hand. */
-export function resumeCommand(profile: LaunchProfile, vars: ArgVars): string | null {
+const CONTROL = /[\p{Cc}\u2028\u2029]/u;
+const SAFE_ID = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
+// What PowerShell 5.1 re-splits, or a .cmd shim's cmd.exe acts on, even inside quotes.
+const UNSAFE_NATIVE_ARG = /["%&|<>^!]|\\$/;
+
+function quote(text: string, shell: ShellKind): string {
+  return shell === 'posix'
+    ? // The backslash is taken out of the quotes too, for fish, where \' inside quotes is a quote.
+      `'${text.replace(/['\\]/g, (c) => `'\\${c}'`)}'`
+    : // PowerShell ends a single-quoted string at any of these.
+      `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
+}
+
+/** Makes a relative path start with `./`, so a folder called `-x` or `~` is only ever a folder. */
+function plainPath(path: string): string {
+  return !path || /^([A-Za-z]:|[\\/])/.test(path) ? path : `./${path}`;
+}
+
+/**
+ * A command line the operator can paste into `shell` to resume the session by hand. The folder
+ * and the id come from a transcript, which is untrusted: both are literal to the shell, and
+ * null is returned when that cannot be promised.
+ */
+export function resumeCommand(profile: LaunchProfile, vars: ArgVars, shell: ShellKind): string | null {
   if (!profile.resumeArgs || !profile.program) return null;
-  const cmd = [profile.program, ...substituteArgs(profile.resumeArgs, vars)].map(quoteArg).join(' ');
-  return vars.cwd ? `cd "${vars.cwd}" && ${cmd}` : cmd;
+  if (!SAFE_ID.test(vars.sessionId)) return null;
+  const cwd = plainPath(vars.cwd);
+  if (
+    shell === 'powershell' &&
+    UNSAFE_NATIVE_ARG.test(cwd) &&
+    profile.resumeArgs.some((arg) => arg.includes('{cwd}'))
+  ) {
+    return null;
+  }
+  const cmd = [profile.program, ...substituteArgs(profile.resumeArgs, { ...vars, cwd })]
+    .map((word) => quote(word, shell))
+    .join(' ');
+  const dir = quote(cwd, shell);
+  const line =
+    shell === 'posix'
+      ? cwd ? `cd -- ${dir} && ${cmd}` : cmd
+      : cwd ? `Set-Location -LiteralPath ${dir}; if ($?) { & ${cmd} }` : `& ${cmd}`;
+  return CONTROL.test(line) ? null : line;
 }
