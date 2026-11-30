@@ -246,6 +246,22 @@ The owner added on 2026-11-30 that the interface reads as too businesslike: it s
 and nice to look at, with Claude Code desktop and Antigravity named as reference points (for feel, not to
 copy). The look and the turn view are designed together.
 
+The owner preferred the mockup in which the conversation is the main surface, and asked that it keep the
+detail of the Workbench design. What to keep is being chosen.
+
+### O8. Metrics and benchmarks  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
+
+Performance figures for sessions and models, in a convenient place, and a way to benchmark. Which
+questions it should answer is not settled. Measuring what already ran needs only the saved transcripts;
+a benchmark starts agents and can cost money, so it must ask first.
+
+### O9. Model providers, hosted and local  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
+
+Settings for connecting agents to different model providers, including models that run on this computer or
+the local network. A launch profile already carries environment variables, which is the natural place for
+a provider to take effect. Open: where keys are kept (not in `config.json`), and which agents work with
+which providers. Relates to O6.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
