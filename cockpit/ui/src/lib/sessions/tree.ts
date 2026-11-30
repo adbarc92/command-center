@@ -8,7 +8,7 @@
 // The view renders only what `buildTree` returns, so thousands of sessions in the store cost
 // nothing on screen.
 
-import { folderName, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
+import { displayText, folderName, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
 import type { PtyInfo, SessionSummary, Workspace } from './types';
 
 export const RECENT_WINDOW_MS = 14 * 86_400_000;
@@ -40,6 +40,8 @@ export interface ProjectNode {
   path: string;
   name: string;
   pinned: boolean;
+  /** The operator hid the folder; it is here only for what is still running in it. */
+  hidden: boolean;
   isWorkspace: boolean;
   /** Outside the recency window and not pinned: shown only under "Older projects". */
   older: boolean;
@@ -77,6 +79,8 @@ export interface TreeOptions {
   opened?: ReadonlySet<string>;
   /** Sessions with a terminal in this app: always shown, whatever the limits say. */
   hostedIds?: ReadonlySet<string>;
+  /** Those whose terminal is still running: shown even in a hidden folder. */
+  runningIds?: ReadonlySet<string>;
 }
 
 export function groupProjects(
@@ -120,7 +124,7 @@ export function groupProjects(
     g.isWorkspace = true;
     g.pinned = w.pinned;
     g.hidden = w.hidden;
-    if (w.name?.trim()) g.name = w.name.trim();
+    if (w.name?.trim()) g.name = displayText(w.name.trim());
   }
 
   const list = [...groups.values()];
@@ -143,6 +147,14 @@ function hasHosted(g: ProjectGroup, hostedIds: ReadonlySet<string> | undefined):
   return g.sessions.some((s) => hostedIds.has(s.id));
 }
 
+function runningOnly(g: ProjectGroup, runningIds: ReadonlySet<string> | undefined): ProjectGroup {
+  return {
+    ...g,
+    sessions: runningIds?.size ? g.sessions.filter((s) => runningIds.has(s.id)) : [],
+    terminals: g.terminals.filter((t) => t.alive),
+  };
+}
+
 /** The first `limit` sessions, plus any hosted ones beyond it, still newest first. */
 function sliceSessions(
   sessions: readonly SessionSummary[],
@@ -161,7 +173,9 @@ function sliceSessions(
 
 export function buildTree(groups: readonly ProjectGroup[], options: TreeOptions): ProjectTree {
   const needle = (options.filter ?? '').trim().toLowerCase();
-  const visible = groups.filter((g) => !g.hidden);
+  const visible = groups
+    .map((g) => (g.hidden ? runningOnly(g, options.runningIds) : g))
+    .filter((g) => !g.hidden || g.sessions.length + g.terminals.length > 0);
   return needle ? filteredTree(visible, needle, options) : defaultTree(visible, options);
 }
 
@@ -188,6 +202,7 @@ function defaultTree(groups: readonly ProjectGroup[], options: TreeOptions): Pro
       path: g.path,
       name: g.name,
       pinned: g.pinned,
+      hidden: g.hidden,
       isWorkspace: g.isWorkspace,
       older,
       collapsed,
@@ -206,16 +221,19 @@ function filteredTree(groups: readonly ProjectGroup[], needle: string, options: 
   const projects: ProjectNode[] = [];
   let rowsLeft = FILTER_MAX_ROWS;
   let truncatedCount = 0;
+  // Names are shown with what is invisible in them written out; match the filter like that too.
+  const written = displayText(needle);
+  const matches = (text: string) => [needle, written].some((n) => text.toLowerCase().includes(n));
 
   for (const g of groups) {
-    const folderMatches = g.name.toLowerCase().includes(needle) || g.path.toLowerCase().includes(needle);
+    const folderMatches = matches(g.name) || matches(g.path);
     // A folder that matches by name shows all its sessions; otherwise only the matching ones.
     const sessions = folderMatches
       ? g.sessions
-      : g.sessions.filter((s) => sessionTitle(s).toLowerCase().includes(needle));
+      : g.sessions.filter((s) => matches(sessionTitle(s)));
     const terminals = folderMatches
       ? g.terminals
-      : g.terminals.filter((t) => terminalTitle(t).toLowerCase().includes(needle));
+      : g.terminals.filter((t) => matches(terminalTitle(t)));
     if (!folderMatches && sessions.length === 0 && terminals.length === 0) continue;
 
     const limit = Math.min(options.limits?.[g.key] ?? FILTER_PROJECT_LIMIT, rowsLeft);
@@ -236,6 +254,7 @@ function filteredTree(groups: readonly ProjectGroup[], needle: string, options: 
       path: g.path,
       name: g.name,
       pinned: g.pinned,
+      hidden: g.hidden,
       isWorkspace: g.isWorkspace,
       older: false,
       collapsed: false,

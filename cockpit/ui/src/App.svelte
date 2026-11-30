@@ -26,9 +26,26 @@
   }
 
   onMount(() => void appConfig.load());
+
+  let retrying = $state(false);
+  async function retryConfig() {
+    retrying = true;
+    await appConfig.retry();
+    retrying = false;
+  }
 </script>
 
 <div class="workbench">
+  {#if appConfig.error}
+    <!-- Above every view: while it shows, what the operator changes is not being kept. -->
+    <div class="config-error" role="alert" data-testid="config-error">
+      <span class="text">
+        {appConfig.error}
+        {#if appConfig.readFailed}Until they can be read, the built-in launch profiles are used.{/if}
+      </span>
+      <button type="button" class="ui-btn" data-testid="config-retry" disabled={retrying} onclick={retryConfig}>Retry</button>
+    </div>
+  {/if}
   <div class="body">
     <ActivityBar {entries} {pinned} active={view} onselect={onSelect} />
 
@@ -64,6 +81,22 @@
     min-width: 0;
     min-height: 0;
     background: var(--surface-0);
+  }
+  .config-error {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--st-error-wash);
+    font-size: var(--fs-sm);
+    color: var(--st-error);
+  }
+  .config-error .text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .body {
     flex: 1;

@@ -6,9 +6,10 @@ import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
-import type { TerminalAdapter, TerminalFactory, TerminalSize } from './terminal';
+import type { TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize } from './terminal';
 import type {
   AppConfig,
+  LiveSession,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -60,6 +61,11 @@ export function ptyInfo(over: Partial<PtyInfo> = {}): PtyInfo {
     exitCode: null,
     ...over,
   };
+}
+
+/** A session an agent process reports it is running. */
+export function liveSession(over: Partial<LiveSession> = {}): LiveSession {
+  return { sessionId: 'sess-1', status: 'idle', statusSinceMs: T0 - 60_000, cwd: 'C:/work/alpha', entrypoint: 'cli', ptyId: null, ...over };
 }
 
 export interface Deferred<T> {
@@ -125,11 +131,14 @@ export interface FakeApi extends SessionsApi {
   sessions: SessionSummary[];
   /** What `pty_list` returns at start. */
   ptys: PtyInfo[];
+  /** What `sessions_live` returns. */
+  live: LiveSession[];
   transcripts: Record<string, TranscriptEntry[]>;
   snapshots: Record<string, string>;
   calls: { name: string; args: unknown[] }[];
   /** Replace to control a call: return a pending promise, reject, and so on. */
   scanImpl: (modifiedSinceMs?: number) => Promise<SessionSummary[]>;
+  liveImpl: () => Promise<LiveSession[]>;
   spawnImpl: (req: PtySpawnRequest) => Promise<PtyInfo>;
   snapshotImpl: (ptyId: string) => Promise<PtySnapshot>;
   writeImpl: (ptyId: string, data: string) => Promise<void>;
@@ -154,11 +163,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
   const api: FakeApi = {
     sessions: init.sessions ?? [],
     ptys: init.ptys ?? [],
+    live: [],
     transcripts: {},
     snapshots: {},
     calls: [],
     scanImpl: async (since) =>
       structuredClone(since === undefined ? api.sessions : api.sessions.filter((s) => s.fileMtimeMs >= since)),
+    liveImpl: async () => structuredClone(api.live),
     spawnImpl: async (req) => ({
       ptyId: req.ptyId,
       cwd: req.cwd,
@@ -187,6 +198,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     sessionsScan(modifiedSinceMs) {
       api.calls.push({ name: 'sessionsScan', args: [modifiedSinceMs] });
       return api.scanImpl(modifiedSinceMs);
+    },
+    sessionsLive() {
+      api.calls.push({ name: 'sessionsLive', args: [] });
+      return api.liveImpl();
     },
     async sessionTranscript(storeKey, id, maxEntries) {
       api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
@@ -257,6 +272,9 @@ export class FakeTerminal implements TerminalAdapter {
   focuses = 0;
   disposed = false;
   size: TerminalSize = { cols: 90, rows: 28 };
+  /** The size it was made at, and what it was given to call. */
+  initialSize: TerminalSize | undefined;
+  hooks: TerminalHooks | undefined;
   #handlers = new Set<(data: string) => void>();
 
   open(container: HTMLElement): void {
@@ -297,8 +315,10 @@ export function fakeTerminals(): { made: FakeTerminal[]; factory: TerminalFactor
   const made: FakeTerminal[] = [];
   return {
     made,
-    factory: async () => {
+    factory: async (_theme, hooks, size) => {
       const term = new FakeTerminal();
+      term.hooks = hooks;
+      term.initialSize = size;
       made.push(term);
       return term;
     },

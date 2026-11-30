@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { folderName, networkHost, normalizePath, projectKey } from './format';
+import { displayHost, displayText, folderName, networkHost, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
 
 describe('paths', () => {
   it('leaves a Unix path as it is: a backslash and a trailing space are part of the name', () => {
@@ -74,5 +74,56 @@ describe('networkHost', () => {
     for (const path of ['C:/work', 'C:\\work', '/home/me', '/home//me', 'work', '', '/', '\\work']) {
       expect(networkHost(path), path).toBeNull();
     }
+  });
+});
+
+describe('networkHost and look-alike names', () => {
+  it('folds only ASCII case, so one name never stands for another', () => {
+    expect(networkHost('//bac\u212aup/share')).not.toBe(networkHost('//backup/share')); // KELVIN SIGN
+    expect(networkHost('//BACKUP/share')).toBe(networkHost('//backup/share'));
+  });
+});
+
+describe('displayHost', () => {
+  it('leaves a plain ASCII name as it is', () => {
+    expect(displayHost('files.example.com')).toBe('files.example.com');
+    expect(displayHost('files@ssl@8443')).toBe('files@ssl@8443');
+  });
+
+  it('writes any other name in ASCII, so it cannot look like another', () => {
+    expect(displayHost('b\u00fccher.example')).toBe('xn--bcher-kva.example');
+    expect(displayHost('\u4f8b\u3048')).toBe('xn--r8jz45g');
+    expect(displayHost('bac\u212aup')).not.toContain('backup');
+    const odd = ['bac\u212aup', 'file\u034fserver', 'file\ufe0fserver', 'file\u3164server', 'f\u0456les', 'fi\u200bles', 'fi\u202eles'];
+    for (const host of odd) expect(displayHost(host), host).toMatch(/^xn--[a-z0-9-]+$/);
+    expect(new Set(odd.map(displayHost)).size).toBe(odd.length);
+  });
+
+  it('writes out what is not ASCII in a path that stands for itself', () => {
+    expect(displayHost('//?/UNC/fi\u0456les/../evil')).toBe('//?/UNC/fi\\u{456}les/../evil');
+    expect(displayHost('a\u0007b')).toBe('a\\u{7}b');
+    expect(displayHost('\u0456'.repeat(64))).toBe('\\u{456}'.repeat(64));
+  });
+});
+
+describe('displayText', () => {
+  it('writes out control, bidirectional and invisible characters', () => {
+    for (const ch of ['\u0000', '\u001b', '\n', '\u009b', '\u00ad', '\u034f', '\u061c', '\u115f', '\u200b', '\u200d', '\u200e', '\u2028', '\u202a', '\u202e', '\u2066', '\u2069', '\u2060', '\u2800', '\u3164', '\ufe0f', '\ufeff', '\u{e0041}']) {
+      const code = ch.codePointAt(0)!.toString(16);
+      expect(displayText(`a${ch}b`), code).toBe(`a\\u{${code}}b`);
+    }
+  });
+
+  it('leaves ordinary text alone, emoji included', () => {
+    for (const text of ["R&D 100% (new) ^!'", '\u00c9t\u00e9 \u4f8b\u3048 \u0430\u0431\u0432 \u05e9\u05dc\u05d5\u05dd', '\u2764\ufe0f \u{1f469}\u200d\u{1f680} \u{1f3f3}\ufe0f\u200d\u{1f308} 1\ufe0f\u20e3 \u{1f44d}\u{1f3fd}']) {
+      expect(displayText(text)).toBe(text);
+    }
+  });
+
+  it('is applied to titles and folder names', () => {
+    expect(sessionTitle({ title: 'hi \u202eevil\u001b[201~', lastPrompt: null })).toBe('hi \\u{202e}evil\\u{1b}[201~');
+    expect(terminalTitle({ title: 'a\u2066b' })).toBe('a\\u{2066}b');
+    expect(folderName('C:/work/al\u202epha')).toBe('al\\u{202e}pha');
+    expect(sessionTitle({ title: '\u200b', lastPrompt: null })).toBe('\\u{200b}');
   });
 });

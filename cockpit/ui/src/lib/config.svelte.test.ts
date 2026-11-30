@@ -335,3 +335,82 @@ describe('AppConfigStore errors', () => {
     expect(backend.set).not.toHaveBeenCalled();
   });
 });
+
+describe('AppConfigStore after a failed read', () => {
+  it('tries again by itself a few times, saving nothing meanwhile', async () => {
+    const backend = fakeBackend();
+    backend.get.mockRejectedValue(new Error('locked'));
+    const store = new AppConfigStore(backend, 250, [2_000, 5_000]);
+    await store.load();
+    expect(store.readFailed).toBe(true);
+    store.update((d) => void d.workspaces.push(workspace('a')));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(backend.get).toHaveBeenCalledTimes(2);
+    expect(store.error).toContain('locked');
+
+    const recovered = vi.fn();
+    store.onRecovered(recovered);
+    backend.get.mockImplementation(async () => structuredClone(backend.stored));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(backend.get).toHaveBeenCalledTimes(3);
+    expect(store.value).toEqual(saved());
+    expect(store.readFailed).toBe(false);
+    expect(store.error).toBeNull();
+    expect(recovered).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(backend.get).toHaveBeenCalledTimes(3);
+    expect(backend.set).not.toHaveBeenCalled();
+  });
+
+  it('gives up after those, and reads again when asked to', async () => {
+    const backend = fakeBackend();
+    backend.get.mockRejectedValue(new Error('line 3: expected a comma'));
+    const store = new AppConfigStore(backend, 250, [1_000, 1_000]);
+    await store.load();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(backend.get).toHaveBeenCalledTimes(3);
+    expect(store.readFailed).toBe(true);
+
+    backend.get.mockImplementation(async () => structuredClone(backend.stored));
+    await store.retry();
+    expect(store.value).toEqual(saved());
+    expect(store.error).toBeNull();
+  });
+
+  it('tries by default', async () => {
+    const backend = fakeBackend();
+    backend.get.mockRejectedValueOnce(new Error('locked'));
+    const store = new AppConfigStore(backend);
+    await store.load();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.readFailed).toBe(false);
+    expect(store.value).toEqual(saved());
+  });
+
+  it('retries a failed save when asked to', async () => {
+    const backend = fakeBackend();
+    backend.set.mockRejectedValueOnce(new Error('disk full'));
+    const store = new AppConfigStore(backend, 250);
+    await store.load();
+    store.update((d) => void d.workspaces.push(workspace('a')));
+    await store.flush();
+    expect(store.error).toContain('disk full');
+    await store.retry();
+    expect(store.error).toBeNull();
+    expect(paths(backend.stored)).toEqual(['D:/code', 'a']);
+  });
+
+  it('saves nothing before the first read has finished either', async () => {
+    const backend = fakeBackend();
+    const gate = deferred<AppConfig>();
+    backend.get.mockImplementation(() => gate.promise);
+    const store = new AppConfigStore(backend, 250);
+    void store.load();
+    store.update((d) => void d.workspaces.push(workspace('a')));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(backend.set).not.toHaveBeenCalled();
+    gate.resolve(saved());
+    await store.load();
+    expect(store.value).toEqual(saved());
+  });
+});

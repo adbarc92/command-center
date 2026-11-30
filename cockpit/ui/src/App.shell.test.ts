@@ -8,6 +8,7 @@ vi.mock('./views/Sessions.svelte', async () => ({
 
 import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 import App from './App.svelte';
+import { appConfig } from './lib/config.svelte';
 import { statusBar } from './lib/shell/statusbar.svelte';
 
 // The frame: activity bar, the view in front, status bar. Pins which destinations exist,
@@ -110,5 +111,32 @@ describe('App shell: switching views', () => {
     await fireEvent.click(getByTestId('status-left').querySelector('button')!);
     await waitFor(() => expect(getByTestId('view-sessions').hidden).toBe(false));
     expect(onclick).toHaveBeenCalledOnce();
+  });
+});
+
+describe('App shell: settings that could not be read or saved', () => {
+  afterEach(() => {
+    appConfig.error = null;
+    vi.restoreAllMocks();
+  });
+
+  it('says so in front of every view, until Retry works', async () => {
+    const { getByTestId, queryByTestId } = render(App);
+    await appConfig.load();
+    expect(queryByTestId('config-error')).toBeNull();
+
+    appConfig.error = 'Could not read the saved settings, so changes will not be saved: locked';
+    await waitFor(() => expect(getByTestId('config-error').textContent).toContain('locked'));
+    expect(getByTestId('config-error').getAttribute('role')).toBe('alert');
+    await fireEvent.click(getByTestId('activity-settings'));
+    expect(queryByTestId('config-error')).not.toBeNull();
+    await fireEvent.click(getByTestId('activity-sessions'));
+
+    const retry = vi.spyOn(appConfig, 'retry').mockImplementation(async () => {
+      appConfig.error = null;
+    });
+    await fireEvent.click(getByTestId('config-retry'));
+    expect(retry).toHaveBeenCalledOnce();
+    await waitFor(() => expect(queryByTestId('config-error')).toBeNull());
   });
 });

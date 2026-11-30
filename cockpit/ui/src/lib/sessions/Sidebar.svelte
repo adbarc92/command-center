@@ -10,7 +10,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-  import { relativeTime, terminalTitle } from './format';
+  import { displayText, relativeTime, terminalTitle } from './format';
   import SessionRow from './SessionRow.svelte';
   import { sessionTab, terminalTab, type SessionsStore } from './store.svelte';
   import { SHOW_MORE_STEP } from './tree';
@@ -96,7 +96,7 @@
               class="toggle"
               data-nav
               aria-expanded={!project.collapsed}
-              title={project.path || 'Sessions whose transcript does not record a folder'}
+              title={displayText(project.path) || 'Sessions whose transcript does not record a folder'}
               onclick={() => store.toggleCollapsed(project.key, project.collapsed)}
             >
               {#if project.collapsed}
@@ -105,6 +105,9 @@
                 <ChevronDown size={14} aria-hidden="true" />
               {/if}
               <span class="ui-truncate name">{project.name}</span>
+              {#if project.hidden}
+                <span class="ui-subtle ended" title="A hidden folder, listed while something is running in it">hidden</span>
+              {/if}
               {#if project.pinned}
                 <span class="pin-mark" title="Pinned"><Pin size={11} aria-hidden="true" /></span>
               {/if}
@@ -134,15 +137,17 @@
                     <Pin size={14} aria-hidden="true" />
                   {/if}
                 </button>
-                <button
-                  type="button"
-                  class="ui-icon-btn"
-                  aria-label={`Hide ${project.name}`}
-                  title="Hide folder from this list (Add folder brings it back)"
-                  onclick={() => store.hideFolder(project.path)}
-                >
-                  <EyeOff size={14} aria-hidden="true" />
-                </button>
+                {#if !project.hidden}
+                  <button
+                    type="button"
+                    class="ui-icon-btn"
+                    aria-label={`Hide ${project.name}`}
+                    title="Hide folder from this list (Add folder brings it back). What is running in it stays listed."
+                    onclick={() => store.hideFolder(project.path)}
+                  >
+                    <EyeOff size={14} aria-hidden="true" />
+                  </button>
+                {/if}
               </span>
             {/if}
           </div>
@@ -157,7 +162,7 @@
                     class:selected={store.selectedTab === terminalTab(pty.ptyId)}
                     data-nav
                     aria-current={store.selectedTab === terminalTab(pty.ptyId) ? 'true' : undefined}
-                    title={`${terminalTitle(pty)}\n${pty.alive ? 'Running in this window' : 'Ended'}\nFolder: ${pty.cwd}\nStarted: ${relativeTime(pty.startedAtMs, store.now)}`}
+                    title={`${terminalTitle(pty)}\n${pty.alive ? 'Running in this window' : 'Ended'}\nFolder: ${displayText(pty.cwd)}\nStarted: ${relativeTime(pty.startedAtMs, store.now)}`}
                     onclick={() => store.openTerminal(pty.ptyId)}
                   >
                     <SquareTerminal size={13} aria-hidden="true" />

@@ -2,7 +2,7 @@
   // One session in the sidebar: a single line, with the cache fuse directly under it.
   import Plug from '@lucide/svelte/icons/plug';
   import { rowReadout } from './cache';
-  import { relativeTime, sessionTitle } from './format';
+  import { displayText, relativeTime, sessionTitle } from './format';
   import { STATUS_WORDS } from './status';
   import type { SessionsStore } from './store.svelte';
   import type { SessionSummary } from './types';
@@ -24,8 +24,8 @@
     [
       title,
       status.reason ? `${STATUS_WORDS[status.status]}: ${status.reason}` : STATUS_WORDS[status.status],
-      summary.projectDir && `Folder: ${summary.projectDir}`,
-      summary.gitBranch && `Branch: ${summary.gitBranch}`,
+      summary.projectDir && `Folder: ${displayText(summary.projectDir)}`,
+      summary.gitBranch && `Branch: ${displayText(summary.gitBranch)}`,
       `Last activity: ${relativeTime(summary.lastActivityMs, store.now)}`,
       readout && (readout.remainingMs > 0 ? `Cache: ${readout.label} left (estimate)` : 'Cache cold (estimate)'),
     ]

@@ -227,6 +227,18 @@ describe('buildTree: filtering', () => {
     expect(renamed.projects[0].sessions).toHaveLength(3);
   });
 
+  it('finds text with invisible characters in it by that same text, and as it is shown', () => {
+    const word = '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645';
+    const flag = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}';
+    const list = [summary({ id: 's', title: `x ${word} y`, projectDir: 'C:/w/a' }), summary({ id: 'f', title: `Go ${flag} co\u00adop`, projectDir: 'C:/w/b' })];
+    const found = (filter: string) => projectTree(list, [], [], { nowMs: T0, filter }).projects.flatMap((p) => p.sessions.map((s) => s.id));
+    for (const filter of [word, '\u06cc\u200c', '\\u{200c}']) expect(found(filter), filter).toEqual(['s']);
+    for (const filter of [flag, 'CO\u00adOP', '\\u{ad}']) expect(found(filter), filter).toEqual(['f']);
+
+    const named = projectTree([], [ptyInfo({ cwd: 'C:/w/a', title: `sh ${word}` })], [ws('C:/w/b', { name: word })], { nowMs: T0, filter: word });
+    expect(named.projects.map((p) => [p.path, p.count]).sort()).toEqual([['C:/w/a', 1], ['C:/w/b', 0]]);
+  });
+
   it('returns no projects when nothing matches', () => {
     expect(projectTree(data, [], [], { nowMs: T0, filter: 'zzz' }).projects).toEqual([]);
   });
@@ -251,5 +263,27 @@ describe('buildTree: filtering', () => {
 
   it('treats a blank filter as no filter', () => {
     expect(projectTree(data, [], [], { nowMs: T0, filter: '   ' }).filtering).toBe(false);
+  });
+});
+
+describe('a hidden folder with something running in it', () => {
+  const hidden = [ws('C:/w/secret', { hidden: true })];
+  const sessions = sessionsIn('C:/w/secret', 3);
+  const running = new Set([sessions[2].id]);
+
+  it('keeps the running sessions and terminals, and nothing else', () => {
+    const terminals = [ptyInfo({ ptyId: 't1', cwd: 'C:/w/secret' }), ptyInfo({ ptyId: 't2', cwd: 'C:/w/secret', alive: false })];
+    for (const filter of ['', 'secret']) {
+      const tree = projectTree(sessions, terminals, hidden, { nowMs: T0, filter, hostedIds: running, runningIds: running });
+      expect(names(tree)).toEqual(['secret']);
+      expect(tree.projects[0]).toMatchObject({ hidden: true, count: 2, moreCount: 0 });
+      expect(tree.projects[0].sessions.map((s) => s.id)).toEqual([...running]);
+      expect(tree.projects[0].terminals.map((p) => p.ptyId)).toEqual(['t1']);
+    }
+  });
+
+  it('leaves it out again once nothing runs there', () => {
+    const tree = projectTree(sessions, [ptyInfo({ cwd: 'C:/w/secret', alive: false })], hidden, { nowMs: T0, hostedIds: running, runningIds: new Set() });
+    expect(tree).toMatchObject({ projects: [], olderCount: 0 });
   });
 });

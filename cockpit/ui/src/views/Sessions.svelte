@@ -4,9 +4,9 @@
   //
   // The shell keeps this view mounted while another one is in front (`active` false), so the
   // terminals keep running; while inactive it neither takes focus nor measures anything.
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
-  import { errorText, sessionTitle, showHidden, truncate } from '../lib/sessions/format';
+  import { displayHost, displayText, errorText, sessionTitle, truncate } from '../lib/sessions/format';
   import Inspector from '../lib/sessions/Inspector.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
@@ -21,7 +21,7 @@
     type TabView,
   } from '../lib/sessions/store.svelte';
   import TabStrip from '../lib/sessions/TabStrip.svelte';
-  import { xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
+  import { viewShortcut, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import Transcript from '../lib/sessions/Transcript.svelte';
   import type { SessionSummary } from '../lib/sessions/types';
@@ -90,6 +90,60 @@
   const inspectorShown = $derived(store ? (narrow ? floatingInspector : store.inspectorOpen) : false);
   const selected = $derived(store?.selected ?? null);
   const shownPtyId = $derived(selected?.pty?.ptyId ?? null);
+  /** A dialog is open, and keeps the keyboard. */
+  const blocked = $derived(!!newSession || !!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
+
+  // ── transcripts ────────────────────────────────────────────────────────────
+  // The ones read last stay mounted out of sight, so coming back to one finds its place and its
+  // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
+  // each stays with the summary it was last seen with, so it reads nothing while out of sight.
+  const TRANSCRIPTS_KEPT = 8;
+  let recent: string[] = [];
+  const seenSummary = new Map<string, SessionSummary>();
+  const transcripts = $derived.by(() => {
+    const open = new Map<string, SessionSummary>();
+    for (const t of store?.tabViews ?? []) {
+      if (t.kind === 'session' && !t.pty && t.summary) open.set(t.key, t.summary);
+    }
+    const front = selected && open.has(selected.key) ? selected.key : null;
+    recent = recent.filter((key) => key !== front && open.has(key));
+    if (front) recent = [...recent, front].slice(-TRANSCRIPTS_KEPT);
+    for (const key of [...seenSummary.keys()]) if (!recent.includes(key)) seenSummary.delete(key);
+    if (front) seenSummary.set(front, open.get(front)!);
+    // In an order of their own: moving an element in the page would lose its scroll position.
+    return recent
+      .map((key) => ({ key, shown: key === front, summary: seenSummary.get(key) ?? open.get(key)! }))
+      .sort((a, b) => (a.key < b.key ? -1 : 1));
+  });
+
+  // ── keys ───────────────────────────────────────────────────────────────────
+  // Taken before the focused element gets them: a terminal keeps every key it is given.
+  function onshortcut(event: KeyboardEvent) {
+    if (!active || !store || blocked) return;
+    const shortcut = viewShortcut(event);
+    if (!shortcut) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (shortcut === 'leave') focusTabs();
+    else void step(store, shortcut === 'next' ? 1 : -1);
+  }
+
+  function focusTabs() {
+    const tab = root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    (tab ?? root.querySelector<HTMLElement>('input[type="search"]'))?.focus();
+  }
+
+  async function step(s: SessionsStore, by: 1 | -1) {
+    const keys = s.tabViews.map((t) => t.key);
+    if (keys.length === 0) return;
+    const at = keys.indexOf(s.selectedTab ?? '');
+    const next = at < 0 ? 0 : (at + by + keys.length) % keys.length;
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    s.selectTab(keys[next]);
+    await tick();
+    // A terminal takes the keyboard itself.
+    if (!s.selected?.pty) focusTabs();
+  }
 
   function toggleInspector() {
     if (!store) return;
@@ -195,6 +249,8 @@
   }
 </script>
 
+<svelte:window onkeydowncapture={onshortcut} />
+
 <div class="sessions" data-testid="sessions-view" data-active={active} bind:this={root}>
   {#if store}
     <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
@@ -241,10 +297,23 @@
             {pty}
             factory={terminalFactory}
             visible={active && shownPtyId === pty.ptyId}
+            {blocked}
             error={pty.sessionId ? (store.tabErrors[`s:${pty.sessionId}`] ?? null) : null}
             onresume={summary && store.resumeProfile(summary) ? () => void store?.resume(summary.id) : undefined}
             onclose={() => store?.closeTab(pty.sessionId ? `s:${pty.sessionId}` : `t:${pty.ptyId}`)}
           />
+        {/each}
+
+        {#each transcripts as t (t.key)}
+          {@const sessionId = t.summary.id}
+          <div class="layer" class:away={!t.shown} data-shown={t.shown}>
+            <Transcript
+              {store}
+              summary={t.summary}
+              error={store.tabErrors[t.key] ?? null}
+              onresume={() => store?.resume(sessionId)}
+            />
+          </div>
         {/each}
 
         {#if !selected}
@@ -260,19 +329,8 @@
               <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
             </div>
           </div>
-        {:else if selected.kind === 'session' && !selected.pty}
-          {#if selected.summary}
-            {#key selected.sessionId}
-              <Transcript
-                {store}
-                summary={selected.summary}
-                error={store.tabErrors[selected.key] ?? null}
-                onresume={() => store?.resume(selected.sessionId)}
-              />
-            {/key}
-          {:else}
-            <p class="loading ui-subtle">Reading sessions…</p>
-          {/if}
+        {:else if selected.kind === 'session' && !selected.pty && !selected.summary}
+          <p class="loading ui-subtle">Reading sessions…</p>
         {/if}
       </div>
     </section>
@@ -296,7 +354,7 @@
     {#if confirmEnd}
       <Modal title={confirmEnd.kind === 'session' ? 'End this session?' : 'End this terminal?'} onclose={() => (confirmEnd = null)}>
         <p class="confirm">
-          “{confirmEnd.title}” is running in this window. Ending it stops the process now, and anything it is
+          “<bdi>{confirmEnd.title}</bdi>” is running in this window. Ending it stops the process now, and anything it is
           in the middle of is cut off.
           {#if confirmEnd.kind === 'session'}The transcript is kept, so you can resume the session later.{/if}
         </p>
@@ -309,16 +367,30 @@
       </Modal>
     {/if}
 
-    {#if store.networkPrompt}
+    {#if store.resumePrompt}
+      {@const prompt = store.resumePrompt}
+      {#key prompt}
+        <Modal title="Already running in another window" onclose={() => prompt.answer(false)}>
+          <p class="confirm">
+            “<bdi>{prompt.title}</bdi>” looks like it is running outside this app. Resuming it here starts a second
+            agent on the same session, and both would write its transcript. Close it there first if you can.
+          </p>
+          <div class="row end">
+            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
+            <button type="button" class="ui-btn danger" onclick={() => prompt.answer(true)}>Resume anyway</button>
+          </div>
+        </Modal>
+      {/key}
+    {:else if store.networkPrompt}
       {@const prompt = store.networkPrompt}
       {#key prompt}
         <Modal title="Connect to another computer?" onclose={() => prompt.answer(false)}>
           <p class="confirm">
             This folder is not on this computer. Starting here connects to
-            <strong class="untrusted">{showHidden(prompt.host)}</strong>, which can see who is signed in. Continue only if you
+            <strong class="untrusted">{displayHost(prompt.host)}</strong>, which can see who is signed in. Continue only if you
             know that computer. You will not be asked about it again until the app restarts.
           </p>
-          <p class="confirm untrusted mono">{showHidden(prompt.folder)}</p>
+          <p class="confirm untrusted mono">{displayText(prompt.folder)}</p>
           <div class="row end">
             <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
             <button type="button" class="ui-btn primary" onclick={() => prompt.answer(true)}>Connect</button>
@@ -375,6 +447,13 @@
     position: relative;
     flex: 1;
     min-height: 0;
+  }
+  .layer {
+    position: absolute;
+    inset: 0;
+  }
+  .layer.away {
+    visibility: hidden;
   }
   .inspector-col {
     flex: none;

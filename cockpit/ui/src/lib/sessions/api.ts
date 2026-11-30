@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri } from '../config.svelte';
 import type {
+  LiveSession,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -16,6 +17,7 @@ import type {
 
 export interface SessionsApi {
   sessionsScan(modifiedSinceMs?: number): Promise<SessionSummary[]>;
+  sessionsLive(): Promise<LiveSession[]>;
   sessionTranscript(storeKey: string, id: string, maxEntries?: number): Promise<TranscriptEntry[]>;
   ptySpawn(req: PtySpawnRequest): Promise<PtyInfo>;
   ptyWrite(ptyId: string, data: string): Promise<void>;
@@ -52,6 +54,7 @@ export function createTauriApi(): SessionsApi {
   return {
     sessionsScan: (modifiedSinceMs) =>
       invoke<SessionSummary[]>('sessions_scan', modifiedSinceMs === undefined ? {} : { modifiedSinceMs }),
+    sessionsLive: () => invoke<LiveSession[]>('sessions_live'),
     sessionTranscript: (storeKey, id, maxEntries) =>
       invoke<TranscriptEntry[]>('session_transcript', { storeKey, id, maxEntries }),
     ptySpawn: (req) => invoke<PtyInfo>('pty_spawn', { req }),

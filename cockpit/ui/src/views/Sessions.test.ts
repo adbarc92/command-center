@@ -11,15 +11,18 @@ import {
   FakeClock,
   fakeApi,
   fakeTerminals,
+  FakeTerminal,
+  liveSession,
   memoryConfig,
   ptyInfo,
   settle,
   summary,
   T0,
 } from '../lib/sessions/testkit';
-import type { AppConfig, PtyInfo, SessionSummary, TranscriptEntry } from '../lib/sessions/types';
+import type { AppConfig, LiveSession, PtyInfo, SessionSummary, TranscriptEntry } from '../lib/sessions/types';
 
 // There are no workers here, so Markdown is rendered in place, at once.
+beforeEach(() => sessionStorage.clear());
 beforeEach(() => setMarkdownRenderer({ cached: renderMarkdown, render: async (text) => renderMarkdown(text) }));
 
 afterEach(() => {
@@ -51,13 +54,16 @@ async function mountView(
     active?: boolean;
     /** What `pty_snapshot` holds for terminals that are already running. */
     snapshots?: Record<string, string>;
+    live?: LiveSession[];
+    terminals?: ReturnType<typeof fakeTerminals>;
   } = world(),
 ) {
   const clock = new FakeClock();
   const api = fakeApi({ sessions: init.sessions, ptys: init.ptys, now: () => clock.now() });
   Object.assign(api.snapshots, init.snapshots);
+  api.live = init.live ?? [];
   const config = memoryConfig(init.config);
-  const terminals = fakeTerminals();
+  const terminals = init.terminals ?? fakeTerminals();
   let n = 0;
   const view = render(Sessions, {
     props: { active: init.active ?? true, api, config: config.store, clock, terminalFactory: terminals.factory, newId: () => `new-${++n}` },
@@ -618,6 +624,396 @@ describe('Sessions view: the status bar', () => {
     await mountView({ sessions: [summary({ id: 'idle' })], ptys: [] });
     await settle();
     expect(statusBar.items.filter((i) => i.key.startsWith('sessions:'))).toEqual([]);
+  });
+});
+
+/** Terminals that take the keyboard like the real one: through a textarea of their own. */
+function typingTerminals(): ReturnType<typeof fakeTerminals> {
+  const made: FakeTerminal[] = [];
+  class Typing extends FakeTerminal {
+    textarea = document.createElement('textarea');
+    open(container: HTMLElement) {
+      super.open(container);
+      container.append(this.textarea);
+    }
+    focus() {
+      super.focus();
+      this.textarea.focus();
+    }
+  }
+  return {
+    made,
+    factory: async (_theme, hooks, size) => {
+      const term = new Typing();
+      term.hooks = hooks;
+      term.initialSize = size;
+      made.push(term);
+      return term;
+    },
+  };
+}
+
+describe('Sessions view: where the keyboard goes', () => {
+  const slow = (api: ReturnType<typeof fakeApi>) => {
+    const gate = deferred<void>();
+    const spawn = api.spawnImpl;
+    api.spawnImpl = async (req) => {
+      await gate.promise;
+      return spawn(req);
+    };
+    return gate;
+  };
+  const focusedPane = () => document.activeElement?.closest<HTMLElement>('[data-testid="terminal-pane"]')?.dataset.ptyId ?? null;
+
+  it('stays in a dialog when a resume finishes, and goes to the terminal once the dialog is closed', async () => {
+    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('past'));
+    const gate = slow(api);
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    gate.resolve();
+    await waitFor(() => expect(within(row('past')).getByTestId('live-mark')).toBeTruthy());
+    await settle();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(focusedPane()).toBe('new-1'));
+  });
+
+  it('stays with the session being typed into', async () => {
+    const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('past'));
+    const gate = slow(api);
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    gate.resolve();
+    await waitFor(() => expect(within(row('past')).getByTestId('live-mark')).toBeTruthy());
+    await waitFor(() => expect(terminals.made).toHaveLength(2));
+    await settle();
+    expect(focusedPane()).toBe('p-live');
+  });
+
+  /** Types into the terminal that has the keyboard, as the browser would. */
+  const typeKey = async (terminals: ReturnType<typeof fakeTerminals>, key: string) => {
+    const el = document.activeElement!;
+    await fireEvent.keyDown(el, { key });
+    terminals.made.find((t) => (t as unknown as { textarea: Element }).textarea === el)?.type(key);
+  };
+  const resumeFromMenu = async (id: string) => {
+    await fireEvent.contextMenu(tabs().find((t) => t.dataset.tabKey === `s:${id}`)!);
+    await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Resume' }));
+  };
+
+  it('stays with the session in front when that is typed into, or just gone into, before a resume finishes', async () => {
+    for (const type of [true, false]) {
+      const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
+      await fireEvent.click(rowButton('past'));
+      await fireEvent.click(rowButton('live'));
+      await waitFor(() => expect(focusedPane()).toBe('p-live'));
+      const gate = slow(api);
+      within(tabs()[0]).getByRole('tab').focus(); // as the right click does
+      await resumeFromMenu('past');
+      await settle();
+      (terminals.made[0] as unknown as { textarea: HTMLElement }).textarea.focus();
+      if (type) await typeKey(terminals, 'a');
+      gate.resolve();
+      await waitFor(() => expect(within(row('past')).getByTestId('live-mark')).toBeTruthy());
+      await waitFor(() => expect(terminals.made).toHaveLength(2));
+      await settle();
+      expect(focusedPane()).toBe('p-live');
+      await typeKey(terminals, 'Enter');
+      expect(api.callsTo('ptyWrite')).toEqual([...(type ? [['p-live', 'a']] : []), ['p-live', 'Enter']]);
+      cleanup();
+    }
+  });
+
+  it('and when typing goes on there after leaving the New session dialog early', async () => {
+    const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    const gate = slow(api);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    await typeKey(terminals, 'a');
+    gate.resolve();
+    await waitFor(() => expect(tabs()).toHaveLength(2));
+    await settle();
+    await typeKey(terminals, 'Enter');
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'a'], ['p-live', 'Enter']]);
+  });
+
+  it('and when the keyboard never left it, once a key is pressed there', async () => {
+    const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    const gate = slow(api);
+    await resumeFromMenu('past');
+    await settle();
+    await typeKey(terminals, 'a');
+    gate.resolve();
+    await waitFor(() => expect(terminals.made).toHaveLength(2));
+    await settle();
+    await typeKey(terminals, 'Enter');
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'a'], ['p-live', 'Enter']]);
+  });
+
+  it('goes to what was started when only a menu or a question gave the keyboard back to a terminal', async () => {
+    const sessions = [...world().sessions, summary({ id: 'remote', title: 'Remote one', projectDir: '//files/team' })];
+    const { api } = await mountView({ ...world(), sessions, terminals: typingTerminals() });
+    await fireEvent.click(rowButton('remote'));
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    let gate = slow(api);
+    await resumeFromMenu('past');
+    await settle();
+    expect(focusedPane()).toBe('p-live');
+    gate.resolve();
+    await waitFor(() => expect(focusedPane()).toBe('new-1'));
+
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    gate = slow(api);
+    await resumeFromMenu('remote');
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Connect' }));
+    await settle();
+    gate.resolve();
+    await waitFor(() => expect(focusedPane()).toBe('new-2'));
+  });
+
+  it('stays in the filter, and goes to the terminal when a session is chosen', async () => {
+    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('past'));
+    const gate = slow(api);
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    const filter = screen.getByLabelText('Filter sessions and folders');
+    filter.focus();
+    gate.resolve();
+    await waitFor(() => expect(pane('new-1')?.dataset.visible).toBe('true'));
+    await settle();
+    expect(document.activeElement).toBe(filter);
+    rowButton('live').focus();
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+  });
+
+  const chord = (key: string, code = key) =>
+    fireEvent.keyDown(document.activeElement ?? document.body, { key, code, ctrlKey: true, shiftKey: true });
+
+  it('leaves a terminal with Ctrl+Shift+L, to the tabs, and Enter goes back in', async () => {
+    const { terminals } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    const seen: string[] = [];
+    (terminals.made[0] as unknown as { textarea: HTMLElement }).textarea.addEventListener('keydown', (e) => seen.push(e.key));
+    await chord('L', 'KeyL');
+    const tab = within(tabs()[0]).getByRole('tab');
+    expect(document.activeElement).toBe(tab);
+    expect(seen).toEqual([]); // it never reached the terminal
+    await fireEvent.click(tab);
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    // Other keys are the terminal's.
+    await fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+    await fireEvent.keyDown(document.activeElement!, { key: 'l', code: 'KeyL', ctrlKey: true });
+    expect(seen).toEqual(['Tab', 'l']);
+  });
+
+  it('switches sessions with Ctrl+Shift+PageDown and Ctrl+Shift+PageUp, round and round', async () => {
+    await mountView({ ...world(), terminals: typingTerminals() });
+    for (const id of ['past', 'other', 'live']) await fireEvent.click(rowButton(id));
+    const selected = () => tabs().findIndex((t) => within(t).getByRole('tab').getAttribute('aria-selected') === 'true');
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    await chord('PageDown');
+    await waitFor(() => expect(selected()).toBe(0));
+    // Nothing to type into there: the keyboard is on its tab, not lost with the hidden terminal.
+    await waitFor(() => expect(document.activeElement).toBe(within(tabs()[0]).getByRole('tab')));
+    await chord('PageUp');
+    await waitFor(() => expect(focusedPane()).toBe('p-live'));
+    await chord('PageUp');
+    await waitFor(() => expect(selected()).toBe(1));
+  });
+
+  it('leaves those keys alone while another view is in front or a dialog is open, and names them', async () => {
+    const { view } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.click(rowButton('live'));
+    const tab = within(tabs()[1]).getByRole('tab');
+    for (const name of ['Ctrl+Shift+L', 'Ctrl+Shift+PageDown', 'Ctrl+Shift+PageUp']) expect(tab.title).toContain(name);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    await chord('PageDown');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await view.rerender({ active: false });
+    await chord('PageDown');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('Sessions view: links in a terminal', () => {
+  it('shows where a link really leads while the pointer is on it', async () => {
+    const { terminals } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(terminals.made[0]?.container).not.toBeNull());
+    const { hooks } = terminals.made[0];
+    hooks!.hoverLink!('https://github.com@evil.ex\u0430mple/login\u202e');
+    const shown = await within(pane('p-live')!).findByTestId('link-target');
+    expect(shown.textContent).toContain('xn--');
+    expect(shown.textContent).not.toMatch(/[^\x20-\x7e]/);
+    expect(within(shown).getByTestId('link-host').textContent).toMatch(/^evil\.xn--[a-z0-9-]+$/);
+    hooks!.hoverLink!('mailto:someone@example.com');
+    await waitFor(() => expect(screen.getByTestId('link-target').textContent).toContain('mailto:someone@example.com'));
+    hooks!.hoverLink!(null);
+    await waitFor(() => expect(screen.queryByTestId('link-target')).toBeNull());
+  });
+});
+
+describe('Sessions view: terminals not shown yet', () => {
+  it('are made at the size their process has', async () => {
+    sessionStorage.setItem('command-center.pty-sizes', JSON.stringify({ 'p-live': [120, 40] }));
+    const { terminals } = await mountView();
+    await waitFor(() => expect(terminals.made).toHaveLength(1));
+    expect(terminals.made[0].initialSize).toEqual({ cols: 120, rows: 40 });
+  });
+});
+
+describe('Sessions view: sessions running elsewhere', () => {
+  it('asks before starting a second process on one, in words, and Cancel starts nothing', async () => {
+    const { api } = await mountView({ ...world(), live: [liveSession({ sessionId: 'past', status: 'idle' })] });
+    expect(row('past').dataset.status).toBe('waiting');
+    expect(rowButton('past').title).toContain('Your turn, in another window');
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Already running in another window' });
+    expect(dialog.textContent).toContain('Fix the login bug');
+    expect((document.activeElement as HTMLElement).textContent).toContain('Cancel');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Resume anyway' }));
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
+  });
+
+  it('warns next to Resume when a session that ended here goes on elsewhere', async () => {
+    const { api, clock } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    api.emitExit('p-live', 0);
+    await screen.findByTestId('terminal-ended');
+    expect(screen.queryByTestId('ended-elsewhere')).toBeNull();
+    clock.advance(60_000);
+    await settle();
+    api.sessions = api.sessions.map((s) => (s.id === 'live' ? { ...s, lastEntry: 'tool_use', fileMtimeMs: clock.now(), lastActivityMs: clock.now() } : s));
+    clock.advance(3000);
+    await waitFor(() => expect(screen.getByTestId('ended-elsewhere').textContent).toContain('another window'));
+    expect(row('live').dataset.status).toBe('working');
+  });
+
+  it('keeps one terminal on screen when its session changes under it', async () => {
+    const { api, clock, terminals } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(terminals.made[0]?.container).not.toBeNull());
+    api.live = [liveSession({ sessionId: 'fresh', ptyId: 'p-live' })];
+    clock.advance(3000);
+    await waitFor(() => expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:fresh']));
+    expect(pane('p-live')!.dataset.visible).toBe('true');
+    expect(terminals.made).toHaveLength(1);
+    expect(terminals.made[0].disposed).toBe(false);
+    expect(within(row('fresh')).getByTestId('live-mark')).toBeTruthy();
+    expect(within(row('live')).queryByTestId('live-mark')).toBeNull();
+    terminals.made[0].type('x');
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'x']]);
+  });
+});
+
+describe('Sessions view: hostile names', () => {
+  it('shows them with nothing hidden, in rows, tabs, tooltips and dialogs', async () => {
+    const title = 'hi \u202eevil\u200b';
+    const dir = 'C:/work/al\u202epha';
+    await mountView({
+      sessions: [summary({ id: 'h', title, projectDir: dir, gitBranch: 'ma\u202ein' })],
+      ptys: [ptyInfo({ ptyId: 'p', sessionId: 'h', cwd: dir, title }), ptyInfo({ ptyId: 't', cwd: dir, title: 'sh\u202eell' })],
+    });
+    await fireEvent.click(rowButton('h'));
+    await fireEvent.contextMenu(tabs()[0]);
+    await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'End session\u2026' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('hi \\u{202e}evil\\u{200b}');
+    expect(dialog.querySelector('bdi')?.textContent).toContain('hi ');
+
+    const own = [screen.getByRole('complementary', { name: 'Sessions' }), screen.getByRole('tablist'), dialog];
+    for (const part of own) {
+      const seen = [part, ...Array.from(part.querySelectorAll('*'))].flatMap((el) => [el.getAttribute('title'), el.getAttribute('aria-label')]);
+      expect([part.textContent, ...seen].join('|')).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f]/);
+    }
+    expect(rowButton('h').title).toContain('al\\u{202e}pha');
+  });
+
+  it('names a host in ASCII when asking for consent', async () => {
+    await mountView({ sessions: [summary({ id: 'r', projectDir: '//bac\u212aup/share' })] });
+    await fireEvent.click(rowButton('r'));
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Connect to another computer?' });
+    expect(dialog.querySelector('strong')!.textContent).toMatch(/^xn--/);
+  });
+});
+
+describe('Sessions view: coming back to a transcript', () => {
+  const transcripts = () => screen.queryAllByTestId('transcript');
+  const shown = () => transcripts().find((t) => !t.closest('[data-shown="false"]'));
+
+  it('finds its scroll position and open folds as they were, without reading it again', async () => {
+    const { api } = await mountView();
+    api.transcripts.past = [
+      { uuid: 'u1', timestampMs: T0, role: 'assistant', model: null, blocks: [{ kind: 'thinking', text: 'hm' }, { kind: 'text', text: 'done' }] },
+    ];
+    await fireEvent.click(rowButton('past'));
+    await waitFor(() => expect(within(shown()!).getAllByTestId('entry')).toHaveLength(1));
+    const first = shown()!;
+    const scroller = first.querySelector<HTMLElement>('.entries')!;
+    scroller.scrollTop = 321;
+    first.querySelector('details')!.open = true;
+
+    await fireEvent.click(rowButton('other'));
+    await waitFor(() => expect(shown()).not.toBe(first));
+    expect(first.isConnected).toBe(true);
+    await fireEvent.click(rowButton('past'));
+    await waitFor(() => expect(shown()).toBe(first));
+    expect(scroller.scrollTop).toBe(321);
+    expect(first.querySelector('details')!.open).toBe(true);
+    expect(api.callsTo('sessionTranscript').filter(([, id]) => id === 'past')).toHaveLength(1);
+  });
+
+  it('is gone when its tab is closed, and reads nothing while it is out of sight', async () => {
+    const { api, clock } = await mountView();
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.click(rowButton('other'));
+    await settle();
+    const reads = () => api.callsTo('sessionTranscript').filter(([, id]) => id === 'past').length;
+    expect(reads()).toBe(1);
+    api.sessions = api.sessions.map((s) => (s.id === 'past' ? { ...s, fileMtimeMs: T0 + 100 } : s));
+    clock.advance(3000);
+    await settle();
+    expect(reads()).toBe(1);
+    await fireEvent.click(rowButton('past'));
+    await waitFor(() => expect(reads()).toBe(2)); // it changed meanwhile
+    await fireEvent.click(screen.getByRole('button', { name: 'Close Port the importer' }));
+    expect(transcripts()).toHaveLength(1);
+  });
+
+  it('keeps only so many', async () => {
+    const sessions = Array.from({ length: 20 }, (_, i) => summary({ id: `s${i}`, title: `S ${i}` }));
+    await mountView({ sessions, config: { ui: { sessions: { openTabs: sessions.map((s) => `s:${s.id}`), selectedTab: 's:s0' } } } });
+    for (const tab of tabs()) await fireEvent.click(within(tab).getByRole('tab'));
+    expect(transcripts().length).toBeLessThanOrEqual(8);
+    expect(transcripts().length).toBeGreaterThan(1);
   });
 });
 
