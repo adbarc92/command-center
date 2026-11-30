@@ -41,6 +41,15 @@ export function world() {
   };
 }
 
+/** As an operator has it who prefers the most recent to the next in order. */
+export const CYCLING: Partial<AppConfig> = {
+  ui: {
+    workbench: {
+      keys: { recent: { chord: 'Ctrl+Tab' }, recentBack: { chord: 'Ctrl+Shift+Tab' }, nextTab: { chord: '' }, previousTab: { chord: '' } },
+    },
+  },
+};
+
 export async function mountView(
   init: {
     sessions?: SessionSummary[];

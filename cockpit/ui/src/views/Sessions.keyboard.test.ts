@@ -174,19 +174,19 @@ describe('Sessions view: where the keyboard goes', () => {
     expect(seen).toEqual(['Tab', 'l']);
   });
 
-  it('switches sessions with Ctrl+Shift+PageDown and Ctrl+Shift+PageUp, round and round', async () => {
+  it('switches sessions with Ctrl+Tab and Ctrl+Shift+Tab, round and round', async () => {
     await mountView({ ...world(), terminals: typingTerminals() });
     for (const id of ['past', 'other']) await openKept(id);
     await fireEvent.click(rowButton('live'));
     const selected = () => tabs().findIndex((t) => within(t).getByRole('tab').getAttribute('aria-selected') === 'true');
     await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    await chord('PageDown');
+    await chord('Tab', 'Tab', { ctrlKey: true });
     await waitFor(() => expect(selected()).toBe(0));
     // Nothing to type into there: the keyboard is on its tab, not lost with the hidden terminal.
     await waitFor(() => expect(document.activeElement).toBe(within(tabs()[0]).getByRole('tab')));
-    await chord('PageUp');
+    await chord('Tab', 'Tab');
     await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    await chord('PageUp');
+    await chord('Tab', 'Tab');
     await waitFor(() => expect(selected()).toBe(1));
   });
 
@@ -195,13 +195,13 @@ describe('Sessions view: where the keyboard goes', () => {
     await fireEvent.click(rowButton('past'));
     await fireEvent.click(rowButton('live'));
     const tab = within(tabs()[1]).getByRole('tab');
-    for (const name of ['Ctrl+Shift+L', 'Ctrl+Shift+PageDown', 'Ctrl+Shift+PageUp']) expect(tab.title).toContain(name);
+    for (const name of ['Ctrl+Shift+L', 'Ctrl+Tab', 'Ctrl+Shift+Tab']) expect(tab.title).toContain(name);
     await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    await chord('PageDown');
+    await chord('Tab', 'Tab', { ctrlKey: true });
     expect(tab.getAttribute('aria-selected')).toBe('true');
     await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     await view.rerender({ active: false });
-    await chord('PageDown');
+    await chord('Tab', 'Tab', { ctrlKey: true });
     expect(tab.getAttribute('aria-selected')).toBe('true');
   });
 });

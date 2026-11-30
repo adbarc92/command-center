@@ -48,6 +48,7 @@ export interface Command {
   repeats?: boolean;
   /** `app`: also while Settings is in front. `sessions`: only in the Sessions view. */
   scope: 'app' | 'sessions';
+  /** '' for none: it is in the list of commands. */
   chord: Readonly<Record<Platform, string>>;
   /** Always the app's: without it the keyboard could not get out of a terminal. */
   locked?: boolean;
@@ -70,11 +71,11 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'recent',
     label: 'Recent sessions',
-    note: 'Hold Ctrl and press Tab to move through them.',
+    note: 'The arrow keys move through them, and Enter goes there.',
     scope: 'sessions',
-    chord: both('Ctrl+Tab'),
+    chord: both(''),
   },
-  { id: 'recentBack', label: 'Recent sessions, the other way', scope: 'sessions', chord: both('Ctrl+Shift+Tab') },
+  { id: 'recentBack', label: 'Recent sessions, the other way', scope: 'sessions', chord: both('') },
   { id: 'back', label: 'Back', scope: 'app', chord: { mac: 'Meta+BracketLeft', other: 'Ctrl+Shift+BracketLeft' } },
   { id: 'forward', label: 'Forward', scope: 'app', chord: { mac: 'Meta+BracketRight', other: 'Ctrl+Shift+BracketRight' } },
   { id: 'newSession', label: 'New session', scope: 'app', chord: shifted('N') },
@@ -84,8 +85,8 @@ export const COMMANDS: readonly Command[] = [
   { id: 'history', label: 'Search all history', scope: 'app', chord: shifted('Y') },
   { id: 'split', label: 'Split, or join', scope: 'sessions', chord: { mac: 'Meta+Backslash', other: 'Ctrl+Shift+Backslash' } },
   { id: 'otherGroup', label: 'Go to the next group', scope: 'sessions', chord: shifted('G') },
-  { id: 'nextTab', label: 'Next tab', repeats: true, scope: 'sessions', chord: both('Ctrl+Shift+PageDown') },
-  { id: 'previousTab', label: 'Previous tab', repeats: true, scope: 'sessions', chord: both('Ctrl+Shift+PageUp') },
+  { id: 'nextTab', label: 'Next tab', repeats: true, scope: 'sessions', chord: both('Ctrl+Tab') },
+  { id: 'previousTab', label: 'Previous tab', repeats: true, scope: 'sessions', chord: both('Ctrl+Shift+Tab') },
   { id: 'closeTab', label: 'Close tab', note: 'The session keeps running.', scope: 'sessions', chord: shifted('W') },
   { id: 'leave', label: 'From a terminal to its tab', scope: 'sessions', chord: both('Ctrl+Shift+L'), locked: true },
   { id: 'explorer', label: 'Go to the explorer', scope: 'sessions', chord: shifted('E') },

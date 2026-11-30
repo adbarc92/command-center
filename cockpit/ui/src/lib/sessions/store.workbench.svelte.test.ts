@@ -458,13 +458,25 @@ describe('groups', () => {
     expect(show(store)).toBe('(a*) | c d*');
     store.stepGroup();
     expect(store.selectedTab).toBe('s:d');
-    store.stepTab(1);
+    store.stepTab(-1);
     expect(store.selectedTab).toBe('s:c');
     store.moveTab('s:d', 0);
     expect(show(store)).toBe('(a d*) | c*');
     store.resizeGroups(1, 0.7);
     expect(store.tabGroups.map((g) => Math.round(g.rect.width))).toEqual([100, 100]); // not measured yet: stacked
     expect(store.tabGroups.map((g) => Math.round(g.rect.height))).toEqual([70, 30]);
+  });
+
+  it('are stepped through in order, on into the next group at the end of one, and round', async () => {
+    const { store } = await start(world());
+    store.openSession('a');
+    store.openToSide('s:c');
+    store.openSession('d');
+    store.openSession('a');
+    expect(show(store)).toBe('(a*) | c d*');
+    const walk = (by: 1 | -1) => [1, 2, 3].map(() => (store.stepTab(by), `${store.layout.focus} ${store.selectedTab}`));
+    expect(walk(1)).toEqual(['1 s:c', '1 s:d', '0 s:a']);
+    expect(walk(-1)).toEqual(['1 s:d', '1 s:c', '0 s:a']);
   });
 
   it('are saved, and come back with what was in front', async () => {

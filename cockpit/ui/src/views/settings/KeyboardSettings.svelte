@@ -27,7 +27,8 @@
   <h2 id="set-keys" tabindex="-1">Keyboard</h2>
   <p class="desc">
     These are the keys the app takes; the others go to the terminal that has the keyboard. A key you send to the terminal
-    instead still works while the keyboard is somewhere else. In a terminal, {paste}. Brackets and the backslash are named
+    instead still works while the keyboard is somewhere else. In a terminal, {paste}, and Shift+Enter sends a backslash and a
+    line end, which starts a new line in Claude Code. Brackets and the backslash are named
     as on a US keyboard; where a layout has them elsewhere, the keys in those places work too.
   </p>
 
@@ -59,7 +60,7 @@
             <td>
               {#if b.label}<kbd class="ui-kbd">{b.label}</kbd>{:else}<span class="ui-subtle">None</span>{/if}
               {#if b.chord !== defaultOf(b)}
-                {@const usual = chordLabel(defaultOf(b), prefs.platform)}
+                {@const usual = chordLabel(defaultOf(b), prefs.platform) || 'no key'}
                 <button
                   type="button"
                   class="ui-btn ghost small"

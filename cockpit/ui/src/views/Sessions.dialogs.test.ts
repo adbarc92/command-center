@@ -181,9 +181,9 @@ describe('an app key held down', () => {
   it('walks through the tabs, which closes and forgets nothing', async () => {
     await mount();
     await open('a', 'b', 'd');
-    await chord('PageDown', 'PageDown');
+    await chord('Tab', 'Tab', { ctrlKey: true });
     expect(store().selectedTab).toBe('s:a');
-    await fireEvent.keyDown(document.activeElement!, { key: 'PageDown', code: 'PageDown', ctrlKey: true, shiftKey: true, repeat: true });
+    await fireEvent.keyDown(document.activeElement!, { key: 'Tab', code: 'Tab', ctrlKey: true, repeat: true });
     expect(store().selectedTab).toBe('s:b');
   });
 });

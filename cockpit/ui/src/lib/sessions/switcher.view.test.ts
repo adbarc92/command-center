@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { workbench } from '../shell/workbench.svelte';
-import { chord, focusedPane, mountView, rowButton, setupSessionsTests, tabs, typingTerminals } from '../../views/testing/sessions-world';
+import { chord, CYCLING, focusedPane, mountView, rowButton, setupSessionsTests, tabs, typingTerminals } from '../../views/testing/sessions-world';
 import { liveSession, ptyInfo, settle, summary, T0 } from './testkit';
+import type { AppConfig } from './types';
 
 // The switcher and most-recent switching, in the view.
 setupSessionsTests();
@@ -32,7 +33,7 @@ const three = () => ({
     liveSession({ sessionId: 'busy', ptyId: 'p-busy', status: 'busy' }),
   ],
 });
-const mount = () => mountView({ ...three(), terminals: typingTerminals() });
+const mount = (config?: Partial<AppConfig>) => mountView({ ...three(), terminals: typingTerminals(), config });
 const click = (el: HTMLElement) => fireEvent.click(el, { detail: 1 });
 const press = (key: string, more: Record<string, unknown> = {}) => fireEvent.keyDown(document.activeElement!, { key, ...more });
 const type = (value: string) => fireEvent.input(screen.getByRole('combobox', { name: /^Go to/ }), { target: { value } });
@@ -246,7 +247,7 @@ describe('most-recent switching', () => {
   const ctrlTab = () => press('Tab', { code: 'Tab', ctrlKey: true });
 
   it('takes the keyboard, shows what each session wants, and gives the keyboard back on Escape', async () => {
-    const { api } = await mount();
+    const { api } = await mount(CYCLING);
     await click(rowButton('ask'));
     await openSwitcher();
     await press('Escape');
@@ -262,7 +263,7 @@ describe('most-recent switching', () => {
   });
 
   it('puts the keyboard on the tab of a past session when Ctrl is let go', async () => {
-    await mount();
+    await mount(CYCLING);
     await click(rowButton('past'));
     await click(rowButton('turn'));
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
@@ -273,7 +274,7 @@ describe('most-recent switching', () => {
   });
 
   it('goes to one that is clicked, which is no keyboard jump, and nowhere on a click beside it', async () => {
-    await mount();
+    await mount(CYCLING);
     await click(rowButton('ask'));
     await click(rowButton('turn'));
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
@@ -286,5 +287,25 @@ describe('most-recent switching', () => {
     await waitFor(() => expect(focusedPane()).toBe('p-ask'));
     expect(screen.queryByTestId('guard')).toBeNull();
     expect(tabs()).toHaveLength(2);
+  });
+
+  it('needs no key: a command opens it, the arrows move, and Enter goes there', async () => {
+    const { api } = await mount();
+    await click(rowButton('ask'));
+    await click(rowButton('turn'));
+    await waitFor(() => expect(focusedPane()).toBe('p-turn'));
+    await openSwitcher();
+    await type('>recent');
+    await press('Enter');
+    const items = await screen.findAllByTestId('cycle-item');
+    expect(items.map((i) => [i.dataset.tabKey, i.getAttribute('aria-selected')])).toEqual([['s:turn', 'false'], ['s:ask', 'true']]);
+    // No key is held, so letting go of one ends nothing.
+    for (const key of ['Enter', 'Control']) await fireEvent.keyUp(document.activeElement!, { key });
+    expect(screen.getByTestId('cycle')).not.toBeNull();
+    await press('ArrowDown');
+    await press('ArrowUp');
+    await press('Enter');
+    await waitFor(() => expect(focusedPane()).toBe('p-ask'));
+    expect(api.callsTo('ptyWrite')).toEqual([]);
   });
 });

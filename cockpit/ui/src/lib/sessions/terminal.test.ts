@@ -254,6 +254,33 @@ describe('the keyboard and the clipboard', () => {
     expect(sent[2]).toBe('\x1bv');
   });
 
+  it('sends a backslash and a line end for Shift+Enter, once, and leaves the other Enters alone', async () => {
+    const { sent, press } = await onScreen();
+    const NEWLINE = '\\\r\n';
+    const event = press('Enter', 'Enter', 13, { shiftKey: true });
+    expect(sent).toEqual([NEWLINE]);
+    // Nothing is left for the browser to make a key press or a line of.
+    expect(event.defaultPrevented).toBe(true);
+    for (const type of ['keypress', 'keyup']) {
+      event.target!.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', charCode: 13, keyCode: 13, shiftKey: true, bubbles: true, cancelable: true }));
+    }
+    expect(sent).toEqual([NEWLINE]);
+    press('Enter', 'NumpadEnter', 13, { shiftKey: true });
+    expect(sent).toEqual([NEWLINE, NEWLINE]);
+    press('Enter', 'Enter', 13);
+    for (const mods of [{ altKey: true }, { ctrlKey: true, shiftKey: true }, { altKey: true, shiftKey: true }, { metaKey: true, shiftKey: true }]) {
+      press('Enter', 'Enter', 13, mods);
+    }
+    expect(sent[2]).toBe('\r');
+    expect(sent.slice(2).join('')).not.toContain('\\');
+  });
+
+  it('leaves Shift+Enter to an input method that is composing', async () => {
+    const { sent, press } = await onScreen();
+    press('Enter', 'Enter', 229, { shiftKey: true, isComposing: true });
+    expect(sent).toEqual([]);
+  });
+
   it('copies with Ctrl+C only when something is selected, else interrupts', async () => {
     const { term, sent, press } = await onScreen();
     const copied: string[] = [];
