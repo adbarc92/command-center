@@ -159,6 +159,13 @@ export function addTab(layout: Layout, key: string, group = layout.focus): Layou
   return patch(layout, group, { tabs: [...g.tabs, key], selected: g.selected ?? key });
 }
 
+/** Adds tabs before those of the first group, without bringing any to the front. */
+export function addFirst(layout: Layout, keys: readonly string[]): Layout {
+  const fresh = [...new Set(keys)].filter((key) => groupOf(layout, key) < 0);
+  const g = layout.groups[0];
+  return fresh.length === 0 ? layout : patch(layout, 0, { tabs: [...fresh, ...g.tabs], selected: g.selected ?? fresh[0] });
+}
+
 /** Brings a tab to the front in its group, and that group into focus. */
 export function selectTab(layout: Layout, key: string): Layout {
   const i = groupOf(layout, key);

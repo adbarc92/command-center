@@ -93,6 +93,7 @@ describe('the context strip and the seam', () => {
     const text = document.querySelector('[data-testid="context-strip"]')!.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('cold 30 min ago');
     expect(text).toContain('next message re-sends 80k tokens at full price');
+    expect(strip().getByTestId('strip-cache').parentElement!.title).toContain('The next message re-sends 80k tokens at full price.');
   });
 
   it('say only what is known', async () => {
@@ -193,6 +194,14 @@ describe('Details', () => {
 });
 
 describe('tabs', () => {
+  it('and rows cut a title in either direction at its end', async () => {
+    await mount();
+    await open('turn');
+    for (const el of [rowButton('turn').querySelector('.title')!, tab('turn').querySelector('.ui-truncate')!]) {
+      expect(el.getAttribute('dir')).toBe('auto');
+    }
+  });
+
   it('stay under the keyboard while arrow keys go through them, and Enter goes into the terminal', async () => {
     await mount();
     await open('ask', 'turn', 'busy');
@@ -441,11 +450,11 @@ describe('the dividers', () => {
   it('the explorer has one too', async () => {
     await mount();
     const bar = screen.getByRole('separator', { name: 'Resize the session list' });
-    expect(bar.getAttribute('aria-valuenow')).toBe('280');
+    expect(bar.getAttribute('aria-valuenow')).toBe('300');
     await fireEvent.keyDown(bar, { key: 'ArrowRight', shiftKey: true });
-    expect(store().sidebarWidth).toBe(320);
+    expect(store().sidebarWidth).toBe(340);
     await fireEvent.dblClick(bar);
-    expect(store().sidebarWidth).toBe(280);
+    expect(store().sidebarWidth).toBe(300);
   });
 
   it('two groups can be put the other way, and either can be split from its own button', async () => {
@@ -677,6 +686,20 @@ describe('with no tab open', () => {
     await fireEvent.click(empty.getByRole('button', { name: /Needs an answer/ }));
     expect(store().selectedTab).toBe('s:ask');
     expect(screen.getByTestId('guard')).toBeTruthy();
+  });
+
+  it('how many wait is said, also when not all of them are listed, and then all can be', async () => {
+    const ids = Array.from({ length: 8 }, (_, n) => `w${n}`);
+    await mountView({
+      sessions: ids.map((id) => summary({ id, title: id, lastActivityMs: T0 - 5 * MIN })),
+      ptys: ids.map((id) => ptyInfo({ ptyId: `p-${id}`, sessionId: id, startedAtMs: START })),
+      live: ids.map((id) => liveSession({ sessionId: id, ptyId: `p-${id}`, status: 'idle', statusSinceMs: START })),
+    });
+    const empty = within(screen.getByTestId('sessions-empty'));
+    expect(empty.getByRole('heading', { name: 'Waiting on you 8' })).toBeTruthy();
+    expect(screen.getByTestId('sessions-empty').querySelectorAll('.name')).toHaveLength(6);
+    await click(empty.getByRole('button', { name: 'Show all 8' }));
+    expect(screen.getAllByTestId('switcher-item').length).toBeGreaterThanOrEqual(8);
   });
 
   it('the switcher can be opened from there', async () => {

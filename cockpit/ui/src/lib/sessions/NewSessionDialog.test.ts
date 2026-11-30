@@ -67,10 +67,11 @@ describe('New session: dismissed while it is starting', () => {
 describe('New session: what it shows', () => {
   it('writes out hidden characters of the folder the session would run in, and uses the folder as it is', async () => {
     const folder = 'C:/work/\u202efdp.exe\u200d';
-    const { api, container, start } = open(folder);
-    expect(container.textContent).not.toContain('\u202e');
-    expect(Array.from(container.querySelectorAll('[title]')).map((el) => el.getAttribute('title')).join()).not.toContain('\u202e');
-    expect(container.querySelector('.path')?.textContent).toContain('\\u{202e}fdp.exe\\u{200d}');
+    const { api, start } = open(folder);
+    const shown = screen.getByRole('dialog');
+    expect(shown.textContent).not.toContain('\u202e');
+    expect(Array.from(shown.querySelectorAll('[title]')).map((el) => el.getAttribute('title')).join()).not.toContain('\u202e');
+    expect(shown.querySelector('.path')?.textContent).toContain('\\u{202e}fdp.exe\\u{200d}');
     await start();
     expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: folder });
   });

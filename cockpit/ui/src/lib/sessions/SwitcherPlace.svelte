@@ -32,10 +32,10 @@
 </script>
 
 {#if view}
-  <span class="name ui-truncate">{view.title}</span>
+  <span class="name ui-truncate" dir="auto">{view.title}</span>
   <span class="mark"><StateGlyph {glyph} urgent={standing?.phase === 'last'} /></span>
   {#if badge && id !== null}<ProfileBadge {badge} name={store.profileOf(id)?.label ?? ''} />{/if}
-  <span class="folder ui-truncate">{folder}</span>
+  <span class="folder ui-truncate" dir="auto">{folder}</span>
   {#if words}<span class="words ui-truncate" title={standing?.reason || undefined}>{words}</span>{/if}
   {#if left}
     <span class="ui-count left" data-phase={standing?.phase} title="An estimate">{left}</span>

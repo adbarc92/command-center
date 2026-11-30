@@ -3,6 +3,7 @@
 // inject a fake because jsdom cannot lay a terminal out.
 
 import { platformShell } from './args';
+import { dimRules } from './terminal-dim';
 
 export interface TerminalSize {
   cols: number;
@@ -32,6 +33,8 @@ export interface TerminalAdapter {
   cursorPlace?(): number;
   /** Scrolls through its output as a wheel does. The process is not told. */
   scroll?(event: Pick<WheelEvent, 'deltaY' | 'deltaMode'>): void;
+  /** Forgets text that its own field has been given and it has not sent on. */
+  clearInput?(): void;
   /** The look has changed while it runs. */
   setTheme?(theme: TerminalTheme): void;
   dispose(): void;
@@ -48,6 +51,8 @@ export interface TerminalTheme {
   ansi?: Readonly<Record<string, string>>;
   /** Text is lifted to at least this contrast; 1 leaves it as it is. */
   minContrast?: number;
+  /** Dim text keeps at least this contrast. */
+  dimContrast?: number;
 }
 
 export interface TerminalHooks {
@@ -112,6 +117,7 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
       }),
     ),
     minContrast: parseFloat(token('--terminal-min-contrast', '1')) || 1,
+    dimContrast: parseFloat(token('--terminal-dim-contrast', '')) || undefined,
   };
 }
 
@@ -141,6 +147,19 @@ function xtermTheme(theme: TerminalTheme): Record<string, string> {
   };
 }
 
+/** The stylesheet of all terminals: they share one look. */
+let dimSheet: HTMLStyleElement | null = null;
+
+/** Has dim text readable: xterm shows it at half strength, however little contrast that leaves. */
+function dimStyles(theme: TerminalTheme): void {
+  if (!dimSheet) {
+    dimSheet = document.createElement('style');
+    document.head.append(dimSheet);
+  }
+  const css = dimRules(theme);
+  if (dimSheet.textContent !== css) dimSheet.textContent = css;
+}
+
 /** The real terminal. Imports xterm.js and its stylesheet the first time it is called. */
 export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
@@ -150,6 +169,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
     import('@xterm/xterm/css/xterm.css'),
   ]);
 
+  dimStyles(theme);
   const term = new Terminal({
     ...size,
     fontFamily: theme.fontFamily,
@@ -241,7 +261,11 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
       scrolled -= whole;
       if (whole !== 0) term.scrollLines(whole);
     },
+    clearInput() {
+      if (term.textarea) term.textarea.value = '';
+    },
     setTheme(next) {
+      dimStyles(next);
       term.options.theme = xtermTheme(next);
       term.options.minimumContrastRatio = next.minContrast ?? 1;
     },

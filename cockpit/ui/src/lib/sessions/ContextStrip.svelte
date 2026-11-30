@@ -1,9 +1,9 @@
 <script lang="ts">
   // One line over a terminal or transcript: what it wants, the time its cache has left, where it
   // is, and what can be done with it. Static facts are behind Details. Its height never changes.
-  // With less room it gives way in order: the branch and model, what explains the countdown, the
-  // other facts, the words on the buttons, the folder, the words of the state. The countdown and
-  // the buttons always stay.
+  // With less room it gives way in order: the branch, what explains the countdown, the facts from the
+  // last one on, the words on the buttons, the folder, the words of the state. The countdown and the
+  // buttons always stay. A fact is there whole or not at all, by whether there is room for it.
   import Archive from '@lucide/svelte/icons/archive';
   import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import CircleStop from '@lucide/svelte/icons/circle-stop';
@@ -42,6 +42,7 @@
   /** Only a session that has stopped is counted down in colour. */
   const quiet = $derived(standing !== null && !standing.burning && standing.phase !== 'cold');
   const cold = $derived(standing !== null && standing.phase === 'cold' && standing.section !== null);
+  const resends = $derived(standing?.atStake == null ? 'everything' : `${formatTokens(standing.atStake)} tokens`);
   const ttl = $derived(standing?.ttlSeconds ? lifetimeLabel(standing.ttlSeconds) : null);
 </script>
 
@@ -53,24 +54,17 @@
     </span>
 
     {#if standing && standing.phase !== 'none'}
-      <span class="cache" class:cold={standing.phase === 'cold'} title="An estimate, from the transcript. The provider does not report the cache's state.">
+      <span class="cache" class:cold={standing.phase === 'cold'} title={`${cold ? `The next message re-sends ${resends} at full price. ` : ''}An estimate, from the transcript. The provider does not report the cache's state.`}>
         {#if quiet}<span class="label">Cache</span>{/if}
         {#if standing.phase === 'cold'}<Snowflake size={13} aria-hidden="true" />{/if}
         <span class="ui-count" class:ui-solid={solid} class:quiet data-phase={standing.phase} data-testid="strip-cache">
           {cacheWords(standing, store.now)}
         </span>
-        {#if cold}
-          <span class="cost">
-            <span class="explain">next message</span> re-sends {standing.atStake === null ? 'everything' : formatTokens(standing.atStake)}
-            <span class="explain">{standing.atStake === null ? 'at full price' : 'tokens at full price'}</span>
-          </span>
-        {:else if standing.burning && ttl}
+        {#if standing.burning && ttl}
           <span class="explain">of {ttl}, estimated</span>
         {/if}
         <span class="ui-sr">(estimate)</span>
       </span>
-    {:else if standing && summary && standing.section !== null && summary.cache === null}
-      <span class="cache fact">No cache data</span>
     {/if}
 
     <span class="crumb">
@@ -78,21 +72,25 @@
       {#if summary?.gitBranch}<span class="ui-truncate branch">{displayText(summary.gitBranch)}</span>{/if}
     </span>
 
-    {#if tab.kind === 'session'}
+    <span class="facts">
+      <span class="start"></span>
+      {#if cold}
+        <span class="fact cold" data-testid="strip-resends"><span class="explain">next message</span> re-sends {resends} <span class="explain">at full price</span></span>
+      {:else if standing && standing.phase === 'none' && summary && standing.section !== null && summary.cache === null}
+        <span class="fact">No cache data</span>
+      {/if}
       {#if profile}
         <span class="fact tool">
           {#if badge}<ProfileBadge {badge} name={displayText(profile.label)} />{/if}
           <span class="ui-truncate" aria-hidden={badge ? true : undefined}>{displayText(profile.label)}</span>
         </span>
       {/if}
-      {#if summary && !cold}
-        {#if summary.model}<span class="fact model ui-truncate">{displayText(summary.model)}</span>{/if}
-        {#if summary.contextTokens !== null}
-          <span class="fact ui-num">{formatTokens(summary.contextTokens)} context</span>
-        {/if}
+      {#if summary && summary.contextTokens !== null && !cold}
+        <span class="fact ui-num">{formatTokens(summary.contextTokens)} context</span>
       {/if}
       {#if summary && summary.totalCostUsd !== null}<span class="fact ui-num">{formatCost(summary.totalCostUsd)}</span>{/if}
-    {/if}
+      {#if summary?.model && !cold}<span class="fact ui-truncate">{displayText(summary.model)}</span>{/if}
+    </span>
 
     <span class="actions">
       {#if standing && (standing.section === 'waiting' || standing.aside)}
@@ -152,7 +150,8 @@
   .strip {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
+    --gap: var(--sp-3);
+    gap: var(--gap);
     height: var(--strip-h);
     padding: 0 var(--sp-1) 0 var(--sp-3);
     background: var(--surface-0);
@@ -173,6 +172,7 @@
     gap: var(--sp-2);
     min-width: 0;
   }
+  /* The shares are far apart, for what is said last must not give way at all before the rest has. */
   .say {
     flex: 0 1 auto;
   }
@@ -205,7 +205,7 @@
     color: inherit;
   }
   .crumb {
-    flex: 0 1 auto;
+    flex: 0 10000 auto;
     padding-left: var(--sp-3);
     border-left: 1px solid var(--border);
   }
@@ -217,13 +217,32 @@
     flex: 0 9 auto;
     color: var(--fg-muted);
   }
-  .fact {
-    flex: none;
+  /* Those there is no room for are on lines that are not shown. */
+  .facts {
+    flex: 0 100000000 auto;
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    height: var(--strip-h);
+    margin-left: calc(-1 * var(--gap));
+    overflow: hidden;
     color: var(--fg-muted);
   }
-  .tool,
-  .model {
-    flex: 0 2 auto;
+  /* So that the first of them is no exception. */
+  .start {
+    width: 0;
+    height: var(--strip-h);
+  }
+  .fact {
+    flex: none;
+    max-width: 24ch;
+    height: var(--strip-h);
+    margin-left: var(--gap);
+    line-height: var(--strip-h);
+  }
+  .fact.cold {
+    max-width: none;
+    color: var(--cold);
   }
   .actions {
     flex: none;
@@ -236,8 +255,7 @@
   }
 
   @container (max-width: 1060px) {
-    .branch,
-    .model {
+    .branch {
       display: none;
     }
   }
@@ -248,14 +266,11 @@
     }
   }
   @container (max-width: 720px) {
-    .fact {
-      display: none;
+    .strip {
+      --gap: var(--sp-2);
     }
   }
-  @container (max-width: 520px) {
-    .strip {
-      gap: var(--sp-2);
-    }
+  @container (max-width: 640px) {
     .icon {
       display: inline-flex;
     }
@@ -288,7 +303,6 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .cost,
     .words {
       position: absolute;
       width: 1px;

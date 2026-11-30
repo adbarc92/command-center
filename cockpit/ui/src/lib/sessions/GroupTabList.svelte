@@ -2,6 +2,7 @@
   // Every tab of a group, in a menu under its row of tabs: for when they do not fit in it. Arrow keys
   // move, Enter chooses, Escape or a click elsewhere closes it. It floats over the terminal.
   import { onMount } from 'svelte';
+  import { workbench } from '../shell/workbench.svelte';
   import { cacheWords, glyphOf, type Glyph } from './attention';
   import { byPointer } from './guard';
   import StateGlyph from './StateGlyph.svelte';
@@ -33,7 +34,9 @@
     };
     window.addEventListener('pointerdown', outside, true);
     window.addEventListener('blur', onclose);
+    const closed = workbench.menuOpened(onclose);
     return () => {
+      closed();
       window.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('blur', onclose);
       const lost = document.activeElement === null || document.activeElement === document.body;
@@ -45,9 +48,8 @@
     const list = buttons();
     const at = list.indexOf(document.activeElement as HTMLButtonElement);
     let to: number;
-    if (event.key === 'Escape' || event.key === 'Tab') {
+    if (event.key === 'Tab') {
       event.preventDefault();
-      event.stopPropagation();
       return onclose();
     } else if (event.key === 'ArrowDown') to = (at + 1) % list.length;
     else if (event.key === 'ArrowUp') to = (at - 1 + list.length) % list.length;
@@ -58,6 +60,14 @@
     list[to]?.focus();
   }
 
+  /** Wherever the keyboard is: it must not go to a program instead. */
+  function onwindowkey(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onclose();
+  }
+
   function choose(event: MouseEvent, tab: TabView) {
     // Before the tab comes to the front, so that its terminal may take the keyboard.
     chosen = true;
@@ -66,6 +76,8 @@
     store.selectTab(tab.key, { pointer: byPointer(event) });
   }
 </script>
+
+<svelte:window onkeydowncapture={onwindowkey} />
 
 <div
   class="list ui-pop"
@@ -88,9 +100,9 @@
       onclick={(e) => choose(e, tab)}
     >
       <StateGlyph glyph={glyph(tab)} urgent={standing?.phase === 'last' && standing.burning} />
-      <span class="ui-truncate title">{tab.title}</span>
+      <span class="ui-truncate title" dir="auto">{tab.title}</span>
       {#if standing?.section === 'waiting'}<span class="ui-sr">, waiting on you</span>{/if}
-      <span class="ui-truncate ui-muted">{folder(tab)}</span>
+      <span class="ui-truncate ui-muted" dir="auto">{folder(tab)}</span>
       {#if standing?.burning}
         <span class="ui-count" data-phase={standing.phase}>{cacheWords(standing, store.now)}</span>
       {/if}

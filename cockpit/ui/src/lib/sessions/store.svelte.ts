@@ -46,6 +46,7 @@ import {
   terminalTitle,
 } from './format';
 import {
+  addFirst,
   addTab,
   allTabs,
   closeTab,
@@ -79,7 +80,7 @@ import { dropInput, hold, isMouseReport, isTerminalReply, pressKey, shouldHold, 
 import { anyHistory, buildSearch, matchesWords, queryWords, sessionMatches, type HistoryFilter, type SearchIndex } from './search';
 import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, writtenElsewhere, type HostState, type StatusInfo } from './status';
 import type { TerminalSize } from './terminal';
-import { emptyTrail, peek, renameRecent, renameTrail, startCycle, stepCycle, touchRecent, visit, type Cycle, type Trail } from './trail';
+import { emptyTrail, peek, renameCycle, renameRecent, renameTrail, startCycle, stepCycle, touchRecent, visit, type Cycle, type Trail } from './trail';
 import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
@@ -99,7 +100,7 @@ export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 520;
-export const SIDEBAR_DEFAULT = 280;
+export const SIDEBAR_DEFAULT = 300;
 /** Output kept for a pty whose terminal widget has not attached yet. */
 const PENDING_BYTES_MAX = 4 * 1024 * 1024;
 /** Exits remembered for ptys this store does not know yet. */
@@ -286,8 +287,10 @@ export interface FolderLive {
 /** Where the operator was when something was started. */
 interface Mark {
   selectedTab: string | null;
+  history: HistoryFilter | null;
   focusTick: number;
   uses: number;
+  browses: number;
 }
 
 /** What a tab shows, resolved against the current data. */
@@ -407,6 +410,8 @@ export class SessionsStore {
   cycling = $state.raw<Cycle | null>(null);
   /** Bumped whenever a tab is chosen, so its terminal takes focus even if already in front. */
   focusTick = $state(0);
+  /** The `focusTick` at which something came to the front without the keyboard. */
+  focusWithheld = $state<number | null>(null);
   /** Why a tab's last resume failed, by tab key. */
   tabErrors = $state.raw<Record<string, string>>({});
   /** The question to put to the operator before a process starts in a network folder. */
@@ -449,6 +454,8 @@ export class SessionsStore {
   #gone = new Set<string>();
   /** Counts what the operator does in running terminals. */
   #uses = 0;
+  /** Counts what the operator does with the keyboard elsewhere, and `focusTick` when it was last. */
+  #browses = { n: 0, focusTick: 0 };
   #sizes = readSizes();
   /** From before a reload of the window. Its `hosts` go once the terminals have been listed. */
   #remembered = readRemembered();
@@ -872,7 +879,9 @@ export class SessionsStore {
     const back = active && !this.#active;
     this.#active = active;
     this.#syncTick();
-    if (back) this.#guardArrival(null, opts.pointer ?? false);
+    if (!back) return;
+    this.focusWithheld = null;
+    this.#guardArrival(null, opts.pointer ?? false);
   }
 
   #syncTick(): void {
@@ -1058,6 +1067,9 @@ export class SessionsStore {
     for (const { pty } of changes) this.#noteEnded(pty);
     this.ptys = this.ptys.map((p) => (byPty.has(p.ptyId) ? { ...p, ...byPty.get(p.ptyId) } : p));
     this.#moveTabs(new Map(shown.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
+    // A past session that a terminal here has gone on with is not for the next one to replace.
+    const { previewTab } = this;
+    if (previewTab !== null && this.#resolveTab(previewTab)?.pty) this.#arrange(keepTab(this.layout, previewTab));
     this.#remember();
   }
   /** No terminal here runs its session any more. What it wrote until now was its own. */
@@ -1509,8 +1521,14 @@ export class SessionsStore {
     if (this.#alive(ptyId)) this.#uses++;
   }
 
+  /** The operator has taken the keyboard to the explorer or the tabs, or uses it there. */
+  noteBrowsing(): void {
+    this.#browses = { n: this.#browses.n + 1, focusTick: this.focusTick };
+  }
+
   #mark(): Mark {
-    return { selectedTab: this.selectedTab, focusTick: this.focusTick, uses: this.#uses };
+    const { selectedTab, history, focusTick } = this;
+    return { selectedTab, history, focusTick, uses: this.#uses, browses: this.#browses.n };
   }
 
   /** A menu or question that has just closed gives the keyboard back first; that is not a use. */
@@ -1520,13 +1538,17 @@ export class SessionsStore {
 
   /**
    * Opens the tab of something that has just started. A start can take a while; if the operator
-   * has since chosen a tab, or gone on in a running terminal, that stays in front and keeps the
-   * keyboard.
+   * has since chosen a tab, gone on in a running terminal, opened or searched History, or moved
+   * about in the explorer, that stays in front and keeps the keyboard.
    */
   #openStarted(key: string, at: Mark): void {
     const undisturbed =
       this.selectedTab === at.selectedTab && this.focusTick === at.focusTick && this.#uses === at.uses;
-    if (undisturbed || this.selectedTab === key) return this.#openTab(key, { how: 'start' });
+    const browsing = this.#browses.n !== at.browses && this.#browses.focusTick === this.focusTick;
+    const elsewhere = browsing || this.history !== at.history;
+    if (!elsewhere && (undisturbed || this.selectedTab === key)) return this.#openTab(key, { how: 'start' });
+    // It is in front all the same if its tab was.
+    if (this.selectedTab === key) this.focusWithheld = this.focusTick;
     this.#arrange(addTab(keepTab(this.layout, key), key));
   }
 
@@ -1535,6 +1557,7 @@ export class SessionsStore {
     this.#walk = renameOrigin(this.#walk, moves);
     this.#trail = renameTrail(this.#trail, moves);
     this.#recent = renameRecent(this.#recent, moves);
+    if (this.cycling) this.cycling = renameCycle(this.cycling, moves);
     if (this.detailsFor !== null) this.detailsFor = moves.get(this.detailsFor) ?? this.detailsFor;
     for (const from of [...moves.keys()]) if (!this.tabs.includes(from)) moves.delete(from);
     if (moves.size === 0) return;
@@ -1633,9 +1656,9 @@ export class SessionsStore {
     const front = this.selectedTab;
     const layout = key === null || front === null ? this.layout : splitWith(this.layout, key, this.maxGroups);
     if (front === null || layout === this.layout) return false;
-    this.history = null;
     this.#arrange(groupOf(layout, front) < 0 ? layout : selectTab(layout, front));
-    this.focusTick++;
+    if (this.history) this.closeHistory();
+    else this.focusTick++;
     return true;
   }
 
@@ -1679,9 +1702,9 @@ export class SessionsStore {
 
   // ── going places ───────────────────────────────────────────────────────────
 
-  /** A past session that is not open comes back as a preview. */
+  /** A past session that is not open comes back as a preview. One that is open stays what it is. */
   #openAgain(key: string, opts: ArriveOptions): void {
-    this.#openTab(key, { preview: !this.tabs.includes(key), ...opts });
+    this.#openTab(key, { preview: true, ...opts });
   }
 
   /** Opens the waiting session that `next` names. The first time, this place is pinned for Return. */
@@ -1734,7 +1757,7 @@ export class SessionsStore {
     const { cycling } = this;
     this.cycling = null;
     const key = open ? cycling?.keys[cycling.at] : undefined;
-    if (key && key !== this.inFront) this.#openAgain(key, { how: 'cycle', ...opts });
+    if (key && key !== this.inFront && this.#resolveTab(key)) this.#openAgain(key, { how: 'cycle', ...opts });
   }
 
   /** The History view covers the groups; the terminals in them go on as they are. */
@@ -1808,6 +1831,12 @@ export class SessionsStore {
     const next = pressKey(guard, key, this.#clock.now());
     if (next === null) this.releaseGuard(ptyId);
     else if (next !== guard) this.#setGuard(ptyId, next);
+  }
+
+  /** Text that came without keys while they are held, and has been kept from the terminal. */
+  guardDrop(ptyId: string): void {
+    const guard = this.guards.get(ptyId);
+    if (guard) this.#setGuard(ptyId, dropInput(guard, this.#clock.now()));
   }
 
   /** The operator has clicked the terminal, or released it with the keyboard. */
@@ -1914,10 +1943,15 @@ export class SessionsStore {
       (rememberedTabs.length ? layoutOf(rememberedTabs, null) : null) ??
       readLayout(saved.layout, isTabKey) ??
       layoutOf(savedTabs, null);
-    // Tabs opened before the saved layout arrived stay, after the restored ones, and so does what
-    // the operator has in front.
+    // Tabs opened before the saved layout arrived stay, and so does what the operator has in front.
+    // Read late, the saved tabs join those there are: the groups on screen are not rearranged.
     const front = this.selectedTab ?? remembered?.selectedTab ?? savedSelected;
-    for (const key of [...rememberedTabs, ...savedTabs, ...this.tabs]) layout = addTab(layout, key);
+    const late = this.#restored && this.tabs.length > 0;
+    const { preview } = this.layout;
+    const saving = [...rememberedTabs, ...savedTabs];
+    if (late) layout = addFirst(this.layout, [...allTabs(layout), ...saving]);
+    else for (const key of [...saving, ...this.tabs]) layout = addTab(layout, key);
+    if (preview !== null) layout = { ...layout, preview };
     if (front !== null) layout = selectTab(layout, front);
     this.layout = this.stage.widthPx > 0 ? fitLayout(layout, this.maxGroups) : layout;
     this.#noteFront(true);

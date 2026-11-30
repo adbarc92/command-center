@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chordAria, chordLabel, chordText, clashes, commandFor, COMMANDS, keyMap, matchesChord, parseChord, platformOf, readKeyPrefs, type Platform } from './keys';
+import { chordAria, chordLabel, chordText, clashes, commandFor, COMMANDS, controlCode, keyMap, matchesChord, parseChord, platformOf, readKeyPrefs, type Platform } from './keys';
 
 const PLATFORMS: Platform[] = ['mac', 'other'];
 type Init = { key: string; code?: string; mods?: string; altGraph?: boolean };
@@ -40,6 +40,19 @@ describe('the default keys', () => {
   });
 });
 
+describe('a second press of the switcher’s key', () => {
+  it('is said to go to the terminal only where it does', () => {
+    const note = (platform: Platform, chord?: string) =>
+      keyMap(chord === undefined ? {} : { switcher: { chord } }, platform).find((b) => b.command.id === 'switcher')!.note;
+    expect(controlCode(parseChord('Ctrl+K'))).toBe('\x0b');
+    expect([controlCode(parseChord('Meta+K')), controlCode(parseChord('Ctrl+Shift+K')), controlCode(null)]).toEqual([null, null, null]);
+    expect(note('other')).toContain('twice');
+    expect(note('mac')).toBeUndefined();
+    expect(note('other', 'Ctrl+Shift+K')).toBeUndefined();
+    expect(note('mac', 'Ctrl+K')).toContain('twice');
+  });
+});
+
 describe('chords', () => {
   it('are read and written one way', () => {
     expect(chordText(parseChord('Shift+Ctrl+J')!)).toBe('Ctrl+Shift+J');
@@ -61,6 +74,31 @@ describe('chords', () => {
     expect(matchesChord(press({ key: 'j', code: 'KeyC', mods: 'cs' }), j)).toBe(true); // another layout
     expect(matchesChord(press({ key: 'о', code: 'KeyJ', mods: 'cs' }), j)).toBe(true); // Cyrillic
     expect(matchesChord(press({ key: 'h', code: 'KeyJ', mods: 'cs' }), j)).toBe(false);
+  });
+
+  it('match a punctuation mark by what is typed, and by its place only where that types nothing a program could want', () => {
+    const settings = parseChord('Ctrl+Comma')!;
+    const at = (key: string, code: string, mods = 'c') => matchesChord(press({ key, code, mods }), settings);
+    expect(at(',', 'Comma')).toBe(true);
+    expect(at(',', 'KeyM')).toBe(true); // AZERTY
+    expect(at(',', 'KeyW')).toBe(true); // Dvorak
+    expect(at('w', 'Comma')).toBe(false); // Dvorak: Ctrl+W
+    expect(at('g', 'Comma')).toBe(false); // BEPO
+    expect(at(';', 'Comma')).toBe(false); // AZERTY
+    expect(at('\u0431', 'Comma')).toBe(true); // Cyrillic
+    const back = parseChord('Ctrl+Shift+BracketLeft')!;
+    const forward = parseChord('Ctrl+Shift+BracketRight')!;
+    const shifted = (key: string, code: string, chord = back) => matchesChord(press({ key, code, mods: 'cs' }), chord);
+    expect(shifted('{', 'BracketLeft')).toBe(true);
+    expect(shifted('\u00dc', 'BracketLeft')).toBe(true); // QWERTZ has no bracket to hand
+    expect(shifted('Dead', 'BracketLeft')).toBe(true); // AZERTY
+    expect(shifted('{', 'BracketRight')).toBe(true); // JIS
+    expect(shifted('{', 'BracketRight', forward)).toBe(false);
+    expect(shifted('*', 'BracketRight', forward)).toBe(true); // QWERTZ
+    expect(shifted('_', 'BracketLeft')).toBe(false); // Ctrl+_ is undo
+    expect(shifted('@', 'BracketLeft')).toBe(false);
+    expect(shifted('L', 'BracketLeft')).toBe(false);
+    expect(shifted('|', 'Backslash', parseChord('Ctrl+Shift+Backslash')!)).toBe(true);
   });
 
   it('need exactly their modifiers, and are never AltGr', () => {

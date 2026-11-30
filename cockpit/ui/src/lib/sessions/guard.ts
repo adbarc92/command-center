@@ -43,13 +43,19 @@ export interface GuardKey {
   key: string;
   /** Repeated by being held down. */
   repeat?: boolean;
+  /** An input method's, which is composing something with it. */
+  composing?: boolean;
 }
 
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'OS', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock']);
 
+export const isModifier = (key: string): boolean => MODIFIERS.has(key);
+
 /** What a key does while held. Null: it released the guard. No outcome sends the key on. */
-export function pressKey(state: GuardState, { key, repeat = false }: GuardKey, nowMs: number): GuardState | null {
-  if (MODIFIERS.has(key)) return state;
+export function pressKey(state: GuardState, { key, repeat = false, composing = false }: GuardKey, nowMs: number): GuardState | null {
+  if (isModifier(key)) return state;
+  // It may be the Enter that commits what is composed. That counts itself, once it is.
+  if (composing) return { quietSinceMs: nowMs, dropped: state.dropped };
   if (key === 'Enter' && !repeat && isArmed(state, nowMs)) return null;
   // Held down, a key is one key; but it is not a pause.
   return { quietSinceMs: nowMs, dropped: state.dropped + (repeat ? 0 : 1) };

@@ -66,3 +66,11 @@ export function startCycle(recent: readonly string[], current: string | null, by
 export function stepCycle(cycle: Cycle, by: 1 | -1): Cycle {
   return { keys: cycle.keys, at: (cycle.at + by + cycle.keys.length) % cycle.keys.length };
 }
+
+/** What a tab shows has become another session: the round goes on, with it where it was. */
+export function renameCycle(cycle: Cycle, moves: ReadonlyMap<string, string>): Cycle {
+  if (!cycle.keys.some((k) => moves.has(k))) return cycle;
+  const chosen = moves.get(cycle.keys[cycle.at]) ?? cycle.keys[cycle.at];
+  const keys = renameRecent(cycle.keys, moves);
+  return { keys, at: keys.indexOf(chosen) };
+}

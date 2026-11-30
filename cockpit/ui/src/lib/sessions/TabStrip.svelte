@@ -313,7 +313,7 @@
           onclick={(e) => store.selectTab(tab.key, { pointer: byPointer(e) })}
         >
           {#if tab.kind === 'terminal'}<StateGlyph glyph="terminal" size={12} />{/if}
-          <span class="ui-truncate">{tab.title}</span>
+          <span class="ui-truncate" dir="auto">{tab.title}</span>
           {#if waiting}<span class="ui-sr">, waiting on you</span>{/if}
           {#if store.previewTab === tab.key}<span class="ui-sr">, preview</span>{/if}
           {#if tab.pty && !tab.pty.alive}

@@ -1238,7 +1238,7 @@ describe('remembered layout', () => {
     const { store } = setup({ config: { ui: { sessions: 'nonsense' } } });
     await store.start();
     expect(store.tabs).toEqual([]);
-    expect(store.sidebarWidth).toBe(280);
+    expect(store.sidebarWidth).toBe(300);
   });
 });
 

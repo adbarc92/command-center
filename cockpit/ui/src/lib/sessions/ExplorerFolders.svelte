@@ -108,7 +108,7 @@
       onclick={() => ontoggle(node, open)}
     >
       <ChevronRight class="chev" size={14} aria-hidden="true" />
-      <span class="ui-truncate name">{node.name}</span>
+      <span class="ui-truncate name" dir="auto">{node.name}</span>
       {#if node.pinned}<span class="sign" title="Pinned"><Pin size={11} aria-hidden="true" /><span class="ui-sr">Pinned.</span></span>{/if}
       {#if node.hidden}<span class="sign" title="Hidden"><EyeOff size={11} aria-hidden="true" /><span class="ui-sr">Hidden.</span></span>{/if}
       <span class="ui-spacer"></span>
@@ -287,9 +287,10 @@
     display: inline-flex;
     color: var(--fg-subtle);
   }
+  /* The name gives way first: what waits is said in words. */
   .meta {
-    flex: 0 10 auto;
-    min-width: 0;
+    flex: none;
+    max-width: 65%;
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);

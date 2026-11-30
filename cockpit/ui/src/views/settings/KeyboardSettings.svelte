@@ -27,7 +27,8 @@
   <h2 id="set-keys" tabindex="-1">Keyboard</h2>
   <p class="desc">
     These are the keys the app takes; the others go to the terminal that has the keyboard. A key you send to the terminal
-    instead still works while the keyboard is somewhere else. In a terminal, {paste}.
+    instead still works while the keyboard is somewhere else. In a terminal, {paste}. Brackets and the backslash are named
+    as on a US keyboard; where a layout has them elsewhere, the keys in those places work too.
   </p>
 
   {#each found as clash (clash.chord)}
@@ -53,7 +54,7 @@
           <tr data-testid="key-row" data-command={b.command.id} data-clash={clashing.has(b.command.id) ? '' : undefined}>
             <th scope="row">
               {b.command.label}
-              {#if b.command.note}<span class="note">{b.command.note}</span>{/if}
+              {#if b.note}<span class="note">{b.note}</span>{/if}
             </th>
             <td>
               {#if b.label}<kbd class="ui-kbd">{b.label}</kbd>{:else}<span class="ui-subtle">None</span>{/if}

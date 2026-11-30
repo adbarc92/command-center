@@ -85,6 +85,7 @@
   --ansi-bright-cyan: #a2e0e5;
   --ansi-bright-white: #f3f6f8;
   --terminal-min-contrast: 1;
+  --terminal-dim-contrast: 5; /* of text that programs call dim, in both themes */
 
   /* Type. 13 for everything you act on, 12 for what qualifies it, 14 for a live countdown. */
   --font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -366,6 +367,10 @@ input[type='radio']:focus-visible {
 }
 .ui-subtle {
   color: var(--fg-subtle);
+}
+/* With dir="auto", text in either direction is cut at its end; where it starts is for its row to say. */
+.ui-truncate[dir='auto'] {
+  text-align: left;
 }
 .ui-truncate {
   overflow: hidden;

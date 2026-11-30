@@ -4,6 +4,7 @@
 // A command has one id (keys.ts) and one handler, registered by the component that can do it. Keys,
 // the switcher and buttons all run commands by id, so they agree on what is possible.
 
+import { flushSync } from 'svelte';
 import { commandFor, type CommandId } from '../sessions/keys';
 import type { SessionsStore } from '../sessions/store.svelte';
 
@@ -35,12 +36,23 @@ class Workbench {
   /** A question is on screen that a key must not go past. */
   asking = $state(false);
 
+  /** What closes the menu that is open. */
+  #closeMenu: (() => void) | null = null;
+
   #handlers = $state.raw<ReadonlyMap<CommandId, CommandHandler>>(new Map());
 
   /** A dialog is open, and keeps the keyboard. */
   readonly blocked: boolean = $derived.by(
     () => this.asking || this.switcher !== null || this.newSession !== null || !!this.store?.cycling,
   );
+
+  /** A menu has opened. Returns what to call once it has closed. */
+  menuOpened(close: () => void): () => void {
+    this.#closeMenu = close;
+    return () => {
+      if (this.#closeMenu === close) this.#closeMenu = null;
+    };
+  }
 
   show(view: Destination, { pointer = false }: { pointer?: boolean } = {}): void {
     this.byPointer = pointer;
@@ -84,6 +96,12 @@ class Workbench {
     if (!sessionsInFront && store.prefs.binding(id).command.scope !== 'app') return false;
     event.preventDefault();
     event.stopPropagation();
+    // Held down, it is still one press.
+    if (event.repeat && !store.prefs.binding(id).command.repeats) return true;
+    if (this.#closeMenu) {
+      // It goes first, and gives the keyboard back: what is run may take it elsewhere.
+      flushSync(this.#closeMenu);
+    }
     this.run(id, { event });
     return true;
   }
@@ -96,6 +114,7 @@ class Workbench {
     this.switcher = null;
     this.newSession = null;
     this.asking = false;
+    this.#closeMenu = null;
     this.#handlers = new Map();
   }
 }

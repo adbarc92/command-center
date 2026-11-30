@@ -1,7 +1,9 @@
 <script lang="ts">
-  // A small modal dialog: traps Tab, closes on Escape or a click outside, and gives focus
-  // back to whatever had it. Put `data-autofocus` on the control that should start focused.
+  // A small modal dialog: what is behind it is inert, Tab stays inside, Escape or a click outside
+  // closes it, and focus goes back to whatever had it. Put `data-autofocus` on the control that should
+  // start focused.
   import { onMount, type Snippet } from 'svelte';
+  import { putInFront } from './in-front';
   import { onBeside } from './switcher-go';
 
   interface Props {
@@ -14,6 +16,7 @@
   let { title, onclose, wide = false, children }: Props = $props();
 
   const uid = $props.id();
+  let scrim: HTMLDivElement;
   let panel: HTMLDivElement;
 
   function focusable(): HTMLElement[] {
@@ -24,8 +27,12 @@
 
   onMount(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const back = putInFront(scrim);
     (panel.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0] ?? panel).focus();
-    return () => previous?.focus?.();
+    return () => {
+      back();
+      previous?.focus?.();
+    };
   });
 
   function onkeydown(event: KeyboardEvent) {
@@ -38,20 +45,23 @@
     if (event.key !== 'Tab') return;
     const items = focusable();
     if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    // Also from the dialog itself, which a click on its words gives the keyboard to.
+    if (event.shiftKey ? at > 0 : at >= 0 && at < items.length - 1) return;
+    event.preventDefault();
+    items.at(event.shiftKey ? -1 : 0)!.focus();
+  }
+
+  /** The keyboard can be nowhere, when what had it has gone or been disabled. */
+  function onwindowkey(event: KeyboardEvent) {
+    if (!scrim.hasAttribute('inert') && !panel.contains(event.target as Node)) onkeydown(event);
   }
 </script>
 
+<svelte:window onkeydowncapture={onwindowkey} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="scrim" onmousedown={(e) => onBeside(e, onclose)}>
+<div class="scrim" bind:this={scrim} onmousedown={(e) => onBeside(e, onclose)}>
   <div class="panel" class:wide role="dialog" aria-modal="true" aria-labelledby={uid} tabindex="-1" bind:this={panel} {onkeydown}>
     <h2 id={uid}>{title}</h2>
     {@render children()}

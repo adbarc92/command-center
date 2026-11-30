@@ -2,7 +2,7 @@
   // Shown over a terminal whose keys are held (guard.ts). It covers the terminal, so a click
   // releases it without reaching the program, and it changes no layout, so nothing is resized.
   // What it says is said to screen readers by the view, once (views/Sessions.svelte).
-  import type { GuardState } from './guard';
+  import { GUARD_PAUSE_MS, type GuardState } from './guard';
   import type { SessionsStore } from './store.svelte';
 
   interface Props {
@@ -13,6 +13,15 @@
     place?: 'top' | 'bottom';
   }
   let { store, ptyId, guard, place = 'top' }: Props = $props();
+
+  /** There has been a pause: Enter lets keys through. Each key pressed starts it over. */
+  let lit = $state(false);
+  $effect(() => {
+    void guard;
+    lit = false;
+    const timer = setTimeout(() => (lit = true), GUARD_PAUSE_MS);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 <!-- The keyboard's way is Enter, which the terminal takes. -->
@@ -28,8 +37,7 @@
     <span>Keys are held, so this jump cannot answer anything.</span>
     <span class="how">
       Pause, then press
-      <!-- Lit once there has been a pause: each key pressed starts it over. -->
-      {#key guard.quietSinceMs}<kbd class="ui-kbd">Enter</kbd>{/key}
+      <kbd class="ui-kbd" data-lit={lit}>Enter</kbd>
       or click here to type.
     </span>
     {#if guard.dropped > 0}
@@ -73,12 +81,9 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     color: var(--fg);
-    animation: light 0.6s step-end;
   }
-  @keyframes light {
-    from {
-      color: var(--fg-muted);
-      border-color: transparent;
-    }
+  kbd[data-lit='false'] {
+    color: var(--fg-muted);
+    border-color: transparent;
   }
 </style>

@@ -46,6 +46,12 @@ describe('held keys', () => {
     expect(pressKey(state, { key: 'Enter' }, state.quietSinceMs + 600)).toBeNull();
   });
 
+  it('a key that an input method composes with neither lets them through nor counts: what is composed does', () => {
+    const state = hold(0);
+    expect(pressKey(state, { key: 'Enter', composing: true }, 5000)).toEqual({ quietSinceMs: 5000, dropped: 0 });
+    expect(pressKey(state, { key: 'Process', composing: true }, 5000)).toEqual({ quietSinceMs: 5000, dropped: 0 });
+  });
+
   it('modifiers alone are no keys', () => {
     const state = hold(0);
     for (const key of ['Shift', 'Control', 'Alt', 'Meta']) expect(pressKey(state, { key }, 100)).toBe(state);

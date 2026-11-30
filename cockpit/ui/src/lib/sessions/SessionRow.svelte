@@ -71,7 +71,7 @@
     {onclick}
     ondblclick={() => store.keepTab(key)}
   >
-    <span class="ui-truncate title">{title}</span>
+    <span class="ui-truncate title" dir="auto">{title}</span>
     {#if badge}<ProfileBadge {badge} name={displayText(store.profileOf(summary.id)?.label ?? '')} />{/if}
     {#if cold}
       <span class="meta ice" data-testid="cache-readout"><Snowflake size={12} aria-hidden="true" />{cacheWords(standing, store.now)}</span>

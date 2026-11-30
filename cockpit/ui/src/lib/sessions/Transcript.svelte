@@ -389,9 +389,13 @@
     </div>
   {/if}
 
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
+  <!-- In the tab order itself: not every engine lets the keyboard scroll what is not. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex, a11y_mouse_events_have_key_events -->
   <div
     class="entries"
+    role="region"
+    aria-label="Transcript"
+    tabindex="0"
     bind:this={scroller}
     onclick={onlinkclick}
     onauxclick={onlinkclick}

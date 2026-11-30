@@ -263,13 +263,13 @@
     flex: none;
   }
   .name {
-    flex: 1 0 auto;
-    max-width: 55%;
+    flex: 0 0 40%;
     font-size: var(--fs-md);
     color: var(--fg);
   }
+  /* Each starts where the ones above do. */
   .where {
-    flex: 0 1 auto;
+    flex: 1;
     color: var(--fg-subtle);
   }
   .unused {

@@ -13,12 +13,6 @@ export async function goTo(store: SessionsStore, by: ByPointer, move: () => void
   if (!store.selected?.pty && !store.history) workbench.run('leave');
 }
 
-/** Puts an element outside the view it belongs to, which may be hidden. */
-export function overEverything(node: HTMLElement): () => void {
-  document.body.append(node);
-  return () => node.remove();
-}
-
 /** Closes what floats on a press beside it, which must not take the keyboard from where it goes back to. */
 export function onBeside(event: MouseEvent, close: () => void): void {
   if (event.target !== event.currentTarget) return;

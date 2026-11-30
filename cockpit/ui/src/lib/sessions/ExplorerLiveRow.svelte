@@ -97,7 +97,7 @@
     <span class="mark"><StateGlyph glyph={glyphOf(s)} {urgent} /></span>
     <span class="lines">
       <span class="line">
-        <span class="ui-truncate title">{title}</span>
+        <span class="ui-truncate title" dir="auto">{title}</span>
         {#if waiting && s.elsewhere}<StateGlyph glyph="elsewhere" label="In another window" size={12} />{/if}
         {#if badge}<ProfileBadge {badge} name={profile ?? ''} />{/if}
       </span>
@@ -107,7 +107,7 @@
         {:else}
           <span class="ui-sr">{words.state}.</span>
         {/if}
-        <span class="ui-truncate place">{place}</span>
+        <span class="ui-truncate place" dir="auto">{place}</span>
         {#if words.extra}<span class="ui-truncate extra">{words.extra}</span>{/if}
         {#if s.here}<span class="ui-sr" data-testid="live-mark">Running in this window.</span>{/if}
         {#if s.phase !== 'none'}

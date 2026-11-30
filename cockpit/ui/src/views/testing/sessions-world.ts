@@ -87,6 +87,9 @@ export function typingTerminals(): ReturnType<typeof fakeTerminals> {
       super.focus();
       this.textarea.focus();
     }
+    clearInput() {
+      this.textarea.value = '';
+    }
   }
   return {
     made,

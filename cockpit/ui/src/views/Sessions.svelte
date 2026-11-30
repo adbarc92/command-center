@@ -65,6 +65,7 @@
   let root: HTMLDivElement;
   let stage = $state<HTMLDivElement | null>(null);
   let confirmEnd = $state.raw<TabView | null>(null);
+  let keepButton = $state<HTMLButtonElement | null>(null);
   /** The terminal the switcher was opened from. */
   let switcherFrom = $state<string | null>(null);
 
@@ -278,10 +279,11 @@
       can: ready,
       run: ({ pointer }) => {
         workbench.show('sessions', { pointer });
-        store?.openHistory();
+        // Open already, it keeps what it shows, and its search gets the keyboard.
+        store?.openHistory(store.history ?? {});
       },
     },
-    split: { can: () => !!store && (store.layout.groups.length > 1 || store.splitCandidate !== null), run: () => store?.splitOrJoin() },
+    split: { can: () => !!store?.inFront && (store.layout.groups.length > 1 || store.splitCandidate !== null), run: () => store?.splitOrJoin() },
     otherGroup: {
       can: () => (store?.layout.groups.length ?? 1) > 1,
       run: ({ pointer }) => void go({ pointer }, (s) => s.stepGroup(1, { pointer })),
@@ -292,10 +294,17 @@
       can: () => !!store?.inFront,
       run: ({ pointer }) => void go({ pointer }, (s) => s.inFront && s.closeTab(s.inFront, { pointer })),
     },
-    leave: { can: ready, run: focusTabs },
+    leave: {
+      can: ready,
+      run: ({ event }) => {
+        if (event) store?.noteBrowsing();
+        focusTabs();
+      },
+    },
     explorer: {
       can: ready,
       run: async () => {
+        store?.noteBrowsing();
         if (!store?.explorerOpen) store?.setExplorerOpen(true);
         await tick();
         const nav = root.querySelector<HTMLElement>('[data-testid="explorer"] [data-nav][aria-current="true"]');
@@ -314,6 +323,7 @@
     filter: {
       can: ready,
       run: async () => {
+        store?.noteBrowsing();
         if (!store?.explorerOpen) store?.setExplorerOpen(true);
         await tick();
         root.querySelector<HTMLInputElement>('[data-testid="explorer"] input[type="search"]')?.select();
@@ -334,8 +344,19 @@
     }
   }
 
+  /** Whether what was asked about still runs where it did. */
+  const stillRuns = $derived.by(() => {
+    const asked = confirmEnd?.pty;
+    const now = store?.ptys.find((p) => p.ptyId === asked?.ptyId);
+    return !!now?.alive && now.sessionId === asked?.sessionId;
+  });
+  // The question stays until it is answered, so that no key meant for it goes to a terminal.
+  $effect(() => {
+    if (confirmEnd && !stillRuns) void tick().then(() => keepButton?.focus());
+  });
+
   async function endConfirmed() {
-    const tab = confirmEnd;
+    const tab = stillRuns ? confirmEnd : null;
     confirmEnd = null;
     if (!tab?.pty || !store) return;
     actionError = null;
@@ -347,7 +368,7 @@
   }
 
   // What to open when no tab is.
-  const EMPTY_WAITING = 3;
+  const EMPTY_WAITING = 6;
   const EMPTY_RECENT = 4;
   const nothingOpen = $derived(store?.selectedTab === null);
   const lately = $derived.by(() => {
@@ -438,7 +459,7 @@
               {blocked}
               error={pty.sessionId ? (store.tabErrors[`s:${pty.sessionId}`] ?? null) : null}
               onresume={summary && store.resumeProfile(summary) ? () => void store?.resume(summary.id) : undefined}
-              onclose={() => store?.closeTab(pty.sessionId ? `s:${pty.sessionId}` : `t:${pty.ptyId}`)}
+              onclose={(by) => store?.closeTab(pty.sessionId ? `s:${pty.sessionId}` : `t:${pty.ptyId}`, by)}
             />
           </div>
         {/each}
@@ -468,6 +489,7 @@
         {#each groups as group (group.id)}
           {@const tab = group.selected}
           {#if !tab}
+            {@const all = store.sections.waiting.length}
             {@const waiting = store.sections.waiting.slice(0, EMPTY_WAITING)}
             <div class="slot empty" inert={covered} data-testid="sessions-empty">
               <div class="ui-empty">
@@ -484,7 +506,7 @@
                   <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
                 </div>
                 {#if waiting.length > 0}
-                  <h3>Waiting on you</h3>
+                  <h3>Waiting on you <span class="ui-num">{all.toLocaleString()}</span></h3>
                   <ul>
                     {#each waiting as s (s.id)}
                       <li>
@@ -494,6 +516,11 @@
                       </li>
                     {/each}
                   </ul>
+                  {#if all > waiting.length}
+                    <button type="button" class="ui-btn ghost small more" onclick={() => openSwitcher('')}>
+                      Show all {all.toLocaleString()}
+                    </button>
+                  {/if}
                 {/if}
                 {#if lately.length > 0}
                   <h3>Recent</h3>
@@ -536,17 +563,24 @@
     {/if}
 
     {#if confirmEnd}
-      <Modal title={confirmEnd.kind === 'session' ? 'End this session?' : 'End this terminal?'} onclose={() => (confirmEnd = null)}>
-        <p class="confirm">
-          “<bdi>{confirmEnd.title}</bdi>” is running in this window. Ending it stops the process now, and anything it is
-          in the middle of is cut off.
-          {#if confirmEnd.kind === 'session'}The transcript is kept, so you can resume the session later.{/if}
+      {@const what = confirmEnd.kind === 'session' ? 'session' : 'terminal'}
+      <Modal title={stillRuns ? `End this ${what}?` : 'Nothing to end'} onclose={() => (confirmEnd = null)}>
+        <p class="confirm" aria-live="polite">
+          {#if stillRuns}
+            “<bdi>{confirmEnd.title}</bdi>” is running in this window. Ending it stops the process now, and anything it is
+            in the middle of is cut off.
+            {#if confirmEnd.kind === 'session'}The transcript is kept, so you can resume the session later.{/if}
+          {:else}
+            “<bdi>{confirmEnd.title}</bdi>” has ended, or its terminal has gone on with another session.
+          {/if}
         </p>
         <div class="row end">
-          <button type="button" class="ui-btn ghost" data-autofocus onclick={() => (confirmEnd = null)}>Keep running</button>
-          <button type="button" class="ui-btn danger" onclick={endConfirmed}>
-            {confirmEnd.kind === 'session' ? 'End session' : 'End terminal'}
+          <button type="button" class="ui-btn ghost" data-autofocus bind:this={keepButton} onclick={() => (confirmEnd = null)}>
+            {stillRuns ? 'Keep running' : 'Close'}
           </button>
+          {#if stillRuns}
+            <button type="button" class="ui-btn danger" onclick={endConfirmed}>End {what}</button>
+          {/if}
         </div>
       </Modal>
     {/if}
@@ -683,6 +717,13 @@
   }
   .empty .ui-row {
     font-size: var(--fs-sm);
+  }
+  .empty h3 .ui-num {
+    font-weight: 400;
+  }
+  .empty .more {
+    align-self: flex-start;
+    margin-top: calc(-1 * var(--sp-2));
   }
   .loading {
     margin: 0;

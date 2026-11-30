@@ -44,6 +44,8 @@ export interface Command {
   label: string;
   /** Said under the label in Settings. */
   note?: string;
+  /** Also while it is held down. */
+  repeats?: boolean;
   /** `app`: also while Settings is in front. `sessions`: only in the Sessions view. */
   scope: 'app' | 'sessions';
   chord: Readonly<Record<Platform, string>>;
@@ -82,8 +84,8 @@ export const COMMANDS: readonly Command[] = [
   { id: 'history', label: 'Search all history', scope: 'app', chord: shifted('Y') },
   { id: 'split', label: 'Split, or join', scope: 'sessions', chord: { mac: 'Meta+Backslash', other: 'Ctrl+Shift+Backslash' } },
   { id: 'otherGroup', label: 'Go to the next group', scope: 'sessions', chord: shifted('G') },
-  { id: 'nextTab', label: 'Next tab', scope: 'sessions', chord: both('Ctrl+Shift+PageDown') },
-  { id: 'previousTab', label: 'Previous tab', scope: 'sessions', chord: both('Ctrl+Shift+PageUp') },
+  { id: 'nextTab', label: 'Next tab', repeats: true, scope: 'sessions', chord: both('Ctrl+Shift+PageDown') },
+  { id: 'previousTab', label: 'Previous tab', repeats: true, scope: 'sessions', chord: both('Ctrl+Shift+PageUp') },
   { id: 'closeTab', label: 'Close tab', note: 'The session keeps running.', scope: 'sessions', chord: shifted('W') },
   { id: 'leave', label: 'From a terminal to its tab', scope: 'sessions', chord: both('Ctrl+Shift+L'), locked: true },
   { id: 'explorer', label: 'Go to the explorer', scope: 'sessions', chord: shifted('E') },
@@ -143,18 +145,39 @@ export function chordAria(text: string): string {
 type KeyEvent = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'> &
   Partial<Pick<KeyboardEvent, 'getModifierState'>>;
 
-/** A letter counts by what it types, or by its place where it types no Latin letter. */
-function isKey(event: KeyEvent, key: string): boolean {
-  if (key.length > 1) return event.code === key || event.key === key;
-  const typed = event.key.toLowerCase();
-  return /^[a-z]$/.test(typed) ? typed === key.toLowerCase() : event.code === `Key${key}`;
+/** What the marks type, without and with Shift. */
+const MARKS: Readonly<Record<string, string>> = { Comma: ',<', Backslash: '\\|', BracketLeft: '[{', BracketRight: ']}' };
+
+/**
+ * A letter counts by what it types, or by its place where it types no Latin letter. So does a mark,
+ * which many layouts have elsewhere or not at all: in its place may be a letter, and Ctrl with that is
+ * a program's. With Shift as well, no program is sent anything but for what is typed as @ or _.
+ */
+function isKey(event: KeyEvent, { key, shift, meta }: Chord): boolean {
+  if (key.length === 1) {
+    const typed = event.key.toLowerCase();
+    return /^[a-z]$/.test(typed) ? typed === key.toLowerCase() : event.code === `Key${key}`;
+  }
+  const marks = MARKS[key];
+  if (!marks) return event.code === key || event.key === key;
+  const typed = event.key;
+  if (typed.length === 1 && marks.slice(0, shift ? 2 : 1).includes(typed)) return true;
+  if (event.code !== key) return false;
+  if (typed.length !== 1 || typed > '~') return true;
+  return (shift || meta) && !/[A-Za-z0-9@_]/.test(typed) && !Object.values(MARKS).some((m) => m.includes(typed));
 }
 
 export function matchesChord(event: KeyEvent, chord: Chord): boolean {
   if (event.ctrlKey !== chord.ctrl || event.shiftKey !== chord.shift) return false;
   if (event.altKey !== chord.alt || event.metaKey !== chord.meta) return false;
   // AltGr types a character, and is reported as Ctrl and Alt.
-  return !event.getModifierState?.('AltGraph') && isKey(event, chord.key);
+  return !event.getModifierState?.('AltGraph') && isKey(event, chord);
+}
+
+/** What a chord sends a terminal; null when it stands for nothing there. */
+export function controlCode(chord: Chord | null): string | null {
+  if (!chord?.ctrl || chord.shift || chord.alt || chord.meta || !/^[A-Z]$/.test(chord.key)) return null;
+  return String.fromCharCode(chord.key.charCodeAt(0) & 0x1f);
 }
 
 // ── the map in effect ────────────────────────────────────────────────────────
@@ -175,6 +198,8 @@ export interface Binding {
   parsed: Chord | null;
   label: string;
   aria: string;
+  /** Said under the command's name in Settings, where it is so. */
+  note: string | undefined;
   /** Given back to the terminal. */
   terminal: boolean;
 }
@@ -184,12 +209,15 @@ export function keyMap(prefs: KeyPrefs, platform: Platform): Binding[] {
     const pref = command.locked ? undefined : prefs[command.id];
     const own = pref?.chord;
     const chord = own !== undefined && (own === '' || parseChord(own)) ? own : command.chord[platform];
+    const parsed = parseChord(chord);
     return {
       command,
       chord,
-      parsed: parseChord(chord),
+      parsed,
       label: chordLabel(chord, platform),
       aria: chordAria(chord),
+      // Pressed twice, the switcher's key goes to a terminal only if it stands for something there.
+      note: command.id === 'switcher' && controlCode(parsed) === null ? undefined : command.note,
       terminal: pref?.terminal ?? false,
     };
   });

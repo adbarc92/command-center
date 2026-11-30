@@ -7,9 +7,10 @@
   import { theme } from '../shell/theme.svelte';
   import { openExternal } from './api';
   import { displayLink, errorText } from './format';
+  import { byPointer, isModifier } from './guard';
   import GuardOverlay from './GuardOverlay.svelte';
   import { commandFor } from './keys';
-  import type { SessionsStore } from './store.svelte';
+  import type { ByPointer, SessionsStore } from './store.svelte';
   import { readTerminalTheme, type TerminalAdapter, type TerminalFactory } from './terminal';
   import type { PtyInfo } from './types';
 
@@ -25,7 +26,7 @@
     factory: TerminalFactory;
     /** Set when the session can be resumed after it ends. */
     onresume?: () => void;
-    onclose: () => void;
+    onclose: (by: ByPointer) => void;
     /** Why the last resume failed, if it did. */
     error?: string | null;
   }
@@ -111,8 +112,11 @@
     // Something started earlier must not come to the front over a terminal that is in use.
     const onuse = () => store.noteUse(ptyId);
     for (const type of ['focusin', 'keydown', 'pointerdown', 'paste']) host.addEventListener(type, onuse, true);
-    // Held keys never get as far as the widget. (What comes in some other way, the store drops.)
+    // Held keys never get as far as the widget, nor does text that comes without any. (What gets
+    // past that, such as what is pasted, the store drops.)
     host.addEventListener('keydown', onheldkey, true);
+    for (const type of COMPOSITION) host.addEventListener(type, oncomposition, true);
+    for (const type of ['beforeinput', 'input']) host.addEventListener(type, onheldinput, true);
 
     return () => {
       disposed = true;
@@ -124,12 +128,78 @@
     };
   });
 
+  /**
+   * Keys that are down, and whether the terminal is to have them. One that went down while keys were
+   * held, or somewhere else before the keyboard came here, is not its own however long it repeats.
+   */
+  const presses = new Map<string, boolean>();
+
+  /** What a key is told by until it is let go of. Without a code, only one that Shift does not change. */
+  const keyName = ({ code, key }: KeyboardEvent) => code || (key.length > 1 && !isModifier(key) ? key : '');
+
   function onheldkey(event: KeyboardEvent) {
-    if (!store.guardOf(pty.ptyId)) return;
+    const key = keyName(event);
+    const composing = event.isComposing || event.keyCode === 229;
+    const held = store.guardOf(pty.ptyId) !== null;
+    const own = !held && (presses.get(key) ?? (!event.repeat || isModifier(event.key) || !key));
+    // macOS says nothing of a key let go of while Command is down.
+    if (key && !event.metaKey && !isModifier(event.key)) presses.set(key, own);
+    // One that an input method has, for what it was given while keys were held, is not the terminal's.
+    if (own && !(composing && composition === 'held')) return;
     event.preventDefault();
     event.stopPropagation();
-    store.guardKey(pty.ptyId, event);
+    if (held) store.guardKey(pty.ptyId, { key: event.key, repeat: event.repeat, composing });
   }
+
+  function onkeyup(event: KeyboardEvent) {
+    presses.delete(keyName(event));
+  }
+
+  const COMPOSITION = ['compositionstart', 'compositionupdate', 'compositionend'] as const;
+  /** A composition under way: begun while keys were held, of which nothing is sent on, or not. */
+  let composition: 'held' | 'free' | null = null;
+  let settling: ReturnType<typeof setTimeout> | undefined;
+
+  function oncomposition(event: CompositionEvent) {
+    if (event.type === 'compositionstart') {
+      clearTimeout(settling);
+      composition = guard ? 'held' : 'free';
+    }
+    const held = composition === 'held' || (composition === null && guard !== null);
+    if (held) event.stopPropagation();
+    if (event.type !== 'compositionend') return;
+    if (!held) {
+      composition = null;
+      return;
+    }
+    if (event.data) store.guardDrop(pty.ptyId);
+    // Its text may be put into the field only after this.
+    settling = setTimeout(() => {
+      composition = null;
+      term?.clearInput?.();
+    });
+  }
+
+  function onheldinput(event: Event) {
+    const composed = composition === 'held';
+    if (composition === 'free' || (!composed && !guard)) return;
+    event.stopPropagation();
+    if (composed) return;
+    if (event.type === 'input') {
+      term?.clearInput?.();
+      return;
+    }
+    event.preventDefault();
+    store.guardDrop(pty.ptyId);
+  }
+
+  // Whatever the field was given meanwhile would be sent with the next thing composed.
+  let wasHeld = false;
+  $effect(() => {
+    const held = guard !== null;
+    if (wasHeld && !held && composition === null) term?.clearInput?.();
+    wasHeld = held;
+  });
 
   /** What is under the overlay of held keys can be read through. */
   function onwheel(event: WheelEvent) {
@@ -178,8 +248,8 @@
     if (shown) findPlace();
   });
   $effect(() => {
-    void store.focusTick;
-    if (term && wanted) focusWanted = true;
+    const withheld = store.focusTick === store.focusWithheld;
+    if (term && wanted && !withheld) focusWanted = true;
   });
   $effect(() => {
     void store.focusTick;
@@ -193,6 +263,8 @@
     pty.exitCode === null ? 'The process has ended.' : `The process has ended with exit code ${pty.exitCode}.`,
   );
 </script>
+
+<svelte:window onkeyupcapture={onkeyup} />
 
 <div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={visible}>
   <div class="wrap" {onwheel}>
@@ -223,7 +295,7 @@
           {#if onresume}
             <button type="button" class="ui-btn small" onclick={onresume}>Resume</button>
           {/if}
-          <button type="button" class="ui-btn small" onclick={onclose}>Close</button>
+          <button type="button" class="ui-btn small" onclick={(e) => onclose({ pointer: byPointer(e) })}>Close</button>
         </div>
       {/if}
     </div>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AppConfigStore, defaultConfig } from '../config.svelte';
 import { POLL_MS, SessionsStore } from './store.svelte';
-import { FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
+import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
 import type { AppConfig, LiveSession, PtyInfo, SessionSummary } from './types';
 
 // What the store does with the parts of the workbench: attention, Next and Return, back and forward,
@@ -271,6 +272,37 @@ describe('back, forward and the most recent', () => {
     store.endCycle(false);
     expect(store.selectedTab).toBe('s:a');
   });
+
+  it('a round goes on with a terminal whose session changes under it, and opens no second tab for it', async () => {
+    const w = hosted({ a: {}, d: {} });
+    const { store, api, poll } = await start({
+      ...w,
+      ptys: [...w.ptys, ptyInfo({ ptyId: 'sh' })],
+      sessions: [...w.sessions, summary({ id: 'zz' }), summary({ id: 'dd' })],
+    });
+    store.openTerminal('sh');
+    store.openSession('d');
+    store.openSession('a');
+    store.cycle(1);
+    store.cycle(1);
+    expect(store.cycling!.keys).toEqual(['s:a', 's:d', 't:sh']);
+    api.live = [api.live[0], liveSession({ sessionId: 'dd', ptyId: 'p-d' }), liveSession({ sessionId: 'zz', ptyId: 'sh' })];
+    await poll();
+    await poll();
+    expect(store.cycling).toEqual({ keys: ['s:a', 's:dd', 's:zz'], at: 2 });
+    store.endCycle(true);
+    expect(show(store)).toBe('(zz* dd a)');
+    expect(store.selected?.pty?.ptyId).toBe('sh');
+
+    store.cycle(1);
+    store.cycle(1);
+    api.live = [api.live[0], liveSession({ sessionId: 'd', ptyId: 'p-d' }), api.live[2]];
+    await poll();
+    await poll();
+    store.endCycle(true);
+    expect(store.selected).toMatchObject({ key: 's:d', pty: { ptyId: 'p-d' } });
+    expect(show(store)).toBe('(zz d* a)');
+  });
 });
 
 describe('the preview tab', () => {
@@ -287,6 +319,94 @@ describe('the preview tab', () => {
     store.openSession('p', { preview: true });
     store.keepTab('s:p');
     expect(show(store)).toBe('(q live p*)');
+  });
+
+  it('is not the one that a terminal here has gone on with, which the next past session must not replace', async () => {
+    const w = hosted({ d: {} });
+    const { store, api, poll } = await start({ ...w, sessions: [...w.sessions, summary({ id: 'p1' }), summary({ id: 'p2' })] });
+    store.openSession('d');
+    store.openSession('p1', { preview: true });
+    expect(show(store)).toBe('(d p1*?)');
+    api.live = [liveSession({ sessionId: 'p1', ptyId: 'p-d' })];
+    await poll();
+    await poll();
+    expect(show(store)).toBe('(p1*)');
+    expect(store.selected?.pty?.ptyId).toBe('p-d');
+    store.openSession('p2', { preview: true });
+    expect(show(store)).toBe('(p1 p2*?)');
+  });
+
+  it('stays one when the keyboard comes back to it', async () => {
+    const w = hosted({ a: {} });
+    const { store } = await start({ ...w, sessions: [...w.sessions, summary({ id: 'p1' })] });
+    store.openSession('a');
+    store.openSession('p1', { preview: true });
+    store.openSession('a');
+    store.goAlong(-1);
+    expect(show(store)).toBe('(a p1*?)');
+    store.openSession('a');
+    store.cycle(1);
+    store.endCycle(true);
+    expect(show(store)).toBe('(a p1*?)');
+  });
+});
+
+describe('what starts late', () => {
+  const late = async () => {
+    const w = hosted({ a: {} });
+    const s = await start({ ...w, sessions: [...w.sessions, summary({ id: 'past' })] });
+    const gate = deferred<void>();
+    const spawn = s.api.spawnImpl;
+    s.api.spawnImpl = async (req) => {
+      await gate.promise;
+      return spawn(req);
+    };
+    return { ...s, gate };
+  };
+  const starts: [string, (s: SessionsStore) => Promise<void>][] = [
+    ['a resumed session', (s) => s.resume('past')],
+    ['a new session', (s) => s.startSession({ cwd: 'C:/work/alpha', profileId: 'claude' })],
+  ];
+
+  it.each(starts)('%s leaves History open while the operator searches it', async (name, run) => {
+    for (const front of ['a', 'past']) {
+      sessionStorage.clear();
+      const { store, gate } = await late();
+      store.openSession(front, { preview: true });
+      const started = run(store);
+      store.openHistory();
+      store.openHistory({ query: 'x' });
+      const tick = store.focusTick;
+      gate.resolve();
+      await started;
+      expect(store.history).toMatchObject({ query: 'x' });
+      expect([store.focusTick, store.selectedTab]).toEqual([tick, `s:${front}`]);
+      const same = front === 'past' && name === 'a resumed session';
+      expect(store.tabs).toHaveLength(same ? 1 : 2);
+      expect(store.previewTab).toBe(front === 'past' && !same ? 's:past' : null);
+    }
+  });
+
+  it.each(starts)('%s asked for from History is gone to', async (_name, run) => {
+    const { store, gate } = await late();
+    store.openSession('a');
+    store.openHistory({ query: 'x' });
+    const started = run(store);
+    gate.resolve();
+    await started;
+    expect(store.history).toBeNull();
+    expect(store.selectedTab).not.toBe('s:a');
+  });
+
+  it.each(starts)('%s does not come to the front while the keyboard is used in the explorer', async (_name, run) => {
+    const { store, gate } = await late();
+    store.openSession('a');
+    const started = run(store);
+    store.noteBrowsing();
+    const tick = store.focusTick;
+    gate.resolve();
+    await started;
+    expect([store.focusTick, store.selectedTab, store.tabs.length]).toEqual([tick, 's:a', 2]);
   });
 });
 
@@ -382,6 +502,37 @@ describe('groups', () => {
     const saved = config.saved().ui.sessions as Record<string, unknown>;
     expect(saved).toMatchObject({ collapsed: ['c:/x'], openTabs: ['s:a', 's:c'], selectedTab: 's:c', layout: { focus: 0 } });
     expect(saved).not.toHaveProperty('inspectorOpen');
+  });
+
+  it('are left as they are when settings that could not be read at first are read after all', async () => {
+    let fail = true;
+    const saved: AppConfig = { ...defaultConfig(), ui: { sessions: { openTabs: ['s:p2', 's:a'], selectedTab: 's:p2' } } };
+    const config = new AppConfigStore(
+      {
+        get: async () => {
+          if (fail) throw new Error('locked');
+          return structuredClone(saved);
+        },
+        set: async () => {},
+      },
+      0,
+      [],
+    );
+    const clock = new FakeClock();
+    const w = hosted({ a: {}, b: {}, c: {} });
+    const api = fakeApi({ ...w, sessions: [...w.sessions, summary({ id: 'p1' }), summary({ id: 'p2' })], now: () => clock.now() });
+    const store = new SessionsStore({ api, clock, config });
+    stores.push(store);
+    await store.start();
+    for (const id of ['a', 'b']) store.openSession(id);
+    store.openSession('p1', { preview: true });
+    store.split('s:c');
+    const before = show(store);
+    expect(before).toBe('(a b p1*?) | c*');
+    fail = false;
+    await config.retry();
+    await settle();
+    expect(show(store)).toBe('(p2 a b p1*?) | c*');
   });
 
   it('what ends and is closed goes from its group only', async () => {
@@ -552,6 +703,16 @@ describe('the approval guard', () => {
     store.prefs.setGuard('never');
     store.openSession('ask');
     expect(store.guards.size).toBe(0);
+  });
+
+  it('does when History, which covers it, is left by splitting', async () => {
+    const { store } = await start(hosted({ ask: { status: 'waiting' }, b: {} }));
+    store.openSession('ask', { pointer: true });
+    store.openHistory();
+    expect(store.guardOf('p-ask')).toBeNull();
+    store.split();
+    expect([store.history, show(store)]).toEqual([null, '(ask*) | b*']);
+    expect(store.guardOf('p-ask')).not.toBeNull();
   });
 
   it('never holds what has just been started or resumed', async () => {

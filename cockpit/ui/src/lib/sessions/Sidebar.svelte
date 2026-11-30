@@ -127,6 +127,7 @@
   // ── keys ───────────────────────────────────────────────────────────────────
 
   function onkeydown(event: KeyboardEvent) {
+    store.noteBrowsing();
     const row = rowOf(event);
     const key = row?.dataset.row;
     if (row && key && ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu')) {

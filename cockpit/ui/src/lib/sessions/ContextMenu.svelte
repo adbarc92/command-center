@@ -11,6 +11,7 @@
   // A context menu at a point on screen. Arrow keys move, Enter chooses, Escape or a click
   // elsewhere closes it.
   import { onMount } from 'svelte';
+  import { workbench } from '../shell/workbench.svelte';
 
   interface Props {
     x: number;
@@ -38,17 +39,21 @@
     };
     window.addEventListener('pointerdown', outside, true);
     window.addEventListener('blur', onclose);
+    const closed = workbench.menuOpened(onclose);
     return () => {
+      closed();
       window.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('blur', onclose);
-      previous?.focus?.();
+      // Unless it has gone somewhere else by itself.
+      const at = document.activeElement;
+      if (at === null || at === document.body || menu.contains(at)) previous?.focus?.();
     };
   });
 
   function onkeydown(event: KeyboardEvent) {
     const list = buttons();
     const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === 'Escape' || event.key === 'Tab') {
+    if (event.key === 'Tab') {
       event.preventDefault();
       onclose();
     } else if (event.key === 'ArrowDown') {
@@ -62,7 +67,16 @@
       list.at(event.key === 'Home' ? 0 : -1)?.focus();
     }
   }
+  /** Wherever the keyboard is: it must not go to a program instead. */
+  function onwindowkey(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onclose();
+  }
 </script>
+
+<svelte:window onkeydowncapture={onwindowkey} />
 
 <div
   class="menu"

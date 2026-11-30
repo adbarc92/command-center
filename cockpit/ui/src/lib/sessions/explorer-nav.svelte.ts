@@ -63,7 +63,13 @@ export class ExplorerNav {
   restore(had: { key: string; index: number }): void {
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     const keys = this.#source.keys();
-    void this.focus(keys.includes(had.key) ? had.key : keys[Math.min(had.index, keys.length - 1)]);
+    const key = keys.includes(had.key) ? had.key : keys[Math.min(had.index, keys.length - 1)];
+    if (key === undefined) return;
+    this.at = key;
+    void tick().then(() => {
+      // What was started from the row may have taken the keyboard meanwhile.
+      if (document.activeElement === null || document.activeElement === document.body) this.find(key)?.focus();
+    });
   }
 
   /** Arrow keys, Home and End. */

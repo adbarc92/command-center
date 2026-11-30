@@ -8,10 +8,11 @@
   import { workbench } from '../shell/workbench.svelte';
   import { displayText } from './format';
   import { byPointer } from './guard';
-  import { commandFor } from './keys';
+  import { putInFront } from './in-front';
+  import { commandFor, controlCode } from './keys';
   import type { SessionsStore } from './store.svelte';
   import { buildSwitcher, type SwitcherItem } from './switcher';
-  import { goTo, intoView, onBeside, overEverything } from './switcher-go';
+  import { goTo, intoView, onBeside } from './switcher-go';
   import SwitcherPlace from './SwitcherPlace.svelte';
 
   interface Props {
@@ -36,6 +37,7 @@
   // svelte-ignore state_referenced_locally
   let text = $state(query);
   let at = $state(0);
+  let scrim: HTMLDivElement;
   let input: HTMLInputElement;
 
   const groups = $derived.by(() => {
@@ -59,11 +61,7 @@
   const toSide = $derived(store.maxGroups > 1 || store.layout.groups.length > 1);
   const binding = $derived(store.prefs.binding('switcher'));
   /** What the switcher's key would have sent to a terminal; null when it stands for nothing there. */
-  const sends = $derived.by(() => {
-    const chord = binding.parsed;
-    if (!chord?.ctrl || chord.shift || chord.alt || chord.meta || !/^[A-Z]$/.test(chord.key)) return null;
-    return String.fromCharCode(chord.key.charCodeAt(0) & 0x1f);
-  });
+  const sends = $derived(controlCode(binding.parsed));
   const enterDoes = $derived.by(() => {
     switch (item?.kind) {
       case undefined:
@@ -82,9 +80,13 @@
   // It opens over whatever is in front, also over Settings, and gives the keyboard back.
   onMount(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const back = putInFront(scrim);
     input.focus();
     input.setSelectionRange(text.length, text.length);
-    return () => previous?.focus?.();
+    return () => {
+      back();
+      previous?.focus?.();
+    };
   });
 
   async function move(to: number) {
@@ -153,7 +155,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="scrim" onmousedown={(e) => onBeside(e, onclose)} {@attach overEverything}>
+<div class="scrim" bind:this={scrim} onmousedown={(e) => onBeside(e, onclose)}>
   <div class="ui-pop sheet" role="dialog" aria-modal="true" aria-label="Go to" data-testid="switcher">
     <div class="field">
       <Search size={16} aria-hidden="true" />

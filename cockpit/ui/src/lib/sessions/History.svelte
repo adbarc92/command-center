@@ -215,9 +215,9 @@
                 onclick={(e) => open(s.id, { pointer: byPointer(e), side: e.altKey })}
               >
                 <StateGlyph glyph={glyphOf(standing)} urgent={standing.phase === 'last'} />
-                <span class="ui-truncate name">{sessionTitle(s)}</span>
+                <span class="ui-truncate name" dir="auto">{sessionTitle(s)}</span>
                 {#if standing.section}<span class="words">{stateWords(standing)}</span>{/if}
-                <span class="ui-truncate folder">{rowFolder(store, s)}</span>
+                <span class="ui-truncate folder" dir="auto">{rowFolder(store, s)}</span>
                 <span class="tool">
                   {#if badge}<ProfileBadge {badge} name={store.profileOf(s.id)?.label ?? ''} />{/if}
                   <span class="ui-truncate" aria-hidden={badge ? 'true' : undefined}>{sourceLabel(s.source, store.profiles)}</span>
