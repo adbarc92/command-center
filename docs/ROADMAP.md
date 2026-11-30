@@ -173,7 +173,9 @@ It is built: a top bar; the explorer ("Waiting on you", "Running" and "Idle" abo
 to three groups; one line over each terminal with the session's state and the time its cache has left;
 Next and Return in the status bar; a switcher and History; a light theme; and settings for launch profiles,
 appearance, held keys and the keyboard. What it looks like in use is in [`quickstart.md`](quickstart.md).
-Three independent automated verifiers reviewed it, and their 31 findings have been addressed.
+Three independent automated verifiers reported 31 defects. After the
+repairs an independent recheck found 30 of them fixed and one partly (folder names are still cut on some
+rows), and ten new problems, none high; seven of those are fixed in `def858a`.
 
 On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
 session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
@@ -247,7 +249,8 @@ and nice to look at, with Claude Code desktop and Antigravity named as reference
 copy). The look and the turn view are designed together.
 
 The owner preferred the mockup in which the conversation is the main surface, and asked that it keep the
-detail of the Workbench design. What to keep is being chosen.
+detail of the Workbench design. To keep, by the owner's choice (2026-11-30): the lines and the countdown,
+cost and context, and project information.
 
 ### O8. Metrics and benchmarks  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
 

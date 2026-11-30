@@ -32,8 +32,9 @@ through the external-source contract (roadmap O5), with the adapter on the other
 **The first build, with its new interface design, is on `feat/session-organizer`.** It is built, and the
 removal is complete on the same branch. The design pass (roadmap D) is done: on 2026-11-30 the owner
 chose the design called *Workbench*, with three behaviours (listed below), and it is merged into the
-branch (`4e7883e`). Three independent automated verifiers reviewed the design, and their 31 findings have
-been addressed. CI passed on 2026-11-30 for `9d768a9`, the commit before the design was merged: it builds
+branch (`4e7883e`). Three independent automated verifiers reported 31 defects. After the
+repairs an independent recheck found 30 of them fixed and one partly (folder names are still cut on some
+rows), and ten new problems, none high; seven of those are fixed in `def858a`. CI passed on 2026-11-30 for `9d768a9`, the commit before the design was merged: it builds
 the app on Windows, macOS and Linux and runs the lint, type and test jobs on Linux.
 
 On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
