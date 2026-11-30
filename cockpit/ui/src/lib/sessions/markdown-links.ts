@@ -3,6 +3,10 @@
 
 export const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+/** Those that turn around the text after them, so that it is not read in the order it is written. */
+const TURNS = /[\u202a-\u202e\u2066-\u2069]/g;
+/** What leaves no mark: the same characters as in format.ts, but for those that break a line. */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const MAX_LABEL = 500;
 const MAX_PATH = 60;
 const MAX_ADDRESS = 300;
@@ -62,7 +66,7 @@ function agrees(host: string, rest: string, url: URL): boolean {
 
 /** As it is read: look-alikes of the full stop and the slash become one, and what cannot be seen is taken out. */
 function plain(text: string): string {
-  return text.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/。/g, '.').replace(/[\u2044\u2215\u29f8]/g, '/');
+  return text.replace(UNSEEN, '').normalize('NFKC').replace(UNSEEN, '').replace(/。/g, '.').replace(/[\u2044\u2215\u29f8]/g, '/');
 }
 
 // What text touching a link must be made of to be read as part of the address in it. Letters of
@@ -122,7 +126,9 @@ function misleads(label: string, before: string, after: string, url: URL): boole
   const mail = url.protocol === 'mailto:';
   const isMail = (text: string) => mail && `mailto:${text}`.toLowerCase() === url.href.toLowerCase();
   const text = plain(label);
-  if (!(SAFE_HREF.test(trimmed) && parse(trimmed)?.href === url.href) && !isMail(trimmed)) {
+  // The address parser drops tabs and line breaks, which a reader does not.
+  const isAddress = !/[\s\p{Cc}]/u.test(trimmed) && SAFE_HREF.test(trimmed) && parse(trimmed)?.href === url.href;
+  if (!isAddress && !isMail(trimmed)) {
     if (label.length > MAX_LABEL || /:\/\/\[/.test(text)) return true; // an IPv6 address
     if (namesAnother(text, text.length, url)) return true;
   }
@@ -145,7 +151,12 @@ export function labelLinks(root: DocumentFragment): void {
   const links: { a: Element; from: number; to: number }[] = [];
   const read = (node: Node): void => {
     for (const child of Array.from(node.childNodes)) {
-      if (child.nodeType === 3 /* text */) text += child.nodeValue ?? '';
+      if (child.nodeType === 3 /* text */) {
+        const value = child.nodeValue ?? '';
+        const kept = value.replace(TURNS, '');
+        if (kept !== value) child.nodeValue = kept;
+        text += kept;
+      }
       if (child.nodeType !== 1 /* element */) continue;
       const el = child as Element;
       const edge = INLINE.has(el.tagName) ? '' : '\n';
