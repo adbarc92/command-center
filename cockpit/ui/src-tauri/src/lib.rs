@@ -32,6 +32,8 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 mod config;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// Which sessions are running right now, read from the agents' own per-process records.
+mod live;
 mod pty;
 mod sessions;
 mod tray;
@@ -64,6 +66,7 @@ pub fn run() {
             // SESSION ORGANIZER (contract: src/lib/sessions/types.ts).
             sessions::sessions_scan,
             sessions::session_transcript,
+            live::sessions_live,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

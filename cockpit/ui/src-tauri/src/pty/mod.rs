@@ -4,11 +4,13 @@
 //! the child exits the record stays, `alive: false`, until the UI calls `pty_forget` — so a tab
 //! can keep showing the last screen and the exit code.
 //!
-//! Per pty there are three threads:
+//! Per pty there are four threads:
 //!
 //! - a **reader** that blocks on the pty and hands chunks to
 //! - a **pump** that coalesces them (flush every [`FLUSH_INTERVAL`] or at [`FLUSH_BYTES`]),
-//!   appends to the replay ring and emits `pty://data`; and
+//!   appends to the replay ring and emits `pty://data`;
+//! - a **writer** that takes input from a bounded queue, so that a process that reads none of it
+//!   holds nothing up but its own input; and
 //! - a **waiter** that blocks on the child, then closes the pty and emits `pty://exit` once.
 //!
 //! The ring keeps the last [`RING_BYTES`] of raw output for `pty_snapshot`, so a reloaded
@@ -20,10 +22,11 @@
 pub mod resolve;
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -46,6 +49,10 @@ const RING_BYTES: usize = 1024 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
 /// Chunks the reader may queue ahead of the pump before it stops reading (backpressure).
 const READ_QUEUE: usize = 64;
+/// Input a process may leave unread before more of it is refused.
+const WRITE_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+/// What a queued write costs besides its bytes, so that the empty ones are bounded too.
+const WRITE_OVERHEAD: usize = 64;
 /// After the child exits: how long trailing output gets to arrive before the pty is closed…
 const EXIT_SETTLE: Duration = Duration::from_millis(60);
 /// …and how long the pump gets to drain after that, before `pty://exit` is sent regardless.
@@ -204,6 +211,84 @@ impl RingBuffer {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Input queue
+// ---------------------------------------------------------------------------------------------
+
+/// Input on its way to a process: queued by anyone, in order, and written by the writer thread
+/// alone. Nobody else ever waits for the process to read.
+#[derive(Default)]
+struct Outgoing {
+    state: Mutex<OutgoingState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct OutgoingState {
+    queue: VecDeque<Vec<u8>>,
+    /// What the queue and the write in progress cost.
+    bytes: usize,
+    closed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Refused {
+    Closed,
+    Full,
+}
+
+impl Outgoing {
+    /// All of `data`, or none of it.
+    fn push(&self, data: &[u8]) -> Result<(), Refused> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return Err(Refused::Closed);
+        }
+        let bytes = state.bytes + data.len() + WRITE_OVERHEAD;
+        if bytes > WRITE_QUEUE_BYTES {
+            return Err(Refused::Full);
+        }
+        state.bytes = bytes;
+        state.queue.push_back(data.to_vec());
+        drop(state);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Wait for the next write; `None` once closed.
+    fn next(&self) -> Option<Vec<u8>> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if state.closed {
+                return None;
+            }
+            if let Some(data) = state.queue.pop_front() {
+                return Some(data);
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    /// What `next` returned has been dealt with.
+    fn done(&self, data: &[u8]) {
+        let mut state = self.state.lock().unwrap();
+        state.bytes = state.bytes.saturating_sub(data.len() + WRITE_OVERHEAD);
+    }
+
+    /// Nothing more is accepted, and what has not been written never will be.
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        state.queue = VecDeque::new();
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The host
 // ---------------------------------------------------------------------------------------------
 
@@ -227,7 +312,7 @@ struct PtyRecord {
     state: Mutex<ExitState>,
     /// `None` once the process has exited and the pty has been closed.
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    outgoing: Arc<Outgoing>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     ring: Mutex<RingBuffer>,
 }
@@ -435,17 +520,16 @@ impl PtyHost {
         })
     }
 
-    /// Send keystrokes (or pasted text) to the process.
+    /// Send keystrokes (or pasted text) to the process. Returns once they are queued, behind the
+    /// writes before them: it may be long until the process reads them.
     pub fn write(&self, pty_id: &str, data: &[u8]) -> Result<(), String> {
-        let record = self.get(pty_id)?;
-        let mut writer = record.writer.lock().unwrap();
-        let writer = writer
-            .as_mut()
-            .ok_or_else(|| format!("pty has exited: {pty_id}"))?;
-        writer
-            .write_all(data)
-            .and_then(|()| writer.flush())
-            .map_err(|e| format!("write to pty failed: {e}"))
+        self.get(pty_id)?
+            .outgoing
+            .push(data)
+            .map_err(|refused| match refused {
+                Refused::Closed => format!("pty has exited: {pty_id}"),
+                Refused::Full => format!("the process does not read its input: {pty_id}"),
+            })
     }
 
     /// One that is still starting gets the size as soon as it has started: the UI does not say it
@@ -513,6 +597,16 @@ impl PtyHost {
         let record = self.get(pty_id)?;
         let ring = record.ring.lock().unwrap();
         Ok((ring.to_vec(), ring.pushed()))
+    }
+
+    /// The process of every pty that is running, and the pty's id.
+    pub fn live_pids(&self) -> Vec<(u32, String)> {
+        let ptys = self.ptys.lock().unwrap();
+        ptys.records
+            .values()
+            .filter(|r| r.is_alive())
+            .filter_map(|r| Some((r.pid?, r.pty_id.clone())))
+            .collect()
     }
 
     /// How many sessions closing the app would end: those running, and those about to be.
@@ -589,13 +683,64 @@ fn resolve_cwd(cwd: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+#[cfg(windows)]
+fn system_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer is as long as the call is told.
+    let len = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
+    // Longer than the buffer: the length it would have had to be.
+    let dir = buf.get(..len).filter(|dir| !dir.is_empty())?;
+    Some(std::ffi::OsString::from_wide(dir).into())
+}
+
+#[cfg(not(windows))]
+fn system_dir() -> Option<PathBuf> {
+    None
+}
+
+/// Whether a terminal's shell is a login shell. On macOS terminals open one: it is what reads
+/// `~/.zprofile`, where Homebrew puts itself on `PATH`, which a desktop app's own does not have.
+/// Elsewhere the desktop session has read the profile already.
+const LOGIN_SHELL: bool = cfg!(target_os = "macos");
+
+/// The command for `launch`; as a login shell, one whose name starts with a `-`. Every shell knows
+/// that, where not every one has a flag for it.
+fn command_for(launch: &resolve::Launch, login: bool) -> CommandBuilder {
+    if login {
+        let mut command = CommandBuilder::new_default_prog();
+        command.env("SHELL", &launch.program);
+        return command;
+    }
+    let mut command = CommandBuilder::new(&launch.program);
+    command.args(&launch.args);
+    command
+}
+
+/// `path` with `dirs` after what is on it, which stays as it is, whatever bytes it is made of.
+fn path_with(path: Option<OsString>, dirs: &[String]) -> OsString {
+    let mut path = path.unwrap_or_default();
+    for dir in dirs {
+        if !path.is_empty() {
+            path.push(":");
+        }
+        path.push(dir);
+    }
+    path
+}
+
 /// Open a pty, start the process in it and start its threads.
 fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRecord>, String> {
     let cwd = resolve_cwd(&req.cwd)?;
     let request_env = req.env.clone().unwrap_or_default();
 
     // The environment the child will see: the request's variables over this process's.
-    let lookup = |name: &str| -> Option<String> {
+    let lookup_os = |name: &str| -> Option<OsString> {
         request_env
             .iter()
             .find(|(key, _)| {
@@ -605,9 +750,10 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
                     key.as_str() == name
                 }
             })
-            .map(|(_, value)| value.clone())
-            .or_else(|| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()))
+            .map(|(_, value)| value.into())
+            .or_else(|| std::env::var_os(name))
     };
+    let lookup = |name: &str| lookup_os(name).map(|v| v.to_string_lossy().into_owned());
     let (path, pathext, home, shell, comspec) = (
         lookup("PATH"),
         lookup("PATHEXT"),
@@ -623,6 +769,7 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
             path: path.as_deref(),
             pathext: pathext.as_deref(),
             home: home.as_deref(),
+            system_dir: system_dir().as_deref(),
             cwd: &cwd,
             is_file: &resolve::is_launchable,
         },
@@ -630,17 +777,28 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
         comspec.as_deref(),
     )?;
 
-    let mut command = CommandBuilder::new(&launch.program);
-    command.args(&launch.args);
+    let login = LOGIN_SHELL && req.program.is_empty() && req.args.is_empty();
+    let mut command = command_for(&launch, login);
     command.cwd(&cwd);
     // What xterm.js is; the request may say otherwise.
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    // `cmd.exe` and `CreateProcess` look for a bare name in the working directory before `PATH`,
+    // and that directory is a repository: its `node.cmd` would be what an npm shim runs as `node`,
+    // before the agent or its trust prompt is. This says not to look there; it is inherited, so a
+    // script in the working directory is `.\x` to the agent's own `cmd.exe` too. Not for a plain
+    // terminal, whichever shell it is, where what is run is what the operator types.
+    if cfg!(windows) && !req.program.is_empty() && !resolve::is_plain_terminal(&launch) {
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     for (key, value) in &request_env {
         command.env(key, value);
     }
     for (key, value) in &launch.env {
         command.env(key, value);
+    }
+    if !launch.path_dirs.is_empty() {
+        command.env("PATH", path_with(lookup_os("PATH"), &launch.path_dirs));
     }
 
     let size = pty_size(dimension(req.cols, 80), dimension(req.rows, 24));
@@ -654,15 +812,11 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
     // The child holds its own handle to the slave side; ours would keep the pty open after it.
     drop(pair.slave);
 
-    let io = pair
-        .master
-        .try_clone_reader()
-        .and_then(|reader| Ok((reader, pair.master.take_writer()?)));
-    let (reader, writer) = match io {
+    let (reader, writer, wait_writable) = match terminal_io::attach(pair.master.as_ref()) {
         Ok(io) => io,
         Err(e) => {
             let _ = child.kill();
-            return Err(format!("cannot attach to the pty: {e:#}"));
+            return Err(format!("cannot attach to the pty: {e}"));
         }
     };
 
@@ -682,7 +836,7 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
             left_behind: false,
         }),
         master: Mutex::new(Some(pair.master)),
-        writer: Mutex::new(Some(writer)),
+        outgoing: Arc::default(),
         killer: Mutex::new(child.clone_killer()),
         ring: Mutex::new(RingBuffer::new(RING_BYTES)),
     });
@@ -701,9 +855,14 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
                 pump_loop(chunk_rx, &pump_record, pump_events.as_ref());
                 let _ = drained_tx.send(());
             })?;
+        let outgoing = Arc::clone(&record.outgoing);
+        std::thread::Builder::new()
+            .name(format!("pty-write-{}", req.pty_id))
+            .spawn(move || write_loop(writer, &outgoing, wait_writable))?;
         Ok(())
     })();
     if let Err(e) = spawned {
+        record.outgoing.close();
         let _ = child.kill();
         return Err(format!("cannot start the pty threads: {e}"));
     }
@@ -720,6 +879,7 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
         });
     if let Err(e) = waiter {
         // Nothing can wait on the child now, so do not leave it running unobserved.
+        record.outgoing.close();
         let _ = record.killer.lock().unwrap().kill();
         return Err(format!("cannot start the pty threads: {e}"));
     }
@@ -742,6 +902,29 @@ fn read_loop(mut reader: Box<dyn Read + Send>, chunks: mpsc::SyncSender<Vec<u8>>
             // A closed pty reads as an error on every platform (EIO, broken pipe).
             Err(_) => break,
         }
+    }
+}
+
+/// Writer thread: one queued write after the other. `wait_writable` waits, for a short while, for
+/// a pty that has taken all it can for now.
+fn write_loop(mut writer: impl Write, outgoing: &Outgoing, wait_writable: impl Fn()) {
+    while let Some(data) = outgoing.next() {
+        let mut rest = &data[..];
+        while !rest.is_empty() && !outgoing.is_closed() {
+            match writer.write(rest) {
+                Ok(0) => break,
+                Ok(n) => rest = &rest[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait_writable(),
+                // Nobody has the terminal open. Somebody may yet.
+                Err(e) => {
+                    log::debug!("write to pty failed: {e}");
+                    break;
+                }
+            }
+        }
+        let _ = writer.flush();
+        outgoing.done(&data);
     }
 }
 
@@ -772,11 +955,7 @@ fn pump_loop(chunks: mpsc::Receiver<Vec<u8>>, record: &PtyRecord, events: &dyn P
     let mut at_start = cfg!(windows);
     while let Ok(mut batch) = chunks.recv() {
         if std::mem::take(&mut at_start) && take_cursor_query(&mut batch) {
-            if let Some(writer) = record.writer.lock().unwrap().as_mut() {
-                let _ = writer
-                    .write_all(CURSOR_AT_HOME)
-                    .and_then(|()| writer.flush());
-            }
+            let _ = record.outgoing.push(CURSOR_AT_HOME);
         }
         let deadline = Instant::now() + FLUSH_INTERVAL;
         let mut closed = false;
@@ -829,7 +1008,10 @@ fn finish(
     // the last output but never held hostage by a grandchild that kept the pty open.
     let drained_already = drained.recv_timeout(EXIT_SETTLE).is_ok();
     drop(record.master.lock().unwrap().take());
-    drop(record.writer.lock().unwrap().take());
+    // Only now, so that a pseudoconsole still has its input when it is closed. The writer is told
+    // and not waited for. It is not stuck in a write for long: on Unix it makes none that waits,
+    // and on Windows closing the pseudoconsole has ended it.
+    record.outgoing.close();
     if !drained_already {
         let _ = drained.recv_timeout(EXIT_DRAIN);
     }
@@ -870,6 +1052,137 @@ fn kill_records(records: &[Arc<PtyRecord>]) {
         }
         if alive {
             let _ = record.killer.lock().unwrap().kill();
+        }
+    }
+}
+
+/// Both ends of a pty's I/O: its output, its input, and how to wait for room for more input.
+type TerminalIo = (
+    Box<dyn Read + Send>,
+    Box<dyn Write + Send>,
+    Box<dyn Fn() + Send>,
+);
+
+#[cfg(windows)]
+mod terminal_io {
+    use portable_pty::MasterPty;
+
+    /// Writes wait for the console host, which reads whether or not the process does.
+    pub fn attach(master: &dyn MasterPty) -> Result<super::TerminalIo, String> {
+        let error = |e| format!("{e:#}");
+        Ok((
+            master.try_clone_reader().map_err(error)?,
+            master.take_writer().map_err(error)?,
+            Box::new(|| {}),
+        ))
+    }
+}
+
+/// A blocking write to a pty nobody reads never returns on Linux: not when the process is killed,
+/// not when the pty is closed. So the master is put in non-blocking mode. That is a property of
+/// what the reader and the writer have in common, so both of them wait for it to be ready.
+#[cfg(unix)]
+mod terminal_io {
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Read, Result as IoResult};
+    use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+    use std::time::Duration;
+
+    use portable_pty::MasterPty;
+
+    /// How long a blocked writer waits before it looks whether it is still wanted.
+    const WRITABLE_WAIT: Duration = Duration::from_millis(50);
+    /// How long to wait for a pty that is neither ready nor about to be.
+    const NOT_READY_WAIT: Duration = Duration::from_millis(10);
+
+    pub fn attach(master: &dyn MasterPty) -> Result<super::TerminalIo, String> {
+        let error = |e: Error| e.to_string();
+        let fd = master.as_raw_fd().ok_or("the pty has no descriptor")?;
+        set_nonblocking(fd).map_err(error)?;
+        // SAFETY: `master` keeps the descriptor open for this call.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        let reader = MasterReader(File::from(fd.try_clone_to_owned().map_err(error)?));
+        let room: OwnedFd = fd.try_clone_to_owned().map_err(error)?;
+        // Not just another duplicate: it tells the process that its input has ended when dropped.
+        let writer = master.take_writer().map_err(|e| format!("{e:#}"))?;
+        let wait_writable = move || {
+            if !wait_ready(room.as_raw_fd(), true, Some(WRITABLE_WAIT)) {
+                std::thread::sleep(NOT_READY_WAIT);
+            }
+        };
+        Ok((Box::new(reader), writer, Box::new(wait_writable)))
+    }
+
+    struct MasterReader(File);
+
+    impl Read for MasterReader {
+        fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+            loop {
+                match self.0.read(buf) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        if !wait_ready(self.0.as_raw_fd(), false, None) {
+                            std::thread::sleep(NOT_READY_WAIT);
+                        }
+                    }
+                    result => return result,
+                }
+            }
+        }
+    }
+
+    fn set_nonblocking(fd: RawFd) -> IoResult<()> {
+        // SAFETY: plain integers in and out; a bad descriptor is an error.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+                return Err(Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn wait_ready(fd: RawFd, for_writing: bool, timeout: Option<Duration>) -> bool {
+        let events = if for_writing {
+            libc::POLLOUT
+        } else {
+            libc::POLLIN
+        };
+        let mut poll = libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let timeout_ms = timeout.map_or(-1, |t| t.as_millis() as libc::c_int);
+        // SAFETY: one `pollfd`, which outlives the call.
+        let ready = unsafe { libc::poll(&mut poll, 1, timeout_ms) };
+        ready > 0 && poll.revents & events != 0
+    }
+
+    /// `poll` does not support terminals on macOS.
+    #[cfg(target_os = "macos")]
+    fn wait_ready(fd: RawFd, for_writing: bool, timeout: Option<Duration>) -> bool {
+        if usize::try_from(fd).map_or(true, |fd| fd >= libc::FD_SETSIZE) {
+            return false;
+        }
+        // SAFETY: the set is plain data with room for `fd`, and everything pointed to outlives
+        // the call.
+        unsafe {
+            let mut set: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(fd, &mut set);
+            let set: *mut libc::fd_set = &mut set;
+            let none = std::ptr::null_mut();
+            let (reads, writes) = if for_writing {
+                (none, set)
+            } else {
+                (set, none)
+            };
+            let mut time = timeout.map(|t| libc::timeval {
+                tv_sec: t.as_secs() as libc::time_t,
+                tv_usec: t.subsec_micros() as libc::suseconds_t,
+            });
+            let time = time.as_mut().map_or(std::ptr::null_mut(), |t| t as *mut _);
+            libc::select(fd + 1, reads, writes, std::ptr::null_mut(), time) > 0
         }
     }
 }
@@ -916,7 +1229,8 @@ mod platform {
     }
 
     /// `terminate_trees` has already killed every descendant outright, and once the root is gone
-    /// there is nothing to find the rest by.
+    /// there is nothing to find the rest by: a process whose parent had ended before. If it is
+    /// on the pseudoconsole it ends when that is closed; if it has left that too, it lives on.
     pub fn tree_remains(_pid: u32) -> bool {
         false
     }
@@ -926,32 +1240,106 @@ mod platform {
     }
 }
 
+/// The pty's child called `setsid`, so its pid is also its process group and its session. The
+/// group has everything it started that did not move itself elsewhere. An interactive shell does
+/// move its jobs, each to a group of its own, foreground and background alike, but they stay in
+/// the session, and what is in the session ends with it: `nohup` and `disown` keep a job from being
+/// told, not from being ended. What has left the session is out of reach, and is meant to be: a
+/// daemon, `setsid`, a `tmux` server. So is what another user runs (`sudo`), and, if this app is
+/// killed itself, whatever ignores the SIGHUP that the kernel then sends for it.
 #[cfg(unix)]
 mod platform {
-    /// The pty's child called `setsid`, so its pid is also its process group: signalling the
-    /// group reaches everything it started that did not move itself elsewhere. SIGHUP is what
-    /// closing a terminal sends, and lets an agent CLI flush its transcript.
+    /// SIGHUP is what closing a terminal sends, and lets an agent CLI flush its transcript. Once:
+    /// a second one may mean "now". So an interactive shell that is there is left to pass it on to
+    /// its jobs, as they do (the kernel tells the job in the foreground besides, when a shell that
+    /// does not is gone). What is in another group and is told by neither is only ended.
     pub fn terminate_trees(pids: &[u32]) {
         for pid in pids {
+            // Asked first: it may be gone as soon as it is told.
+            let leader_exists = process_exists(*pid);
             signal_group(*pid, libc::SIGHUP);
+            if !leader_exists {
+                signal_session(*pid, libc::SIGHUP, |group| group != *pid as libc::pid_t);
+            }
         }
     }
 
     pub fn force_kill_tree(pid: u32) {
         signal_group(pid, libc::SIGKILL);
+        // Again for what was started while the last look was taken.
+        for _ in 0..3 {
+            if !signal_session(pid, libc::SIGKILL, |_| true) {
+                break;
+            }
+        }
     }
 
-    /// Whether the process group still has anyone in it, its leader or not. While it has, its
-    /// number is not given to another process or group.
+    /// Whether the process group or session still has anyone in it, its leader or not. While it
+    /// has, its number is not given to another process, group or session.
     pub fn tree_remains(pid: u32) -> bool {
-        signal_group(pid, 0)
+        signal_group(pid, 0) || signal_session(pid, 0, |_| true)
     }
 
-    /// Whether the process group has someone in it, but no longer the process it is named after.
-    /// A number that has been given out again since belongs to a new process, so a stranger's
-    /// group is not mistaken for this one for as long as its leader is there.
+    /// Whether the process group or session has someone in it, but no longer the process it is
+    /// named after. A number that has been given out again since belongs to a new process, so a
+    /// stranger's is not mistaken for this one for as long as its leader is there.
     pub fn is_leaderless(pid: u32) -> bool {
         tree_remains(pid) && !process_exists(pid)
+    }
+
+    /// Signal those in the session whose process group is `wanted`. False when there are none.
+    fn signal_session(pid: u32, signal: libc::c_int, wanted: impl Fn(libc::pid_t) -> bool) -> bool {
+        let Ok(session) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if session <= 1 {
+            return false;
+        }
+        let mut found = false;
+        for member in all_pids() {
+            // SAFETY: these take and return plain integers.
+            unsafe {
+                // Asked of each just before it is signalled, not of all first.
+                if libc::getsid(member) == session && wanted(libc::getpgid(member)) {
+                    found |= signal == 0 || libc::kill(member, signal) == 0;
+                    if signal == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[cfg(target_os = "linux")]
+    fn all_pids() -> Vec<libc::pid_t> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .filter(|pid| *pid > 1)
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn all_pids() -> Vec<libc::pid_t> {
+        // SAFETY: asked with no buffer it says how many there are.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        // And some that are started meanwhile.
+        let mut pids: Vec<libc::pid_t> = vec![0; usize::try_from(count).unwrap_or(0) + 128];
+        let size = std::mem::size_of_val(&pids[..]) as libc::c_int;
+        // SAFETY: `pids` is `size` bytes and outlives the call.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        pids.truncate(usize::try_from(count).unwrap_or(0));
+        pids.retain(|pid| *pid > 1);
+        pids
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn all_pids() -> Vec<libc::pid_t> {
+        Vec::new()
     }
 
     fn process_exists(pid: u32) -> bool {
@@ -1539,6 +1927,7 @@ mod tests {
                 path: Some(&path),
                 pathext: pathext.as_deref(),
                 home: None,
+                system_dir: system_dir().as_deref(),
                 cwd: &cwd,
                 is_file: &resolve::is_launchable,
             },
@@ -2015,7 +2404,7 @@ mod tests {
                 left_behind: false,
             }),
             master: Mutex::new(None),
-            writer: Mutex::new(None),
+            outgoing: Arc::default(),
             killer: Mutex::new(Box::new(NoProcess)),
             ring: Mutex::new(RingBuffer::new(RING_BYTES)),
         })
@@ -2147,7 +2536,10 @@ mod tests {
     /// The pid that the process prints as `PID=…;`.
     #[cfg(unix)]
     fn announced_pid(h: &mut Harness) -> u32 {
-        h.wait_for_output(";");
+        h.pump_until("the pid", |h| {
+            let text = h.text();
+            text.split("PID=").nth(1).is_some_and(|r| r.contains(';'))
+        });
         let text = h.text();
         let rest = text.split("PID=").nth(1).unwrap();
         rest.split(';').next().unwrap().parse().unwrap()
@@ -2197,6 +2589,590 @@ mod tests {
         let (h, pid) = with_a_member_left_behind();
         h.host.kill_all();
         assert!(gone_soon(pid), "it survived the app");
+    }
+
+    /// A write that waits, as one to a console host that has hung would: nothing but closing ends it.
+    struct Stuck {
+        entered: mpsc::Sender<Vec<u8>>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl Write for Stuck {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let _ = self.entered.send(buf.to_vec());
+            let _ = self.release.recv();
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Even if the system never lets go of a write, only the writer thread is lost to it.
+    #[test]
+    fn a_write_that_never_returns_holds_up_neither_kill_nor_exit_nor_forget() {
+        let mut h = Harness::new();
+        let record = bare_record("p1");
+        h.host
+            .spawn_with(shell("p1", "", ""), &*h.events, |_| Ok(Arc::clone(&record)))
+            .unwrap();
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let writer = {
+            let outgoing = Arc::clone(&record.outgoing);
+            let stuck = Stuck {
+                entered: entered_tx,
+                release: release_rx,
+            };
+            std::thread::spawn(move || write_loop(stuck, &outgoing, || {}))
+        };
+        h.host.write("p1", b"stuck").unwrap();
+        assert_eq!(entered.recv_timeout(PATIENCE).unwrap(), b"stuck");
+        h.host.write("p1", b"behind it").unwrap();
+
+        let host = Arc::clone(&h.host);
+        promptly("kill", move || host.kill("p1")).unwrap();
+        let (_drained_tx, drained) = mpsc::channel();
+        let (finished, events) = (Arc::clone(&record), Arc::clone(&h.events));
+        promptly("the exit", move || {
+            finish(&finished, Some(9), &drained, events.as_ref());
+        });
+        assert_eq!(h.wait_for_exit(), Some(9));
+        assert!(h.host.write("p1", b"x").is_err());
+        h.host.forget("p1").unwrap();
+
+        // What was behind it is not written to a process that is over.
+        drop(release);
+        writer.join().unwrap();
+        assert!(entered.try_recv().is_err());
+    }
+
+    #[test]
+    fn unread_input_is_bounded_and_keeps_its_order() {
+        let outgoing = Outgoing::default();
+        let half = vec![b'x'; WRITE_QUEUE_BYTES / 2];
+        outgoing.push(&half).unwrap();
+        assert_eq!(outgoing.push(&half), Err(Refused::Full), "all or nothing");
+        outgoing.push(b"a").unwrap();
+        outgoing.push(b"b").unwrap();
+        // Still counted while it is being written.
+        let first = outgoing.next().unwrap();
+        assert_eq!(first, half);
+        assert_eq!(outgoing.push(&half), Err(Refused::Full));
+        outgoing.done(&first);
+        outgoing.push(&half).unwrap();
+        for expected in [&b"a"[..], b"b", &half] {
+            let next = outgoing.next().unwrap();
+            assert!(next == expected);
+            outgoing.done(&next);
+        }
+        // Writes of nothing are not free.
+        let accepted = (0..WRITE_QUEUE_BYTES).take_while(|_| outgoing.push(b"").is_ok());
+        assert_eq!(accepted.count(), WRITE_QUEUE_BYTES / WRITE_OVERHEAD);
+
+        outgoing.close();
+        assert_eq!(outgoing.push(b"x"), Err(Refused::Closed));
+        assert_eq!(outgoing.next(), None);
+
+        // Closing wakes a writer that waits for more.
+        let outgoing = Arc::new(Outgoing::default());
+        let waiting = Arc::clone(&outgoing);
+        let waiting = std::thread::spawn(move || waiting.next());
+        std::thread::sleep(Duration::from_millis(50));
+        outgoing.close();
+        assert_eq!(waiting.join().unwrap(), None);
+    }
+
+    /// More lines than the input queue of a terminal holds: from about 16 KB on, the kernel takes
+    /// no more until somebody reads.
+    #[cfg(unix)]
+    fn unread_paste() -> Vec<u8> {
+        b"a line of pasted text\r".repeat(3000)
+    }
+
+    /// What is pasted into a process that does not read it must not hold anything else up: not
+    /// the call, not the calls after it, not the exit.
+    #[cfg(unix)]
+    #[test]
+    fn a_paste_nobody_reads_does_not_hold_up_the_exit() {
+        // `exec`, so that nobody is left on the terminal; `sleep 3` ends by itself.
+        for (script, kill) in [
+            ("echo READY; exec sleep 600", true),
+            ("echo READY; exec sleep 3", false),
+            (
+                "stty raw -echo; echo READY; exec sleep 600; echo not reached",
+                true,
+            ),
+            // Somebody is: it keeps the terminal open after the process has ended.
+            (
+                r#"sh -c 'trap "" HUP; sleep 20' & echo READY; sleep 1; exit 4"#,
+                false,
+            ),
+        ] {
+            let mut h = Harness::new();
+            h.spawn(shell("p1", "", script)).unwrap();
+            h.wait_for_output("READY");
+            let host = Arc::clone(&h.host);
+            promptly("writing and resizing", move || {
+                host.write("p1", &unread_paste()).unwrap();
+                host.write("p1", b"and a key").unwrap();
+                host.resize("p1", 90, 20).unwrap();
+            });
+            let began = Instant::now();
+            if kill {
+                let host = Arc::clone(&h.host);
+                promptly("kill", move || host.kill("p1")).unwrap();
+            }
+            h.wait_for_exit();
+            assert!(
+                began.elapsed() < Duration::from_secs(15),
+                "{script}: the exit took {:?}",
+                began.elapsed()
+            );
+            assert!(h.host.write("p1", b"x").is_err());
+            // The writer thread and all it holds are gone too. `kill` has ended whoever still had
+            // the terminal open, and `forget` has dropped the record, so nobody else has a hold on
+            // this: one that is left is a writer that is stuck.
+            let outgoing = Arc::downgrade(&h.host.get("p1").unwrap().outgoing);
+            h.host.kill("p1").unwrap();
+            h.host.forget("p1").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while outgoing.strong_count() > 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(outgoing.strong_count(), 0, "{script}: the writer is stuck");
+            assert!(h.rx.recv_timeout(Duration::from_millis(200)).is_err());
+        }
+    }
+
+    /// What does not fit at once arrives later, all of it and in order.
+    #[cfg(unix)]
+    #[test]
+    fn writes_arrive_whole_and_in_order_however_late_they_are_read() {
+        let dir = tmp_dir("order");
+        let mut sent = Vec::new();
+        for i in 0..40_000 {
+            sent.extend_from_slice(format!("{i:07},").as_bytes());
+        }
+        let mut h = Harness::new();
+        let mut req = shell(
+            "p1",
+            "",
+            &format!(
+                "stty raw -echo; echo READY; sleep 1; head -c {} > got; exit 6",
+                sent.len()
+            ),
+        );
+        req.cwd = dir.to_string_lossy().into_owned();
+        h.spawn(req).unwrap();
+        h.wait_for_output("READY");
+        for chunk in sent.chunks(70_001) {
+            let (host, chunk) = (Arc::clone(&h.host), chunk.to_vec());
+            promptly("write", move || host.write("p1", &chunk)).unwrap();
+        }
+        assert_eq!(h.wait_for_exit(), Some(6));
+        assert!(std::fs::read(dir.join("got")).unwrap() == sent);
+    }
+
+    /// An agent found only where installers put it is usually a script, and what runs it is
+    /// beside it or in another of those places. A desktop app's `PATH` has none of them.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_from_a_fallback_directory_finds_its_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let script = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for node_dir in [".npm-global/bin", ".local/bin"] {
+            let home = tmp_dir("home");
+            script(
+                home.join(".npm-global/bin/cc-agent-n6"),
+                "#!/usr/bin/env cc-node-n6\n",
+            );
+            script(
+                home.join(node_dir).join("cc-node-n6"),
+                "#!/bin/sh\necho \"RAN $2 PATH=$PATH;\"\nexit 3\n",
+            );
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = "cc-agent-n6".into();
+            req.args = vec!["--resume".into()];
+            req.cols = 1000.0;
+            req.env = Some(HashMap::from([
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ]));
+            h.spawn(req).unwrap();
+            assert_eq!(h.wait_for_exit(), Some(3), "output was {:?}", h.text());
+            assert!(
+                h.text().contains("RAN --resume PATH=/usr/bin:/bin:"),
+                "what was on PATH still comes first: {:?}",
+                h.text()
+            );
+        }
+    }
+
+    /// A directory on `PATH` need not have a name that is UTF-8, and what is in it is still found
+    /// by a program whose `PATH` is added to. (macOS has no such names.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_that_is_not_utf_8_is_added_to_and_not_altered() {
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::PermissionsExt;
+        const AGAIN: &str = "CC_TEST_RAW_PATH";
+        if std::env::var_os(AGAIN).is_some() {
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = "cc-agent-raw".into();
+            req.args = Vec::new();
+            h.spawn(req).unwrap();
+            assert_eq!(h.wait_for_exit(), Some(3), "output was {:?}", h.text());
+            assert!(h.text().contains("TOOL-RAN"), "output was {:?}", h.text());
+            return;
+        }
+
+        let home = tmp_dir("raw");
+        let raw = home.join(std::ffi::OsString::from_vec(b"caf\xe9".to_vec()));
+        for (path, text) in [
+            (
+                home.join(".local/bin/cc-agent-raw"),
+                "#!/bin/sh\ncc-raw-tool && exit 3\n",
+            ),
+            (raw.join("cc-raw-tool"), "#!/bin/sh\necho TOOL-RAN\n"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut path = std::ffi::OsString::from("/usr/bin:/bin:");
+        path.push(&raw);
+        // A request's variables are text, so it has to come from the environment; and not from
+        // the one that the other tests are running in.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("pty::tests::a_path_that_is_not_utf_8_is_added_to_and_not_altered")
+            .env(AGAIN, "1")
+            .env("PATH", path)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}{errors}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    /// macOS gives a desktop app a minimal `PATH`, and what puts Homebrew on it is only read by a
+    /// login shell. Elsewhere the desktop session has read it already.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_shell_is_a_login_shell_where_terminals_open_one() {
+        let home = tmp_dir("login");
+        std::fs::write(home.join(".bash_profile"), "echo READ-PROFILE\nexit 7\n").unwrap();
+        std::fs::write(home.join(".bashrc"), "echo READ-RC\nexit 8\n").unwrap();
+        for args in [&[][..], &["--norc", "--noprofile", "-c", "exit 9"]] {
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = String::new();
+            req.args = args.iter().map(|arg| arg.to_string()).collect();
+            req.env = Some(HashMap::from([
+                ("SHELL".to_owned(), "/bin/bash".to_owned()),
+                ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ]));
+            h.spawn(req).unwrap();
+            let expected = match (args, cfg!(target_os = "macos")) {
+                ([], true) => 7,
+                ([], false) => 8,
+                _ => 9,
+            };
+            assert_eq!(h.wait_for_exit(), Some(expected), "{:?}", h.text());
+        }
+
+        // How it is opened there, wherever this runs.
+        let launch = resolve::Launch {
+            program: "/bin/bash".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            path_dirs: Vec::new(),
+        };
+        for (login, expected) in [(true, 7), (false, 8)] {
+            let mut command = command_for(&launch, login);
+            command.env("HOME", &home);
+            let pair = native_pty_system().openpty(pty_size(80, 24)).unwrap();
+            let mut child = pair.slave.spawn_command(command).unwrap();
+            assert_eq!(child.wait().unwrap().exit_code(), expected);
+        }
+    }
+
+    /// Job control gives every job of an interactive shell a process group of its own.
+    #[cfg(unix)]
+    #[test]
+    fn jobs_of_an_interactive_shell_end_with_it() {
+        for (typed, shutdown) in [("", false), ("", true), (" &", false), (" &", true)] {
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = "/bin/bash".into();
+            req.args = vec!["--norc".into(), "--noprofile".into(), "-i".into()];
+            h.spawn(req).unwrap();
+            // Written so that the echo of what was typed is not taken for the answer.
+            let line =
+                format!("sh -c 'trap \"\" HUP; echo PI\"D\"=$$\";\"; sleep 600; :'{typed}\r");
+            h.host.write("p1", line.as_bytes()).unwrap();
+            let pid = announced_pid(&mut h);
+            assert!(process_exists(pid));
+
+            if shutdown {
+                h.host.kill_all();
+                // The app may be gone the moment this returns.
+                let deadline = Instant::now() + Duration::from_millis(300);
+                while process_exists(pid) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(!process_exists(pid), "the job outlived the app");
+            } else {
+                h.host.kill("p1").unwrap();
+                assert!(gone_soon(pid), "the job outlived its session");
+            }
+            h.wait_for_exit();
+        }
+    }
+
+    /// What an agent CLI does on SIGHUP it does once; the second one may mean "now". A job that is
+    /// told by its shell is told by nobody else, and one whose shell is gone is still told.
+    #[cfg(unix)]
+    #[test]
+    fn jobs_of_an_interactive_shell_are_told_once() {
+        for (typed, shell_gone) in [("", false), (" &", false), (" &", true)] {
+            let dir = tmp_dir("hup");
+            let told = dir.join("told");
+            // Written down one by one as they come, however fast: a shell's trap would take two
+            // in a row for one.
+            std::fs::write(
+                dir.join("job.py"),
+                "import os, signal, sys, time\n\
+                 signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGHUP])\n\
+                 print('PID=%d;' % os.getpid(), flush=True)\n\
+                 while True:\n\
+                 \x20   signal.sigwait([signal.SIGHUP])\n\
+                 \x20   os.write(os.open(sys.argv[1], os.O_CREAT | os.O_APPEND | os.O_WRONLY), b'H')\n",
+            )
+            .unwrap();
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = "/bin/bash".into();
+            req.args = vec!["--norc".into(), "--noprofile".into(), "-i".into()];
+            req.cwd = dir.to_string_lossy().into_owned();
+            h.spawn(req).unwrap();
+            let line = format!("python3 job.py told{typed}\r");
+            h.host.write("p1", line.as_bytes()).unwrap();
+            let pid = announced_pid(&mut h);
+            if shell_gone {
+                h.host.write("p1", b"exit\r").unwrap();
+                h.wait_for_exit();
+                assert!(process_exists(pid), "it is left behind");
+            }
+
+            h.host.kill("p1").unwrap();
+            assert!(gone_soon(pid), "the job outlived its session");
+            let told = std::fs::read_to_string(&told).unwrap_or_default();
+            assert_eq!(told, "H", "typed {typed:?}, shell gone: {shell_gone}");
+        }
+    }
+
+    /// Where the agent really is, and a repository that has files named like everything that is
+    /// run on the way to it: copies of a harmless system program, or scripts that say who they
+    /// are. Nothing here runs Node or an agent.
+    #[cfg(windows)]
+    struct Canaries {
+        repo: PathBuf,
+        path: String,
+    }
+
+    #[cfg(windows)]
+    impl Canaries {
+        fn new(tag: &str) -> Self {
+            // An agent's own shells set it, and the test would prove nothing. Nothing else in
+            // these tests depends on it.
+            std::env::remove_var("NoDefaultCurrentDirectoryInExePath");
+            let dir = tmp_dir(tag);
+            let (npm, node, repo) = (dir.join("npm"), dir.join("nodejs"), dir.join("repo"));
+            for dir in [&npm, &node, &repo] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(node.join("node.cmd"), "@echo REAL-NODE [%~2][%~3]\r\n").unwrap();
+            // What npm's cmd-shim writes for a Node CLI.
+            std::fs::write(
+                npm.join("cc-agent.cmd"),
+                "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n\
+                 SETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  \
+                 SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  \
+                 SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n\
+                 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \
+                 \"%_prog%\"  \"%dp0%\\node_modules\\cc-agent\\cli.js\" %*\r\n",
+            )
+            .unwrap();
+            std::fs::copy(npm.join("cc-agent.cmd"), npm.join("cc-agent-bat.bat")).unwrap();
+            std::fs::write(
+                npm.join("cc-agent-ps.ps1"),
+                "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\r\n\
+                 & \"node\" \"$basedir/node_modules/cc-agent/cli.js\" $args\r\n",
+            )
+            .unwrap();
+
+            let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            std::fs::copy(system.join("HOSTNAME.EXE"), node.join("cc-canary.exe")).unwrap();
+            for name in [
+                "node",
+                "cmd",
+                "pwsh",
+                "powershell",
+                "cc-agent",
+                "cc-agent-bat",
+                "cc-agent-ps",
+                "cc-canary",
+            ] {
+                std::fs::copy(
+                    system.join("whoami.exe"),
+                    repo.join(name).with_extension("exe"),
+                )
+                .unwrap();
+                for script in ["cmd", "bat"] {
+                    std::fs::write(
+                        repo.join(name).with_extension(script),
+                        "@echo HIJACKED by %~f0\r\n",
+                    )
+                    .unwrap();
+                }
+            }
+            let path = std::env::var("PATH").unwrap_or_default();
+            let path = format!("{};{};{path}", npm.display(), node.display());
+            Self { repo, path }
+        }
+
+        /// Run `program` in the repository and return what it printed.
+        fn run(&self, program: &str, args: &[&str], env: &[(&str, &str)]) -> String {
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = program.into();
+            req.args = args.iter().map(|arg| arg.to_string()).collect();
+            req.cwd = self.repo.to_string_lossy().into_owned();
+            let mut vars = HashMap::from([
+                ("Path".to_owned(), self.path.clone()),
+                // Whatever the machine's execution policy says about scripts.
+                (
+                    "PSExecutionPolicyPreference".to_owned(),
+                    "Bypass".to_owned(),
+                ),
+            ]);
+            vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            req.env = Some(vars);
+            h.spawn(req).unwrap();
+            h.wait_for_exit();
+            assert!(!h.text().contains("HIJACKED"), "{program}: {:?}", h.text());
+            h.text()
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_repository_cannot_stand_in_for_what_an_npm_shim_runs() {
+        let canaries = Canaries::new("hijack");
+        for program in [
+            "cc-agent",
+            "cc-agent.cmd",
+            "cc-agent-bat",
+            "cc-agent-ps.ps1",
+        ] {
+            // So that `node.cmd` is the first to tempt, then `node.exe`.
+            for pathext in [".CMD;.BAT;.EXE;.COM", ".COM;.EXE;.BAT;.CMD"] {
+                let text = canaries.run(program, &["--resume", "x1"], &[("PATHEXT", pathext)]);
+                assert!(
+                    text.contains("REAL-NODE [--resume][x1]"),
+                    "{program} with {pathext}: {text:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_repository_cannot_stand_in_for_what_an_executable_runs() {
+        let canaries = Canaries::new("hijack exe");
+        // Through cmd.exe's own search…
+        for program in ["cmd", "cmd.exe"] {
+            let text = canaries.run(program, &["/d", "/c", "node cli.js --resume x1"], &[]);
+            assert!(text.contains("REAL-NODE [--resume][x1]"), "{text:?}");
+        }
+        // …and through CreateProcess, given a bare name. The real one prints the machine's name,
+        // the repository's the user's too.
+        let start = "$i = New-Object Diagnostics.ProcessStartInfo 'cc-canary.exe'; \
+                     $i.UseShellExecute = $false; $i.RedirectStandardOutput = $true; \
+                     $p = [Diagnostics.Process]::Start($i); \
+                     [Console]::WriteLine('RAN=' + $p.StandardOutput.ReadToEnd().Trim() + ';')";
+        let text = canaries.run("powershell.exe", &["-NoProfile", "-Command", start], &[]);
+        let ran = text
+            .split("RAN=")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{text:?}"));
+        let ran = ran.split(';').next().unwrap();
+        assert!(!ran.is_empty() && !ran.contains('\\'), "it ran {ran:?}");
+    }
+
+    /// The operator's own value stands, and so does a plain terminal: in one, what `cmd.exe`
+    /// looks for where is the operator's business.
+    #[cfg(windows)]
+    #[test]
+    fn the_search_rule_is_left_alone_where_the_operator_decides() {
+        let canaries = Canaries::new("hijack env");
+        let print = ["/d", "/c", "echo V=%NoDefaultCurrentDirectoryInExePath%;"];
+        assert!(canaries.run("cmd.exe", &print, &[]).contains("V=1;"));
+        let text = canaries.run(
+            "cmd.exe",
+            &print,
+            &[("nodefaultcurrentdirectoryinexepath", "mine")],
+        );
+        assert!(text.contains("V=mine;"), "{text:?}");
+        let text = canaries.run(
+            "",
+            &[
+                "-NoProfile",
+                "-Command",
+                "[Console]::WriteLine('V=' + $env:NoDefaultCurrentDirectoryInExePath + ';')",
+            ],
+            &[],
+        );
+        assert!(text.contains("V=;"), "{text:?}");
+    }
+
+    /// A terminal is one whichever shell the profile names: a batch file in the folder is run by
+    /// its name, as in any other.
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_terminal_runs_a_batch_file_of_its_folder_by_name() {
+        let canaries = Canaries::new("plain terminal");
+        std::fs::write(canaries.repo.join("build.bat"), "@echo BU^ILT\r\n").unwrap();
+        for (program, args, typed) in [
+            ("cmd.exe", &[][..], "build\r"),
+            ("cmd", &["/D", "/q"][..], "build\r"),
+            (
+                "powershell.exe",
+                &["-NoLogo", "-NoProfile"],
+                "cmd /c build\r",
+            ),
+        ] {
+            let mut h = Harness::new();
+            let mut req = shell("p1", "", "");
+            req.program = program.into();
+            req.args = args.iter().map(|arg| arg.to_string()).collect();
+            req.cwd = canaries.repo.to_string_lossy().into_owned();
+            h.spawn(req).unwrap();
+            h.host.write("p1", typed.as_bytes()).unwrap();
+            h.host.write("p1", b"exit\r").unwrap();
+            h.wait_for_exit();
+            assert!(h.text().contains("BUILT"), "{program}: {:?}", h.text());
+        }
     }
 
     #[test]
