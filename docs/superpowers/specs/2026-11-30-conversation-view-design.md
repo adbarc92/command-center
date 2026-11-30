@@ -78,10 +78,16 @@ profile and the rest stay in Details. *(owner for the kinds of fact, call for th
   start a turn; a subagent finishing shows as one quiet line that leads to its report. *(call)*
 - All of the agent's prose is shown at reading size. Consecutive tool calls and results fold into one line
   that says what they were ("Ran 2 commands, read 3 files"). One that failed says so without opening.
-- The **summary** is the prose of the last entry of a turn that the agent ended (its stop reason says so).
-  It is the largest text, in the one raised card. A turn that has not ended has no summary.
-- Where the agent has stopped for an approval or a question, that place holds a card saying so, with a
-  question's text and choices when the transcript has them, and one button: **Answer in terminal**.
+- The **summary** is the prose of the last entry of a turn that the agent ended by itself (`end_turn`). It
+  is the largest text, in the one raised card. A turn stopped by a length limit, a refusal, an API error or
+  an interruption has no summary card: its last prose stays ordinary text under a line saying how it
+  stopped. An agent that ends while its background agents still work has a summary that says how many; if
+  it goes on, the newer ending becomes the summary and the older one ordinary prose.
+- Where the **live record** says the agent waits, that place holds a card saying so, with a question's text
+  and choices when the transcript has them whole, and one button: **Answer in terminal**. A guess ("May be
+  waiting") shows a plain line and no card.
+- Messages sent while the agent was busy, slash commands and `!` commands are shown where the transcript
+  has them; only the operator's own prose starts a turn. Compaction is one quiet line.
 - When it becomes the operator's turn, the view opens with the top of the summary in sight and, as far as
   it fits, the text before it. It never moves while the operator is reading.
 - Earlier turns are shown as a single line each until opened. *(call)*
@@ -93,9 +99,27 @@ not shown. In a narrow window it folds under the conversation. A state that cann
 **Terminal.** One key and one button switch between the conversation and the terminal, remembered per
 session. Plain terminals, and agents whose sessions the app cannot read, always show the terminal. The
 terminal keeps running, keeps its size while covered, and is never resized by the switch. *(call)*
+- The terminal and the conversation fill the same rectangle of their group. The agents panel and the reply
+  box are inside the conversation's part of it and cover nothing of the terminal's. Tabs, header and bottom
+  bar always keep their space, so none of them changes that rectangle by coming or going. The terminal is
+  laid out (not `display: none`) while covered, so a new session starts at its true size. Real changes of
+  the window, a split or a divider apply to it at once, covered or not, once per change as today.
+- It keeps its own text size: neither the new sizes nor Compact change it.
 
-**Tabs and the rest.** Tabs appear when more than one session is open. Splits, Next and Return, the
-switcher and History keep their keys. The bottom bar shows Next and the counts only while something waits. *(call)*
+**Which of the two is shown.** A new session shows its terminal until its first turn has ended, and then
+offers the conversation by a button; it never switches by itself while the terminal has the keyboard. A
+resumed or re-attached session shows the conversation when it has one. A choice made by hand is kept per
+session, also over a restart. When a hosted process has ended the conversation stays, with Resume and Close
+in its header; the retained output stays under Show terminal. *(call)*
+
+**Keyboard.** Arriving in a conversation puts the keyboard on the conversation (it scrolls), never in the
+reply box. A key of its own, and a click, go to the box. There Enter sends, Shift+Enter starts a new line,
+and Escape leaves it with the draft kept. An Enter that is held down from elsewhere never sends. *(call)*
+
+**Tabs and the rest.** Tabs appear when more than one session is open, in
+space that is always there. Splits, Next and Return, the
+switcher and History keep their keys. The bottom bar stays, and
+names Next and the counts only while something waits. *(call)*
 
 **Look.** Text at 15 px, the summary at 16 to 20; one calm accent; amber only for the operator's turn and
 the countdown; lines and boxes only where they separate or raise something; rounded controls. Dark and light
@@ -111,19 +135,34 @@ When it says *waiting*, or nothing is known, the box is replaced by **Answer in 
 2. The text goes as one bracketed paste through `store.write`, cleaned as pasted text is today.
 3. Enter is sent separately, only if the record still allows it; otherwise the terminal is shown with the
    text in its prompt.
-4. Held keys (the approval guard) hold a Send exactly as they hold a key.
+4. The approval guard: while keys are held, the box cannot be used and says so; a draft is never dropped.
+   Going to the terminal by keyboard counts as an arrival, so it holds keys if the agent waits, also when the
+   session was already in front; by pointer it does not. The overlay is shown over the terminal as today.
+   The store's write must tell its caller when something was not sent.
+5. A text that begins with `/` or `!` is not sent: the box says to use the terminal. Such input opens menus
+   the conversation cannot show. *(call)*
 
 Between a check and the write the agent can still ask something, so a paste could reach a question. Step 3
 keeps an Enter from following it, and whether a paste alone can choose an answer in Claude Code **must be
-tested before the box is built**. If it can, the box ships for *idle* only, or not at all. Text already in
+tested before the box is built**, and also what the record says while a menu or a trust, resume or survey
+prompt is open. If a paste can choose, or such a prompt is reported as idle, the box ships for *idle* only
+with what was learned, or not at all. Text already in
 the terminal's prompt cannot be seen by the app; the pasted text then joins it. Drafts survive switching
 sessions and are not saved to disk. *(call)*
 
 ## Data
 
-- `TranscriptEntry` gains the stop reason. Tool blocks gain what the fold line needs (kind, short target).
+- `TranscriptEntry` gains the stop reason and the kind of a user line (operator, queued, command, `!`,
+  compaction, interruption, notification, other), worked out in Rust where the raw line is. Tool uses and
+  results gain their id, a kind and a short target; a question's text and choices come as their own bounded
+  field, not from the cut preview. Fixtures are recorded from real files with the content replaced.
+- A read goes back to the start of the last turn that the operator began, up to the present hard limits;
+  past them the view says the turn's start is not shown and offers more. Earlier turns are read when opened.
+  While an agent works, only what was appended is read.
 - A new command lists a session's subagents: id, description, type, started, last activity, finished or
-  not known, and the report. Same rules as transcripts: validated ids, no links followed, bounded reads and
+  not known, and the report. It is asked for again while a session in front works or the folder's time
+  changes. An agent belongs to the turn of the call that started it, however late it ends; a nested one is
+  shown under its parent. Same rules as transcripts: validated ids, no links followed, bounded reads and
   replies, errors that leave the rest working.
 - The turn grouping is a pure module with tests, so it does not depend on the view.
 - The view refreshes when the file changes, as transcripts do. Prose appears when the agent's entry is
@@ -131,7 +170,8 @@ sessions and are not saved to disk. *(call)*
 
 ## Order of work
 
-1. Turn grouping and the subagent reader, with tests on recorded shapes. Test the paste question.
+1. The reader's new fields, turn grouping and the subagent reader, with tests on recorded shapes. Test the
+   paste and prompt questions with a real agent in a scratch folder.
 2. Conversation view for past sessions (replaces the transcript view), with folded commands and summary.
 3. The same for hosted sessions, with the terminal switch and the agents panel.
 4. Header, list, tabs and the look, dark and light, with Compact.
