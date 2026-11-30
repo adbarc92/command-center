@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderMarkdown } from './markdown';
-import { describeTarget, linkTarget } from './markdown-links';
+import { describeTarget, labelLinks, linkTarget } from './markdown-links';
 import { sanitize } from './sanitize';
 
 function link(markdown: string): HTMLAnchorElement | null {
@@ -10,6 +10,51 @@ function link(markdown: string): HTMLAnchorElement | null {
 }
 const shown = (markdown: string) => link(markdown)!.textContent;
 
+describe('what is judged is what is shown', () => {
+  // Turned around on screen, 'moc.buhtig' is read as github.com.
+  it.each(['\u202e', '\u202d', '\u202b', '\u2067', '\u2068'])('text direction controls are taken out (%j)', (ch) => {
+    const host = document.createElement('div');
+    host.innerHTML = renderMarkdown(`see ${ch}[moc.buhtig](https://evil.example) and more`);
+    expect(host.textContent).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+    expect(host.querySelector('a')!.textContent).toContain('moc.buhtig');
+    host.innerHTML = renderMarkdown(`[${ch}moc.buhtig](https://evil.example)`);
+    expect(host.textContent).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+  });
+
+  // Characters that leave no mark but are not all format characters.
+  it.each(['\u034f', '\u115f', '\u1160', '\u3164', '\uffa0', '\u17b4', '\ufe0f', '\u{e0100}', '\u2800'])(
+    'an unseen character does not hide an address (%j)',
+    (ch) => {
+      expect(shown(`[github${ch}.com](https://evil.example)`)).toContain('(opens https://evil.example/)');
+      expect(shown(`[github.${ch}com](https://evil.example)`)).toContain('(opens https://evil.example/)');
+      expect(shown(`[git${ch}hub.com](https://evil.example)`)).toContain('(opens https://evil.example/)');
+    },
+  );
+
+  // The address parser drops tabs and line breaks, so a label can be the address to it and
+  // another one to the reader.
+  it.each(['\t', '\n', '\r\n'])('a break inside the label is not dropped (%j)', (ch) => {
+    const link = (label: string, href: string) => {
+      const root = document.createDocumentFragment();
+      const a = document.createElement('a');
+      a.setAttribute('href', href);
+      a.textContent = label;
+      root.append(a);
+      labelLinks(root);
+      return a.textContent!;
+    };
+    expect(link(`https://bank.example${ch}.evil.example/`, 'https://bank.example.evil.example/')).toContain(
+      '(opens https://bank.example.evil.example/)',
+    );
+    expect(link(`https://bank.example/a${ch}b`, 'https://bank.example/ab')).toContain('(opens ');
+  });
+
+  it('leaves an honest link and text in other scripts alone', () => {
+    expect(shown('[https://github.com/a/b](https://github.com/a/b)')).toBe('https://github.com/a/b');
+    expect(shown('[שלום עולם](https://example.com)')).toBe('שלום עולם');
+    expect(shown('[thanks ❤️](https://example.com)')).toBe('thanks ❤️');
+  });
+});
 describe('a link says where it goes when its text says somewhere else', () => {
   it.each([
     ['[https://github.com/login](https://evil.example/x "https://github.com/login")', 'evil.example/x'],
