@@ -1251,8 +1251,11 @@ mod platform {
 mod platform {
     /// SIGHUP is what closing a terminal sends, and lets an agent CLI flush its transcript. Once:
     /// a second one may mean "now". So an interactive shell that is there is left to pass it on to
-    /// its jobs, as they do (the kernel tells the job in the foreground besides, when a shell that
-    /// does not is gone). What is in another group and is told by neither is only ended.
+    /// its jobs, as they do. The kernel tells whatever is in the foreground when the shell dies, and
+    /// nothing here can keep it from that: only the session itself may say what is in the
+    /// foreground. It is a second time for the job of a shell that has passed the signal on and not
+    /// taken the terminal back (bash 5.3), as it is when a terminal is closed. What is in another
+    /// group and is told by neither is only ended.
     pub fn terminate_trees(pids: &[u32]) {
         for pid in pids {
             // Asked first: it may be gone as soon as it is told.
@@ -1592,12 +1595,13 @@ mod tests {
     #[test]
     fn the_platform_shell_runs_and_its_output_and_exit_code_arrive() {
         let mut h = Harness::new();
-        // The marker is computed, so it can only come from the command having run.
+        // The marker is computed, so it can only come from the command having run. It waits for a
+        // line first, so as not to be over before the spawn is answered.
         let info = h
             .spawn(shell(
                 "p1",
-                "[Console]::WriteLine('CCPTY' + (40 + 2)); exit 7",
-                "echo CCPTY$((40 + 2)); exit 7",
+                "$null = [Console]::ReadLine(); [Console]::WriteLine('CCPTY' + (40 + 2)); exit 7",
+                "read l; echo CCPTY$((40 + 2)); exit 7",
             ))
             .unwrap();
         assert_eq!(info.pty_id, "p1");
@@ -1609,6 +1613,7 @@ mod tests {
         assert_eq!(info.exit_code, None);
         assert!(info.started_at_ms > 1_600_000_000_000);
 
+        h.host.write("p1", b"\r").unwrap();
         assert_eq!(h.wait_for_exit(), Some(7));
         assert!(h.text().contains("CCPTY42"), "output was {:?}", h.text());
 
@@ -2431,15 +2436,22 @@ mod tests {
         let stream: Vec<u8> = (0..RING_BYTES + RING_BYTES / 2)
             .map(|i| (i % 251) as u8)
             .collect();
+        let taken = Arc::new(AtomicU32::new(0));
         let feeder = {
-            let stream = stream.clone();
+            let (stream, taken) = (stream.clone(), Arc::clone(&taken));
             std::thread::spawn(move || {
                 if cfg!(windows) {
                     // Taken out of the stream, so it has no place in the offsets either.
                     tx.send(CURSOR_QUERY.to_vec()).unwrap();
                 }
-                for chunk in stream.chunks(7001) {
+                for (n, chunk) in stream.chunks(7001).enumerate() {
+                    // The pump gives up the ring only for a moment; on a busy machine the whole
+                    // stream could go by before a snapshot gets it.
+                    let before = taken.load(Ordering::Relaxed);
                     tx.send(chunk.to_vec()).unwrap();
+                    while n % 25 == 24 && taken.load(Ordering::Relaxed) == before {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                     std::thread::sleep(Duration::from_millis(1));
                 }
             })
@@ -2455,6 +2467,7 @@ mod tests {
                 "the snapshot ends at {end} but only {emitted} bytes have been emitted"
             );
             snapshots.push((bytes, end));
+            taken.fetch_add(1, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(1));
         }
         feeder.join().unwrap();
@@ -2940,7 +2953,12 @@ mod tests {
     }
 
     /// What an agent CLI does on SIGHUP it does once; the second one may mean "now". A job that is
-    /// told by its shell is told by nobody else, and one whose shell is gone is still told.
+    /// told by its shell is not told by this app, and one whose shell is gone is, once.
+    ///
+    /// The job in the foreground may be told once more, by the kernel: it tells whatever is in the
+    /// foreground when the shell dies, and bash 5.3 tells its jobs and does not take the terminal
+    /// back first (5.2 did). Whether the job sees that as a second signal depends on whether it has
+    /// taken the first by then.
     #[cfg(unix)]
     #[test]
     fn jobs_of_an_interactive_shell_are_told_once() {
@@ -2948,15 +2966,24 @@ mod tests {
             let dir = tmp_dir("hup");
             let told = dir.join("told");
             // Written down one by one as they come, however fast: a shell's trap would take two
-            // in a row for one.
+            // in a row for one. With who sent it: the app, the kernel, or else the shell. macOS
+            // does not say.
             std::fs::write(
                 dir.join("job.py"),
-                "import os, signal, sys, time\n\
+                "import os, signal, sys\n\
                  signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGHUP])\n\
                  print('PID=%d;' % os.getpid(), flush=True)\n\
+                 told = os.open(sys.argv[1], os.O_CREAT | os.O_APPEND | os.O_WRONLY)\n\
+                 def wait():\n\
+                 \x20   if not hasattr(signal, 'sigwaitinfo'):\n\
+                 \x20       signal.sigwait([signal.SIGHUP])\n\
+                 \x20       return b'?'\n\
+                 \x20   info = signal.sigwaitinfo([signal.SIGHUP])\n\
+                 \x20   if info.si_code > 0:\n\
+                 \x20       return b'K'\n\
+                 \x20   return b'A' if info.si_pid == int(sys.argv[2]) else b'S'\n\
                  while True:\n\
-                 \x20   signal.sigwait([signal.SIGHUP])\n\
-                 \x20   os.write(os.open(sys.argv[1], os.O_CREAT | os.O_APPEND | os.O_WRONLY), b'H')\n",
+                 \x20   os.write(told, wait())\n",
             )
             .unwrap();
             let mut h = Harness::new();
@@ -2965,7 +2992,7 @@ mod tests {
             req.args = vec!["--norc".into(), "--noprofile".into(), "-i".into()];
             req.cwd = dir.to_string_lossy().into_owned();
             h.spawn(req).unwrap();
-            let line = format!("python3 job.py told{typed}\r");
+            let line = format!("python3 job.py told {}{typed}\r", std::process::id());
             h.host.write("p1", line.as_bytes()).unwrap();
             let pid = announced_pid(&mut h);
             if shell_gone {
@@ -2977,7 +3004,15 @@ mod tests {
             h.host.kill("p1").unwrap();
             assert!(gone_soon(pid), "the job outlived its session");
             let told = std::fs::read_to_string(&told).unwrap_or_default();
-            assert_eq!(told, "H", "typed {typed:?}, shell gone: {shell_gone}");
+            let expected: &[&str] = match (typed, shell_gone) {
+                ("", _) => &["S", "SK", "?", "??"],
+                (_, false) => &["S", "?"],
+                (_, true) => &["A", "?"],
+            };
+            assert!(
+                expected.contains(&told.as_str()),
+                "told {told:?}, not {expected:?}; typed {typed:?}, shell gone: {shell_gone}"
+            );
         }
     }
 
