@@ -197,7 +197,8 @@
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  /* With too little room, the folder gives way first, and what comes after it before that. */
+  /* With too little room, the folder gives way first, and what comes after it before that. The
+     shares are far apart, for a fraction of a pixel less already cuts the words. */
   .why {
     flex: 0 1 auto;
     color: var(--fg);
@@ -206,10 +207,10 @@
     font-weight: 600;
   }
   .place {
-    flex: 0 1000 auto;
+    flex: 0 100000 auto;
   }
   .extra {
-    flex: 0 100000 auto;
+    flex: 0 10000000 auto;
   }
   .selected .second,
   .urgent .second {
