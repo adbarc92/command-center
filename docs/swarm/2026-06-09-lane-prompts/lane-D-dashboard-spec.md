@@ -27,8 +27,8 @@ that tells, at a glance, **what stage every project is in**. This lane writes a 
 - The **Halyard digest**: [`docs/digests/halyard-digest.md`](../../digests/halyard-digest.md) —
   Halyard is a git-backed JSON store over project/work state, the natural backend for "what stage is
   this project in."
-- The **Audience digest**: [`docs/digests/audience-digest.md`](../../digests/audience-digest.md) —
-  Audience contributes its own status.
+- The **announcements-app digest**: [`docs/digests/announce-digest.md`](../../digests/announce-digest.md) —
+  a private announcements app contributes its own status.
 - The **app-plugins spec**:
   [`docs/superpowers/specs/2026-06-07-app-plugins-design.md`](../../superpowers/specs/2026-06-07-app-plugins-design.md)
   — for the lifecycle-state signals (`building→…→healthy`) and the Halyard-head notes to aggregate.
@@ -43,7 +43,7 @@ that tells, at a glance, **what stage every project is in**. This lane writes a 
 
 - **What *is* a "stage"** — a fixed pipeline (`spec→plan→build→review→ship`) or per-project?
 - **Inferred or declared** — is stage derived from git/commits/CI, or explicitly set?
-- **How do Halyard and Audience feed it** — and does this justify graduating **Halyard from headless**
+- **How do Halyard and the announcements app feed it** — and does this justify graduating **Halyard from headless**
   (giving it a "head")? Fleet mission phases + app-plugin lifecycle states are additional signals.
 
 ## Done when

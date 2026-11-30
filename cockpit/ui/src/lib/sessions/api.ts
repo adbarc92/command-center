@@ -1,0 +1,96 @@
+// The Sessions view's only door to the backend. One method per command in ./types, plus the
+// two pty events. The view and the store take a `SessionsApi`; nothing else calls `invoke`.
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { inTauri } from '../config.svelte';
+import type {
+  PtyDataEvent,
+  PtyExitEvent,
+  PtyInfo,
+  PtySpawnRequest,
+  SessionSummary,
+  TranscriptEntry,
+} from './types';
+
+export interface SessionsApi {
+  sessionsScan(modifiedSinceMs?: number): Promise<SessionSummary[]>;
+  sessionTranscript(storeKey: string, id: string, maxEntries?: number): Promise<TranscriptEntry[]>;
+  ptySpawn(req: PtySpawnRequest): Promise<PtyInfo>;
+  ptyWrite(ptyId: string, data: string): Promise<void>;
+  ptyResize(ptyId: string, cols: number, rows: number): Promise<void>;
+  ptyKill(ptyId: string): Promise<void>;
+  ptyForget(ptyId: string): Promise<void>;
+  ptyList(): Promise<PtyInfo[]>;
+  ptySnapshot(ptyId: string): Promise<string>;
+  pickFolder(): Promise<string | null>;
+  /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
+  onPtyData(handler: (event: PtyDataEvent) => void): () => void;
+  /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
+  onPtyExit(handler: (event: PtyExitEvent) => void): () => void;
+  /** Resolves once the subscriptions made so far are live, so no event is missed after it. */
+  ready(): Promise<void>;
+}
+
+export function createTauriApi(): SessionsApi {
+  const pending: Promise<unknown>[] = [];
+
+  function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
+    let cancelled = false;
+    const registration = listen<T>(event, (e) => {
+      if (!cancelled) handler(e.payload);
+    });
+    // A failed registration must not reject `ready()`; the view still works without events.
+    pending.push(registration.catch(() => undefined));
+    return () => {
+      cancelled = true;
+      void registration.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }
+
+  return {
+    sessionsScan: (modifiedSinceMs) =>
+      invoke<SessionSummary[]>('sessions_scan', modifiedSinceMs === undefined ? {} : { modifiedSinceMs }),
+    sessionTranscript: (storeKey, id, maxEntries) =>
+      invoke<TranscriptEntry[]>('session_transcript', { storeKey, id, maxEntries }),
+    ptySpawn: (req) => invoke<PtyInfo>('pty_spawn', { req }),
+    ptyWrite: (ptyId, data) => invoke<void>('pty_write', { ptyId, data }),
+    ptyResize: (ptyId, cols, rows) => invoke<void>('pty_resize', { ptyId, cols, rows }),
+    ptyKill: (ptyId) => invoke<void>('pty_kill', { ptyId }),
+    ptyForget: (ptyId) => invoke<void>('pty_forget', { ptyId }),
+    ptyList: () => invoke<PtyInfo[]>('pty_list'),
+    ptySnapshot: (ptyId) => invoke<string>('pty_snapshot', { ptyId }),
+    pickFolder: () => invoke<string | null>('pick_folder'),
+    onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
+    onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
+    ready: async () => {
+      await Promise.all(pending);
+    },
+  };
+}
+
+/** The real backend inside the Tauri shell; the mock (loaded on demand) in a plain browser. */
+export async function defaultSessionsApi(): Promise<SessionsApi> {
+  if (inTauri()) return createTauriApi();
+  const { createMockApi } = await import('./mock');
+  return createMockApi();
+}
+
+/**
+ * Opens a link outside the app window. The contract in ./types has no command for this, so
+ * inside the shell it asks the shell plugin and reports whether that worked; the caller falls
+ * back to copying the address.
+ */
+export async function openExternal(url: string): Promise<boolean> {
+  if (!/^(https?:|mailto:)/i.test(url)) return false;
+  if (!inTauri()) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  try {
+    await invoke('open_external', { url });
+    return true;
+  } catch {
+    return false;
+  }
+}

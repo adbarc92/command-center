@@ -23,7 +23,7 @@ source adapter (Rust FS half + pure-TS parse/map half); **U5 (Phase 2)** dispatc
 a **real** fleet mission + reconcile item status. **U5 reopens a parent locked decision — see §0.**
 
 **Out of scope:** roadmap **prose** editing from the board (only a `cc-item`'s `status=` field is
-written, §7.3); **cross-source dedup/merge** (a project may show a `local:` *and* an `audience:`/
+written, §7.3); **cross-source dedup/merge** (a project may show a `local:` *and* an `announce:`/
 `fleet:`/`manual:` card — no merge this cycle; `family` clustering is §9); history/trend;
 multi-machine; notifications; push/file-watch refresh (poll this cycle).
 
@@ -144,7 +144,7 @@ The `~/.claude/CLAUDE.md` `STATUS.md` convention note gains the front-matter lin
 ```ts
 interface LocalTrackerConfig {
   scanRoots: string[];   // parent dirs to search
-  maxDepth: number;      // default 5 — the real tree reaches D:/MajorProjects/CURRENT/<repo>/services/<svc>
+  maxDepth: number;      // default 5 — the real tree reaches ~/projects/<group>/<repo>/services/<svc>
   pins: string[];        // explicit project dirs (tracked even if unmarked, §6.5)
   excludes: string[];    // path globs (normalized forward-slash, case-insensitive on Windows)
 }
@@ -209,7 +209,7 @@ full first read (the TS parse cache is never cold-but-skipped).
 ### 6.5 Unmarked pins; no cross-source dedup
 A **pinned** unmarked dir → degraded "unmarked" card (honors the explicit pin). An auto-discovered
 unmarked dir just isn't found (locked #2). **No cross-source dedup this cycle** — a project may
-render as both `local:` and `manual:`/`audience:`/`fleet:` cards. (A prior "same-path collapse" rule
+render as both `local:` and `manual:`/`announce:`/`fleet:` cards. (A prior "same-path collapse" rule
 was dropped: `ProjectCard` carries no canonical path and a `manual` card may have none, so the rule
 keyed on data the model doesn't expose. Dedup via a shared canonical-path key is §9.)
 

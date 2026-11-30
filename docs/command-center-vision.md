@@ -1,114 +1,175 @@
-# Command Center — Vision & Decomposition
+# Command Center — Vision
 
-> Status: **living doc**. Captures project-level decisions that span all sub-projects.
-> Last updated: 2026-06-05
+> Status: **living doc**. Captures project-level decisions that span the whole project.
+> Last updated: 2026-11-29 (direction change: Command Center is now a session organizer.
+> The earlier vision is summarised under [History](#history).)
 
 ## What we're building
 
-A combined **command center** for creating and managing software projects: a place to
-run and supervise Claude agents, track project progress and issues, facilitate
-deployment, and host other UIs (e.g. a job-seeker app, a content-generation app) as
-plugins. Delivered as a **lightweight desktop app**.
+A **lightweight, free, single-window desktop app that organises coding-agent sessions
+across many project folders.** A *session* is one conversation with a coding agent,
+together with its saved history. Claude Code is the first and primary agent.
 
-## The framing trap (named up front)
+The window has three parts: a sidebar of sessions grouped by project, the selected
+session's terminal in the centre, and its details at the side. It replaces having one
+VS Code window per project.
 
-The original ask is five genuinely independent subsystems wearing one coat:
+The build status of each part is in [`STATUS.md`](STATUS.md), and the order of work is in
+[`ROADMAP.md`](ROADMAP.md). This document records what the project is for and the
+decisions that shape it.
 
-1. **Project scaffolding** — spinning up new projects
-2. **Claude agent management** — running/monitoring agents
-3. **Tracking** — progress + issues
-4. **Deployment** — shipping
-5. **Plugin host** — embedding the job-seeker and content-gen apps
+## The framing
 
-…plus one cross-cutting constraint: **VERY lightweight desktop app.**
+Two statements say what Command Center is by saying what it is not.
 
-Two tensions drove the early decisions:
+- **It is a session board, not an IDE.** The interface is laid out like an IDE (activity
+  bar, sidebar, tabbed main area, inspector, status bar) because that layout is familiar
+  and dense. There is no code editor. The operator (the person using the app) keeps
+  their own editor.
+- **It is the operator's window, not an orchestrator.** It shows work and lets the
+  operator act on it. It does not decide what work runs.
 
-- **"Very lightweight" vs. "host arbitrary other UIs."** Electron embeds full web apps
-  easily but is heavy (~150MB+, a Chromium per window). Tauri is light (~10MB, native
-  webview) but makes hosting arbitrary third-party UIs harder. You can't max both knobs.
-- **4 of the 5 subsystems already exist** as tools the user uses (Claude Code, GitHub,
-  Vercel/Railway dashboards). So the real question isn't "can we build all this" — it's
-  **"what's the spine that makes this worth building instead of alt-tabbing between five
-  tools you already have?"**
+## The problems it answers
+
+- Working on several projects means several editor windows, one per project.
+- Closing an editor window or panel ends the live session process running in it.
+- The Claude Code desktop app does not remember the folder a session started in and
+  shows no prompt-cache status.
+- Other tools that consolidate sessions are paid, or are not built around Claude Code
+  first.
+- Nothing shows, per session and at a glance, how long until the prompt cache goes
+  cold. The *prompt cache* is the provider's short-lived store of the conversation so
+  far. While it is warm, continuing a session is cheap. Once it expires, the next
+  message pays to send the whole conversation again.
 
 ## North star
 
-**Useful autonomy** — autonomy that produces a useful, mergeable result, not autonomy
-for its own sake. This resolves the autonomy ladder cleanly: the top tier stays
-human-gated not to slow things down but because shipping junk autonomously isn't useful.
-This is the thing the system optimizes for.
+**One window from which the operator can run, see and resume every coding-agent session
+across all their projects, cheaply and locally.**
+
+The membership test follows from it: a feature belongs if it helps the operator run, see
+and resume agent sessions from one window, cheaply and locally. The roadmap uses this
+test to accept or reject items.
 
 ## Hard constraints
 
-- **Cross-platform desktop:** must run on **Windows, macOS, and Linux** (the user has all
-  three). This is why Docker is the chosen agent-isolation primitive — it's the only one
-  that runs on all three (Firecracker/gVisor are Linux-only) and, as a bonus, runs inside
-  a VM on Win/Mac (free VM-grade host isolation). See the SP1 spec's isolation section.
-- **Lightweight:** the cockpit is Tauri (native webview), not Electron.
+Two constraints carry over from the earlier vision.
 
-## Key strategic decisions
+- **Cross-platform desktop.** The app must run on Windows, macOS and Linux.
+- **Lightweight.** The app is built on Tauri, which uses the operating system's own
+  webview, and not on Electron, which bundles a browser with every app.
 
-### Spine = the agent fleet engine
+Four are new.
 
-The heart of the product is **safe autonomous Claude-Code agents that produce mergeable
-code**, not the dashboard. The dashboard is the easy part.
+- **Free.** There is no paid tier and no licence to buy. The agent provider's own
+  charges are unchanged.
+- **Local.** The app reads the data the agent already keeps on the operator's disk
+  (`~/.claude` for Claude Code). There is no cloud service and no account.
+- **Claude-first.** Claude Code is the first and primary agent. Other agent tools are
+  added afterwards.
+- **No shared context between agent tools.** Sessions from different agent tools can be
+  shown side by side, but the app does not pass one tool's conversation or memory to
+  another.
 
-### "Own the engine, design for the skin"
+## Key decisions
 
-We build the daemon + cockpit ourselves so the differentiated pipeline
-(containerized `--dangerously-skip-permissions` → git-native isolated-clone → ≥3-round
-review gate → PR) is exactly as specced. We do **not** fork
-[AgentCraft](https://www.getagentcraft.com/), but we stay **contract-compatible**: the
-daemon exposes one observable **fleet-state stream + command API**, and every UI is just
-a renderer over that stream. An AgentCraft-style game view can plug in later as another
-renderer — and via an adapter we could even mount AgentCraft itself.
+### Command Center is a session organizer
 
-#### Why not just use AgentCraft?
+The requirements the product is built to:
 
-AgentCraft (getagentcraft.com, `@idosal/agentcraft` by Ido Salomon) is a Warcraft-3-themed
-RTS where agents are heroes on a map. It already orchestrates Claude Code / OpenCode /
-Cursor, runs many agents in parallel, and ships remote tunnels + a mobile PWA + push
-notifications + Telegram/Discord quick-reply — roughly **60% of the spine**. But its
-engine almost certainly does **not** do the user's hard differentiators: containerized
-YOLO with isolated-clone→PR, the ≥3-round review gate, or the PRD/test "objectivity
-oracle." Those are the safety story and the reason to build. Hence: own the engine.
+- one window for sessions across all projects;
+- per-session prompt-cache status in the sidebar: the time remaining until the cache
+  expires, read from the session's own transcript (the cache lifetime is 5 minutes or
+  1 hour depending on the session, and the app reads which);
+- per-session status: working, waiting on the operator, idle;
+- folders persist: a project is added once and stays;
+- sessions keep running when the window is closed, and any past session can be resumed
+  in one action;
+- local and private, as the constraints above say.
 
-### View layer is pluggable over a shared fleet-state model (first-class constraint)
+### Terminals are hosted by the app
 
-The default view is **B · Ops dashboard (fleet grid)** — live tiles with status /
-progress / $ / token burn + a detail rail. RTS-*inspired*, dense, scales. The literal
-RTS game view ("AgentCraft / StarCraft / Factorio" skin) is an **aspirational alternate
-skin**, implemented later as a *view plugin*, not a rewrite. See
-[command-surface-mockup.html](./assets/command-surface-mockup.html) for the three
-directions considered (A literal RTS map, B ops grid, C pipeline lanes).
+Each live session runs in a terminal that the app owns. The window can be closed without
+ending the session; it hides to the system tray while sessions are live.
 
-## Decomposition — each is its own spec → plan → build cycle
+The app shows the agent's own terminal interface and does not draw its own chat view.
+That gives every feature of the agent on the first day, and it works for any agent that
+has a command-line tool. A native chat renderer was considered and not adopted for now;
+it would be revisited if a provider offered no terminal interface.
 
-| ID  | Sub-project | Scope | Status |
-|-----|-------------|-------|--------|
-| **SP1** | **Fleet engine + cockpit + core oracle (the spine)** | Daemon orchestrates a containerized Claude Code agent through dispatch → **oracle phase (generate + freeze tests, tier-gated human approval)** → build/check/review loop → verified-mergeable PR; bare cockpit renders it. Now includes the *core* objectivity oracle. | **designing now** |
-| SP2 | Rich onboarding UX | Interactive PRD / grill-me, test-quality scoring on top of SP1's core oracle. (Core oracle moved into SP1.) | later |
-| SP3 | Tracking pillar | Progress + issues; the pipeline-lanes (Kanban) view. | later |
-| SP4 | Deployment pillar | Shipping projects live. | later |
-| SP5 | Plugin system | View plugins (the game skin); app plugins (job-seeker, content-gen); mobile/remote control à la AgentCraft. | later |
+One limit is known and accepted for the first build: the sessions belong to the app's
+process, so quitting or updating the app ends them. A session daemon that removes this
+limit is a later roadmap step.
 
-## SP1 build order — walking skeleton first
+### Sources and launch profiles are the two extension points
 
-Chosen slice: **walking skeleton** — one unit, end-to-end. Dispatch a task → **oracle phase
-generates + freezes a test set (tier-gated human approval)** → one container → isolated
-clone → build/check/review loop (reviewer = repo's `code-review` skill) with hard caps →
-open a verified-mergeable PR → see it in a bare cockpit. No fleet, no pretty view.
+Support for an agent tool has two independent halves.
 
-**Scope note (2026-06-05):** the user chose to pull the **objectivity oracle forward into
-SP1** — tests are *generated*, not hand-written, kept objective via separation-of-powers
-(oracle agent ≠ builder ≠ reviewer), a frozen/builder-immutable test set, and a tier-gated
-human approval. SP1 thus subsumes the *core* of the old SP2; SP2 is now just the **rich
-onboarding UX** (interactive PRD/grill-me, test-quality scoring). This made the skeleton
-bigger but bought the actual soul of "useful autonomy" instead of hollow plumbing.
+- A **launch profile** is a saved command line for starting or resuming an agent. Launch
+  profiles are configuration, so another agent CLI can be added without a code change.
+- A **session source** is code that reads one tool's saved sessions from disk. Showing
+  another tool's session history needs a new source. One exists: Claude Code.
 
-Rejected alternatives: *fleet-first* (risks polishing a cockpit over an engine that
-can't yet safely ship code) and *onboarding-first* (delays the core risk).
+A tool with a launch profile and no source can be started and used in the app, but its
+past sessions are not listed.
 
-The detailed SP1 design lives in
-[specs/2026-06-05-command-center-sp1-design.md](./superpowers/specs/2026-06-05-command-center-sp1-design.md).
+### Orchestration belongs to a separate project
+
+Orchestration means deciding what work runs, on which agent or model, and verifying it.
+That belongs to a separate, private orchestration project by the same owner (called
+*the orchestrator* here). Command Center does not orchestrate.
+
+The orchestrator's work will appear in Command Center through an adapter that lives in
+the orchestrator, not here. Command Center's side is a documented way for an external
+source to supply sessions and work items. That contract is not designed yet and is a
+roadmap item.
+
+### The fleet engine is optional
+
+The fleet engine (`fleetd`, `fleet-core` and the harness protocol crates) is a job runner
+that drives Claude Code in disposable containers under spend caps. It stays in the
+repository, tested and working, as an optional component.
+
+- It is no longer the centre of the product.
+- It is off by default. The app runs with no daemon and no Docker.
+- No new engine features are planned here. The planned engine work is parked in the
+  roadmap, with the reason.
+- Its Fleet view and the Projects board remain as secondary views in the new shell.
+
+## History
+
+Until 2026-11-29 this document described a different product. This section records what
+that was and why it changed. The detailed records are unchanged:
+[the SP1 design spec](superpowers/specs/2026-06-05-command-center-sp1-design.md), the
+[roadmap](ROADMAP.md), and the session log in [`STATUS.md`](STATUS.md).
+
+**What the vision was.** Command Center began in June 2026 as a combined command center
+for creating and managing software projects. The original request was five subsystems:
+project scaffolding, Claude agent management, tracking of progress and issues,
+deployment, and a plugin host for other apps. The document named the risk in that ("five
+independent subsystems wearing one coat") and chose one of them as the spine: the agent
+fleet engine, meaning safe autonomous Claude Code agents that produce mergeable code.
+The north star was "useful autonomy". The strategy was "own the engine, design for the
+skin": build the daemon and the cockpit in this repository instead of adopting an
+existing agent-orchestration tool, and keep the view layer replaceable. The work was
+decomposed into SP1 (fleet engine, cockpit and the test oracle), SP2 (onboarding), SP3
+(tracking), SP4 (deployment) and SP5 (the plugin system). In July 2026 the framing was
+widened to "the operator's one-stop shop for agentic engineering".
+
+**What was built.** SP1 shipped: the daemon, the unit lifecycle, budgets, restart
+recovery and a desktop cockpit styled as a "tactical HUD". So did the Projects board
+(from SP3) and the plugin runtime (from SP5). These are still in the repository.
+
+**Why it changed.** Three things moved. First, the role the engine was built for
+(deciding what runs, on which agent, and verifying the result) moved to the orchestrator, so
+this repository is no longer the place for that work. Second, the problem the
+owner met every day was a different one: several projects, several editor windows,
+sessions lost when a window closed, and no view of the prompt cache. Third, the roadmap
+had carried an open question since September 2026, "engine or environment?" (decision
+P5). It was resolved on 2026-11-29 as *environment*, in a narrower form than the
+question imagined: a session board, not a full agent development environment.
+
+**Why the engine could be demoted without being rewritten.** The earlier design held
+that every UI is a renderer over the daemon's state stream and holds no state of its
+own. That separation is why the Fleet view can now be one secondary view among others
+and the daemon can be off by default, with no change to the engine.

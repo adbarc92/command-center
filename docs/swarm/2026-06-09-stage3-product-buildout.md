@@ -10,7 +10,7 @@
 
 ## Audited current state (2026-06-09)
 
-- ✅ **SP1 spine** — merged, non-model e2e proven (real PR `command-center-agent-sandbox#4`).
+- ✅ **SP1 spine** — merged, non-model e2e proven (real PR #4 in a private sandbox repository).
 - ✅ **Swarm-dispatch (roadmap item 2) is BUILT and merged** — `crates/fleetd/src/{swarm,planner}.rs`,
   `swarms`/`swarm_lanes` store tables, `POST/GET /swarms`. The engine can already fan out + admit
   lanes under a budget. *(So this stage's swarms could eventually be auto-dispatched by the daemon.)*
@@ -60,35 +60,35 @@ last. This is the same single-owner pattern the roadmap swarm used for the globa
   every project is in. Four source adapters → one `ProjectCard` model → a board view.
 - **Owns (exclusive write):** `cockpit/ui/src/lib/dashboard/**` (`ProjectCard`/`StageSignal` model,
   stage-precedence logic, the four adapters), `cockpit/ui/src/views/Dashboard.svelte`,
-  `cockpit/ui/src-tauri/src/dashboard.rs` (Halyard CLI-spawn + Audience HTTP poll commands).
+  `cockpit/ui/src-tauri/src/dashboard.rs` (Halyard CLI-spawn commands + HTTP poll commands for a private announcements app).
 - **Reads (no write):** the dashboard spec (implement §3–§8 verbatim); fleet `phase_changed` events
-  and `plugin://state` events (subscribe, read-only); `docs/digests/{halyard,audience}-digest.md`.
+  and `plugin://state` events (subscribe, read-only); `docs/digests/{halyard,announce}-digest.md`.
 - **Shared contract → SHELL:** request (a) a **"Projects"** switcher entry mounting
   `views/Dashboard.svelte`, and (b) registration of your `dashboard.rs` commands in `lib.rs`.
 - **Depends on / blocks:** needs P1–P2. Independent of B and C.
-- **Done when:** the board renders `ProjectCard`s for Halyard releases + Audience posts + fleet
+- **Done when:** the board renders `ProjectCard`s for Halyard releases + announcements-app posts + fleet
   missions + app-plugin lifecycle, mapped to the canonical stage pipeline, with stale-greying and
   deep-links out; degrades gracefully when a source is down.
-- **Verify:** with Halyard + Audience reachable, the board shows correct stages; kill one source → its
+- **Verify:** with Halyard + the announcements app reachable, the board shows correct stages; kill one source → its
   cards grey, others unaffected; a fleet mission's stage advances live as `phase_changed` arrives.
 - **Notes:** start on the **CLI-spawn Halyard adapter** (spec §6.1/§7) — no Halyard-repo change. The
   HTTP "Halyard head" is a separate, non-blocking Halyard project; the adapter swaps later with zero
   board change. Largest lane — keep the four adapters behind one `ProjectCard` interface.
 
 ### Lane B — App-plugin embedding (SP5 / app-plugins Phase 6)   ·   blocked on P3
-- **Scope:** Finish app-plugins: embed a running app (proving app: Audience) as a child webview inside
+- **Scope:** Finish app-plugins: embed a running app (proving app: the announcements app) as a child webview inside
   the cockpit, positioned under a Svelte rect, shown/hidden by the switcher, torn down cleanly.
 - **Owns (exclusive write):** `cockpit/ui/src-tauri/src/plugins/embed.rs` (create/position/show/hide/
   destroy using the **exact API recorded by the S4 spike**), additions to
-  `cockpit/ui/src-tauri/src/plugins/manager.rs`, the Audience app-plugin manifest under
-  `docs/app-plugins/audience/` (+ a smoke checklist).
+  `cockpit/ui/src-tauri/src/plugins/manager.rs`, the announcements app's app-plugin manifest under
+  `docs/app-plugins/announce/` (+ a smoke checklist).
 - **Reads (no write):** `spikes/SPIKE-RESULTS-app-plugins.md` (the recorded webview API — do NOT guess
   it), the app-plugins spec §6, the merged `plugins/{state,seams,manager}.rs`.
-- **Shared contract → SHELL:** request an **"Audience"** switcher entry + registration of the
+- **Shared contract → SHELL:** request an **"Announce"** switcher entry + registration of the
   `plugin_show/hide/set_rect/overlay` commands in `lib.rs` + a reserved webview rect from the shell.
 - **Depends on / blocks:** **blocked on P3 (spike go + API).** If the spike says no-go ("C" =
   separate OS windows), only `embed.rs`'s mechanism changes; everything else holds. Independent of A.
-- **Done when:** cold-launch → lifecycle chips `building→…→healthy` → Audience renders in-cockpit →
+- **Done when:** cold-launch → lifecycle chips `building→…→healthy` → the announcements app renders in-cockpit →
   switching away hides it (<150ms, no flash) → quitting leaves no orphan container (`docker ps`).
 - **Verify:** run the smoke checklist (dev + packaged); `docker ps` clean after quit; paste output.
 - **Notes:** copy the spike's API verbatim. Don't widen into view-plugins (different trust model).
@@ -127,7 +127,7 @@ last. This is the same single-owner pattern the roadmap swarm used for the globa
   gap) here, `inert`-ing any mounted plugin while a modal is open.
 - **Depends on / blocks:** integrates after A/B/C land their modules; B/C contributions arrive only
   once P3/P4 clear (SHELL can integrate A first, then B/C as they unblock).
-- **Done when:** a top-level switcher toggles Fleet / Projects (A) / Audience (B, if go) / skin (C, if
+- **Done when:** a top-level switcher toggles Fleet / Projects (A) / Announce (B, if go) / skin (C, if
   ready); the store is shared; oracle-approval + real-mode modals work and suppress input to mounted
   plugins.
 - **Verify:** `npm run tauri dev` → switch across all available views without state loss; trigger an
@@ -159,7 +159,7 @@ last. This is the same single-owner pattern the roadmap swarm used for the globa
 
 ## Serial / spike track (orchestrator / human — not lanes)
 
-- **P3 — app-plugins webview spike gates 2–5** (watched GUI + Audience up). Gates Lane B.
+- **P3 — app-plugins webview spike gates 2–5** (watched GUI + the announcements app up). Gates Lane B.
 - **P4 — view-plugins Spike #1** (iframe sandbox + MessagePort handshake). Gates Lane C.
 - **S3 — live paid T1 mission** (needs `ANTHROPIC_API_KEY` + $; human-watched). The last unproven
   slice of the spine — orthogonal to this stage but worth doing alongside.

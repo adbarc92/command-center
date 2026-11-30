@@ -1,0 +1,290 @@
+// Fakes shared by the Sessions tests: a backend that records what was asked of it, a clock
+// the test moves by hand, a terminal that needs no layout, and an in-memory config store.
+// Test support only; nothing in the app imports this file.
+
+import { AppConfigStore, defaultConfig } from '../config.svelte';
+import type { SessionsApi } from './api';
+import { encodeBase64 } from './format';
+import type { Clock } from './store.svelte';
+import type { TerminalAdapter, TerminalFactory, TerminalSize } from './terminal';
+import type {
+  AppConfig,
+  PtyDataEvent,
+  PtyExitEvent,
+  PtyInfo,
+  PtySpawnRequest,
+  SessionSummary,
+  TranscriptEntry,
+} from './types';
+
+/** A fixed "now" for tests: 2026-11-29T12:00:00Z. */
+export const T0 = Date.UTC(2026, 10, 29, 12, 0, 0);
+
+export function summary(over: Partial<SessionSummary> = {}): SessionSummary {
+  const lastActivityMs = over.lastActivityMs ?? T0 - 3_600_000;
+  return {
+    id: 'sess-1',
+    source: 'claude-code',
+    storeKey: 'C--work-alpha',
+    projectDir: 'C:/work/alpha',
+    title: 'Fix the login bug',
+    lastPrompt: 'Fix the login bug',
+    gitBranch: 'main',
+    model: 'claude-test',
+    permissionMode: 'default',
+    startedAtMs: lastActivityMs - 600_000,
+    lastActivityMs,
+    fileMtimeMs: lastActivityMs,
+    fileSizeBytes: 1000,
+    lastEntry: 'assistant_text',
+    lastStopReason: 'end_turn',
+    cache: null,
+    contextTokens: 50_000,
+    totalCostUsd: 1.25,
+    ...over,
+  };
+}
+
+export function ptyInfo(over: Partial<PtyInfo> = {}): PtyInfo {
+  return {
+    ptyId: 'pty-1',
+    cwd: 'C:/work/alpha',
+    program: 'claude',
+    args: [],
+    sessionId: null,
+    profileId: 'claude',
+    title: null,
+    startedAtMs: T0 - 60_000,
+    alive: true,
+    exitCode: null,
+    ...over,
+  };
+}
+
+export interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(reason: unknown): void;
+}
+
+export function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Lets pending promise callbacks and zero-delay timers run. */
+export async function settle(turns = 3): Promise<void> {
+  for (let i = 0; i < turns; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+export class FakeClock implements Clock {
+  #now: number;
+  #next = 1;
+  #timers = new Map<number, { fn: () => void; every: number; at: number }>();
+
+  constructor(start = T0) {
+    this.#now = start;
+  }
+  now(): number {
+    return this.#now;
+  }
+  setInterval(fn: () => void, ms: number): unknown {
+    const id = this.#next++;
+    this.#timers.set(id, { fn, every: ms, at: this.#now + ms });
+    return id;
+  }
+  clearInterval(handle: unknown): void {
+    this.#timers.delete(handle as number);
+  }
+  /** Moves time forward, firing every interval that comes due, in order. */
+  advance(ms: number): void {
+    const end = this.#now + ms;
+    for (;;) {
+      let due: { fn: () => void; every: number; at: number } | null = null;
+      for (const t of this.#timers.values()) if (t.at <= end && (!due || t.at < due.at)) due = t;
+      if (!due) break;
+      this.#now = due.at;
+      due.at += due.every;
+      due.fn();
+    }
+    this.#now = end;
+  }
+  get timerCount(): number {
+    return this.#timers.size;
+  }
+}
+
+export interface FakeApi extends SessionsApi {
+  /** What `sessions_scan` reads from. Change it between polls to simulate new activity. */
+  sessions: SessionSummary[];
+  /** What `pty_list` returns at start. */
+  ptys: PtyInfo[];
+  transcripts: Record<string, TranscriptEntry[]>;
+  snapshots: Record<string, string>;
+  calls: { name: string; args: unknown[] }[];
+  /** Replace to control a call: return a pending promise, reject, and so on. */
+  scanImpl: (modifiedSinceMs?: number) => Promise<SessionSummary[]>;
+  spawnImpl: (req: PtySpawnRequest) => Promise<PtyInfo>;
+  snapshotImpl: (ptyId: string) => Promise<string>;
+  pickImpl: () => Promise<string | null>;
+  callsTo(name: string): unknown[][];
+  emitData(ptyId: string, text: string): void;
+  emitExit(ptyId: string, exitCode: number | null): void;
+}
+
+export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; now?: () => number } = {}): FakeApi {
+  const dataHandlers = new Set<(e: PtyDataEvent) => void>();
+  const exitHandlers = new Set<(e: PtyExitEvent) => void>();
+  const now = init.now ?? (() => T0);
+  const b64 = (text: string) => encodeBase64(new TextEncoder().encode(text));
+
+  const api: FakeApi = {
+    sessions: init.sessions ?? [],
+    ptys: init.ptys ?? [],
+    transcripts: {},
+    snapshots: {},
+    calls: [],
+    scanImpl: async (since) =>
+      structuredClone(since === undefined ? api.sessions : api.sessions.filter((s) => s.fileMtimeMs >= since)),
+    spawnImpl: async (req) => ({
+      ptyId: req.ptyId,
+      cwd: req.cwd,
+      program: req.program,
+      args: req.args,
+      sessionId: req.sessionId ?? null,
+      profileId: req.profileId ?? null,
+      title: req.title ?? null,
+      startedAtMs: now(),
+      alive: true,
+      exitCode: null,
+    }),
+    snapshotImpl: async (ptyId) => b64(api.snapshots[ptyId] ?? ''),
+    pickImpl: async () => 'C:/work/picked',
+    callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
+    emitData(ptyId, text) {
+      for (const h of dataHandlers) h({ ptyId, dataB64: b64(text) });
+    },
+    emitExit(ptyId, exitCode) {
+      for (const h of exitHandlers) h({ ptyId, exitCode });
+    },
+
+    sessionsScan(modifiedSinceMs) {
+      api.calls.push({ name: 'sessionsScan', args: [modifiedSinceMs] });
+      return api.scanImpl(modifiedSinceMs);
+    },
+    async sessionTranscript(storeKey, id, maxEntries) {
+      api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
+      return api.transcripts[id] ?? [];
+    },
+    ptySpawn(req) {
+      api.calls.push({ name: 'ptySpawn', args: [req] });
+      return api.spawnImpl(req);
+    },
+    async ptyWrite(ptyId, data) {
+      api.calls.push({ name: 'ptyWrite', args: [ptyId, data] });
+    },
+    async ptyResize(ptyId, cols, rows) {
+      api.calls.push({ name: 'ptyResize', args: [ptyId, cols, rows] });
+    },
+    async ptyKill(ptyId) {
+      api.calls.push({ name: 'ptyKill', args: [ptyId] });
+    },
+    async ptyForget(ptyId) {
+      api.calls.push({ name: 'ptyForget', args: [ptyId] });
+    },
+    async ptyList() {
+      api.calls.push({ name: 'ptyList', args: [] });
+      return structuredClone(api.ptys);
+    },
+    ptySnapshot(ptyId) {
+      api.calls.push({ name: 'ptySnapshot', args: [ptyId] });
+      return api.snapshotImpl(ptyId);
+    },
+    pickFolder() {
+      api.calls.push({ name: 'pickFolder', args: [] });
+      return api.pickImpl();
+    },
+    onPtyData(handler) {
+      dataHandlers.add(handler);
+      return () => dataHandlers.delete(handler);
+    },
+    onPtyExit(handler) {
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
+    },
+    async ready() {},
+  };
+  return api;
+}
+
+/** A config store that keeps its document in memory. `saved()` is what was last written. */
+export function memoryConfig(initial: Partial<AppConfig> = {}): { store: AppConfigStore; saved: () => AppConfig } {
+  let doc: AppConfig = { ...defaultConfig(), ...initial };
+  const store = new AppConfigStore(
+    {
+      get: async () => structuredClone(doc),
+      set: async (config) => {
+        doc = structuredClone(config);
+      },
+    },
+    0,
+  );
+  return { store, saved: () => doc };
+}
+
+export class FakeTerminal implements TerminalAdapter {
+  container: HTMLElement | null = null;
+  written: Uint8Array[] = [];
+  fits = 0;
+  focuses = 0;
+  disposed = false;
+  size: TerminalSize = { cols: 90, rows: 28 };
+  #handlers = new Set<(data: string) => void>();
+
+  open(container: HTMLElement): void {
+    this.container = container;
+  }
+  write(bytes: Uint8Array): void {
+    this.written.push(bytes);
+  }
+  onInput(handler: (data: string) => void): () => void {
+    this.#handlers.add(handler);
+    return () => this.#handlers.delete(handler);
+  }
+  fit(): TerminalSize | null {
+    this.fits++;
+    return this.container ? this.size : null;
+  }
+  focus(): void {
+    this.focuses++;
+  }
+  dispose(): void {
+    this.disposed = true;
+  }
+  /** Everything written so far, as text. */
+  get text(): string {
+    const decoder = new TextDecoder();
+    return this.written.map((b) => decoder.decode(b, { stream: true })).join('');
+  }
+  /** The operator types. */
+  type(data: string): void {
+    for (const h of this.#handlers) h(data);
+  }
+}
+
+export function fakeTerminals(): { made: FakeTerminal[]; factory: TerminalFactory } {
+  const made: FakeTerminal[] = [];
+  return {
+    made,
+    factory: async () => {
+      const term = new FakeTerminal();
+      made.push(term);
+      return term;
+    },
+  };
+}

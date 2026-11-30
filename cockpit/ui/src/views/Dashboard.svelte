@@ -1,14 +1,17 @@
 <script lang="ts">
-  // The Project Dashboard board (spec §1, §5, §8): a read-only projector that shows,
-  // at a glance, what stage every project is in. Four adapters → one ProjectCard
-  // model → this board. Read-only: every "act here" affordance deep-links OUT to the
-  // owning tool (§8 #2); the board never writes a source.
+  // The Projects board (spec §1, §5, §8): a read-only projector that shows, at a glance,
+  // what stage every project is in. Each source adapter produces `ProjectCard`s through one
+  // model; this view renders them as one dense table, a row per project. Read-only: every
+  // "act here" affordance deep-links OUT to the owning tool (§8 #2); the board never writes
+  // a source.
   import { onMount, untrack } from 'svelte';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import type { BoardState } from '../lib/dashboard/store';
   import {
     newBoard,
     pollHalyard,
-    pollAudience,
+    pollAnnounce,
     pollFeedback,
     pollLocal,
     seedFleet,
@@ -21,17 +24,18 @@
   } from '../lib/dashboard/store';
   import type { ProjectCard, Stage } from '../lib/dashboard/model';
   import type { HalyardReader } from '../lib/dashboard/adapters/halyard';
-  import type { AudienceReader } from '../lib/dashboard/adapters/audience';
+  import type { AnnounceReader } from '../lib/dashboard/adapters/announce';
   import type { FeedbackReader } from '../lib/dashboard/adapters/feedback';
   import type { LocalReader } from '../lib/dashboard/adapters/local';
   import type { Snapshot, Phase } from '../lib/types';
   import type { PluginUnit } from '../lib/dashboard/adapters/appPlugin';
+  import type { StatusTone } from '../lib/shell/statusbar.svelte';
 
   // Injectable seams so the board renders/tests in isolation (no Tauri required).
-  // App.svelte / SHELL wires the real Tauri-backed readers + event subscriptions.
+  // App.svelte wires the real Tauri-backed readers + event subscriptions.
   interface Props {
     halyardReader?: HalyardReader;
-    audienceReader?: AudienceReader;
+    announceReader?: AnnounceReader;
     feedbackReader?: FeedbackReader;
     localReader?: LocalReader;
     fleetSnapshots?: Snapshot[];
@@ -42,11 +46,15 @@
     pollIntervalMs?: number;
     /** Inject board state directly (tests/standalone); skips live wiring. */
     initialBoard?: BoardState;
+    /** False when no folder is configured for the local source, so the board can say so. */
+    scanRootsConfigured?: boolean;
+    /** Brings the Settings view to the front (where scan folders are added). */
+    onopensettings?: () => void;
   }
 
   let {
     halyardReader,
-    audienceReader,
+    announceReader,
     feedbackReader,
     localReader,
     fleetSnapshots = [],
@@ -54,6 +62,8 @@
     onPluginState,
     pollIntervalMs = 15000,
     initialBoard,
+    scanRootsConfigured = true,
+    onopensettings,
   }: Props = $props();
 
   // Snapshot the (one-shot) initial board prop into local state; `board` is then
@@ -75,7 +85,7 @@
     pulling = true;
     try {
       if (halyardReader) board = await pollHalyard(board, halyardReader, {}, () => new Date());
-      if (audienceReader) board = await pollAudience(board, audienceReader, {}, () => new Date());
+      if (announceReader) board = await pollAnnounce(board, announceReader, {}, () => new Date());
       if (feedbackReader) board = await pollFeedback(board, feedbackReader, {}, () => new Date());
       if (localReader) board = await pollLocal(board, localReader);
     } finally {
@@ -113,29 +123,40 @@
     };
   });
 
-  const STAGE_TONE: Record<Stage, 'good' | 'active' | 'attention' | 'bad' | 'idle'> = {
-    Idea: 'idle',
-    Spec: 'active',
-    Plan: 'active',
-    Build: 'active',
-    Review: 'active',
-    Ship: 'active',
-    Live: 'good',
-    Archived: 'idle',
-    Blocked: 'attention',
-    Failed: 'bad',
-    Idle: 'idle',
+  // Colour means state: only the stages that say something about a project's condition are
+  // toned. A pipeline stage is a position, so it stays neutral.
+  const STAGE_TONE: Partial<Record<Stage, StatusTone>> = {
+    Live: 'ok',
+    Blocked: 'waiting',
+    Failed: 'error',
   };
 
   const SOURCE_LABEL: Record<string, string> = {
-    halyard: 'HALYARD',
-    audience: 'AUDIENCE',
-    fleet: 'FLEET',
-    'app-plugin': 'APP',
-    manual: 'MANUAL',
-    local: 'LOCAL',
-    feedback: 'FEEDBACK',
+    halyard: 'Halyard',
+    announce: 'Announce',
+    fleet: 'Fleet',
+    'app-plugin': 'App plugin',
+    manual: 'Manual',
+    local: 'Local',
+    feedback: 'Feedback',
   };
+
+  const sourceLabel = (s: string) => SOURCE_LABEL[s] ?? s;
+
+  /** "A", "A and B", "A, B and C". */
+  function listOf(names: string[]): string {
+    if (names.length <= 1) return names.join('');
+    return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  }
+
+  function healthOf(c: ProjectCard, stale: boolean): { label: string; tone: StatusTone; title: string } {
+    if (c.health === 'unknown') {
+      return { label: 'Unreachable', tone: 'idle', title: 'This source did not answer, so its stage is not known.' };
+    }
+    if (stale) return { label: 'Stale', tone: 'idle', title: 'No update arrived within this source’s refresh window.' };
+    if (c.health === 'degraded') return { label: 'Degraded', tone: 'error', title: 'The source answered, but reported a problem.' };
+    return { label: 'Up to date', tone: 'ok', title: 'Refreshed within its window.' };
+  }
 
   // §8 #2: actions deep-link OUT. Tauri's opener handles custom + http schemes; in a
   // plain browser standalone we no-op gracefully.
@@ -149,167 +170,264 @@
   }
 </script>
 
-<div class="board" data-testid="dashboard">
-  <header class="bar">
-    <div class="title">
-      <span class="glyph">▣</span>
-      <span class="wordmark disp">PROJECT&nbsp;BOARD</span>
-      <span class="sub mono">read-only · all projects, one stage each</span>
-    </div>
-    <div class="stats">
-      <div class="stat needs" class:hot={needsMe > 0} data-testid="needs-me">
-        <b class="disp">{needsMe}</b><span>NEEDS YOU</span>
-      </div>
-      <div class="stat"><b class="disp">{liveCount}</b><span>LIVE</span></div>
-      <div class="stat"><b class="disp">{total}</b><span>PROJECTS</span></div>
-      <button class="refresh disp" onclick={refresh} disabled={pulling} data-testid="refresh">
-        {pulling ? 'POLLING…' : '↻ REFRESH'}
-      </button>
-    </div>
+<section class="board" data-testid="dashboard" aria-label="Projects">
+  <header class="ui-pane-header bar">
+    <h1 class="title">Projects</h1>
+    <span class="stats ui-num">
+      <span class:waiting={needsMe > 0} data-testid="needs-me"><b>{needsMe}</b> {needsMe === 1 ? 'needs' : 'need'} you</span>
+      <span><b>{liveCount}</b> live</span>
+      <span><b>{total}</b> {total === 1 ? 'project' : 'projects'}</span>
+    </span>
+    <span class="ui-spacer"></span>
+    <button type="button" class="ui-btn ghost" onclick={refresh} disabled={pulling} data-testid="refresh">
+      <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
+      {pulling ? 'Refreshing…' : 'Refresh'}
+    </button>
   </header>
 
   {#if downSources.length}
-    <div class="degraded mono" data-testid="degraded">
-      ⚠ source unreachable: {downSources.map((s) => SOURCE_LABEL[s] ?? s).join(', ')} — those lanes are greyed; other sources unaffected.
+    <div class="strip" data-testid="degraded">
+      {listOf(downSources.map(sourceLabel))}
+      {downSources.length === 1 ? 'is' : 'are'} not reachable, so {downSources.length === 1 ? 'its row is' : 'their rows are'} dimmed.
+      The other sources are unaffected.
+    </div>
+  {/if}
+  {#if !scanRootsConfigured && cards.length > 0}
+    <div class="strip" data-testid="no-scan-roots">
+      <span>No folder is scanned for local projects.</span>
+      {#if onopensettings}
+        <button type="button" class="link" onclick={onopensettings}>Add a folder to scan for projects</button>
+      {/if}
     </div>
   {/if}
 
   {#if cards.length === 0}
-    <div class="empty disp" data-testid="empty">NO PROJECTS · every source is idle or unreachable</div>
+    <div class="ui-empty" data-testid="empty">
+      {#if !scanRootsConfigured}
+        <h2>No projects yet</h2>
+        <p>
+          Add a folder to scan for projects. The board lists every project under it that keeps a
+          <span class="mono">docs/STATUS.md</span>.
+        </p>
+        {#if onopensettings}
+          <button type="button" class="ui-btn primary" data-testid="open-settings" onclick={onopensettings}>
+            Add a folder in Settings
+          </button>
+        {/if}
+      {:else}
+        <h2>No projects found</h2>
+        <p>None of the sources reported a project. A scanned folder shows up here once it has a <span class="mono">docs/STATUS.md</span> with a stage.</p>
+        <button type="button" class="ui-btn" onclick={refresh} disabled={pulling}>Refresh</button>
+      {/if}
+    </div>
   {:else}
-    <div class="grid">
-      {#each cards as c (c.projectId)}
-        {@const stale = isStale(c, nowMs)}
-        <article
-          class="card {STAGE_TONE[c.stage]}"
-          class:stale
-          class:unknown={c.health === 'unknown'}
-          data-testid="card"
-          data-project-id={c.projectId}
-          data-stage={c.stage}
-          data-health={c.health}
-          data-stale={stale}
-        >
-          <div class="ctop">
-            <span class="src disp">{SOURCE_LABEL[c.source] ?? c.source}</span>
-            {#if c.stageSource === 'declared'}
-              <span class="chip declared" title={c.override?.reason}>DECLARED</span>
-            {/if}
-            {#if c.conflict}
-              <span class="chip conflict" title="declared {c.conflict.declared} vs inferred {c.conflict.inferred}">
-                ⚑ DRIFT
-              </span>
-            {/if}
-            <span class="badge disp {STAGE_TONE[c.stage]}" data-testid="stage">{c.stage.toUpperCase()}</span>
-          </div>
-
-          <div class="name" title={c.name}>{c.name}</div>
-          <div class="detail mono">{c.detail}</div>
-
-          {#if c.blocked}
-            <button class="act disp" onclick={() => openLink(c.blocked!.deepLink)} data-testid="act">
-              ▸ {c.blocked.action}
-            </button>
-          {:else if c.url}
-            <button class="open mono" onclick={() => openLink(c.url!)}>↗ {c.url}</button>
-          {/if}
-
-          <div class="cfoot mono">
-            {#if c.health === 'unknown'}
-              <span class="hflag bad">SOURCE UNREACHABLE</span>
-            {:else if stale}
-              <span class="hflag warn">STALE · poll overdue</span>
-            {:else if c.health === 'degraded'}
-              <span class="hflag warn">DEGRADED</span>
-            {:else}
-              <span class="hflag ok">◉ live</span>
-            {/if}
-          </div>
-        </article>
-      {/each}
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col" class="c-name">Project</th>
+            <th scope="col" class="c-stage">Stage</th>
+            <th scope="col" class="c-detail">Detail</th>
+            <th scope="col" class="c-action">Next step</th>
+            <th scope="col" class="c-health">Health</th>
+            <th scope="col" class="c-source">Source</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each cards as c (c.projectId)}
+            {@const stale = isStale(c, nowMs)}
+            {@const health = healthOf(c, stale)}
+            <tr
+              class:stale
+              class:unknown={c.health === 'unknown'}
+              data-testid="card"
+              data-project-id={c.projectId}
+              data-stage={c.stage}
+              data-health={c.health}
+              data-stale={stale}
+            >
+              <th scope="row" class="c-name">
+                <span class="cell">
+                  <span class="name ui-truncate" title={c.name}>{c.name}</span>
+                  {#if c.stageSource === 'declared'}
+                    <span class="ui-badge" title={c.override?.reason ?? 'The stage is declared by the project, not inferred.'}>Declared</span>
+                  {/if}
+                  {#if c.conflict}
+                    <span class="ui-badge" title="Declared {c.conflict.declared}, but the source implies {c.conflict.inferred}.">Drift</span>
+                  {/if}
+                </span>
+              </th>
+              <td class="c-stage">
+                <span class="ui-badge" data-tone={STAGE_TONE[c.stage]} data-testid="stage">{c.stage}</span>
+              </td>
+              <td class="c-detail"><span class="ui-truncate block" title={c.detail}>{c.detail}</span></td>
+              <td class="c-action">
+                {#if c.blocked}
+                  <button type="button" class="ui-btn act" onclick={() => openLink(c.blocked!.deepLink)} data-testid="act" title="{c.blocked.action} (opens {c.blocked.deepLink})">
+                    <ExternalLink size={16} strokeWidth={1.5} aria-hidden="true" />
+                    <span class="ui-truncate">{c.blocked.action}</span>
+                  </button>
+                {:else if c.url}
+                  <button type="button" class="link mono ui-truncate" onclick={() => openLink(c.url!)} title="Open {c.url}">{c.url}</button>
+                {/if}
+              </td>
+              <td class="c-health">
+                <span class="cell" title={health.title}>
+                  <span class="ui-dot" data-tone={health.tone}></span>
+                  {health.label}
+                </span>
+              </td>
+              <td class="c-source">{sourceLabel(c.source)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     </div>
   {/if}
-</div>
+</section>
 
 <style>
-  .board { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
+  .board {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--surface-0);
+  }
 
   .bar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 18px; height: 52px; border-bottom: 1px solid var(--line-2);
-    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    background: var(--surface-1);
   }
-  .title { display: flex; align-items: baseline; gap: 12px; }
-  .glyph { color: var(--cyan); filter: drop-shadow(0 0 6px var(--cyan-glow)); }
-  .wordmark { font-weight: 800; font-size: 18px; letter-spacing: 3px; color: #eaf6fa; }
-  .sub { color: var(--text-faint); font-size: 11px; letter-spacing: 1px; }
-  .stats { display: flex; align-items: center; gap: 20px; }
-  .stat { display: flex; flex-direction: column; align-items: flex-end; line-height: 1; }
-  .stat b { font-size: 18px; color: var(--cyan); font-weight: 700; }
-  .stat span { font-size: 9px; letter-spacing: 1.5px; color: var(--text-faint); margin-top: 3px; }
-  .stat.needs.hot b { color: var(--amber); }
-  .refresh {
-    background: var(--elev); color: var(--text-dim); border: 1px solid var(--line-2);
-    padding: 7px 12px; font-size: 11px; letter-spacing: 1px; border-radius: 2px; cursor: pointer;
+  .title {
+    margin: 0;
+    font-size: var(--fs-md);
     font-weight: 600;
+    color: var(--fg);
   }
-  .refresh:hover:not(:disabled) { border-color: var(--line-hot); color: var(--text); }
-  .refresh:disabled { opacity: 0.5; cursor: progress; }
-
-  .degraded {
-    margin: 10px 16px 0; padding: 8px 10px; font-size: 11.5px; color: var(--amber);
-    border: 1px solid rgba(240, 180, 41, 0.4); background: rgba(240, 180, 41, 0.07); border-radius: 2px;
+  .stats {
+    display: flex;
+    gap: var(--sp-3);
+    font-weight: 400;
+    color: var(--fg-subtle);
+    white-space: nowrap;
+  }
+  .stats b {
+    font-weight: 500;
+    color: var(--fg-muted);
+  }
+  .stats .waiting,
+  .stats .waiting b {
+    color: var(--st-waiting);
   }
 
-  .empty { color: var(--text-faint); font-size: 13px; letter-spacing: 2px; padding: 60px 8px; text-align: center; }
-
-  .grid {
-    padding: 16px; overflow-y: auto; min-height: 0;
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px;
+  /* A quiet line under the header: something is unavailable, said once and calmly. */
+  .strip {
+    flex: none;
+    display: flex;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-1);
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
   }
-  .card {
-    background: var(--panel-2); border: 1px solid var(--line-1); border-left: 2px solid var(--line-2);
-    border-radius: 2px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px;
-    color: var(--text);
+  .link {
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: pointer;
   }
-  .card.active { border-left-color: var(--cyan); }
-  .card.attention { border-left-color: var(--amber); }
-  .card.good { border-left-color: var(--green); }
-  .card.bad { border-left-color: var(--red); }
-  .card.idle { border-left-color: var(--line-2); }
-  /* Stale or unreachable cards grey out (§8) — never hidden, never asserting a stage. */
-  .card.stale, .card.unknown { opacity: 0.45; filter: grayscale(0.6); }
+  .link:hover {
+    text-decoration: underline;
+  }
 
-  .ctop { display: flex; align-items: center; gap: 7px; }
-  .src { font-size: 10px; letter-spacing: 1px; color: var(--violet); border: 1px solid var(--line-2); padding: 1px 5px; border-radius: 2px; }
-  .chip { font-size: 9px; letter-spacing: 0.5px; padding: 1px 5px; border-radius: 2px; }
-  .chip.declared { color: var(--blue); border: 1px solid rgba(74, 168, 255, 0.4); }
-  .chip.conflict { color: var(--amber); border: 1px solid rgba(240, 180, 41, 0.5); }
-  .badge { margin-left: auto; font-size: 10px; letter-spacing: 1px; padding: 2px 7px; border-radius: 2px; font-weight: 700; }
-  .badge.active { color: #022; background: var(--cyan); }
-  .badge.attention { color: #2a1c00; background: var(--amber); }
-  .badge.good { color: #03210f; background: var(--green); }
-  .badge.bad { color: #2a0007; background: var(--red); }
-  .badge.idle { color: var(--text-dim); background: var(--elev); }
-
-  .name { font-size: 13px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .detail { font-size: 11px; color: var(--text-faint); }
-
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+  table {
+    width: 100%;
+    min-width: 760px;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: var(--fs-md);
+  }
+  th,
+  td {
+    height: var(--row-h);
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    font-weight: 400;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--surface-0);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--fg-subtle);
+  }
+  tbody tr:hover {
+    background: var(--surface-2);
+  }
+  .c-name {
+    width: 26%;
+  }
+  tbody .c-name {
+    color: var(--fg);
+  }
+  .c-stage {
+    width: 96px;
+  }
+  tbody .c-detail {
+    color: var(--fg-muted);
+  }
+  .c-action {
+    width: 24%;
+  }
+  .c-health {
+    width: 124px;
+  }
+  tbody .c-health {
+    color: var(--fg-muted);
+  }
+  .c-source {
+    width: 96px;
+  }
+  tbody .c-source {
+    color: var(--fg-subtle);
+  }
+  .cell {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .name {
+    font-weight: 500;
+  }
+  .block {
+    display: block;
+  }
   .act {
-    text-align: left; background: rgba(240, 180, 41, 0.1); border: 1px solid rgba(240, 180, 41, 0.45);
-    color: var(--amber); padding: 7px 9px; font-size: 11.5px; letter-spacing: 0.5px; border-radius: 2px;
-    cursor: pointer; font-weight: 600;
+    max-width: 100%;
+    height: 22px;
+    padding: 0 var(--sp-2);
   }
-  .act:hover { background: rgba(240, 180, 41, 0.18); }
-  .open {
-    text-align: left; background: transparent; border: 1px solid var(--line-2); color: var(--blue);
-    padding: 6px 9px; font-size: 11px; border-radius: 2px; cursor: pointer; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap;
+  /* A stale or unreachable row is dimmed (§8): never hidden, never asserting a stage. */
+  tr.stale > *,
+  tr.unknown > * {
+    opacity: 0.55;
   }
-  .open:hover { border-color: var(--line-hot); }
-
-  .cfoot { display: flex; justify-content: flex-end; font-size: 10px; }
-  .hflag.ok { color: var(--green); }
-  .hflag.warn { color: var(--amber); }
-  .hflag.bad { color: var(--red); }
 </style>

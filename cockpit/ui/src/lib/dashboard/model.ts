@@ -5,7 +5,7 @@
 // board (`views/Dashboard.svelte`) renders nothing else.
 //
 // Locked decision #6 claimed adding a source later is "one new adapter, zero board
-// change". RETRACTED — the Telltale feedback source (its spec §6.1) verified the
+// change". RETRACTED — the feedback source (its spec §6.1) verified the
 // real surface at seven files: this union, the adapter, `api.ts`, `store.ts`,
 // `Dashboard.svelte`'s SOURCE_LABEL (without which the badge renders raw lowercase
 // via the `?? c.source` fallback), plus the Rust command and its handler
@@ -57,7 +57,7 @@ export function isOffPipeline(s: Stage): s is OffPipelineStage {
 
 // ── §5.1 ProjectCard — the single render contract ───────────────────────────
 
-export type Source = 'halyard' | 'audience' | 'fleet' | 'app-plugin' | 'manual' | 'local' | 'feedback';
+export type Source = 'halyard' | 'announce' | 'fleet' | 'app-plugin' | 'manual' | 'local' | 'feedback';
 
 export type Health = 'ok' | 'degraded' | 'unknown';
 
@@ -107,7 +107,7 @@ export interface ProjectCard {
   health: Health;
   /** Optional launch/open target (e.g. an app-plugin head). */
   url?: string;
-  /** §6.4 — groups two-axis cards (Audience app vs. Audience posts) without merging. */
+  /** §6.4 — groups two-axis cards (the announcements app vs. its posts) without merging. */
   family?: string;
   /** §5 — local source only: the project's roadmap work-queue (read by the Phase-2 UI). */
   dispatch?: { items: RoadmapItem[] };

@@ -1578,8 +1578,8 @@ async fn create_swarm(State(st): State<AppState>, Json(req): Json<CreateSwarmReq
     let n = st.next_swarm.fetch_add(1, Ordering::Relaxed);
     let swarm_id = format!("sw{n}");
     let (repo_url, repo_slug, base_branch) = (
-        req.repo_url.unwrap_or_else(|| "https://github.com/adbarc92/command-center-agent-sandbox".into()),
-        req.repo_slug.unwrap_or_else(|| "adbarc92/command-center-agent-sandbox".into()),
+        req.repo_url.unwrap_or_else(|| "https://github.com/owner/sandbox".into()),
+        req.repo_slug.unwrap_or_else(|| "owner/sandbox".into()),
         req.base_branch.unwrap_or_else(|| "main".into()),
     );
     let row = {
@@ -1913,7 +1913,7 @@ In `crates/fleetd/tests/`, add `swarm_smoke_it.rs`:
 async fn git_doc_source_clones_reads_and_cleans_up() {
     use fleetd::docsource::{DocSource, GitDocSource};
     let d = GitDocSource::new();
-    let out = d.read("https://github.com/adbarc92/command-center-agent-sandbox", "main", "README.md").await;
+    let out = d.read("https://github.com/owner/sandbox", "main", "README.md").await;
     assert!(out.is_ok(), "reads a known file");
     // Temp dir removal is covered by the Drop guard; assert no cc-plan-* dir lingers.
 }

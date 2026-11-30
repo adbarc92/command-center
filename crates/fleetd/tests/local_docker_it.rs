@@ -1,5 +1,6 @@
 //! Real-Docker integration test for `LocalDockerRunner`. Ignored by default
-//! (needs Docker + the `cc-agent:dev` image); run with:
+//! (needs Docker + the `cc-agent:dev` image, and `CC_REPO_URL` / `CC_REPO_SLUG`
+//! naming a repository to clone — see `.env.example`); run with:
 //!
 //!   cargo test -p fleetd --test local_docker_it -- --ignored
 //!
@@ -12,6 +13,19 @@ use fleetd::local_docker::LocalDockerRunner;
 use fleetd::runner::{Runner, UnitSpec};
 use std::process::Command as StdCommand;
 
+/// The repository this live test clones has no built-in default: fail early,
+/// before any container is provisioned, naming the variable to set.
+fn required_env(key: &str) -> String {
+    let _ = dotenvy::dotenv();
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => panic!(
+            "{key} is not set: this live test clones a real repository and has no \
+             built-in default. Set {key} in .env or the environment — see .env.example."
+        ),
+    }
+}
+
 fn spec(unit_id: &str) -> UnitSpec {
     UnitSpec {
         unit_id: unit_id.into(),
@@ -20,9 +34,9 @@ fn spec(unit_id: &str) -> UnitSpec {
         usd_cap: 1.0,
         wall_clock_secs: 0,
         gate: GateConfig::default(),
-        // provision clones this; the public sandbox repo exists.
-        repo_url: "https://github.com/adbarc92/command-center-agent-sandbox".into(),
-        repo_slug: "adbarc92/command-center-agent-sandbox".into(),
+        // provision clones this, so it must name a repository that exists.
+        repo_url: required_env("CC_REPO_URL"),
+        repo_slug: required_env("CC_REPO_SLUG"),
         base_branch: "main".into(),
         branch: "agent/it".into(),
         test_cmd: "node --test".into(),

@@ -24,7 +24,7 @@ before milestone 1 moves any of it.
 its `node:test` suite (Node is already installed by CI for the cockpit); GitHub Actions; the
 `gh` CLI.
 
-**Spec:** The ReqDrive factory design v0.4, in the private nexus repository: https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-10-04-reqdrive-factory-design.md
+**Spec:** The ReqDrive factory design v0.4, which is kept in a private repository.
 
 **Words used here.** A *lane* is one agent's exclusive set of files. A *skeleton crate* is a
 crate that compiles and has one passing test but no behaviour. A *tier* is a named group of
@@ -4939,9 +4939,9 @@ async fn a_mission_with_only_a_task_is_stored_with_these_defaults() {
     assert_eq!(row.task, "add a sum() helper");
     assert_eq!(
         row.repo_url,
-        "https://github.com/adbarc92/command-center-agent-sandbox"
+        "https://github.com/owner/sandbox"
     );
-    assert_eq!(row.repo_slug, "adbarc92/command-center-agent-sandbox");
+    assert_eq!(row.repo_slug, "owner/sandbox");
     assert_eq!(row.base_branch, "main");
     assert_eq!(row.branch, "agent/u1");
     assert_eq!(row.test_cmd, "node --test");
@@ -4968,7 +4968,7 @@ async fn the_request_sets_tier_and_review_floor_and_a_floor_of_zero_becomes_one(
     let row = d.row(&id).unwrap();
     assert_eq!(row.usd_cap, 5.0);
     assert_eq!(row.branch, "agent/u2");
-    assert_eq!(row.repo_slug, "adbarc92/command-center-agent-sandbox");
+    assert_eq!(row.repo_slug, "owner/sandbox");
 }
 
 #[tokio::test]

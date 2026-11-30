@@ -19,7 +19,7 @@ committed, one observation away from confirming). Gates 2–4 not yet observed; 
 | Step | Status |
 |---|---|
 | Final audit of the product (pre-P3) | ✅ done — see below |
-| Audience `:3000` runnable | ✅ (pnpm store was corrupt; hard-repaired) |
+| A private announcements app, runnable at `:3000` | ✅ (pnpm store was corrupt; hard-repaired) |
 | Cockpit harness built + running | ✅ (then stopped for this handoff) |
 | **Bug: `spike_show` hangs** | 🔬 instrumented, **confirm + fix next** |
 | Gate 2 (renders) / 3 (real-origin) / 4 (positioning+hide) | ⬜ blocked on the bug |
@@ -51,10 +51,10 @@ webview. Then try `set_focus`/raise, or a transparent slot region.)
 
 All paths absolute. Docker infra (postgres/redis/minio) was **left running** — verify with `docker ps`.
 
-1. **Audience web on :3000** (host dev server):
+1. **The announcements app's web on :3000** (host dev server):
    ```bash
-   cd /d/MajorProjects/CURRENT/audience
-   AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @audience/web dev    # -> http://localhost:3000
+   cd ~/projects/announce
+   AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @announce/web dev    # -> http://localhost:3000
    ```
    - If infra is down: `docker compose up -d` first (postgres :55432, redis, minio).
    - **Renderable routes (200):** `/compose` (harness points here), `/onboarding`, `/settings`.
@@ -71,14 +71,14 @@ All paths absolute. Docker infra (postgres/redis/minio) was **left running** —
 ## Gate 5 plan (user chose "re-exercise live")
 
 - Launch path: Tauri command **`plugin_launch(id)`** (`cockpit/ui/src-tauri/src/plugins/manager.rs:119`),
-  reads manifest `~/.command-center/app-plugins/<id>/app-plugin.json` (schema in `manifest.rs`; Audience
+  reads manifest `~/.command-center/app-plugins/<id>/app-plugin.json` (schema in `manifest.rs`; the announcements app
   example template at `manifest.rs:118`). Teardown = `lifecycle.stop` via `stop_all_owned` on app quit
   (`lib.rs:57`). Orphan check after quit: `docker ps -a`.
 - **Gotcha:** the throwaway spike `App.svelte` has **no plugin-launch UI** — Gate-5-live needs a temporary
   launch button (or another way to invoke `plugin_launch`). A *minimal* manifest (tiny container with a
-  health endpoint) exercises the real lifecycle without Audience's heavy prod build.
-- **Baseline orphans (NOT spike leakage):** `audience-web-1`, `audience-api-1`, `audience-orchestrator-1`,
-  `audience-video-1`, `audience-publishing-1`, `audience-notifications-1`, `audience-ai_content-1` — all
+  health endpoint) exercises the real lifecycle without the announcements app's heavy prod build.
+- **Baseline orphans (NOT spike leakage):** `announce-web-1`, `announce-api-1`, `announce-orchestrator-1`,
+  `announce-video-1`, `announce-publishing-1`, `announce-notifications-1`, `announce-ai_content-1` — all
   **Exited** from a prior full-stack run (images prebuilt, in `docker-compose.prod.yml`). Record these as
   pre-existing before judging Gate 5.
 
@@ -96,15 +96,15 @@ All paths absolute. Docker infra (postgres/redis/minio) was **left running** —
 ## Assumptions / deviations taken (revisit if wrong)
 
 - Used **`/compose`** as the webview target instead of the literal root, because `/` 500s without the `api`
-  service. Gates 2 & 4 are origin-agnostic so this is faithful; **Gate 3** is lighter (Audience has no `/login`).
+  service. Gates 2 & 4 are origin-agnostic so this is faithful; **Gate 3** is lighter (the announcements app has no `/login`).
   To make the root work, bring up the full stack (`docker compose -f docker-compose.prod.yml up -d`) and wire
-  the web app's API base — deferred as an Audience-ops detour.
+  the web app's API base — deferred as an announcements-app ops detour.
 - Left **docker infra up** (detached, persists) to speed resume; stopped only the session-bound dev servers
   (cockpit `app.exe`, next dev `:3000`).
-- `AI_PROVIDER=fake MEDIA_PROVIDER=fake` for deterministic no-network providers (per Audience CLAUDE.md).
+- `AI_PROVIDER=fake MEDIA_PROVIDER=fake` for deterministic no-network providers (per announcements-app CLAUDE.md).
 
 ## Servers / state worth remembering
 
-- Audience pnpm store (`D:\.pnpm-store\v11`) had a **corrupt empty `next` package**; fixed by `rm -rf` all
-  Audience `node_modules` + clean `pnpm install` (~5m25s). If `next/dist/bin/next` is missing again, repeat.
+- Announcements-app pnpm store (`D:\.pnpm-store\v11`) had a **corrupt empty `next` package**; fixed by `rm -rf` all
+  of the announcements app's `node_modules` + clean `pnpm install` (~5m25s). If `next/dist/bin/next` is missing again, repeat.
 - Tauri `dev` **auto-recompiles on `src-tauri/*.rs` edits** (watcher) — no manual restart needed for Rust changes.

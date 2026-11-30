@@ -31,7 +31,7 @@ Do not re-derive the carve. It already passed the swarm-handoff method. Your val
 
 - ✅ `cc-agent:dev` Docker image exists; Docker 28.3.3 healthy.
 - ✅ Non-model spine proof passed: both `--ignored` Docker ITs (`local_docker_it`, `preflight_it`)
-  green; real mergeable PR at `adbarc92/command-center-agent-sandbox#4`.
+  green; real mergeable PR (#4) in a private sandbox repository.
 - ✅ App-plugins Phase-0 spike **Gate 1 PASS** — Tauri `unstable` builds (branch
   `spike/app-plugins-webview`, local/throwaway; see `spikes/SPIKE-RESULTS-app-plugins.md`).
 - ✅ The agent-operation roadmap swarm is **merged**: PRs **#7–#12** (separate effort; don't conflate).
@@ -102,7 +102,7 @@ Per the swarm doc §"Integration plan":
 
 - **S3 live paid model run** — needs `ANTHROPIC_API_KEY` (the user provides it) + real tokens;
   human-watched. Not a lane.
-- **S4 webview spike Gates 2–5** — needs Audience running + a watched GUI session (visual go/no-go).
+- **S4 webview spike Gates 2–5** — needs a private announcements app running + a watched GUI session (visual go/no-go).
   The user does this. Gate 1 is already cleared.
 - **App-plugins Phase-1/Phase-6** — blocked until the S4 spike records a go.
 - **Code-signing certs** — procurement only the user can do (L3 only documents what's needed).

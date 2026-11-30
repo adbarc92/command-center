@@ -13,7 +13,7 @@ source for the existing Project Dashboard** (roadmap item 4, already designed+bu
 and [cockpit/ui/src/lib/dashboard/](../../cockpit/ui/src/lib/dashboard/)).
 
 **Resolved decisions (via clarifying Qs) — do NOT relitigate:**
-1. Discovery = **hybrid** (scan a root e.g. d:\MajorProjects + manual pin/exclude).
+1. Discovery = **hybrid** (scan a root e.g. ~/projects + manual pin/exclude).
 2. Stage source = **explicit marker only** in STATUS.md front-matter (`stage:` + `readiness:`
    + `updated:`); un-stamped projects don't appear. Modify the doc-writing skills to stamp it.
 3. Marker home = **STATUS.md** front-matter for stage; **ROADMAP.md items** become structured,
@@ -42,7 +42,7 @@ raw file text; TS half parses front-matter+cc-items → ProjectCard[] (pure/test
 id=`local:<slug>`, source=`'local'` (new union member — resolves open-decision-a), stageSource=
 `'declared'`, staleAfterSec≈2×poll (doc-age≠staleness), poll ~30s. Two additive model changes:
 `Source` gains `'local'`; optional `dispatch?:{items:RoadmapItem[]}` on ProjectCard (Phase-2 UI
-only). Phase-1 does NOT force-merge local vs audience/fleet cards; `family` is the later clustering
+only). Phase-1 does NOT force-merge local vs announce/fleet cards; `family` is the later clustering
 seam. **NEW WORKSTREAM — cockpit design overhaul (2026-07-06):** user wants a full redesign of the cockpit
 via **Claude Design** (Anthropic Labs browser product — NOT a CLI tool; I can't drive it from here).
 Chosen path: user runs Claude Design in-browser, I assist + implement. I wrote the design brief at
@@ -61,7 +61,7 @@ reviews + an opus whole-branch review (one integration bug found & fixed: health
 (base main)**. Worktree KEPT for PR iteration. SDD ledger: `.superpowers/sdd/progress.md` in the
 worktree. CI on #36 will be red due to the GitHub Actions BILLING issue (not code). Phase 2
 (dispatch) is a separate future plan. Deferred minors logged in the ledger (e.g. App.svelte
-hard-codes scanRoots ['D:/MajorProjects']).
+hard-codes scanRoots ['~/projects']).
 
 **SPEC + PHASE-1 PLAN COMMITTED (2026-07-06):** on branch `docs/local-project-tracker-spec`
 — spec `0ccdec3`, Phase-1 plan `48d57c5` (`docs/superpowers/plans/2026-07-06-local-project-tracker-phase1.md`,

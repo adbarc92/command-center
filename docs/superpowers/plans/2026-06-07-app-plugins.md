@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Host whole first-party web apps (proving plugin: Audience) inside the Tauri + Svelte command center, via a host-managed lifecycle and a Rust-positioned child webview, switched from a top-level switcher.
+**Goal:** Host whole first-party web apps (proving plugin: a private announcements app) inside the Tauri + Svelte command center, via a host-managed lifecycle and a Rust-positioned child webview, switched from a top-level switcher.
 
 **Architecture:** A `PluginManager` in the `app` Tauri crate reads `app-plugin.json` manifests, runs each app's backend through a `building → starting → health-probing → ready-probing → healthy` state machine (built over injected `Probe`/`Spawner`/`Clock`/`EventSink` seams so it unit-tests without Docker or real time), then shows the app's web head in a Tauri child webview positioned over a Svelte-reserved rect. A spike de-risks the webview embedding first; everything upstream of embedding (manifest, discovery, lifecycle) is plain TDD and independent of the spike outcome.
 
-**Tech Stack:** Rust + Tauri v2.11.2 (`unstable` feature for child webviews), `tauri-plugin-shell`, `serde`/`serde_json`; Svelte 5 + TypeScript + Vite; Vitest (added here) for the shell's pure logic; Docker Compose (Audience's backend).
+**Tech Stack:** Rust + Tauri v2.11.2 (`unstable` feature for child webviews), `tauri-plugin-shell`, `serde`/`serde_json`; Svelte 5 + TypeScript + Vite; Vitest (added here) for the shell's pure logic; Docker Compose (the announcements app's backend).
 
 **Source spec:** `docs/superpowers/specs/2026-06-07-app-plugins-design.md` (read it; this plan implements it section-by-section).
 
@@ -69,7 +69,7 @@ Decision: PENDING (go = overlay "B" / no-go = separate windows "C").
 
 ## Gate results
 - [ ] 1. `unstable` feature builds (dev + packaged)
-- [ ] 2. Child webview renders Audience at :3000 (dev AND packaged)
+- [ ] 2. Child webview renders the announcements app at :3000 (dev AND packaged)
 - [ ] 3. Real-origin behaviors: cookies persist, window.open popup opens, full-page redirect navigates
 - [ ] 4. Rust positions webview under a Svelte rect (resize ≤150ms/≤10frames; hide-on-overlay ≤150ms, no stale flash, scroll+focus preserved, ≥10 trials)
 - [ ] 5. Lifecycle round-trip: (build →) start → health → ready → show; quit → blocking stop → `docker ps` shows no orphans
@@ -80,15 +80,15 @@ Decision: PENDING (go = overlay "B" / no-go = separate windows "C").
 ## Decision + rationale
 ```
 
-### Task 0.2: Render Audience in a child webview (gates 2–3)
+### Task 0.2: Render the announcements app in a child webview (gates 2–3)
 
 **Files:**
 - Modify: `cockpit/ui/src-tauri/src/lib.rs` (temporary spike code; reverted when the branch is abandoned)
 
-- [ ] **Step 1: Build Audience's images with the dev posture** (so :3000 is reachable for the spike)
+- [ ] **Step 1: Build the announcements app's images with the dev posture** (so :3000 is reachable for the spike)
 
 ```bash
-cd D:/MajorProjects/CURRENT/audience
+cd ~/projects/announce
 docker compose -f docker-compose.prod.yml build \
   --build-arg NODE_ENV=development --build-arg AI_PROVIDER=fake --build-arg MEDIA_PROVIDER=fake
 NODE_ENV=development docker compose -f docker-compose.prod.yml up -d
@@ -99,19 +99,19 @@ NODE_ENV=development docker compose -f docker-compose.prod.yml up -d
 
 Use Tauri 2.11's `unstable` child-webview API (`WebviewBuilder` on the main window, an explicit position + size). Record the exact calls you used in `SPIKE-RESULTS.md` → "Exact webview API that worked".
 
-- [ ] **Step 3: Run dev and confirm Audience renders (gate 2, dev)**
+- [ ] **Step 3: Run dev and confirm the announcements app renders (gate 2, dev)**
 
 Run: `cd cockpit/ui && npm run desktop`
-Expected: Audience's dashboard renders inside the cockpit window. Tick gate 2 (dev half).
+Expected: the announcements app's dashboard renders inside the cockpit window. Tick gate 2 (dev half).
 
 - [ ] **Step 4: Exercise real-origin behaviors (gate 3)**
 
-In the embedded Audience: confirm a cookie set by the app persists across a reload; trigger an action that does `window.open` (a popup opens); trigger a navigation that does a full-page redirect (it navigates). Tick gate 3.
+In the embedded announcements app: confirm a cookie set by the app persists across a reload; trigger an action that does `window.open` (a popup opens); trigger a navigation that does a full-page redirect (it navigates). Tick gate 3.
 
 - [ ] **Step 5: Confirm in a packaged build (gate 2, packaged)**
 
 Run: `cd cockpit/ui && npm run tauri build` then launch the bundled app.
-Expected: Audience still renders in the packaged bundle. Tick gate 2 (packaged half). If packaged fails where dev passed, record it — it is a strong no-go signal.
+Expected: the announcements app still renders in the packaged bundle. Tick gate 2 (packaged half). If packaged fails where dev passed, record it — it is a strong no-go signal.
 
 ### Task 0.3: Rust-positioned overlay under a Svelte rect (gate 4 — make-or-break)
 
@@ -142,10 +142,10 @@ If gate 4 holds reliably → lean **go ("B")**. If hide-on-overlay flickers past
 
 - [ ] **Step 1: Prove the start→show→quit→stop round-trip with no orphans**
 
-From a clean state (no Audience containers): launch the cockpit so it runs `build`(if needed)→`start`→waits for health+ready→shows the webview; then quit the cockpit and confirm teardown.
+From a clean state (no announcements-app containers): launch the cockpit so it runs `build`(if needed)→`start`→waits for health+ready→shows the webview; then quit the cockpit and confirm teardown.
 
 Run after quit: `docker ps`
-Expected: **no Audience containers running** (gate 5). If quit leaves containers, record it — it confirms the blocking-teardown requirement in Phase 4.
+Expected: **no announcements-app containers running** (gate 5). If quit leaves containers, record it — it confirms the blocking-teardown requirement in Phase 4.
 
 - [ ] **Step 2: Write the final decision into `SPIKE-RESULTS.md`**
 
@@ -263,15 +263,15 @@ Create `cockpit/ui/src-tauri/src/plugins/manifest.rs` with only the test module 
 mod tests {
     use super::*;
 
-    const AUDIENCE_JSON: &str = r#"{
-      "id": "audience",
-      "name": "Audience",
+    const ANNOUNCE_JSON: &str = r#"{
+      "id": "announce",
+      "name": "Announce",
       "apiVersion": 1,
       "icon": "icon.svg",
       "url": "http://localhost:3000",
       "lifecycle": {
         "managed": true,
-        "cwd": "D:/MajorProjects/CURRENT/audience",
+        "cwd": "D:/projects/announce",
         "build": { "cmd": "docker compose -f docker-compose.prod.yml build",
                    "args": { "NODE_ENV": "development" }, "timeout": 1200000 },
         "start": "docker compose -f docker-compose.prod.yml up",
@@ -284,8 +284,8 @@ mod tests {
 
     #[test]
     fn parses_a_full_manifest() {
-        let m = Manifest::from_json(AUDIENCE_JSON).expect("should parse");
-        assert_eq!(m.id, "audience");
+        let m = Manifest::from_json(ANNOUNCE_JSON).expect("should parse");
+        assert_eq!(m.id, "announce");
         assert_eq!(m.api_version, 1);
         assert_eq!(m.url, "http://localhost:3000");
         assert_eq!(m.lifecycle.health.ok_status, vec![200]);
@@ -293,7 +293,7 @@ mod tests {
         // webview block omitted → defaults
         assert_eq!(m.webview.popups, Popups::Allow);
         assert_eq!(m.webview.external_links, ExternalLinks::InApp);
-        assert_eq!(m.webview.title, "Audience"); // defaults to name
+        assert_eq!(m.webview.title, "Announce"); // defaults to name
     }
 }
 ```
@@ -398,7 +398,7 @@ impl Manifest {
 }
 ```
 
-> Note: the test reads `m.webview.title` as a resolved `String`. Adjust the test to call `m.window_title()` instead (since the field is `Option<String>`), or keep the field optional and assert `m.window_title() == "Audience"`. Use `window_title()` in the assertion.
+> Note: the test reads `m.webview.title` as a resolved `String`. Adjust the test to call `m.window_title()` instead (since the field is `Option<String>`), or keep the field optional and assert `m.window_title() == "Announce"`. Use `window_title()` in the assertion.
 
 - [ ] **Step 4: Create the module root and wire it in**
 
@@ -438,32 +438,32 @@ Add to the `tests` module:
 ```rust
 #[test]
 fn rejects_unknown_api_version() {
-    let json = AUDIENCE_JSON.replace("\"apiVersion\": 1", "\"apiVersion\": 99");
+    let json = ANNOUNCE_JSON.replace("\"apiVersion\": 1", "\"apiVersion\": 99");
     let m = Manifest::from_json(&json).unwrap();
     assert!(matches!(m.validate(), Err(ManifestError::UnsupportedApiVersion(99))));
 }
 
 #[test]
 fn accepts_supported_api_version() {
-    let m = Manifest::from_json(AUDIENCE_JSON).unwrap();
+    let m = Manifest::from_json(ANNOUNCE_JSON).unwrap();
     assert!(m.validate().is_ok());
 }
 
 #[test]
 fn resolves_relative_cwd_against_manifest_dir() {
     use std::path::Path;
-    let mut m = Manifest::from_json(AUDIENCE_JSON).unwrap();
+    let mut m = Manifest::from_json(ANNOUNCE_JSON).unwrap();
     m.lifecycle.cwd = Some("backend".into());
-    let resolved = m.resolved_cwd(Path::new("/plugins/audience"));
-    assert_eq!(resolved, Path::new("/plugins/audience/backend"));
+    let resolved = m.resolved_cwd(Path::new("/plugins/announce"));
+    assert_eq!(resolved, Path::new("/plugins/announce/backend"));
 }
 
 #[test]
 fn keeps_absolute_cwd_as_is() {
     use std::path::Path;
-    let m = Manifest::from_json(AUDIENCE_JSON).unwrap(); // cwd is absolute D:/...
-    let resolved = m.resolved_cwd(Path::new("/plugins/audience"));
-    assert_eq!(resolved, Path::new("D:/MajorProjects/CURRENT/audience"));
+    let m = Manifest::from_json(ANNOUNCE_JSON).unwrap(); // cwd is absolute D:/...
+    let resolved = m.resolved_cwd(Path::new("/plugins/announce"));
+    assert_eq!(resolved, Path::new("D:/projects/announce"));
 }
 ```
 
@@ -551,13 +551,13 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         let packaged = tmp.join("packaged");
         let user = tmp.join("user");
-        fs::create_dir_all(packaged.join("audience")).unwrap();
-        fs::create_dir_all(user.join("audience")).unwrap();
-        // both define id "audience"; user dir should win
-        let base = r#"{"id":"audience","name":"NAME","apiVersion":1,"url":"http://localhost:3000",
+        fs::create_dir_all(packaged.join("announce")).unwrap();
+        fs::create_dir_all(user.join("announce")).unwrap();
+        // both define id "announce"; user dir should win
+        let base = r#"{"id":"announce","name":"NAME","apiVersion":1,"url":"http://localhost:3000",
             "lifecycle":{"start":"x","health":{"url":"h"},"ready":{"url":"r"}}}"#;
-        fs::write(packaged.join("audience/app-plugin.json"), base.replace("NAME", "Packaged")).unwrap();
-        fs::write(user.join("audience/app-plugin.json"), base.replace("NAME", "User")).unwrap();
+        fs::write(packaged.join("announce/app-plugin.json"), base.replace("NAME", "Packaged")).unwrap();
+        fs::write(user.join("announce/app-plugin.json"), base.replace("NAME", "User")).unwrap();
 
         let found = discover(&[packaged.as_path(), user.as_path()]);
         assert_eq!(found.len(), 1);
@@ -754,7 +754,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn manifest() -> Manifest {
-        Manifest::from_json(r#"{"id":"audience","name":"Audience","apiVersion":1,
+        Manifest::from_json(r#"{"id":"announce","name":"Announce","apiVersion":1,
           "url":"http://localhost:3000",
           "lifecycle":{"cwd":"/x","build":{"cmd":"build","timeout":1000},
             "start":"up","stop":"down","env":{},
@@ -984,7 +984,7 @@ fn crash_while_healthy_transitions_to_error() {
     let spawner = FakeSpawner { start_child_id: 7, build_exit: 0, exited: Mutex::new(true) };
     let sink = RecordingSink::default();
     // Given an owned, healthy plugin whose child has exited, the watcher flips to error.
-    let flipped = check_crash(&"audience".to_string(), 7, &spawner, &sink);
+    let flipped = check_crash(&"announce".to_string(), 7, &spawner, &sink);
     assert!(flipped);
     assert_eq!(sink.states.lock().unwrap().last().unwrap().1, "error");
 }
@@ -993,7 +993,7 @@ fn crash_while_healthy_transitions_to_error() {
 fn no_crash_when_child_alive() {
     let spawner = FakeSpawner { start_child_id: 7, build_exit: 0, exited: Mutex::new(false) };
     let sink = RecordingSink::default();
-    let flipped = check_crash(&"audience".to_string(), 7, &spawner, &sink);
+    let flipped = check_crash(&"announce".to_string(), 7, &spawner, &sink);
     assert!(!flipped);
     assert!(sink.states.lock().unwrap().is_empty());
 }
@@ -1528,7 +1528,7 @@ git commit -m "feat(app-plugins): top-level switcher + reserved app rect (Fleet 
 
 ---
 
-## Phase 6 — Embedding (B path) + wire Audience end-to-end (smoke)
+## Phase 6 — Embedding (B path) + wire the announcements app end-to-end (smoke)
 
 > Uses the **exact** child-webview API recorded in `spikes/SPIKE-RESULTS.md`. This layer is spike-and-smoke per the spec — verification is a manual checklist in dev and packaged, not unit tests. **If the spike decided no-go ("C"), implement Task 6.1 as separate `WebviewWindow`s instead** (create-on-launch, raise-on-select, per-window modals) — every other phase is unchanged.
 
@@ -1585,37 +1585,37 @@ git add cockpit/ui/src-tauri/src/plugins/embed.rs cockpit/ui/src-tauri/src/plugi
 git commit -m "feat(app-plugins): child-webview embedding commands (show/hide/set_rect/overlay)"
 ```
 
-### Task 6.2: Audience manifest + end-to-end smoke
+### Task 6.2: Announcements-app manifest + end-to-end smoke
 
 **Files:**
-- Create: `~/.command-center/app-plugins/audience/app-plugin.json` (user dir; not committed)
+- Create: `~/.command-center/app-plugins/announce/app-plugin.json` (user dir; not committed)
 - Create: `docs/superpowers/SMOKE-app-plugins.md` (the smoke checklist)
 
-- [ ] **Step 1: Write Audience's manifest into the user plugins dir**
+- [ ] **Step 1: Write the announcements app's manifest into the user plugins dir**
 
-Create `~/.command-center/app-plugins/audience/app-plugin.json` exactly as in spec §2 (with the real local `cwd`, `build.args` = `NODE_ENV=development`/`AI_PROVIDER=fake`/`MEDIA_PROVIDER=fake`, health `:8080/health` okStatus [200], ready `:3000` okStatus [200,301,302,307,308]).
+Create `~/.command-center/app-plugins/announce/app-plugin.json` exactly as in spec §2 (with the real local `cwd`, `build.args` = `NODE_ENV=development`/`AI_PROVIDER=fake`/`MEDIA_PROVIDER=fake`, health `:8080/health` okStatus [200], ready `:3000` okStatus [200,301,302,307,308]).
 
 - [ ] **Step 2: Cold-launch smoke (dev)**
 
-From a clean state (`docker ps` shows no Audience containers):
+From a clean state (`docker ps` shows no announcements-app containers):
 
-Run: `cd cockpit/ui && npm run desktop`, then click the **Audience** tab.
-Expected, in order: chip shows `BUILDING` (first run) → `STARTING` → `HEALTH` → `READY?` → `LIVE`; then Audience renders in the reserved rect. Record pass/fail in `docs/superpowers/SMOKE-app-plugins.md`.
+Run: `cd cockpit/ui && npm run desktop`, then click the **Announce** tab.
+Expected, in order: chip shows `BUILDING` (first run) → `STARTING` → `HEALTH` → `READY?` → `LIVE`; then the announcements app renders in the reserved rect. Record pass/fail in `docs/superpowers/SMOKE-app-plugins.md`.
 
 - [ ] **Step 3: Switch + keep-alive smoke**
 
-Switch to **Fleet** (the ops grid shows, unchanged) and back to **Audience** (renders instantly, no re-cold-start). Open a global overlay if one exists → webview hides → close → restores at the right rect. Record pass/fail.
+Switch to **Fleet** (the ops grid shows, unchanged) and back to **Announce** (renders instantly, no re-cold-start). Open a global overlay if one exists → webview hides → close → restores at the right rect. Record pass/fail.
 
 - [ ] **Step 4: Teardown smoke (the orphan gate)**
 
 Quit the cockpit window.
 
 Run: `docker ps`
-Expected: **no Audience containers running** (blocking teardown worked). Record pass/fail.
+Expected: **no announcements-app containers running** (blocking teardown worked). Record pass/fail.
 
 - [ ] **Step 5: Adopt smoke**
 
-Manually `docker compose -f docker-compose.prod.yml up -d` Audience by hand, then launch the cockpit and click Audience.
+Manually `docker compose -f docker-compose.prod.yml up -d` the announcements app by hand, then launch the cockpit and click Announce.
 Expected: it **adopts** (no second stack; chip goes straight toward `LIVE`), and on quit the hand-started (not-owned) stack is **left running** (`docker ps` still shows it). Record pass/fail.
 
 - [ ] **Step 6: Packaged smoke**

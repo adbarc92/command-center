@@ -3,7 +3,8 @@
 //! Docker + git + checks + GitHub plumbing before any paid live run.
 //!
 //! Requires Docker + cc-agent:dev + an authed `gh` with push rights to the
-//! sandbox. Ignored by default; run with:
+//! sandbox, which `CC_REPO_URL` / `CC_REPO_SLUG` must name (see `.env.example`;
+//! there is no built-in default). Ignored by default; run with:
 //!   cargo test -p fleetd --test preflight_it -- --ignored --nocapture
 //!
 //! The agent's work is STUBBED (we write the files a real agent would), so this
@@ -16,12 +17,24 @@ use fleetd::local_docker::LocalDockerRunner;
 use fleetd::runner::{Runner, UnitSpec};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SLUG: &str = "adbarc92/command-center-agent-sandbox";
-const URL: &str = "https://github.com/adbarc92/command-center-agent-sandbox";
+/// The sandbox this live test pushes to has no built-in default: fail early,
+/// before any container is provisioned, naming the variable to set.
+fn required_env(key: &str) -> String {
+    let _ = dotenvy::dotenv();
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => panic!(
+            "{key} is not set: this live test pushes a branch and opens a real PR, and \
+             has no built-in default. Set {key} in .env or the environment — see .env.example."
+        ),
+    }
+}
 
 #[tokio::test]
 #[ignore = "requires Docker + cc-agent:dev + authed gh; opens a real PR"]
 async fn full_pipeline_opens_a_real_mergeable_pr() {
+    let url = required_env("CC_REPO_URL");
+    let slug = required_env("CC_REPO_SLUG");
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -36,8 +49,8 @@ async fn full_pipeline_opens_a_real_mergeable_pr() {
         usd_cap: 1.0,
         wall_clock_secs: 0,
         gate: GateConfig::default(),
-        repo_url: URL.into(),
-        repo_slug: SLUG.into(),
+        repo_url: url.clone(),
+        repo_slug: slug.clone(),
         base_branch: "main".into(),
         branch: branch.clone(),
         test_cmd: "node --test".into(),
@@ -95,8 +108,8 @@ test(\"sum adds\",()=>assert.strictEqual(sum(2,3),5));\\n' > sum.test.js";
         .expect("export bundle");
     let host_clone = std::env::temp_dir().join(format!("cc-preflight-{millis}"));
     let forge = GhForge::new(
-        URL,
-        SLUG,
+        url,
+        slug,
         "main",
         host_clone.clone(),
         format!("pre-flight: {unit_id}"),

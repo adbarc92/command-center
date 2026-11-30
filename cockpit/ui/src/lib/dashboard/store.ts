@@ -1,7 +1,7 @@
 // The board's composition layer: one card map fed by four adapters, hybrid refresh.
 //
 // Spec §8: push where free (fleet `phase_changed`, app-plugin `plugin://state`),
-// poll otherwise (Halyard + Audience). The store is framework-agnostic (plain
+// poll otherwise (Halyard + Announce). The store is framework-agnostic (plain
 // functions over a `BoardState`) so it's unit-testable; `Dashboard.svelte` wraps it
 // in Svelte 5 runes. Cards are keyed by `projectId`; a poll replaces that source's
 // cards wholesale, a push event updates one card in place.
@@ -10,7 +10,7 @@ import type { ProjectCard, Source, Stage, StageOverride } from './model';
 import { STAGE_ORDINAL, isPipelineStage } from './model';
 import type { Phase, Snapshot } from '../types';
 import { halyardCards, type HalyardReader } from './adapters/halyard';
-import { audienceCards, type AudienceReader } from './adapters/audience';
+import { announceCards, type AnnounceReader } from './adapters/announce';
 import { feedbackCards, type FeedbackReader } from './adapters/feedback';
 import { localCards, type LocalReader } from './adapters/local';
 import { fleetCard, fleetCardsFromSnapshots, type FleetUnitState } from './adapters/fleet';
@@ -67,14 +67,14 @@ export async function pollHalyard(
   return replaceSource(state, 'halyard', cards);
 }
 
-export async function pollAudience(
+export async function pollAnnounce(
   state: BoardState,
-  reader: AudienceReader,
+  reader: AnnounceReader,
   overrides: Record<string, StageOverride> = {},
   now: () => Date = () => new Date(),
 ): Promise<BoardState> {
-  const cards = await audienceCards(reader, { overrides, now });
-  return replaceSource(state, 'audience', cards);
+  const cards = await announceCards(reader, { overrides, now });
+  return replaceSource(state, 'announce', cards);
 }
 
 export async function pollFeedback(

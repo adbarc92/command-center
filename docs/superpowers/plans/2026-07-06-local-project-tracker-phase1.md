@@ -402,11 +402,11 @@ git commit -m "feat(dashboard): ROADMAP.md cc-item parser + RoadmapItem model (U
 
 In `cockpit/ui/src/lib/dashboard/model.ts`, change:
 ```ts
-export type Source = 'halyard' | 'audience' | 'fleet' | 'app-plugin' | 'manual';
+export type Source = 'halyard' | 'announce' | 'fleet' | 'app-plugin' | 'manual';
 ```
 to:
 ```ts
-export type Source = 'halyard' | 'audience' | 'fleet' | 'app-plugin' | 'manual' | 'local';
+export type Source = 'halyard' | 'announce' | 'fleet' | 'app-plugin' | 'manual' | 'local';
 ```
 
 - [ ] **Step 2: Write the failing tests**
@@ -888,7 +888,7 @@ In `cockpit/ui/src/views/Dashboard.svelte`:
     local: 'LOCAL',
 ```
 
-(b) add a `localReader?: LocalReader` prop (beside `halyardReader`) and, in `refresh()`, after the audience poll:
+(b) add a `localReader?: LocalReader` prop (beside `halyardReader`) and, in `refresh()`, after the announce poll:
 ```ts
       if (localReader) board = await pollLocal(board, localReader);
 ```
@@ -898,7 +898,7 @@ importing `pollLocal` from the store and `type LocalReader` from `../lib/dashboa
 ```ts
 const localReader = {
   scan: () => import('@tauri-apps/api/core').then((m) =>
-    m.invoke('scan_local_projects', { config: { scanRoots: ['D:/MajorProjects'], maxDepth: 5, pins: [], excludes: [] } })),
+    m.invoke('scan_local_projects', { config: { scanRoots: ['~/projects'], maxDepth: 5, pins: [], excludes: [] } })),
 };
 ```
 (The `detail` already renders the "declared Nd ago" hint via the adapter; no separate footer markup is required because `.detail` is shown at `Dashboard.svelte:195`.)
@@ -906,7 +906,7 @@ const localReader = {
 - [ ] **Step 6: Verify the whole suite is green**
 
 Run: `cd cockpit/ui && npx vitest run && cd src-tauri && cargo test`
-Expected: all TS + Rust tests pass. Then `npm run tauri build` (or `tauri dev`) to confirm the board shows local project cards from `D:/MajorProjects`.
+Expected: all TS + Rust tests pass. Then `npm run tauri build` (or `tauri dev`) to confirm the board shows local project cards from `~/projects`.
 
 - [ ] **Step 7: Commit**
 

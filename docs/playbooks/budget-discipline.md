@@ -189,7 +189,7 @@ re-reading source drops to near zero.
   model, read `halyard/docs/digests/halyard.md` (or generate it once with `codebase-digest`). Next
   time Halyard comes up, the digest is already there — zero re-read.
 - **When it applies** — Understanding/onboarding/mapping any codebase you don't already hold in
-  context; recurring work against Halyard, Audience, or any external repo.
+  context; recurring work against Halyard, a private announcements app, or any external repo.
 - **When it does NOT apply** — Editing a specific known file (read it directly — see 6A's exception).
   A repo small enough that the digest *is* the source (a handful of files). One-off throwaway
   questions where no one will revisit.
@@ -203,7 +203,7 @@ re-reading source drops to near zero.
 A fresh agent reading **only** this playbook + the PROPOSED block must be able to answer, for a
 sample task: **(a) which model tier**, and **(b) whether to fan exploration to a subagent.**
 
-**Sample task:** *"Figure out how the Audience publishing service validates payloads, then add a
+**Sample task:** *"Figure out how the announcements-app publishing service validates payloads, then add a
 missing required-field check to one validator file."*
 
 **Expected answers (derivable from the rules above):**
@@ -212,7 +212,7 @@ missing required-field check to one validator file."*
 |---|---|---|
 | (a) Model tier? | **Two tiers.** The *"figure out how validation works"* exploration → dispatch to a **standard**-tier explorer subagent (tracing a known flow). The *"add one required-field check to one known validator file"* implementation → **cheap** tier (1 file, complete spec, mechanical). | 6C |
 | (b) Fan exploration to a subagent? | **Yes for the "figure out how it works" part** — it's a multi-file "how does X work" exploration → 6A fires; dispatch an explorer, keep only its file:line + summary. **No for the edit** — once the explorer returns the validator's path, read *that one file* directly in the master and edit it (6A exception: known file you're about to edit). | 6A |
-| Bonus: digest first? | **Yes** — before exploring Audience, check `audience-*/docs/digests/` for a publishing digest; if absent and this is recurring, generate one. | 6G |
+| Bonus: digest first? | **Yes** — before exploring the announcements app, check `announce-*/docs/digests/` for a publishing digest; if absent and this is recurring, generate one. | 6G |
 
 This demonstrates the rules are decidable without interpretation: the task splits cleanly into an
 *exploration* unit (standard model, fanned out) and an *implementation* unit (cheap model, direct

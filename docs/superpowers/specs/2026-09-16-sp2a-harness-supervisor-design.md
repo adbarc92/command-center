@@ -1,8 +1,8 @@
 # SP-2a — Harness supervisor in `fleetd`, proved against `harness-fake`
 
-> **Parent design:** NEXUS [`docs/specs/2026-09-14-swappable-harness-design.md`](https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-09-14-swappable-harness-design.md)
-> (v0.2), §2–§4, §6 and §9. ADR: NEXUS `docs/adr/0003-swappable-harness.md` (**accepted
-> 2026-09-16**). Predecessor: SP-1 (#79, `848332e`) — `harness-protocol`, `harness-conformance`,
+> **Parent design:** the swappable-harness design (v0.2), which is kept in a private repository:
+> §2–§4, §6 and §9. Its architecture decision record, kept in the same place, was **accepted
+> 2026-09-16**. Predecessor: SP-1 (#79, `848332e`) — `harness-protocol`, `harness-conformance`,
 > `harness-fake`.
 >
 > Status: **v4 — 2026-09-16.** v1 approved in brainstorm; revised after three critique rounds (§10). Target

@@ -8,9 +8,12 @@ export interface PluginMeta { id: string; name: string; icon: string; url: strin
 
 export interface Chip { cls: PluginState; label: string; tone: 'ok' | 'bad' | 'busy'; }
 
+// Plain words, lower case: the shell puts them in a tooltip after the app's name
+// ("Announce (starting)") and in the sentence shown while the app is not up yet.
 const LABELS: Record<Exclude<PluginState, 'stopped'>, string> = {
-  building: 'BUILDING', starting: 'STARTING',
-  'health-probing': 'HEALTH', 'ready-probing': 'READY?', healthy: 'LIVE', error: 'ERROR',
+  building: 'building', starting: 'starting',
+  'health-probing': 'checking health', 'ready-probing': 'waiting until ready',
+  healthy: 'running', error: 'failed to start',
 };
 
 export function chipFor(state: PluginState): Chip | null {

@@ -11,8 +11,8 @@
 ## 1. Goal & scope
 
 Tell, **at a glance, what stage every project is in** — one board that aggregates the state of
-every project the operator runs through the Command Center, from a Halyard release to an Audience
-post run to a fleet build unit, into a single **stage** per project. The operator opens the
+every project the operator runs through the Command Center, from a Halyard release to a post run in a private announcements app
+to a fleet build unit, into a single **stage** per project. The operator opens the
 Command Center and immediately sees: which projects are moving, which are blocked on a human gate,
 which have failed, and which are idle — without opening three separate tools.
 
@@ -23,7 +23,7 @@ which have failed, and which are idle — without opening three separate tools.
   stage, and the **inferred-with-declared-override** rule that governs it (`§4`).
 - A **data model** (`§5`): the `ProjectCard` the dashboard renders and the `StageSignal` events
   that feed it.
-- **Four signal sources** wired to that model (`§6`): Halyard, Audience, the fleet mission engine,
+- **Four signal sources** wired to that model (`§6`): Halyard, the announcements app, the fleet mission engine,
   and the app-plugin lifecycle.
 - The **Halyard-head decision** (`§7`): whether item 4 justifies graduating Halyard from headless,
   resolved with a recommendation and the seam that keeps the dashboard correct either way.
@@ -64,13 +64,13 @@ placeholders. Each is answered here in one line and developed in the cited secti
 |---|----------|------------|---------|
 | Q1 | What **is** a "stage" — fixed pipeline or per-project? | A **fixed canonical pipeline** (`Idea → Spec → Plan → Build → Review → Ship → Live → Archived`) plus three **off-pipeline** states (`Blocked`, `Failed`, `Idle`). Per-project free-text was **cut** — it would make projects incomparable at a glance, defeating the goal. | §3 |
 | Q2 | Is stage **inferred** (git/commits/CI/state) or **declared**? | **Inferred by default, declared as an override.** Each adapter derives a stage from its source's own machine-readable state; an optional explicit `stageOverride` (set by the operator or by a tool that *knows* better) wins when present and unexpired. | §4 |
-| Q3 | How do Halyard & Audience feed it — and does this justify a **Halyard head**? | Via **per-source adapters** producing `ProjectCard`s. Halyard feeds best through a **thin read-only head + read API** — and **yes, item 4 is the concrete reason to graduate Halyard from headless** (it was "deferred" only for lack of a consumer; the dashboard is that consumer). A **CLI-spawn adapter** is the fallback that de-risks the head's timeline. | §6, §7 |
+| Q3 | How do Halyard & the announcements app feed it — and does this justify a **Halyard head**? | Via **per-source adapters** producing `ProjectCard`s. Halyard feeds best through a **thin read-only head + read API** — and **yes, item 4 is the concrete reason to graduate Halyard from headless** (it was "deferred" only for lack of a consumer; the dashboard is that consumer). A **CLI-spawn adapter** is the fallback that de-risks the head's timeline. | §6, §7 |
 
 ## 3. What a "stage" is (Q1 resolved)
 
 **A stage is a position on one fixed, canonical pipeline that every project maps onto** — *not*
 per-project free-text. The pipeline is the lowest common denominator across the tools the Command
-Center runs, chosen so a Halyard release, an Audience post, and a fleet build unit are all
+Center runs, chosen so a Halyard release, an announcements-app post, and a fleet build unit are all
 legible side by side.
 
 **Canonical pipeline (the happy path), in order:**
@@ -114,7 +114,7 @@ and applied uniformly by every adapter.
 **Stage is inferred by default and declarable as an override** — "inferred-with-declared-override."
 
 - **Inferred (the default, and the common case).** Each source already maintains a machine-readable
-  state that *is* the project's real position: Halyard's release-state enum, Audience's post status
+  state that *is* the project's real position: Halyard's release-state enum, the announcements app's post status
   + backend health, the fleet's mission phase, the app-plugin lifecycle state. The adapter reads
   that state and maps it to a canonical stage (`§6`). **No human keeps the board up to date** — it
   reflects ground truth from each tool. This is non-negotiable: a dashboard the operator must hand-
@@ -136,7 +136,7 @@ and applied uniformly by every adapter.
   conflict chip** rather than silently hiding the drift — so a forgotten override is visible, not
   invisible.
 - Where overrides live: in a small **dashboard-owned store** (`§5`/`§8`), *not* written back into
-  any source. The dashboard never mutates Halyard/Audience/fleet state; an override is the board's
+  any source. The dashboard never mutates Halyard, announcements-app or fleet state; an override is the board's
   own annotation layer.
 
 **The "inferred from what" table** — each source's inference input is concrete, never "git
@@ -145,7 +145,7 @@ commits" hand-waving:
 | Source | Inferred from | Not inferred from |
 |--------|---------------|-------------------|
 | Halyard | the release-state enum + open proposal queue (machine state it already maintains) | raw git log |
-| Audience | post status (`draft/generating/approval/published`) + backend health probe | scraping the web UI |
+| The announcements app | post status (`draft/generating/approval/published`) + backend health probe | scraping the web UI |
 | Fleet | the mission-phase state machine (`phase_changed` events / unit status) | re-deriving from CI logs |
 | App-plugins | the `plugin://state` lifecycle enum | process-list guessing |
 
@@ -162,7 +162,7 @@ Two types. The board renders `ProjectCard`s; adapters emit them by consuming `St
 ```jsonc
 {
   "projectId": "halyard:aurora:rel_2026-06-08-01", // globally unique: "<source>:<...native id>"
-  "source":    "halyard",            // "halyard" | "audience" | "fleet" | "app-plugin" | "manual"
+  "source":    "halyard",            // "halyard" | "announce" | "fleet" | "app-plugin" | "manual"
   "name":      "Aurora 4.2 release", // operator-facing label
   "stage":     "Blocked",            // canonical stage (§3) — the headline
   "detail":    "in_review · 2 proposals awaiting approval", // native sub-state, one level down
@@ -252,18 +252,18 @@ read API** (`summarizeRelease`, `listProposals`); fallback is **spawning the `ha
 parsing its stdout JSON (`status`, `queue`) — both are first-class in the digest. The adapter is
 written against a small interface so the two read paths are swappable without touching the mapping.
 
-### 6.2 Audience adapter — post-run + backend status
+### 6.2 Announcements-app adapter — post-run + backend status
 
 > **⚠ Corrected 2026-09-08 — the vocabulary below was wrong, and the adapter was wrong because it
-> was faithful to it.** It was taken *"from the Audience digest"* — a prose summary — rather than
-> from Audience's own generated `PostStatusSchema`. Three of the six strings
-> (`approval-pending`, `published`, `rejected`) are ones Audience has **never** emitted, and five of
+> was faithful to it.** It was taken *"from the announcements-app digest"* — a prose summary — rather than
+> from the announcements app's own generated `PostStatusSchema`. Three of the six strings
+> (`approval-pending`, `published`, `rejected`) are ones the announcements app has **never** emitted, and five of
 > its nine real statuses had no row at all. The practical cost: `awaiting_approval` — this table's
 > own approve-before-post gate — fell through to `default` and **never blocked**, on the per-post
 > path and again in the rollup, which counted the fictional string independently. Pinned now in
-> `adapters/contracts/audience-post-status.contract.json`.
+> `adapters/contracts/announce-post-status.contract.json`.
 
-**Native vocabulary** (from `audience/packages/contracts/src/generated/enums.ts`, `PostStatusSchema`):
+**Native vocabulary** (from `announce/packages/contracts/src/generated/enums.ts`, `PostStatusSchema`):
 post status is one of `draft`, `generating`, `ready_for_review`, `awaiting_approval`, `approved`,
 `publishing`, `fully_published`, `partially_published`, `failed` — read via `GET /posts` (which
 returns an `{ items: [...] }` envelope of `{id, status, text, createdAt, updatedAt}`; note it carries
@@ -271,7 +271,7 @@ returns an `{ items: [...] }` envelope of `{id, status, text, createdAt, updated
 
 **Mapping to canonical stage:**
 
-| Audience native | Canonical stage | Notes |
+| Announcements-app native | Canonical stage | Notes |
 |-----------------|-----------------|-------|
 | backend `/health` down | Idle + `health: "unknown"` | stack not running ⇒ no live project state |
 | `draft` | Spec | composed, not yet generating |
@@ -288,10 +288,10 @@ returns an `{ items: [...] }` envelope of `{id, status, text, createdAt, updated
 buried. Both are gated on the principle that the board surfaces what needs a person; change them in
 `CLASSIFY` if the intent differs.*
 
-Audience contributes **its own status** (per `§4` of the roadmap) — one `ProjectCard` per active
-post run, or a single rolled-up card "Audience: N awaiting approval" if per-post granularity is too
+The announcements app contributes **its own status** (per `§4` of the roadmap) — one `ProjectCard` per active
+post run, or a single rolled-up card "Announce: N awaiting approval" if per-post granularity is too
 noisy (the adapter chooses; the board renders whatever cards it gets). Reads go through the same
-**HTTP API the web UI uses**; the dashboard adds no new Audience surface. Audience's auth posture
+**HTTP API the web UI uses**; the dashboard adds no new announcements-app surface. The announcements app's auth posture
 (devAuth in the proving cycle, per the app-plugins spec) governs how the adapter authenticates —
 the adapter inherits that, it does not solve auth itself.
 
@@ -338,12 +338,12 @@ mapped onto the off-pipeline states plus `Live`:
 | `healthy` | Live | running and serving its head |
 | `error` | Failed | crashed / failed to start (`detail` = last stderr line) |
 
-**Why include it as a stage source at all:** a hosted app like Audience is *itself* a project the
-operator cares about being up. But note the **double-count risk** with `§6.2`: Audience appears
+**Why include it as a stage source at all:** a hosted app like the announcements app is *itself* a project the
+operator cares about being up. But note the **double-count risk** with `§6.2`: the announcements app appears
 both as an app-plugin (is-it-up) and via its post-run adapter (what-are-the-posts-doing). These are
-**deliberately two cards on two axes** — "Audience (app): Live" and "Audience: 3 posts awaiting
+**deliberately two cards on two axes** — "Announce (app): Live" and "Announce: 3 posts awaiting
 approval" — *not* a bug. The board groups them under one **project family** by a shared
-`family` tag (`§5` extension: an optional `family: "audience"` on the card) so they render together
+`family` tag (`§5` extension: an optional `family: "announce"` on the card) so they render together
 without being merged, keeping the operational axis (up/down) distinct from the work axis (stage).
 
 ## 7. The Halyard-head decision (Q3 part 2)
@@ -383,13 +383,13 @@ as a **downstream dependency / coordination point** in `§10`.
 **The dashboard is a read-only projector.** It never writes project state to any source. Three
 consequences, each a deliberate guard:
 
-1. **It reads, it doesn't own.** Halyard's `stateDir`, Audience's DB, the fleet's unit store, the
+1. **It reads, it doesn't own.** Halyard's `stateDir`, the announcements app's DB, the fleet's unit store, the
    plugin manager's process table — each remains the single source of truth for its projects. The
    board holds only its own annotation layer (`§5.3`). This sidesteps the Halyard-digest warning
    that "a desktop host writing the same `stateDir` as a CI workflow could conflict" — the board is
    a **reader**, the conflict class doesn't arise.
 2. **Actions deep-link out, they don't act in-board.** A `Blocked` card's "act here" affordance
-   **opens the owning tool** at the right place (`blocked.deepLink`: Halyard's queue, Audience's
+   **opens the owning tool** at the right place (`blocked.deepLink`: Halyard's queue, the announcements app's
    `/queue`, the cockpit's unit view) — it does **not** approve/flip/dispatch from the board this
    cycle. This keeps every tool's human-gate invariant intact (the Halyard digest is emphatic: no
    caller bypasses its deterministic gates) and keeps the board's blast radius at zero. In-board
@@ -398,13 +398,13 @@ consequences, each a deliberate guard:
    - **Fleet:** subscribe to `phase_changed` events (push) — already emitted (`§6.3`), no polling.
    - **App-plugins:** subscribe to `plugin://state` events (push) — already emitted by the plugin
      manager (`§6.4`).
-   - **Halyard & Audience:** **poll** on a coarse interval (default 15s, per-source configurable),
-     because neither pushes today (Halyard writes JSON files; Audience is request/response). Each
+   - **Halyard & the announcements app:** **poll** on a coarse interval (default 15s, per-source configurable),
+     because neither pushes today (Halyard writes JSON files; the announcements app is request/response). Each
      card's `staleAfterSec` (`§5`) greys a card whose poll is overdue, so a wedged poller shows as
      *stale*, never as *silently wrong*.
    - A manual **refresh** control forces an immediate re-poll of all pull sources.
 
-**Degradation is first-class.** If a source is down (Halyard config root missing, Audience
+**Degradation is first-class.** If a source is down (Halyard config root missing, the announcements app
 `/health` failing, fleet daemon not running), its adapter yields cards with `health: "unknown"`
 and the board greys that source's lane with a "source unreachable" note — the board stays useful
 for the live sources and **never invents a stage for a source it can't reach.** This mirrors the
@@ -414,7 +414,7 @@ for the live sources and **never invents a stage for a source it can't reach.** 
 
 **In scope — trusted, single-operator, read-only:**
 - Single machine, single operator; every source is first-party and local. No auth model beyond
-  what each adapter inherits from its source (Audience devAuth, Halyard's no-auth-local-tool, etc.).
+  what each adapter inherits from its source (the announcements app's devAuth, Halyard's no-auth-local-tool, etc.).
 - The board reads and **links out**; it writes only its own annotation store (`§5.3`).
 
 **Roadmap (named, not built):**
@@ -425,8 +425,8 @@ for the live sources and **never invents a stage for a source it can't reach.** 
   status (the `§4` raw-git path deferred this cycle).
 - **History / trend view** — stage-over-time, cycle-time-per-stage, "stuck for N days" — once the
   board persists a stage-transition log (it persists none today).
-- **Push for Halyard/Audience** — replace `§8` polling with a Halyard file-watch / `reconcile`-hook
-  and an Audience webhook, if poll latency proves too coarse.
+- **Push for Halyard and the announcements app** — replace `§8` polling with a Halyard file-watch / `reconcile`-hook
+  and an announcements-app webhook, if poll latency proves too coarse.
 - **Multi-machine / hosted aggregation** — one board over fleets on several machines.
 - **Notifications** — push "a project just entered `Blocked`" to phone (Halyard already has a
   notifier port + approval webhook the board could subscribe to).
@@ -452,7 +452,7 @@ Both dependencies are also noted inline at `§6.1`/`§7`.
 - Roadmap item: `docs/ROADMAP.md` §4 (Central Project Manager).
 - Halyard digest: `docs/digests/halyard-digest.md` (release-state enum, queue, read paths, the
   headless constraint and "host as reader" guidance).
-- Audience digest: `docs/digests/audience-digest.md` (post-status flow, `/posts` + `/health` reads,
+- Announcements-app digest: `docs/digests/announce-digest.md` (post-status flow, `/posts` + `/health` reads,
   auth posture).
 - App-plugins spec: `docs/superpowers/specs/2026-06-07-app-plugins-design.md` (`§3` canonical
   `plugin://state` lifecycle enum — the `§6.4` source; and the Halyard-deferred note this spec
@@ -490,7 +490,7 @@ purpose:
    phrasing) would duplicate logic every tool already does. **Resolved:** `§4`'s table names the
    exact machine-state each adapter reads (release enum, post status, mission phase, plugin state)
    and **explicitly excludes raw git/CI** this cycle, deferring a bare-git adapter to `§9`.
-5. **Audience would be double-counted.** It's both an app-plugin (is-it-up) and a post pipeline
+5. **The announcements app would be double-counted.** It's both an app-plugin (is-it-up) and a post pipeline
    (what-are-posts-doing); naive aggregation either merges them (losing the up/down axis) or shows
    two confusing unrelated cards. **Resolved:** `§6.4` makes the two cards **deliberate, on two
    axes**, grouped by a `family` tag so they render together without merging.
@@ -518,7 +518,7 @@ mostly in the data model and refresh semantics:
    route back to the right adapter for refresh/deep-link.
 3. **Refresh model was hand-waved as "poll everything."** Polling the fleet when it already emits
    `phase_changed` is wasteful and laggy. **Resolved:** `§8` defines a **hybrid** model — push for
-   fleet + app-plugins (events already emitted), poll for Halyard + Audience (no push today) — with
+   fleet + app-plugins (events already emitted), poll for Halyard + the announcements app (no push today) — with
    per-source intervals and a manual refresh.
 4. **"Health" and "stage" were conflated.** A source being unreachable was modeled as a stage,
    so "Halyard down" could read as a *project* stage. **Resolved:** `§5.1` splits **`health`**
@@ -548,9 +548,9 @@ sequencing holds. Four remaining flaws, all cheap, resolved:
    declares the canonical pipeline + off-pipeline names **verbatim once**, and every `§6` mapping
    table maps *into* those exact strings — the single source of truth for stage names, mirroring how
    the app-plugins spec pinned its `plugin://state` enum.
-3. **[MED] Audience per-post granularity could swamp the board.** One card per post run could mean
-   dozens of cards from one tool. **Resolved:** `§6.2` lets the Audience adapter **roll up** to a
-   single "Audience: N awaiting approval" card when per-post is too noisy — the board renders
+3. **[MED] The announcements app's per-post granularity could swamp the board.** One card per post run could mean
+   dozens of cards from one tool. **Resolved:** `§6.2` lets the announcements-app adapter **roll up** to a
+   single "Announce: N awaiting approval" card when per-post is too noisy — the board renders
    whatever cards the adapter emits, so granularity is an adapter policy, not a board concern.
 4. **[LOW] The CLI-spawn fallback's correctness rested on an assumption.** `§7` assumed `halyard
    status`/`queue` print enough to derive every mapped stage. **Resolved:** `§6.1`'s mapping is

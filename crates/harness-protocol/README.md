@@ -1,7 +1,8 @@
 # harness-protocol
 
 The wire contract between `fleetd` (the control plane) and a **harness**, the process that runs
-one unit of work. Design: NEXUS `docs/specs/2026-09-14-swappable-harness-design.md` §3.
+one unit of work. It implements §3 of the swappable-harness design, which is kept in a private
+repository.
 
 ## Transport
 
@@ -34,9 +35,9 @@ Refuse an `initialize` from a different protocol **major** with error code `-320
 ## The contract
 
 `contract/harness-protocol.contract.json` is the JSON Schema for every message, pinned by canonical
-SHA-256 in `tests/contract.rs` and registered in NEXUS `docs/contracts/README.md`. To change the
-protocol on purpose, re-bless with `HARNESS_PROTOCOL_BLESS=1 cargo test -p harness-protocol --test
-contract`, update the pinned hash, and update the NEXUS registry row in the same change.
+SHA-256 in `tests/contract.rs` and registered in the owner's private contract registry. To change
+the protocol on purpose, re-bless with `HARNESS_PROTOCOL_BLESS=1 cargo test -p harness-protocol
+--test contract`, update the pinned hash, and update the registry row in the same change.
 
 ## Checking your harness
 

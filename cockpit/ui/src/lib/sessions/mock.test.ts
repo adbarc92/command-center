@@ -1,0 +1,133 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { rowReadout } from './cache';
+import { decodeBase64 } from './format';
+import { createMockApi } from './mock';
+import { SessionsStore } from './store.svelte';
+import { FakeClock, memoryConfig, T0 } from './testkit';
+import { RECENT_WINDOW_MS } from './tree';
+
+// The mock is what the view is developed against, so it has to keep showing every state.
+
+const stores: SessionsStore[] = [];
+afterEach(() => {
+  for (const s of stores.splice(0)) s.stop();
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function startOnMock() {
+  const clock = new FakeClock();
+  const api = createMockApi({ now: () => clock.now() });
+  const store = new SessionsStore({ api, clock, config: memoryConfig().store });
+  stores.push(store);
+  await store.start();
+  return { api, store, clock };
+}
+
+describe('the mock backend', () => {
+  it('has a dozen projects and about sixty sessions, some of them old', async () => {
+    const { store } = await startOnMock();
+    expect(store.sessions.length).toBeGreaterThanOrEqual(55);
+    expect(store.sessions.length).toBeLessThanOrEqual(65);
+    expect(store.groups).toHaveLength(12);
+    const old = store.groups.filter((g) => g.lastActivityMs < T0 - RECENT_WINDOW_MS);
+    expect(old.length).toBeGreaterThanOrEqual(3);
+    expect(store.tree.olderCount).toBe(old.length);
+    expect(store.sessions.some((s) => s.title === null && s.lastPrompt !== null)).toBe(true);
+    expect(store.sessions.some((s) => s.title === null && s.lastPrompt === null)).toBe(true);
+  });
+
+  it('covers every status, with each reason the view can show', async () => {
+    const { store } = await startOnMock();
+    const reasons = new Set(store.sessions.map((s) => `${store.statusOf(s.id).status}: ${store.statusOf(s.id).reason}`));
+    for (const expected of [
+      'working: Reading a tool result',
+      'working: Active in another window',
+      'waiting: Your turn',
+      'waiting: May be waiting for your approval',
+      'idle: Ended',
+      'idle: Not running here',
+    ]) {
+      expect(reasons, expected).toContain(expected);
+    }
+    expect(store.terminals).toHaveLength(1);
+  });
+
+  it('covers every heat stage on both lifetimes, with one cache about to go cold', async () => {
+    const { store } = await startOnMock();
+    const shown = store.sessions
+      .map((s) => ({ s, readout: rowReadout(s.cache, T0) }))
+      .filter((x) => x.readout !== null);
+    const heats = new Set(shown.map((x) => `${x.readout!.heat}/${x.s.cache!.ttlSeconds}`));
+    for (const heat of ['hot', 'warm', 'cooling', 'cold']) {
+      expect([...heats].some((h) => h.startsWith(heat)), heat).toBe(true);
+    }
+    expect([...heats].some((h) => h.endsWith('/300') && !h.startsWith('cold'))).toBe(true);
+    expect([...heats].some((h) => h.endsWith('/3600') && !h.startsWith('cold'))).toBe(true);
+    const soon = shown.filter((x) => x.readout!.remainingMs > 0 && x.readout!.remainingMs <= 60_000);
+    expect(soon).toHaveLength(1);
+    // Most sessions are long cold and say nothing.
+    expect(shown.length).toBeLessThan(store.sessions.length / 2);
+  });
+
+  it('keeps the session in another window looking active from scan to scan', async () => {
+    const { store, clock } = await startOnMock();
+    const external = () => store.sessions.filter((s) => store.statusOf(s.id).reason === 'Active in another window');
+    expect(external()).toHaveLength(1);
+    for (let i = 0; i < 20; i++) {
+      clock.advance(3000);
+      await wait(0);
+    }
+    expect(external()).toHaveLength(1);
+  });
+
+  it('returns transcripts with prose, thinking, tool calls and results', async () => {
+    const { api, store } = await startOnMock();
+    const s = store.sessions[0];
+    const entries = await api.sessionTranscript(s.storeKey, s.id);
+    const kinds = new Set(entries.flatMap((e) => e.blocks.map((b) => b.kind)));
+    expect([...kinds].sort()).toEqual(['text', 'thinking', 'tool_result', 'tool_use']);
+    expect(entries.some((e) => e.blocks.some((b) => b.kind === 'tool_result' && b.isError))).toBe(true);
+  });
+
+  it('runs a fake pty: a banner, an echo of what is typed, and an exit on "exit"', async () => {
+    const api = createMockApi();
+    let output = '';
+    const exits: (number | null)[] = [];
+    api.onPtyData((e) => e.ptyId === 'p' && (output += new TextDecoder().decode(decodeBase64(e.dataB64))));
+    api.onPtyExit((e) => e.ptyId === 'p' && exits.push(e.exitCode));
+
+    const info = await api.ptySpawn({ ptyId: 'p', cwd: 'C:/x', program: '', args: [], cols: 80, rows: 24 });
+    expect(info).toMatchObject({ ptyId: 'p', alive: true, sessionId: null });
+    await wait(60);
+    expect(output).toContain('Mock terminal');
+
+    await api.ptyWrite('p', 'hello\r');
+    expect(output).toContain('hello\r\n');
+    expect(decodeBase64(await api.ptySnapshot('p')).length).toBeGreaterThan(0);
+
+    await api.ptyWrite('p', 'exit\r');
+    expect(exits).toEqual([0]);
+    expect((await api.ptyList()).find((p) => p.ptyId === 'p')).toMatchObject({ alive: false, exitCode: 0 });
+    await api.ptyForget('p');
+    expect((await api.ptyList()).some((p) => p.ptyId === 'p')).toBe(false);
+  });
+
+  it('writes a "transcript" for a fake agent session, so its provisional row turns real', async () => {
+    const api = createMockApi();
+    await api.ptySpawn({ ptyId: 'p', cwd: 'C:/x', program: 'claude', args: [], cols: 80, rows: 24, sessionId: 'fresh' });
+    expect((await api.sessionsScan()).some((s) => s.id === 'fresh')).toBe(false);
+    await api.ptyWrite('p', 'do the thing\r');
+    const found = (await api.sessionsScan()).find((s) => s.id === 'fresh');
+    expect(found).toMatchObject({ title: 'do the thing', lastEntry: 'user', projectDir: 'C:/x' });
+    await api.ptyKill('p');
+  });
+
+  it('fails to start in the folder that stands for a deleted one, and makes up picked folders', async () => {
+    const api = createMockApi();
+    await expect(
+      api.ptySpawn({ ptyId: 'p', cwd: 'C:/Users/dev/code/spike-vector-search', program: 'claude', args: [], cols: 80, rows: 24 }),
+    ).rejects.toContain('C:/Users/dev/code/spike-vector-search');
+    expect(await api.pickFolder()).toMatch(/^C:\/Users\/dev\/code\//);
+  });
+});

@@ -2,7 +2,7 @@
 
 Branch: `spike/app-plugins-webview-v2` (supersedes stale v1 `spike/app-plugins-webview`).
 Tauri `=2.11.2` + `unstable`. Harness: `spike_webview.rs` (3 async commands) + `App.svelte`
-(AUDIENCE tab in the top switcher hosts the child webview).
+(ANNOUNCE tab in the top switcher hosts the child webview).
 Decision: **LEANING GO (overlay "B")** on dev evidence — **final pending packaged build + Gate 5.**
 
 > Phase 0 throwaway go/no-go for embedding whole web apps as child webviews. Phase 1+ must not
@@ -16,13 +16,13 @@ Decision: **LEANING GO (overlay "B")** on dev evidence — **final pending packa
   the main event-loop thread on `add_child`) is fixed by making the three commands `async fn`
   (commit `a41a573`). Trace confirms `[SPIKE] add_child RETURNED ok` + `set_focus done` (it never
   printed pre-fix). Watched run 2026-06-26.
-- [x] **2. Renders (dev) — PASS.** A Rust-positioned child webview rendered the whole Audience web
-  app (`http://localhost:3000/compose`) full-area under a Svelte rect, in the AUDIENCE tab.
-  ⚠️ **Audience is a poor proving app:** with only the web dev server + `fake` providers up (no
+- [x] **2. Renders (dev) — PASS.** A Rust-positioned child webview rendered the whole web app of a private announcements app
+  (`http://localhost:3000/compose`) full-area under a Svelte rect, in the ANNOUNCE tab.
+  ⚠️ **The announcements app is a poor proving app:** with only the web dev server + `fake` providers up (no
   `api` backend), its frontend throws `TypeError: Failed to fetch` (lib/api-client.ts) and can
-  degrade to a blank render. That is Audience's missing backend, **not** an embedding failure
+  degrade to a blank render. That is the announcements app's missing backend, **not** an embedding failure
   (the webview faithfully executes real JS + network). For a clean re-confirm, point the harness
-  at a stable page (a healthy app, or bring up the Audience `api` service).
+  at a stable page (a healthy app, or bring up the announcements-app `api` service).
 - [x] **4a. Resize tracking (dev) — PASS.** On host-window resize the child webview tracks the
   reserved rect correctly (ResizeObserver + window-resize → `spike_set_rect`, rAF-coalesced).
 - [~] **4b. Hide-on-switch — WORKS but inefficient.** Switching tabs hides/reveals the webview
@@ -32,7 +32,7 @@ Decision: **LEANING GO (overlay "B")** on dev evidence — **final pending packa
   LRU cap. Recorded in `app-plugins-design.md` §5 ("Webview keep-warm without reload").
 - [~] **3. Real-origin behaviors — PARTIAL.** Confirmed the webview is a true origin (executes
   real JS, makes real network calls). Cookies-persist / `window.open` popup / full-page redirect
-  NOT exercised this run because Audience's backend was down — revisit with a healthy app.
+  NOT exercised this run because the announcements app's backend was down — revisit with a healthy app.
 - [ ] **2/4 PACKAGED — pending.** Gates 2 & 4 must also hold in a real `npm run bundle` artifact,
   not just `tauri dev`.
 - [ ] **5. Lifecycle / no orphans — pending.** Launch → health → ready → show → quit → `docker ps`

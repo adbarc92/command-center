@@ -5,7 +5,7 @@
 > This doc is retained as the **reference for the gate definitions + the GO=overlay-B / NO-GO=windows-C decision.**
 
 **You run this** — it needs visual judgment a tool can't give. Goal: decide **how** the cockpit hosts
-a whole web app (proving app: **Audience**) as a child webview, before any embedding code is written.
+a whole web app (proving app: **a private announcements app**) as a child webview, before any embedding code is written.
 
 - **Decision to produce:** **GO = overlay approach "B"** (Rust-positioned child webview under a Svelte
   rect) · **NO-GO = fallback "C"** (separate OS windows).
@@ -19,7 +19,7 @@ a whole web app (proving app: **Audience**) as a child webview, before any embed
 
 ## Prerequisites (have these running first)
 
-1. **Audience up** at `http://localhost:3000` — `D:/MajorProjects/CURRENT/audience`, dev posture.
+1. **The announcements app up** at `http://localhost:3000` — `~/projects/announce`, dev posture.
    Confirm it loads in a normal browser tab before embedding it.
 2. **Docker** running (lifecycle gate 5 checks for orphaned containers).
 3. **Sidecar built before any Rust build** — `node cockpit/ui/scripts/build-sidecar.mjs`.
@@ -49,8 +49,8 @@ feature and predates the merged plugin backend). Recommended: **branch fresh off
 
 | # | What to do | PASS criteria |
 |---|---|---|
-| **2 · Renders** | Show the child webview over the placeholder, **dev and packaged**. | Audience renders fully inside the rect; interactive (scroll, click, type). No blank/white webview in either build. |
-| **3 · Real-origin behaviors** | Exercise Audience as a real site: log in / set a cookie & reload; trigger a `window.open` popup; follow a full-page redirect. | Cookies persist across reload; popup opens; redirect navigates in-webview. (If any fail, note which — informs the isolation/auth story, not necessarily a NO-GO.) |
+| **2 · Renders** | Show the child webview over the placeholder, **dev and packaged**. | The announcements app renders fully inside the rect; interactive (scroll, click, type). No blank/white webview in either build. |
+| **3 · Real-origin behaviors** | Exercise the announcements app as a real site: log in / set a cookie & reload; trigger a `window.open` popup; follow a full-page redirect. | Cookies persist across reload; popup opens; redirect navigates in-webview. (If any fail, note which — informs the isolation/auth story, not necessarily a NO-GO.) |
 | **4 · Positioning & hide** | Resize the host window ~10× and toggle the approval overlay open/close ~10×. Watch the seam. | Webview tracks the Svelte rect within **≤150ms / ≤10 frames** on resize; **hides ≤150ms with no stale-content flash** when the overlay opens; scroll + focus preserved on re-show. ≥10 trials, no failures. |
 | **5 · Lifecycle, no orphans** | Full round-trip: launch plugin → health → ready → show; then **quit the app**. | After quit, `docker ps` shows **no orphaned** plugin containers (blocking teardown ran). |
 

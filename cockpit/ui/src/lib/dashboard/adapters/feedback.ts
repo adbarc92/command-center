@@ -1,17 +1,17 @@
-// §6 Telltale feedback adapter — user bug/crash reports as board state.
+// §6 Feedback adapter — user bug/crash reports as board state.
 //
-// Reads `GET /v1/issues` from the Telltale ingest Worker (spec §6.3) via a Tauri
+// Reads `GET /v1/issues` from the feedback service's ingest Worker (spec §6.3) via a Tauri
 // command, so the desktop host — not the browser — owns the cross-origin call and
 // holds the operator read token. Written against `FeedbackReader` for the same
 // reason `halyard.ts` is written against `HalyardReader`: environment-agnostic and
 // unit-testable with fakes.
 //
 // DEVIATION from spec §6.2, deliberate. §6.2 types the seam as
-// `issues(): Promise<TelltaleIssue[]>`, but the Worker returns `{ issues, errors }`
+// `issues(): Promise<FeedbackIssue[]>`, but the Worker returns `{ issues, errors }`
 // and §6.3 makes per-repo `errors` REQUIRED behaviour — "one bad repo would blank
 // the entire feedback lane" is the failure it exists to prevent. A seam that
 // returns only the array throws that list away and makes §6.3 unimplementable, so
-// the seam returns the whole response. §6.2's `TelltaleIssue` shape is unchanged.
+// the seam returns the whole response. §6.2's `FeedbackIssue` shape is unchanged.
 
 import type { ProjectCard, Source, StageOverride, BlockedInfo } from '../model';
 import { resolveStage, applyOverride } from '../stage';
@@ -19,12 +19,12 @@ import { resolveStage, applyOverride } from '../stage';
 export const FEEDBACK_SOURCE: Source = 'feedback';
 
 /** §6.2 — one issue as the Worker's `/v1/issues` reports it. */
-export interface TelltaleIssue {
+export interface FeedbackIssue {
   repo: string;
   number: number;
   title: string;
   body: string;
-  /** Explicit whitelist over `telltale:*` — `telltale:muted` matches that prefix too. */
+  /** Explicit whitelist, not a match on the service's label prefix — its `muted` label carries that prefix too. */
   kind: 'bug' | 'crash' | 'unknown';
   /** Resolved by the Worker from its registry, never parsed from a label. */
   project: string;
@@ -39,11 +39,11 @@ export interface TelltaleIssue {
 
 /** §6.3 — the repos that answered, plus the ones that did not. */
 export interface FeedbackIssuesResponse {
-  issues: TelltaleIssue[];
+  issues: FeedbackIssue[];
   errors: Array<{ project: string; message: string }>;
 }
 
-/** The swappable read seam — mirrors `HalyardReader` / `AudienceReader`. */
+/** The swappable read seam — mirrors `HalyardReader` / `AnnounceReader`. */
 export interface FeedbackReader {
   issues(): Promise<FeedbackIssuesResponse>;
 }
@@ -109,7 +109,7 @@ export async function feedbackCards(
     )];
   }
 
-  const byProject = new Map<string, TelltaleIssue[]>();
+  const byProject = new Map<string, FeedbackIssue[]>();
   for (const issue of res.issues) {
     if (!issue.isOpen) continue; // closed issues carry no board state
     const list = byProject.get(issue.project);

@@ -77,7 +77,7 @@ def path_to_slug(path: Path) -> str:
 
     Claude names `~/.claude/projects/<slug>` by replacing every path separator and drive
     colon with '-'. Drive-letter case is preserved as the OS reports it. e.g.
-    `D:\\MajorProjects\\CURRENT\\command-center` -> `D--MajorProjects-CURRENT-command-center`.
+    `D:\\dev\\work\\command-center` -> `D--dev-work-command-center`.
     """
     s = str(path)
     s = s.replace("\\", "-").replace("/", "-").replace(":", "-")

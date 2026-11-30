@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Fleet Command",
+  "productName": "Command Center",
   "version": "0.1.0",
   "identifier": "com.command-center.fleet",
   "build": {
@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "FLEET COMMAND",
-        "width": 1280,
-        "height": 820,
+        "title": "Command Center",
+        "width": 1440,
+        "height": 900,
         "minWidth": 980,
         "minHeight": 640,
         "resizable": true,

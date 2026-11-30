@@ -318,12 +318,12 @@ mod tests {
     fn work_item_reference_is_ref_and_optional_fields_are_omitted() {
         let item = WorkItem {
             kind: WorkItemKind::Issue,
-            reference: "adbarc92/audience#82".into(),
+            reference: "example-org/announce#82".into(),
             fingerprint: None,
         };
         assert_eq!(
             to_value(&item).unwrap(),
-            json!({"kind": "issue", "ref": "adbarc92/audience#82"})
+            json!({"kind": "issue", "ref": "example-org/announce#82"})
         );
     }
 

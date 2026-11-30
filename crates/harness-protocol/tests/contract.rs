@@ -1,7 +1,8 @@
-//! The harness protocol is a cross-repository wire contract (NEXUS `docs/contracts/README.md`).
-//! Two guarantees: the committed schema equals what the types generate (drift gate), and the
-//! committed file's canonical SHA-256 equals the pinned constant (tamper-evidence). To change the
-//! protocol on purpose: re-bless, update `CONTRACT_SHA256`, and update the NEXUS registry row.
+//! The harness protocol is a cross-repository wire contract, registered in the owner's private
+//! contract registry. Two guarantees: the committed schema equals what the types generate (drift
+//! gate), and the committed file's canonical SHA-256 equals the pinned constant (tamper-evidence).
+//! To change the protocol on purpose: re-bless, update `CONTRACT_SHA256`, and update the registry
+//! row.
 
 use harness_protocol::schema_json;
 use sha2::{Digest, Sha256};
@@ -35,7 +36,7 @@ fn generated_schema_matches_the_committed_contract() {
     let generated: serde_json::Value = serde_json::from_str(&generated).unwrap();
     assert_eq!(
         committed, generated,
-        "wire types changed: re-bless the contract, update CONTRACT_SHA256 and the NEXUS registry"
+        "wire types changed: re-bless the contract, update CONTRACT_SHA256 and the private registry"
     );
 }
 
@@ -49,7 +50,7 @@ fn committed_contract_hash_is_pinned() {
     assert_eq!(
         canonical_sha256(&committed),
         CONTRACT_SHA256,
-        "contract moved: this constant and NEXUS docs/contracts/README.md must change together"
+        "contract moved: this constant and the private contract registry must change together"
     );
 }
 

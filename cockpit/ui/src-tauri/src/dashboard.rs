@@ -1,7 +1,7 @@
 //! Dashboard read seams that the browser can't reach directly (spec §7, §6.2):
 //!  - Halyard CLI-spawn adapter: run `halyard status` / `halyard queue`, both of
 //!    which print JSON to stdout, and pass that JSON through to the frontend.
-//!  - Audience HTTP poll: `GET /health` + `GET /posts` from the Rust side so the
+//!  - Announcements-app HTTP poll: `GET /health` + `GET /posts` from the Rust side so the
 //!    desktop host (not a sandboxed webview) owns the devAuth/CORS call.
 //!
 //! Read-only by construction (locked decision #4): these commands only read. They
@@ -12,11 +12,11 @@
 //!  - HALYARD_BIN (default "halyard") — the CLI to spawn.
 //!  - HALYARD_CONFIG_DIR (default ".") — CWD for the spawn; Halyard resolves config
 //!    relative to CWD.
-//!  - AUDIENCE_API_URL (default "http://localhost:8080").
-//!  - TELLTALE_BASE_URL — the Worker origin, e.g.
-//!    "https://telltale.openbarclay.workers.dev". No default: unset means the
+//!  - ANNOUNCE_API_URL (default "http://localhost:8080").
+//!  - FEEDBACK_BASE_URL — the Worker origin, e.g.
+//!    "https://feedback.example.com". No default: unset means the
 //!    Intake lane is simply not configured, which is different from unreachable.
-//!  - TELLTALE_TOKEN — the operator read token (`OPERATOR_READ_TOKEN` on the
+//!  - FEEDBACK_TOKEN — the operator read token (`OPERATOR_READ_TOKEN` on the
 //!    Worker). The desktop host holds it so it never reaches the webview.
 
 use serde_json::Value;
@@ -30,8 +30,8 @@ fn halyard_cwd() -> String {
     std::env::var("HALYARD_CONFIG_DIR").unwrap_or_else(|_| ".".to_string())
 }
 
-fn audience_base() -> String {
-    std::env::var("AUDIENCE_API_URL").unwrap_or_else(|_| "http://localhost:8080".to_string())
+fn announce_base() -> String {
+    std::env::var("ANNOUNCE_API_URL").unwrap_or_else(|_| "http://localhost:8080".to_string())
 }
 
 /// Spawn `halyard <subcommand>` and parse its stdout as JSON. The CLI prints the
@@ -71,11 +71,11 @@ pub fn halyard_queue() -> Result<Value, String> {
     run_halyard("queue")
 }
 
-/// `GET {AUDIENCE_API_URL}/health` → true iff the backend answers 2xx (§6.2: a down
+/// `GET {ANNOUNCE_API_URL}/health` → true iff the backend answers 2xx (§6.2: a down
 /// `/health` means the whole stack isn't running ⇒ Idle + unknown on the board).
 #[tauri::command]
-pub async fn audience_health() -> Result<bool, String> {
-    let url = format!("{}/health", audience_base());
+pub async fn announce_health() -> Result<bool, String> {
+    let url = format!("{}/health", announce_base());
     match reqwest::Client::new().get(&url).send().await {
         Ok(resp) => Ok(resp.status().is_success()),
         // A connection error is "backend down", not a hard failure — report false.
@@ -83,50 +83,50 @@ pub async fn audience_health() -> Result<bool, String> {
     }
 }
 
-/// `GET {AUDIENCE_API_URL}/posts` → the posts array (passed through to the adapter).
+/// `GET {ANNOUNCE_API_URL}/posts` → the posts array (passed through to the adapter).
 /// Accepts either a bare array or a `{ posts: [...] }` / `{ data: [...] }` envelope.
 #[tauri::command]
-pub async fn audience_posts() -> Result<Value, String> {
-    let url = format!("{}/posts", audience_base());
+pub async fn announce_posts() -> Result<Value, String> {
+    let url = format!("{}/posts", announce_base());
     let resp = reqwest::Client::new()
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("audience /posts request failed: {e}"))?;
+        .map_err(|e| format!("announce /posts request failed: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("audience /posts returned {}", resp.status()));
+        return Err(format!("announce /posts returned {}", resp.status()));
     }
     let body: Value = resp
         .json()
         .await
-        .map_err(|e| format!("audience /posts body was not JSON: {e}"))?;
+        .map_err(|e| format!("announce /posts body was not JSON: {e}"))?;
 
     Ok(unwrap_posts(body))
 }
 
-fn telltale_base() -> Option<String> {
+fn feedback_base() -> Option<String> {
     // No default. An unset base URL means "Intake is not configured on this
     // machine", which the adapter must be able to tell apart from "configured but
     // unreachable" — the second greys a lane, the first should not invent one.
-    std::env::var("TELLTALE_BASE_URL")
+    std::env::var("FEEDBACK_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
 }
 
-/// `GET {TELLTALE_BASE_URL}/v1/issues` → `{ issues, errors }` (spec §6.3), passed
+/// `GET {FEEDBACK_BASE_URL}/v1/issues` → `{ issues, errors }` (spec §6.3), passed
 /// through to the feedback adapter unchanged.
 ///
 /// The shape is pinned on both sides by the wire contract in
-/// `adapters/contracts/telltale-issues.contract.json`; this command deliberately
+/// `adapters/contracts/feedback-issues.contract.json`; this command deliberately
 /// does no reshaping, so there is exactly one place the payload is understood.
 ///
 /// §6.3's per-repo `errors` array is why this returns the whole envelope rather
 /// than just the issues: one bad repo must not blank the entire feedback lane.
 #[tauri::command]
 pub async fn feedback_issues() -> Result<Value, String> {
-    let base = telltale_base().ok_or_else(|| "TELLTALE_BASE_URL is not set".to_string())?;
+    let base = feedback_base().ok_or_else(|| "FEEDBACK_BASE_URL is not set".to_string())?;
     let token =
-        std::env::var("TELLTALE_TOKEN").map_err(|_| "TELLTALE_TOKEN is not set".to_string())?;
+        std::env::var("FEEDBACK_TOKEN").map_err(|_| "FEEDBACK_TOKEN is not set".to_string())?;
 
     let url = format!("{}/v1/issues", base.trim_end_matches('/'));
     let resp = reqwest::Client::new()
@@ -134,17 +134,17 @@ pub async fn feedback_issues() -> Result<Value, String> {
         .bearer_auth(token)
         .send()
         .await
-        .map_err(|e| format!("telltale /v1/issues request failed: {e}"))?;
+        .map_err(|e| format!("feedback /v1/issues request failed: {e}"))?;
 
     if !resp.status().is_success() {
         // Deliberately does not echo the body: a 401 from this endpoint is an
         // operator-token problem, and the body is not worth risking in a log.
-        return Err(format!("telltale /v1/issues returned {}", resp.status()));
+        return Err(format!("feedback /v1/issues returned {}", resp.status()));
     }
 
     resp.json::<Value>()
         .await
-        .map_err(|e| format!("telltale /v1/issues body was not JSON: {e}"))
+        .map_err(|e| format!("feedback /v1/issues body was not JSON: {e}"))
 }
 
 /// Normalize the `/posts` body to a JSON array — tolerate a bare array or a common
@@ -205,6 +205,6 @@ mod tests {
     fn env_defaults_are_sane() {
         // Defaults must not panic and must produce usable strings.
         assert!(!halyard_bin().is_empty());
-        assert!(audience_base().starts_with("http"));
+        assert!(announce_base().starts_with("http"));
     }
 }

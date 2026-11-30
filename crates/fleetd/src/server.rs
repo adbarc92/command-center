@@ -100,6 +100,62 @@ fn env_f64(key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// Placeholder target recorded on DEMO units and swarms. Demo runs entirely on
+/// the in-process fakes, so nothing ever clones it, pushes to it or opens a PR.
+const DEMO_REPO_URL: &str = "https://github.com/owner/sandbox";
+const DEMO_REPO_SLUG: &str = "owner/sandbox";
+
+/// The target repository for a mission or swarm: the request's own value when it
+/// carries one, else `CC_REPO_URL` / `CC_REPO_SLUG` from the daemon's environment.
+fn target_repo(
+    mode: &str,
+    url: Option<String>,
+    slug: Option<String>,
+) -> Result<(String, String), (StatusCode, String)> {
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+    resolve_target_repo(
+        mode,
+        url.or_else(|| env("CC_REPO_URL")),
+        slug.or_else(|| env("CC_REPO_SLUG")),
+    )
+}
+
+/// **Deliberately no built-in default for a REAL run.** It clones the target,
+/// pushes a branch and opens a PR, so an unconfigured target is refused rather
+/// than guessed. Only a non-real (demo) run falls back, to a placeholder that
+/// nothing acts on.
+fn resolve_target_repo(
+    mode: &str,
+    url: Option<String>,
+    slug: Option<String>,
+) -> Result<(String, String), (StatusCode, String)> {
+    if mode != "real" {
+        return Ok((
+            url.unwrap_or_else(|| DEMO_REPO_URL.into()),
+            slug.unwrap_or_else(|| DEMO_REPO_SLUG.into()),
+        ));
+    }
+    match (url, slug) {
+        (Some(url), Some(slug)) => Ok((url, slug)),
+        (url, _) => {
+            let missing = if url.is_none() {
+                "CC_REPO_URL"
+            } else {
+                "CC_REPO_SLUG"
+            };
+            Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "{missing} not set: a real run needs a target repository and there is \
+                     no built-in default. Set CC_REPO_URL and CC_REPO_SLUG in the daemon's \
+                     environment (see .env.example); POST /swarms also accepts repo_url / \
+                     repo_slug in the request body."
+                ),
+            ))
+        }
+    }
+}
+
 impl AppState {
     pub fn new(store: Arc<Mutex<Store>>) -> Self {
         let max_concurrent = env_usize("CC_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT);
@@ -351,6 +407,7 @@ async fn create_mission(
 ) -> Result<Json<CreateResp>, (StatusCode, String)> {
     let n = st.next_id.fetch_add(1, Ordering::Relaxed);
     let unit_id = format!("u{n}");
+    let (repo_url, repo_slug) = target_repo(&req.mode, None, None)?;
     let spec = UnitSpec {
         unit_id: unit_id.clone(),
         tier: req.tier.into(),
@@ -360,8 +417,8 @@ async fn create_mission(
         gate: GateConfig {
             min_review_rounds: req.min_review_rounds.max(1),
         },
-        repo_url: "https://github.com/adbarc92/command-center-agent-sandbox".into(),
-        repo_slug: "adbarc92/command-center-agent-sandbox".into(),
+        repo_url,
+        repo_slug,
         base_branch: "main".into(),
         branch: format!("agent/{unit_id}"),
         test_cmd: "node --test".into(),
@@ -1011,12 +1068,7 @@ async fn create_swarm(
     let per_lane_cap = req.per_lane_cap.unwrap_or(5.0);
     let n = st.next_swarm.fetch_add(1, Ordering::Relaxed);
     let swarm_id = format!("sw{n}");
-    let repo_url = req
-        .repo_url
-        .unwrap_or_else(|| "https://github.com/adbarc92/command-center-agent-sandbox".into());
-    let repo_slug = req
-        .repo_slug
-        .unwrap_or_else(|| "adbarc92/command-center-agent-sandbox".into());
+    let (repo_url, repo_slug) = target_repo(&req.mode, req.repo_url, req.repo_slug)?;
     let base_branch = req.base_branch.unwrap_or_else(|| "main".into());
     let row = {
         let s = st.store.lock().unwrap();
@@ -1396,6 +1448,26 @@ fn lane_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real run with no configured target is refused, naming the variable to
+    /// set — it must never fall back to some built-in repository.
+    #[test]
+    fn real_run_without_a_target_repo_is_refused_not_defaulted() {
+        let (code, msg) = resolve_target_repo("real", None, None).unwrap_err();
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert!(msg.starts_with("CC_REPO_URL not set"), "{msg}");
+        let (_, msg) = resolve_target_repo("real", Some("u".into()), None).unwrap_err();
+        assert!(msg.starts_with("CC_REPO_SLUG not set"), "{msg}");
+        assert_eq!(
+            resolve_target_repo("real", Some("u".into()), Some("s".into())).unwrap(),
+            ("u".to_string(), "s".to_string())
+        );
+        // Demo touches no repository, so it records the placeholder instead.
+        assert_eq!(
+            resolve_target_repo("demo", None, None).unwrap(),
+            (DEMO_REPO_URL.to_string(), DEMO_REPO_SLUG.to_string())
+        );
+    }
 
     fn building_row(id: &str) -> UnitRow {
         UnitRow {

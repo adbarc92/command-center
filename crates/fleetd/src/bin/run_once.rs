@@ -8,8 +8,10 @@
 //! Usage:
 //!   ANTHROPIC_API_KEY=sk-... cargo run -p fleetd --bin run_once -- "TASK TEXT"
 //!
-//! Env knobs (with defaults for the public sandbox repo):
-//!   CC_REPO_URL, CC_REPO_SLUG, CC_BASE_BRANCH, CC_TEST_CMD, CC_USD_CAP, CC_MIN_ROUNDS
+//! Required target repository (no built-in default — see .env.example):
+//!   CC_REPO_URL, CC_REPO_SLUG
+//! Optional env knobs (with defaults):
+//!   CC_BASE_BRANCH, CC_TEST_CMD, CC_USD_CAP, CC_MIN_ROUNDS
 
 use fleet_core::{Event, GateConfig, Tier};
 use fleetd::driver::{run, EventEnvelope, RunCtx};
@@ -21,6 +23,22 @@ use tokio::sync::mpsc;
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+/// The target repository has no built-in default: a run clones it, pushes a
+/// branch and opens a PR, so an unset variable stops the run instead.
+fn env_required(key: &str, example: &str) -> String {
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => {
+            eprintln!(
+                "error: {key} is not set. run_once clones the target repository, pushes a \
+                 branch and opens a PR, so there is no built-in default. Set it in .env or \
+                 the environment (e.g. {key}={example}) — see .env.example."
+            );
+            std::process::exit(2);
+        }
+    }
 }
 
 #[tokio::main]
@@ -46,11 +64,8 @@ async fn main() {
     let unit_id = format!("u{millis}");
     let branch = format!("agent/{unit_id}");
 
-    let repo_url = env_or(
-        "CC_REPO_URL",
-        "https://github.com/adbarc92/command-center-agent-sandbox",
-    );
-    let repo_slug = env_or("CC_REPO_SLUG", "adbarc92/command-center-agent-sandbox");
+    let repo_url = env_required("CC_REPO_URL", "https://github.com/owner/sandbox");
+    let repo_slug = env_required("CC_REPO_SLUG", "owner/sandbox");
     let base_branch = env_or("CC_BASE_BRANCH", "main");
     let test_cmd = env_or("CC_TEST_CMD", "node --test");
     // Conservative defaults for the first live runs.

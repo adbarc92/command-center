@@ -1,14 +1,14 @@
 // Tauri bindings for the dashboard's pull adapters (§7/§6.2 read seams).
 //
-// The Halyard CLI-spawn read and the Audience HTTP poll both cross a process / origin
+// The Halyard CLI-spawn read and the announcements-app HTTP poll both cross a process / origin
 // boundary the browser can't (CLI spawn; devAuth + CORS), so they run in Rust
 // (`src-tauri/src/dashboard.rs`) and are invoked here. These wrappers implement the
-// `HalyardReader` / `AudienceReader` seams so the adapters stay environment-agnostic
+// `HalyardReader` / `AnnounceReader` seams so the adapters stay environment-agnostic
 // and unit-testable with fakes.
 
 import { invoke } from '@tauri-apps/api/core';
 import type { HalyardReader, HalyardReleaseStatus, HalyardProposal } from './adapters/halyard';
-import type { AudienceReader, AudiencePost } from './adapters/audience';
+import type { AnnounceReader, AnnouncePost } from './adapters/announce';
 import type { FeedbackReader, FeedbackIssuesResponse } from './adapters/feedback';
 
 /** Reads Halyard by spawning the `halyard` CLI (Rust side parses stdout JSON). */
@@ -17,10 +17,10 @@ export const tauriHalyardReader: HalyardReader = {
   queue: () => invoke<HalyardProposal[]>('halyard_queue'),
 };
 
-/** Reads Audience over HTTP from the Rust side (devAuth/CORS-free). */
-export const tauriAudienceReader: AudienceReader = {
-  health: () => invoke<boolean>('audience_health'),
-  posts: () => invoke<AudiencePost[]>('audience_posts'),
+/** Reads the announcements app over HTTP from the Rust side (devAuth/CORS-free). */
+export const tauriAnnounceReader: AnnounceReader = {
+  health: () => invoke<boolean>('announce_health'),
+  posts: () => invoke<AnnouncePost[]>('announce_posts'),
 };
 
 /** §6.3 — the whole `{ issues, errors }` envelope, not just the array. A repo that

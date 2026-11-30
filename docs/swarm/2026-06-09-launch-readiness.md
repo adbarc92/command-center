@@ -23,7 +23,7 @@ Two launch blockers turned out **already done**, verified this session:
 - ✅ **`cc-agent:dev` Docker image exists** (built 3 days ago; Docker 28.3.3 healthy).
 - ✅ **End-to-end spine proof PASSES (non-model path).** `local_docker_it::provision_commit_export_roundtrip`
   and `preflight_it::full_pipeline_opens_a_real_mergeable_pr` both green — the latter opened a **real
-  mergeable PR** on the sandbox: `adbarc92/command-center-agent-sandbox#4`. The Docker→git→checks→GitHub
+  mergeable PR** (#4) on a private sandbox repository. The Docker→git→checks→GitHub
   plumbing is proven on real infra. (Only the *paid model* path remains unproven — see Serial S2.)
 
 ---
@@ -174,7 +174,7 @@ These are single-threaded, exploratory, or credential-gated — forcing them int
 - **S1 — Agent image:** ✅ **done** (`cc-agent:dev` present). *Optional hardening:* pin by digest +
   a `deploy/agent-image/build.ps1`; small enough to fold into a follow-up.
 - **S2 — Non-model e2e proof:** ✅ **done this session.** Both ignored Docker ITs pass; real mergeable
-  PR opened (`command-center-agent-sandbox#4`). The spine's Docker→git→checks→GitHub path is proven.
+  PR opened (#4 in the private sandbox repository). The spine's Docker→git→checks→GitHub path is proven.
 - **S3 — Live paid model run:** **needs you.** A real T1 mission with `ANTHROPIC_API_KEY` set, through
   the full oracle→build→review→PR loop on a throwaway repo. Costs real tokens; must be human-watched
   the first time. This is the last unproven slice of the spine.
@@ -190,7 +190,7 @@ These are single-threaded, exploratory, or credential-gated — forcing them int
 
 - **App-plugins Phase-1:** make the spike's Tauri config permanent (`unstable` feature, exact pin,
   webview capabilities).
-- **App-plugins Phase-6:** `embed.rs` + `plugin_show`/`plugin_hide`/`plugin_set_rect`, wire Audience
+- **App-plugins Phase-6:** `embed.rs` + `plugin_show`/`plugin_hide`/`plugin_set_rect`, wire a private announcements app
   end-to-end, run the smoke checklist. Becomes its own small serial build (or a 2-lane mini-swarm)
   once the spike de-risks it.
 - **view-plugins:** designed/approved (`feat/view-plugins`); an alternate skin, not a launch gate.

@@ -61,8 +61,8 @@ pub struct ShellSpawner {
 impl Spawner for ShellSpawner {
     /// Used for the BUILD step: `vars` are the manifest's `build.args` and are
     /// surfaced as Docker `--build-arg K=V` flags appended to the command, NOT
-    /// as process env (Audience bakes auth/origin at build time; env would not
-    /// reach the image). Validated end-to-end in the Phase-6 smoke.
+    /// as process env (the announcements app bakes auth/origin at build time; env
+    /// would not reach the image). Validated end-to-end in the Phase-6 smoke.
     fn run_to_completion(
         &self,
         cmd: &str,

@@ -1,0 +1,628 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import Sessions from './Sessions.svelte';
+import Transcript from '../lib/sessions/Transcript.svelte';
+import { SessionsStore } from '../lib/sessions/store.svelte';
+import { statusBar } from '../lib/shell/statusbar.svelte';
+import {
+  FakeClock,
+  fakeApi,
+  fakeTerminals,
+  memoryConfig,
+  ptyInfo,
+  settle,
+  summary,
+  T0,
+} from '../lib/sessions/testkit';
+import type { AppConfig, PtyInfo, SessionSummary, TranscriptEntry } from '../lib/sessions/types';
+
+afterEach(() => {
+  cleanup();
+  statusBar.clear('sessions');
+});
+
+const MIN = 60_000;
+const hourCache = (touchedAgoMs: number) => ({ lastTouchMs: T0 - touchedAgoMs, ttlSeconds: 3600, cachedTokens: 80_000 });
+
+/** A small world: one session running here, one past session, one busy in another window. */
+function world() {
+  return {
+    sessions: [
+      summary({ id: 'live', title: 'Add rate limiting', projectDir: 'C:/work/alpha', lastEntry: 'assistant_text', lastActivityMs: T0 - 18 * MIN, cache: hourCache(18 * MIN) }),
+      summary({ id: 'past', title: 'Fix the login bug', projectDir: 'C:/work/alpha', lastActivityMs: T0 - 5 * 3_600_000, cache: hourCache(5 * 3_600_000) }),
+      summary({ id: 'other', title: 'Port the importer', projectDir: 'C:/work/beta', lastEntry: 'tool_use', lastActivityMs: T0 - 4000, fileMtimeMs: T0 - 4000, cache: { lastTouchMs: T0 - 60_000, ttlSeconds: 300, cachedTokens: 20_000 } }),
+    ],
+    ptys: [ptyInfo({ ptyId: 'p-live', sessionId: 'live', cwd: 'C:/work/alpha', title: 'Add rate limiting' })],
+  };
+}
+
+async function mountView(
+  init: {
+    sessions?: SessionSummary[];
+    ptys?: PtyInfo[];
+    config?: Partial<AppConfig>;
+    active?: boolean;
+    /** What `pty_snapshot` holds for terminals that are already running. */
+    snapshots?: Record<string, string>;
+  } = world(),
+) {
+  const clock = new FakeClock();
+  const api = fakeApi({ sessions: init.sessions, ptys: init.ptys, now: () => clock.now() });
+  Object.assign(api.snapshots, init.snapshots);
+  const config = memoryConfig(init.config);
+  const terminals = fakeTerminals();
+  let n = 0;
+  const view = render(Sessions, {
+    props: { active: init.active ?? true, api, config: config.store, clock, terminalFactory: terminals.factory, newId: () => `new-${++n}` },
+  });
+  await screen.findByTestId('sessions-view');
+  await waitFor(() => expect(api.callsTo('sessionsScan').length).toBeGreaterThan(0));
+  await settle();
+  return { api, clock, config, terminals, view };
+}
+
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="session-row"][data-session-id="${id}"]`)!;
+const rowButton = (id: string) => row(id).querySelector('button')!;
+const tabs = () => screen.queryAllByTestId('tab');
+const pane = (ptyId: string) => document.querySelector<HTMLElement>(`[data-testid="terminal-pane"][data-pty-id="${ptyId}"]`);
+
+describe('Sessions view: the sidebar', () => {
+  it('lists sessions under their project with a status dot and the cache readout', async () => {
+    await mountView();
+    const projects = screen.getAllByTestId('project');
+    expect(projects.map((p) => within(p).getAllByRole('button')[0].textContent?.trim())).toEqual(['beta', 'alpha']);
+
+    // Running here, agent finished its turn: waiting on you, 42 of 60 minutes left.
+    expect(row('live').dataset.status).toBe('waiting');
+    expect(row('live').querySelector('.ui-dot')?.getAttribute('data-tone')).toBe('waiting');
+    expect(within(row('live')).getByTestId('cache-readout').textContent).toBe('42m');
+    expect(within(row('live')).getByTestId('cache-readout').getAttribute('data-heat-text')).toBe('hot');
+    expect(within(row('live')).getByTestId('live-mark')).toBeTruthy();
+    const fuse = row('live').querySelector<HTMLElement>('.ui-fuse')!;
+    expect(fuse.dataset.heat).toBe('hot');
+    expect(Number(fuse.style.getPropertyValue('--fuse'))).toBeCloseTo(0.7);
+
+    // Written a few seconds ago by something else: working, with a 5 minute cache.
+    expect(row('other').dataset.status).toBe('working');
+    expect(within(row('other')).getByTestId('cache-readout').textContent).toBe('4:00');
+    expect(within(row('other')).queryByTestId('live-mark')).toBeNull();
+
+    // Long cold: plain idle, no readout, an empty fuse track.
+    expect(row('past').dataset.status).toBe('idle');
+    expect(within(row('past')).queryByTestId('cache-readout')).toBeNull();
+    expect(row('past').querySelector<HTMLElement>('.ui-fuse')!.style.getPropertyValue('--fuse')).toBe('0');
+    expect(rowButton('past').title).toContain('Idle');
+    expect(rowButton('past').title).toContain('Folder: C:/work/alpha');
+    expect(rowButton('past').title).toContain('Branch: main');
+  });
+
+  it('counts the readout down as the clock ticks', async () => {
+    const { clock } = await mountView();
+    clock.advance(30_000);
+    await waitFor(() => expect(within(row('other')).getByTestId('cache-readout').textContent).toBe('3:30'));
+  });
+
+  it('filters by session title and by folder name', async () => {
+    await mountView();
+    const filter = screen.getByLabelText('Filter sessions and folders');
+    await fireEvent.input(filter, { target: { value: 'login' } });
+    expect(screen.getAllByTestId('session-row').map((r) => r.dataset.sessionId)).toEqual(['past']);
+    await fireEvent.input(filter, { target: { value: 'beta' } });
+    expect(screen.getAllByTestId('session-row').map((r) => r.dataset.sessionId)).toEqual(['other']);
+    await fireEvent.input(filter, { target: { value: 'no such thing' } });
+    expect(screen.queryAllByTestId('session-row')).toEqual([]);
+    expect(screen.getByText(/Nothing matches/)).toBeTruthy();
+  });
+
+  it('shows 5 sessions per project with a row that reveals more, and tucks old projects away', async () => {
+    const sessions = [
+      ...Array.from({ length: 8 }, (_, i) => summary({ id: `a${i}`, title: `Task ${i}`, lastActivityMs: T0 - i * MIN })),
+      summary({ id: 'ancient', projectDir: 'C:/work/attic', lastActivityMs: T0 - 90 * 86_400_000 }),
+    ];
+    await mountView({ sessions });
+    expect(screen.getAllByTestId('session-row')).toHaveLength(5);
+    expect(screen.getAllByTestId('project')).toHaveLength(1);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show 3 more' }));
+    expect(screen.getAllByTestId('session-row')).toHaveLength(8);
+
+    await fireEvent.click(screen.getByRole('button', { name: /Older projects/ }));
+    expect(screen.getAllByTestId('project')).toHaveLength(2);
+  });
+
+  it('collapses a project from the keyboard-reachable toggle and remembers it', async () => {
+    const { config } = await mountView();
+    const toggle = screen.getByRole('button', { name: /^alpha/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(row('live')).toBeNull();
+    await settle();
+    expect((config.saved().ui.sessions as { collapsed: string[] }).collapsed).toEqual(['c:/work/alpha']);
+  });
+
+  it('shows a quiet error in the header when a scan fails, and keeps the rows', async () => {
+    const { api, clock } = await mountView();
+    api.scanImpl = async () => {
+      throw 'disk unplugged';
+    };
+    clock.advance(3000);
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain("Can't read sessions");
+    expect(status.title).toContain('disk unplugged');
+    expect(screen.getAllByTestId('session-row')).toHaveLength(3);
+  });
+
+  it('labels every icon-only button', async () => {
+    await mountView();
+    await fireEvent.click(rowButton('live'));
+    for (const button of Array.from(document.querySelectorAll('button.ui-icon-btn'))) {
+      expect(button.getAttribute('aria-label'), button.outerHTML).toBeTruthy();
+      expect(button.getAttribute('title'), button.outerHTML).toBeTruthy();
+    }
+  });
+});
+
+describe('Sessions view: tabs and the main area', () => {
+  it('explains itself and offers the next action when nothing is open', async () => {
+    await mountView();
+    const empty = screen.getByTestId('sessions-empty');
+    expect(within(empty).getByRole('button', { name: 'New session' })).toBeTruthy();
+    expect(within(empty).getByRole('button', { name: 'Add folder' })).toBeTruthy();
+    expect(tabs()).toEqual([]);
+  });
+
+  it('opens a tab when a session is selected, and selects rather than duplicates on a second click', async () => {
+    await mountView();
+    await fireEvent.click(rowButton('live'));
+    expect(tabs()).toHaveLength(1);
+    const tab = within(tabs()[0]).getByRole('tab');
+    expect(tab.textContent).toContain('Add rate limiting');
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(rowButton('live').getAttribute('aria-current')).toBe('true');
+    expect(screen.queryByTestId('sessions-empty')).toBeNull();
+
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.click(rowButton('live'));
+    expect(tabs()).toHaveLength(2);
+    expect(within(tabs()[0]).getByRole('tab').getAttribute('aria-selected')).toBe('true');
+    expect(within(tabs()[1]).getByRole('tab').getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('shows the terminal of a session hosted here, re-attached with its snapshot before live output', async () => {
+    const { api, terminals } = await mountView({ ...world(), snapshots: { 'p-live': 'earlier output\r\n' } });
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(terminals.made[0]?.container).not.toBeNull());
+    await settle();
+    api.emitData('p-live', 'fresh output');
+
+    const term = terminals.made[0];
+    expect(term.text).toBe('earlier output\r\nfresh output');
+    expect(pane('p-live')!.dataset.visible).toBe('true');
+    expect(term.focuses).toBeGreaterThan(0);
+    // Fitted once visible, and the backend told the size.
+    expect(api.callsTo('ptyResize')).toEqual([['p-live', 90, 28]]);
+
+    term.type('ls\r');
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'ls\r']]);
+  });
+
+  it('keeps a hidden terminal alive but never opens, fits or focuses it', async () => {
+    const { api, terminals } = await mountView();
+    await waitFor(() => expect(terminals.made).toHaveLength(1));
+    const term = terminals.made[0];
+    await settle();
+    // No tab is open: the terminal exists and collects output, but has no size to measure.
+    expect(pane('p-live')!.dataset.visible).toBe('false');
+    expect(term.container).toBeNull();
+    expect(term.fits).toBe(0);
+    expect(term.focuses).toBe(0);
+
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(term.container).not.toBeNull());
+    await fireEvent.click(rowButton('past'));
+    expect(pane('p-live')!.dataset.visible).toBe('false');
+    const fitsWhileShown = term.fits;
+    api.emitData('p-live', 'while hidden');
+    await settle();
+    expect(term.fits).toBe(fitsWhileShown);
+    expect(term.disposed).toBe(false);
+    expect(term.text).toContain('while hidden');
+  });
+
+  it('refits when its container changes size, but only while it is visible', async () => {
+    // jsdom has no ResizeObserver; this one fires when the test says so.
+    const callbacks: (() => void)[] = [];
+    const scope = globalThis as { ResizeObserver?: unknown };
+    scope.ResizeObserver = class {
+      constructor(callback: () => void) {
+        callbacks.push(callback);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    const resizeAll = async () => {
+      for (const callback of callbacks) callback();
+      await new Promise((r) => setTimeout(r, 150)); // past the debounce
+    };
+    try {
+      const { api, terminals } = await mountView();
+      await fireEvent.click(rowButton('live'));
+      await waitFor(() => expect(terminals.made[0]?.container).not.toBeNull());
+      const term = terminals.made[0];
+
+      term.size = { cols: 120, rows: 40 };
+      await resizeAll();
+      expect(api.callsTo('ptyResize').at(-1)).toEqual(['p-live', 120, 40]);
+
+      await resizeAll(); // same size again: nothing to tell the backend
+      expect(api.callsTo('ptyResize')).toHaveLength(2);
+
+      await fireEvent.click(rowButton('past')); // hides the terminal
+      const fits = term.fits;
+      term.size = { cols: 10, rows: 5 };
+      await resizeAll();
+      expect(term.fits).toBe(fits);
+      expect(api.callsTo('ptyResize')).toHaveLength(2);
+    } finally {
+      delete scope.ResizeObserver;
+    }
+  });
+
+  it('does not show, fit or focus terminals while the whole view is in the background', async () => {
+    const { terminals, view } = await mountView({
+      ...world(),
+      active: false,
+      config: { ui: { sessions: { openTabs: ['s:live'], selectedTab: 's:live' } } },
+    });
+    await waitFor(() => expect(terminals.made).toHaveLength(1));
+    await settle();
+    expect(terminals.made[0].container).toBeNull();
+    expect(terminals.made[0].focuses).toBe(0);
+
+    await view.rerender({ active: true });
+    await waitFor(() => expect(terminals.made[0].container).not.toBeNull());
+    expect(terminals.made[0].fits).toBe(1);
+    expect(terminals.made[0].focuses).toBe(1);
+  });
+
+  it('shows a past session as a read-only transcript, and Resume swaps the tab to a terminal', async () => {
+    const { api, terminals } = await mountView();
+    api.transcripts.past = [
+      { uuid: 'u1', timestampMs: T0 - 6 * 3_600_000, role: 'user', model: null, blocks: [{ kind: 'text', text: 'Fix the login bug' }] },
+      { uuid: 'u2', timestampMs: T0 - 5 * 3_600_000, role: 'assistant', model: 'claude-test', blocks: [{ kind: 'text', text: 'Found it: the **cookie** was not set.' }] },
+    ];
+    await fireEvent.click(rowButton('past'));
+
+    const transcript = await screen.findByTestId('transcript');
+    await waitFor(() => expect(within(transcript).getAllByTestId('entry')).toHaveLength(2));
+    expect(api.callsTo('sessionTranscript')[0].slice(0, 2)).toEqual(['C--work-alpha', 'past']);
+    expect(within(transcript).getByText('Read only')).toBeTruthy();
+    expect(transcript.querySelector('strong')?.textContent).toBe('cookie');
+
+    await fireEvent.click(within(transcript).getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
+    const [req] = api.callsTo('ptySpawn')[0] as [Record<string, unknown>];
+    expect(req).toMatchObject({
+      program: 'claude',
+      args: ['--resume', 'past'],
+      cwd: 'C:/work/alpha',
+      sessionId: 'past',
+      profileId: 'claude',
+    });
+
+    await waitFor(() => expect(screen.queryByTestId('transcript')).toBeNull());
+    expect(tabs()).toHaveLength(1);
+    expect(pane(req.ptyId as string)!.dataset.visible).toBe('true');
+    await waitFor(() => expect(terminals.made.some((t) => t.container?.closest(`[data-pty-id="${req.ptyId}"]`))).toBe(true));
+    expect(within(row('past')).getByTestId('live-mark')).toBeTruthy();
+  });
+
+  it('shows the error in place, with the folder, when the session folder is gone', async () => {
+    const { api } = await mountView();
+    await fireEvent.click(rowButton('past'));
+    api.spawnImpl = async () => {
+      throw 'The folder does not exist';
+    };
+    await fireEvent.click(within(await screen.findByTestId('transcript')).getByRole('button', { name: 'Resume' }));
+    const error = await screen.findByTestId('resume-error');
+    expect(error.textContent).toContain('The folder does not exist');
+    expect(error.textContent).toContain('C:/work/alpha');
+    expect(screen.getByTestId('transcript')).toBeTruthy();
+  });
+
+  it('closing the tab of a running session does not end it', async () => {
+    const { api, terminals } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Close Add rate limiting' }));
+    await settle();
+
+    expect(tabs()).toEqual([]);
+    expect(api.callsTo('ptyKill')).toEqual([]);
+    expect(api.callsTo('ptyForget')).toEqual([]);
+    expect(within(row('live')).getByTestId('live-mark')).toBeTruthy();
+    expect(row('live').dataset.status).toBe('waiting');
+    expect(terminals.made[0].disposed).toBe(false);
+    expect(pane('p-live')).not.toBeNull();
+  });
+
+  it('middle-click closes a tab', async () => {
+    await mountView();
+    await fireEvent.click(rowButton('past'));
+    await fireEvent(tabs()[0], new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    expect(tabs()).toEqual([]);
+  });
+
+  it('moves between tabs with the arrow keys', async () => {
+    await mountView();
+    await fireEvent.click(rowButton('live'));
+    await fireEvent.click(rowButton('past'));
+    await fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowLeft' });
+    expect(within(tabs()[0]).getByRole('tab').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('shows the exit code when the process ends, keeps the pane, and offers Resume and Close', async () => {
+    const { api, terminals } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    api.emitExit('p-live', 3);
+
+    const ended = await screen.findByTestId('terminal-ended');
+    expect(ended.textContent).toContain('exit code 3');
+    expect(within(tabs()[0]).getByTestId('tab-exit').textContent?.trim()).toBe('exit 3');
+    expect(row('live').dataset.status).toBe('idle');
+    expect(terminals.made[0].disposed).toBe(false);
+    expect(within(ended).getByRole('button', { name: 'Resume' })).toBeTruthy();
+
+    await fireEvent.click(within(ended).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(api.callsTo('ptyForget')).toEqual([['p-live']]));
+    expect(tabs()).toEqual([]);
+    expect(pane('p-live')).toBeNull();
+    expect(terminals.made[0].disposed).toBe(true);
+  });
+
+  it('restores open tabs and the selected one from the saved layout', async () => {
+    await mountView({ ...world(), config: { ui: { sessions: { openTabs: ['s:past', 's:live'], selectedTab: 's:live' } } } });
+    expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:past', 's:live']);
+    expect(within(tabs()[1]).getByRole('tab').getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('Sessions view: starting and ending', () => {
+  it('starts a new session in a chosen folder with the default profile and shows a provisional row', async () => {
+    const { api } = await mountView();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    const dialog = screen.getByRole('dialog', { name: 'New session' });
+    const folder = within(dialog).getByLabelText('Folder') as HTMLSelectElement;
+    expect(Array.from(folder.options).map((o) => o.value)).toEqual(['C:/work/beta', 'C:/work/alpha']);
+    expect((within(dialog).getByLabelText('Start with') as HTMLSelectElement).value).toBe('claude');
+
+    await fireEvent.change(folder, { target: { value: 'C:/work/alpha' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
+
+    const [req] = api.callsTo('ptySpawn')[0] as [Record<string, unknown>];
+    expect(req).toMatchObject({ cwd: 'C:/work/alpha', program: 'claude', args: ['--session-id', 'new-1'], sessionId: 'new-1' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Not in any scan yet: the row comes from the terminal.
+    expect(row('new-1')).not.toBeNull();
+    expect(row('new-1').dataset.status).toBe('waiting');
+    expect(rowButton('new-1').title).toContain('Started');
+    expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:new-1']);
+  });
+
+  it('can browse for a folder, and starts a plain terminal without a session id', async () => {
+    const { api } = await mountView();
+    api.pickImpl = async () => 'D:\\scratch\\new thing';
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    const dialog = screen.getByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Browse…' }));
+    await waitFor(() => expect((within(dialog).getByLabelText('Folder') as HTMLSelectElement).value).toBe('D:/scratch/new thing'));
+    await fireEvent.change(within(dialog).getByLabelText('Start with'), { target: { value: 'shell' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
+
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'D:/scratch/new thing', program: '', sessionId: null });
+    const terminalRow = await screen.findByTestId('terminal-row');
+    expect(terminalRow.textContent).toContain('Terminal');
+    expect(terminalRow.querySelector('.ui-dot, .ui-fuse')).toBeNull();
+  });
+
+  it('keeps the dialog open with the reason when the session cannot start', async () => {
+    const { api } = await mountView();
+    api.spawnImpl = async () => {
+      throw 'claude was not found on PATH';
+    };
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start' }));
+    const alert = await within(screen.getByRole('dialog')).findByRole('alert');
+    expect(alert.textContent).toContain('claude was not found on PATH');
+  });
+
+  it('adds a folder as a pinned project', async () => {
+    const { api } = await mountView();
+    api.pickImpl = async () => 'C:/work/gamma';
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Add folder' })[0]);
+    await waitFor(() => expect(screen.getAllByTestId('project')[0].dataset.projectKey).toBe('c:/work/gamma'));
+    expect(within(screen.getAllByTestId('project')[0]).getByText('No sessions here yet.')).toBeTruthy();
+  });
+
+  it('ends a session only after a confirmation that names it', async () => {
+    const { api } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'End session' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'End this session?' });
+    expect(dialog.textContent).toContain('Add rate limiting');
+    expect(api.callsTo('ptyKill')).toEqual([]);
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Keep running' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.callsTo('ptyKill')).toEqual([]);
+
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'End session' }));
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'End session' }));
+    await waitFor(() => expect(api.callsTo('ptyKill')).toEqual([['p-live']]));
+  });
+
+  it('offers End session from the tab context menu too', async () => {
+    const { api } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    await fireEvent.contextMenu(tabs()[0]);
+    await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'End session…' }));
+    expect(screen.getByRole('dialog', { name: 'End this session?' })).toBeTruthy();
+    expect(api.callsTo('ptyKill')).toEqual([]);
+  });
+});
+
+describe('Sessions view: the inspector', () => {
+  it('shows status with its reason, the cache block and the session details', async () => {
+    await mountView();
+    await fireEvent.click(rowButton('live'));
+    const inspector = within(screen.getByTestId('inspector'));
+
+    expect(inspector.getByTestId('inspector-status').textContent).toMatch(/Waiting on you\s*Your turn/);
+    const cache = inspector.getByTestId('inspector-cache');
+    expect(cache.textContent).toContain('42m');
+    expect(cache.querySelector('[data-heat-text]')?.getAttribute('data-heat-text')).toBe('hot');
+    expect(cache.querySelector('.ui-fuse')?.getAttribute('data-heat')).toBe('hot');
+    expect(inspector.getByText('estimate')).toBeTruthy();
+
+    const text = screen.getByTestId('inspector').textContent ?? '';
+    for (const expected of ['1 hour', '18 min ago', '80k', '50k', 'claude-test', '$1.25', 'main', 'C:/work/alpha', 'default', 'live']) {
+      expect(text, expected).toContain(expected);
+    }
+    expect(text).toContain('cd "C:/work/alpha" && claude --resume live');
+  });
+
+  it('offers Resume for a past session and pins its folder', async () => {
+    const { api, config } = await mountView();
+    await fireEvent.click(rowButton('past'));
+    const inspector = within(screen.getByTestId('inspector'));
+    expect(inspector.getByText('Cold')).toBeTruthy();
+
+    await fireEvent.click(inspector.getByRole('button', { name: 'Pin folder' }));
+    await settle();
+    expect(config.saved().workspaces).toEqual([{ path: 'C:/work/alpha', name: null, pinned: true, hidden: false }]);
+    expect(inspector.getByRole('button', { name: 'Unpin folder' })).toBeTruthy();
+
+    await fireEvent.click(inspector.getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
+  });
+
+  it('collapses, and remembers that', async () => {
+    const { config } = await mountView();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide details' }));
+    expect(screen.queryByTestId('inspector')).toBeNull();
+    await settle();
+    expect((config.saved().ui.sessions as { inspectorOpen: boolean }).inspectorOpen).toBe(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+    expect(screen.getByTestId('inspector')).toBeTruthy();
+  });
+});
+
+describe('Sessions view: the status bar', () => {
+  it('reports working, waiting and the soonest cache among sessions hosted here', async () => {
+    await mountView();
+    const items = () => statusBar.items.filter((i) => i.key.startsWith('sessions:'));
+    await waitFor(() => expect(items()).toHaveLength(3));
+    expect(items().map((i) => [i.id, i.text, i.tone])).toEqual([
+      ['working', '1 working', 'working'],
+      ['waiting', '1 waiting on you', 'waiting'],
+      ['cache', 'Cache: Add rate limiting 42m', undefined],
+    ]);
+
+    // Clicking "waiting on you" opens the first such session.
+    items()[1].onclick?.();
+    await waitFor(() => expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:live']));
+  });
+
+  it('leaves out what would be zero', async () => {
+    await mountView({ sessions: [summary({ id: 'idle' })], ptys: [] });
+    await settle();
+    expect(statusBar.items.filter((i) => i.key.startsWith('sessions:'))).toEqual([]);
+  });
+});
+
+describe('Transcript: untrusted content', () => {
+  const hostile: TranscriptEntry[] = [
+    {
+      uuid: 'h1',
+      timestampMs: T0,
+      role: 'user',
+      model: null,
+      blocks: [{ kind: 'text', text: 'Hello <script>window.__pwned = 1</script> <img src=x onerror="window.__pwned = 1">' }],
+    },
+    {
+      uuid: 'h2',
+      timestampMs: T0,
+      role: 'assistant',
+      model: 'm',
+      blocks: [
+        { kind: 'thinking', text: 'secret <b>thoughts</b>' },
+        { kind: 'text', text: '[a link](javascript:alert(1)) and [a real one](https://example.com) <iframe src="//x"></iframe>' },
+        { kind: 'tool_use', name: '<img src=x onerror=alert(1)>', inputPreview: '{"cmd":"<script>alert(1)</script>"}' },
+      ],
+    },
+    {
+      uuid: 'h3',
+      timestampMs: T0,
+      role: 'user',
+      model: null,
+      blocks: [{ kind: 'tool_result', preview: '<img src=x onerror=alert(2)>\n<a href="javascript:alert(3)">x</a>', isError: false }],
+    },
+  ];
+
+  async function mountTranscript() {
+    const api = fakeApi({ sessions: [summary({ id: 'past' })] });
+    api.transcripts.past = hostile;
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    await waitFor(() => expect(screen.getAllByTestId('entry')).toHaveLength(3));
+    return view.container;
+  }
+
+  it('lets no script, image, frame, event handler or javascript: link through as live markup', async () => {
+    const container = await mountTranscript();
+    expect(container.querySelector('script, img, iframe, object, embed')).toBeNull();
+    for (const el of Array.from(container.querySelectorAll('*'))) {
+      for (const attr of Array.from(el.attributes)) {
+        expect(attr.name.startsWith('on'), `${el.tagName} ${attr.name}`).toBe(false);
+        expect(attr.value.toLowerCase().includes('javascript:') && attr.name === 'href').toBe(false);
+      }
+    }
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+    // The hostile source is still there to read, as text.
+    expect(container.textContent).toContain('<script>window.__pwned = 1</script>');
+    expect(container.textContent).toContain('<img src=x onerror=alert(2)>');
+    expect(container.textContent).toContain('{"cmd":"<script>alert(1)</script>"}');
+  });
+
+  it('keeps real links but makes them unable to reach or navigate the app window', async () => {
+    const container = await mountTranscript();
+    const links = Array.from(container.querySelectorAll('a'));
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.com']);
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
+
+    const opened: unknown[][] = [];
+    const realOpen = window.open;
+    window.open = ((...args: unknown[]) => (opened.push(args), null)) as typeof window.open;
+    try {
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+      links[0].dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      await settle();
+      expect(opened).toEqual([['https://example.com', '_blank', 'noopener,noreferrer']]);
+    } finally {
+      window.open = realOpen;
+    }
+  });
+
+  it('keeps thinking collapsed until asked for', async () => {
+    const container = await mountTranscript();
+    const thinking = Array.from(container.querySelectorAll('details')).find((d) => d.textContent?.includes('Thinking'))!;
+    expect(thinking.open).toBe(false);
+    expect(thinking.querySelector('b')).toBeNull();
+    expect(thinking.textContent).toContain('secret <b>thoughts</b>');
+  });
+});

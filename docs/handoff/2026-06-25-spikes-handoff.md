@@ -45,10 +45,10 @@ runs off the main thread. All that remains is **your eyes on the window.**
 ### Runbook (cold start)
 
 ```bash
-# 1) Audience web on :3000 — dev posture, deterministic fake providers.
+# 1) a private announcements app's web on :3000 — dev posture, deterministic fake providers.
 #    If docker infra (postgres/redis/minio) is down: `docker compose up -d` first.
-cd /d/MajorProjects/CURRENT/audience
-AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @audience/web dev      # -> http://localhost:3000
+cd ~/projects/announce
+AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @announce/web dev      # -> http://localhost:3000
 #    Renderable (200): /compose (the harness points here), /onboarding, /settings.
 #    500 without the api service: /dashboard, /queue, /calendar.
 
@@ -65,11 +65,11 @@ In the GUI click **"SPIKE: show webview"** and watch the `tauri dev` **stderr**.
 | Gate | Pass condition |
 |---|---|
 | **Hang gone** | stderr prints `[SPIKE] add_child RETURNED ok` (it never did pre-fix). Confirms the async fix held. |
-| **Gate 2 — renders** | Audience `/compose` paints over the purple placeholder rect. |
-| **Gate 3 — real origin** | It's the real `localhost:3000` page (forms/scroll interactive), not a stub. (Lighter here — Audience has no `/login`.) |
+| **Gate 2 — renders** | The announcements app's `/compose` paints over the purple placeholder rect. |
+| **Gate 3 — real origin** | It's the real `localhost:3000` page (forms/scroll interactive), not a stub. (Lighter here — the announcements app has no `/login`.) |
 | **Gate 4 — resize ≤150ms** | Drag-resize the host window; the child rect tracks the Svelte `<div>` within ~150ms (the `ResizeObserver` streams `spike_set_rect`). |
 | **Hide-on-overlay** | "SPIKE: hide" hides it cleanly — no flash, no orphan paint. |
-| **Gate 5 — no orphans** | Quit the app, then `docker ps -a`. **Baseline (pre-existing, NOT spike leakage):** the `audience-*` **Exited** containers from a prior full-stack run. You're checking the spike left nothing *new*. |
+| **Gate 5 — no orphans** | Quit the app, then `docker ps -a`. **Baseline (pre-existing, NOT spike leakage):** the `announce-*` **Exited** containers from a prior full-stack run. You're checking the spike left nothing *new*. |
 
 **If `add_child RETURNED ok` prints but nothing renders** → the secondary **z-order** hypothesis (child
 webview behind the opaque main webview). Don't redesign; flag it — the remedy is `set_focus`/raise or a

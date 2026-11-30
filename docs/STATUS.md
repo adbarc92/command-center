@@ -1,7 +1,7 @@
 ---
 stage: Build
-readiness: "control plane publication-ready; product shell on roadmap"
-updated: "2026-09-11"
+readiness: "session organizer first build built and machine-checked on Windows, not yet watched by a person, not merged; optional fleet engine shipped"
+updated: "2026-11-29"
 name: "Command Center"
 base_branch: "main"
 test_cmd: "cargo test --workspace"
@@ -16,7 +16,132 @@ its own `STATUS.md`, so the Command Center appears on its own board as a `local:
 
 ## State summary
 
-**TL;DR.** The **control plane and workflow layer are feature-complete and tested**, the repo is
+**TL;DR (2026-11-29).** **The Command Center changed direction on 2026-11-29. It is now a session
+organizer:** a lightweight, free, single-window desktop app that organises coding-agent sessions
+across many project folders, with Claude Code as the first and primary agent. A *session* is one
+conversation with a coding agent, together with its saved history. **The first build now exists on
+`feat/session-organizer`, uncommitted. Its automated checks pass on Windows, and an automated smoke
+run of the real debug app passed on Windows 11 on 2026-11-29. No person has watched or operated the
+app yet.** Nothing has built or run it on macOS or Linux, and no interactive Claude Code session has
+been run inside it. Nothing is committed, merged or released; `main` still holds the earlier fleet
+cockpit. The dated record, with what is not verified, is under "Checked on 2026-11-29" below.
+The fleet engine (`fleetd`, `fleet-core`, the harness protocol crates) stays in the repository,
+tested, as an **optional** component that is off by default. Orchestration belongs to a separate,
+private orchestration project by the same owner (called *the orchestrator* here); the Command Center
+does not orchestrate. The vision is in [`command-center-vision.md`](command-center-vision.md) and the
+plan in [`ROADMAP.md`](ROADMAP.md).
+
+**Built on `feat/session-organizer` (uncommitted; machine-checked on Windows; not yet watched by a
+person).** What the first build (roadmap O1) contains:
+
+- the IDE-style shell: an activity bar and a status bar, with the views Sessions, Projects, Fleet and
+  Settings. It replaces the "tactical HUD";
+- the Sessions view: a project tree, a status dot and a cache readout with a fuse bar for each
+  session, tabs, hosted terminals, read-only transcripts with a Resume action, and an inspector;
+- the Rust backend: a session index over `~/.claude/projects`, a terminal host, config persistence, a
+  native folder picker, close-to-tray, and opening web links in the external browser;
+- the fleet daemon made optional and off by default, with the Fleet view and the Projects board as
+  secondary views.
+
+The requirements this build was written to are listed under O1 in [`ROADMAP.md`](ROADMAP.md), with
+which of them the automated run exercised. Session status (working, waiting on the operator, idle) is
+a heuristic read from the transcript, and the cache time is an estimate.
+
+The interface-to-backend contract for this build is `cockpit/ui/src/lib/sessions/types.ts`. **Known
+limit of the design:** hosted sessions belong to the app's process, so quitting or updating the app
+ends them until the session daemon (roadmap O4) exists. **Known limits of the first build, found on
+2026-11-29:** sessions deleted from disk stay listed until the app restarts; and terminal output
+emitted in the instant a reloaded window re-attaches can appear twice, because the contract has no
+byte offsets. **Still true of the build:** the bundle lists the fleet daemon as a required binary, so
+`npm run sidecar` must run before the app builds.
+
+**Build order (set 2026-11-29; supersedes the 2026-07-16 order).**
+1. The first build (O1) — built and machine-checked on Windows; not yet watched by a person.
+2. Hardening and a watched smoke run of it (O2) — Windows, then macOS and Linux.
+3. Notifications when a session needs the operator (C8) and a plan-usage panel (C7).
+4. A session daemon (O4), so sessions survive the app exiting or updating.
+5. The external-source contract (O5), which the orchestrator's adapter will use.
+6. More session sources and launch profiles for other agent tools (O6); Antigravity is the first
+   named candidate.
+7. Remote Control (R).
+
+**Parked 2026-11-29** (kept in the roadmap's section P with the reason, not deleted): the harness
+supervisor track (SP-2a/b/c, SP-3, SP-4), the "factory" milestone plans, Local-Tracker Phase 2
+dispatch, and the engine-side competitive-gap items. Roadmap decision **P5** ("engine or
+environment?") is **resolved: environment**.
+
+**Checked on 2026-11-29, against `feat/session-organizer` at `7015609` plus uncommitted work.**
+Everything in this record was run on Windows. Nothing in it was watched by a person.
+
+_Automated checks, all passing:_
+- `cargo fmt`, `cargo clippy -D warnings` and `cargo test` for both cargo workspaces. Root workspace:
+  167 tests pass, 3 ignored (live tests). App crate `cockpit/ui/src-tauri`: 112 pass, 2 ignored.
+- The harness conformance run.
+- `npm run check` (svelte-check and tsc): 0 errors.
+- `npm test`: 522 tests in 40 files.
+- A production `vite build`.
+
+_An automated smoke run of the real debug app on Windows 11._ A script drove the app through the
+WebView2 DevTools port: the real interface, the real backend and the owner's real local session data,
+with no person watching the window. What it showed:
+- The app started with no fleet daemon and no Docker.
+- The session index read a store of a few thousand sessions in well over a hundred folders, in about 1.5–2.3 s for
+  the first scan and under 0.1 s afterwards. The sidebar grouped them by project and showed cache
+  readouts such as `59m` and `cold`.
+- Opening a past session showed its transcript (the last 399 entries) with a Resume action, and the
+  inspector showed its status and cache time.
+- The Projects, Fleet (off state) and Settings views rendered.
+- A plain terminal was started from the "New session" dialog. A command typed into it produced its
+  output both in the backend's buffer and on screen.
+- With that terminal live, a window close request hid the window and left the app and the terminal
+  running.
+- After the terminal was ended, a close request exited the app, leaving no child processes.
+
+_A separate backend-only run, earlier the same day:_
+- `fleetd_start` called twice starts exactly one daemon, which is gone after exit.
+- The folder picker opens and returns null on cancel.
+- The config file round-trips and keeps unknown fields.
+- `claude --version` runs through the terminal host via its npm `.cmd` shim.
+
+_Checked earlier the same day, before the build existed; these concern the engine and the
+repository:_
+- `cargo build -p fleetd --bin serve` succeeds, and `node scripts/demo-restart-recovery.mjs` prints
+  `PASS` with a 26-event history surviving a hard kill.
+- A demo mission posted to `POST /missions` reaches `phase: done`. Its reported `cost` is `0.09`, a
+  scripted figure, not real spend.
+- Branch protection on `main` requires **two** checks, `cargo test (workspace)` and
+  `harness conformance`. The older text below says one.
+- No pull request is open on GitHub. No tag exists.
+
+**NOT verified:**
+- **No person has watched or operated the app.** The watched smoke run (roadmap O2, the **Smoke** row
+  of the human-gated table) is still to do, on Windows first.
+- **macOS and Linux.** Nothing has compiled the build there and nothing has run it. CI on those
+  platforms will be the first check.
+- **An interactive Claude Code session inside the app.** Only `claude --version` and a plain terminal
+  have run. Starting a new agent session, resuming a real one, and the status and cache indicators
+  changing while an agent works are unproven in the real app; they are covered by unit tests with
+  fakes and by the mock in a browser.
+- **The tray icon and its menu.** The window hides and the process survives, but nobody has clicked
+  the icon or the menu.
+- **The folder picker returning a chosen path; quitting with live sessions; the fleet autostart
+  setting at launch.**
+- Session status is a heuristic read from the transcript, and the cache time is an estimate.
+- **Nothing is committed, merged or released.** `main` still holds the earlier fleet cockpit.
+
+**Also changed on the branch on 2026-11-29.** The fleet engine has no built-in target repository any
+more: a real mission needs `CC_REPO_URL` and `CC_REPO_SLUG` in the daemon's environment and is
+refused with HTTP 400 otherwise; demo mode needs neither. The dashboard's environment variables were
+renamed and are now `FEEDBACK_BASE_URL`, `FEEDBACK_TOKEN` and `ANNOUNCE_API_URL`.
+
+_Everything from here to **Next steps** was written on or before 2026-09-11 and is kept as the
+record. It was not re-audited on 2026-11-29. A paragraph the direction change makes stale is marked
+**Historical**. Merged since it was written and not reflected in it: #76 (CI asserts the bundle's
+contents), #77 (testing-plan re-run), #78 (smoke run 4), #79 (harness protocol SP-1), #80
+(competitive-gap roadmap pass), #96 (SP-2a spec), #97 (factory plans), #98 (clippy fix) and #99 (docs
+graph)._
+
+**As of 2026-09-11.** The **control plane and workflow layer are feature-complete and tested**, the repo is
 **public**, and `main` is **branch-protected**, with `cargo test (workspace)` as the required check.
 **The embargo guard was removed 2026-08-30** (operator decision; the embargo was lifted 2026-08-29) —
 hooks, script, CI job and denylist are all gone, and `embargo guard` has been **dropped from the
@@ -36,43 +161,43 @@ the fixes that followed, closed **five** defects: **D-7** (view-plugins received
 Across both runs, **`db74a47` is CONFIRMED twice** — 1,127 samples in dev and 632 in packaged, zero
 unresponsive in either.
 
-**September 2026 — the Telltale integration shipped and D-3 is fixed.** Seven PRs landed between
+**September 2026 — the integration with a private feedback service shipped and D-3 is fixed.** Seven PRs landed between
 08-31 and 09-08. The `feedback` source adapter is **no longer unstarted**: #65 landed the adapter and
 its read seam, #66 pinned the wire contract consumer-side, and #67 wired the `feedback_issues` Tauri
 command — without which the adapter had nothing to read at runtime. **#68 fixed D-3**: fleetd serves a
 CORS allowlist (deliberately never `Any` — the daemon binds loopback but takes commands, and loopback
 is reachable from every website the operator's browser visits). **#69** corrected the Announce lane,
-which switched on a status vocabulary Audience has never emitted — `awaiting_approval`, the
+which switched on a status vocabulary a private announcements app has never emitted — `awaiting_approval`, the
 approve-before-post gate, classified as nothing and **silently never blocked**. **#70** transplanted
 reqdrive's prompt discipline into the engine (W2) and recorded that W2's story-shaped half depends on
 W6, a dependency the convergence plan never stated. **#71** ran rustfmt after the fmt gate had been red
 since #67.
 
-**✅ Telltale has moved OUT of this repo (2026-08-30) — the pivot is complete.** A feedback pipeline
-— authenticated bug reports deduplicated into GitHub issues — was built as a `telltale/`
-subdirectory here (PR #64, 82 tests, fully reviewed). That was the wrong repository. It now lives at
-**[`adbarc92/telltale`](https://github.com/adbarc92/telltale)** (private), extracted with
-`git subtree split` so all **17 commits** kept their TDD and review history with `telltale/` as the
-repo root. Verified on the extracted tree before pushing: `npm ci` clean, `npx vitest run` →
+**✅ The feedback service has moved OUT of this repo (2026-08-30) — the pivot is complete.** A feedback
+pipeline — authenticated bug reports deduplicated into GitHub issues — was built as a subdirectory
+here (PR #64, 82 tests, fully reviewed). That was the wrong repository. It now lives in
+**its own private repository**, extracted with
+`git subtree split` so all **17 commits** kept their TDD and review history with that subdirectory as
+the repo root. Verified on the extracted tree before pushing: `npm ci` clean, `npx vitest run` →
 **82 passed, 1 skipped**, `npm run check` → exit 0. The spec and plan moved with it
 (`docs/design.md`, `docs/plan.md`); the plan gained a **Defects found during execution** section
 recording six defects in its own reference code, all fixed in `src/`.
 
-**Nothing had to be stripped from this repo.** `telltale/` never existed on `main` or on
-`chore/remove-embargo-guard` — only on PR #64's branch — so closing that PR was sufficient, and the
-`vitest (telltale)` CI job never reached `main` either. **PR #64 and PR #63 are both closed, not
+**Nothing had to be stripped from this repo.** The subdirectory never existed on `main` or on
+`chore/remove-embargo-guard` — only on PR #64's branch — so closing that PR was sufficient, and its
+`vitest` CI job never reached `main` either. **PR #64 and PR #63 are both closed, not
 merged.** Extraction detail and the six defects are in
 [`docs/handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md`](handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md).
 
-**The integration is BUILT (2026-09-06).** The `feedback` source adapter reads Telltale's
+**The integration is BUILT (2026-09-06).** The `feedback` source adapter reads the feedback service's
 `GET /v1/issues` through the `feedback_issues` Tauri command (#65 → #66 → #67). All three traps the
 spec settles were honoured: cards are **`Idle`, never `Build`** (`sortedCards` ranks `Build` above
 `Live`, so one old bug would outrank a live production project); **`Blocked` only for an open
-`telltale:crash` issue with no assignee** (`blockedCount` is the board's "NEEDS YOU" headline — a
+crash-labelled issue with no assignee** (`blockedCount` is the board's "NEEDS YOU" headline — a
 condition that never clears poisons it); and **`family` remains inert** — written by three adapters,
-read by nothing. `TELLTALE_BASE_URL` has **no default**: unset means "Intake is not configured on this
+read by nothing. `FEEDBACK_BASE_URL` has **no default**: unset means "Intake is not configured on this
 machine", which the adapter must distinguish from "configured but unreachable". **Not yet exercised
-against a live Telltale instance.**
+against a live instance of the feedback service.**
 
 **✅ The fleetd spend-cap race is root-caused (2026-09-11), and the cap is not broken.**
 `server::tests::concurrent_missions_cannot_both_breach_the_cap` went red again on `main` at `e1e8ab7`
@@ -89,20 +214,22 @@ Filed as **#72**; fix on `fix/flaky-cap-race-test`. The `.ok()` that swallows `u
 long the prime suspect, is **exonerated as the cause** — though it remains a latent fail-open
 (a failed insert would admit a mission with no reservation recorded) worth its own issue.
 
-**Vision (unchanged):** the Command Center is the operator's **one-stop shop for agentic
-engineering** — dispatch work, see every project's stage, act without alt-tabbing, host the other
-tools inside it, and (future) **remote-control** it from away-from-desk. **Feature-complete before
-launch.**
+**Historical — superseded 2026-11-29. Vision as it stood:** the Command Center is the operator's
+**one-stop shop for agentic engineering** — dispatch work, see every project's stage, act without
+alt-tabbing, host the other tools inside it, and (future) **remote-control** it from away-from-desk.
+**Feature-complete before launch.**
 
-**Locked build order (auth-foundation-first):**
+**Historical — superseded 2026-11-29. The build order locked on 2026-07-16 (auth-foundation-first):**
 1. **Local-Tracker Phase 2 dispatch** — the keystone (viewer → command surface) + the loopback-auth
-   foundation Remote Control reuses. Specced (Option A), **not built**.
+   foundation Remote Control reuses. Specced (Option A), **not built**. _Now parked._
 2. **Embedding swarms — SHIPPED.** #49 merged 2026-08-16 (`e2fc3ce`); the cockpit plugin runtime is
    on `main`.
-3. **Design overhaul** (needs Claude Design output).
-4. **Remote Control** — brainstorm→spec after Phase-2 auth lands.
+3. **Design overhaul** (needs Claude Design output). _Now folded into the first build as the
+   IDE-style interface._
+4. **Remote Control** — brainstorm→spec after Phase-2 auth lands. _Still last; no longer waits on
+   Phase-2 auth._
 
-**Open PRs.** None open on GitHub. `fix/flaky-cap-race-test` (#72) is pushed and green locally, but
+**Open PRs (as of 2026-09-11).** None open on GitHub. `fix/flaky-cap-race-test` (#72) is pushed and green locally, but
 **its PR is not yet open**: the repo's TDD-gate hook blocks `gh pr create` because the diff adds no
 new `#[test]`, even though every changed line is inside `mod tests`. It needs a gate exemption or a
 human-run `gh pr create`. #49 merged 2026-08-16.
@@ -111,7 +238,9 @@ Items 1.2 / 1.4a / 1.7 were **BLOCKED** behind **D-3** and are now **unblocked**
 2026-09-08) gives fleetd a CORS allowlist covering the Tauri webview on both platforms (the origin
 differs — `tauri://localhost` vs `http://tauri.localhost`) and the Vite dev server, overridable via
 `FLEETD_ALLOWED_ORIGINS`, credentials disabled. **The three smoke items have not been re-run since**,
-so the ops grid is *expected* to populate but that is unverified.
+so the ops grid is *expected* to populate but that is unverified. _Later record: smoke run 4
+(2026-09-14, in `spikes/SPIKE-RESULTS.md`) dropped 1.2 and 1.7 because they need real units, and
+passed 1.10._
 
 **Testing plan.** `docs/testing/PLAN.md` (first run 2026-08-13) ranks gaps by likelihood × impact
 across seven tiers. **Reconciled by hand on 2026-08-16** (§1 "Reconciliation") because it had gone
@@ -122,7 +251,9 @@ Those rows are struck through pending a real scan; their `status` fields were **
 
 **`GAP-132` was added and is now rank 1** — the register entry for the pattern behind D-1/D-2/D-4/
 D-7/D-8. Six items still **await human ratification** (§3), including `spine_weight`, the Impact axis
-of every score in the file. **A full `testing-plan` re-run is the top-value next action.**
+of every score in the file. **A full `testing-plan` re-run is the top-value next action.** _Later
+record: #77 (merged 2026-09-14) is a testing-plan re-run; read `docs/testing/PLAN.md` for its current
+state, including what is still awaiting ratification._
 
 **Known gaps / blockers.**
 - **Embargoed token remains in git history** (~193 commits) — deliberately out of scope, unchanged.
@@ -164,13 +295,15 @@ of every score in the file. **A full `testing-plan` re-run is the top-value next
   `ci.yml:311` runs `tauri build` on all three OSes and uploads artifacts. Nothing looks *inside* the
   bundle, which is how D-8 passed a **successful** build. The cheap fix (unzip a CI artifact, assert
   two files exist) is written up in `GAP-132`.
-- **Audience's `video` service busy-polls at ~100% of a core while idle** (last log line is just
+- **The announcements app's `video` service busy-polls at ~100% of a core while idle** (last log line is just
   `video worker started, listening on …`). Different repo, not a #49 blocker, but it skews any
-  performance observation made while the Audience stack is up. Worth filing against Audience.
+  performance observation made while the announcements app's stack is up. Worth filing against that app.
 - **Optional cockpit screenshot** for the README (needs a GUI session; the architecture diagram
   stands in).
-- **Roadmap remainder:** cockpit design overhaul, Local-Tracker Phase 2 dispatch, Remote Control.
-- **Launch gates (out-of-repo):** code-signing certs, one signed release run, one live paid T1 mission.
+- **Historical — superseded 2026-11-29. Roadmap remainder as it stood:** cockpit design overhaul,
+  Local-Tracker Phase 2 dispatch, Remote Control. The current order is at the top of this summary.
+- **Launch gates (out-of-repo):** code-signing certs and one signed release run. One live paid T1
+  mission (S3) was a launch gate until 2026-11-29; the engine is now optional, so it is no longer one.
 
 _**Release tagging is deliberately deferred**, decided 2026-08-09 — not an oversight, and it should
 stop surfacing as an audit finding. `release.yml` fires on any `v*` tag and publishes a **public**
@@ -184,39 +317,136 @@ The TDD-gate hook is **not** path-blind: it is content-aware and counts `#[test]
 failure was a **stale local `main`**. Resolved 2026-08-09: branch protection, the digest rewrite, and
 the branch/worktree pruning below._
 
-**Next steps.** _Ordering. Open issues: #52, #54–#59, #61, #72._
-1. **Open and merge the PR for `fix/flaky-cap-race-test`** (#72). It takes the only required check off
-   a random failure. Blocked on the TDD-gate hook — needs an exemption or a human `gh pr create`.
-2. **Make `fmt + clippy` a required status check.** Only `cargo test (workspace)` is required today,
-   which is how #67, #68 and #71 all merged past a **red** fmt gate. A check that cannot block is not
-   a gate. One settings change, and it cannot be made from a coding session.
-3. **File the two fail-opens.** `parse_blockers` treats an **absent** `BLOCKERS=` marker as zero, so a
-   reviewer that crashed or ran out of budget mid-sentence *actively passes* the review gate (#70
-   documented it deliberately unfixed; the fix is `Option<u32>` with `None` → `NeedsHuman`, a
-   state-machine change). And `create_mission` discards `upsert_unit`'s result with `.ok()`.
-4. **Re-run `testing-plan`.** Still hand-reconciled, never scanned: retire `GAP-006`/`GAP-008`/
-   `GAP-010`/`GAP-012` on the run-2/run-3 evidence, refresh the `in_ci` flags (nine checks, not
-   three), and rank **`GAP-132`** properly.
-5. **Do `GAP-132`'s cheap half.** A CI step that unzips a `tauri build` artifact and asserts
-   `plugins/reference/index.html` + `plugin-sdk/index.js` are present. That one assertion would have
-   caught D-8 on the commit that introduced it, and the artifacts already exist.
-6. **Decide D-4's second half** — `stop_all_owned` synchronous in the `RunEvent` callback, measured at
-   **5.27 s** packaged (vs ~2.5 min in dev): fix, or accept with the measurement attached. Note the
-   handoff's "prebuilt images skip the build" premise is **wrong** — `compose build` runs regardless.
-7. **#52 — file the GitHub Support ticket** to GC unreachable objects. No build, no GUI; the cheapest
+**Next steps (rewritten 2026-11-29).** _Open issues on 2026-11-29: #52, #54–#59, #61, #72–#74,
+#81–#95._
+1. **The owner reviews the uncommitted work on `feat/session-organizer`; then commit it and open a
+   PR.** The first build and its checks are done (see "Checked on 2026-11-29" above), but nothing is
+   committed. CI on macOS and Linux will be the first check of this code on those platforms.
+2. **Run the watched smoke (O2)** on the packaged build as well as the dev build: Windows first, then
+   macOS and Linux. It must cover what the automated run did not: an interactive Claude Code session
+   started and resumed in the app, the status and cache indicators changing while the agent works, the
+   tray icon and its menu, the folder picker returning a chosen path, quitting with live sessions, and
+   the fleet autostart setting at launch. Take the README screenshot (#59) of the new interface
+   during it.
+3. **Make an accuracy pass over the status text after the watched run.** Three places state how far
+   the first build has been checked: "Features and status" in `README.md`, the top of this summary,
+   and O1 in `ROADMAP.md`. On 2026-11-29 they were brought up to date with the automated checks and
+   the automated smoke run; they still say no person has operated the app.
+4. **Triage the GitHub issues the direction change affects** (an owner action; none was changed this
+   session). **#55** and **#81–#94** belong to parked work. **#56** (design overhaul) is answered by
+   the first build's interface once that is verified. **#57** (Remote Control) still says it waits on
+   Phase-2 auth.
+5. **Bring the last out-of-date document into line:** `docs/design/claude-design-brief.md` still
+   describes the fleet cockpit as the product. `docs/quickstart.md` and `cockpit/ui/README.md` were
+   rewritten on the branch on 2026-11-29, and the product name in
+   `cockpit/ui/src-tauri/tauri.conf.json` is now "Command Center"; all three are uncommitted. Check
+   the two rewritten documents against the result of the watched run.
+6. **Engine defects stay open** (roadmap section E): **#72** (flaky cap test), **#73** (the review
+   gate passes when the `BLOCKERS=` marker is absent) and **#74** (`create_mission` drops
+   `upsert_unit`'s error). A local branch, `fix/forensic-remediation`, holds unmerged commits whose
+   subjects name #72 and #73; they were not reviewed this session.
+7. **#95 — make the advisory checks required and add a Windows CI job.** `fmt + clippy`, the frontend
+   checks and `cargo test (cockpit)` still cannot block a merge.
+8. **#52 — file the GitHub Support ticket** to GC unreachable objects. No build, no GUI; the cheapest
    open item and the only one closing a real exposure.
-8. **Re-run smoke items 1.2 / 1.4a / 1.7**, which #68 unblocked and nobody has exercised since.
-9. **Resume the roadmap: #55 Local-Tracker Phase 2** (keystone + loopback-auth foundation), then
-   **#56** the design pass, then **#57** Remote Control.
-10. Run `git config core.hooksPath "<abs>/.githooks"` (**absolute**) in every other clone; per-clone
-    config, does **not** travel with a merge.
+9. **Decide D-4's second half** — `stop_all_owned` synchronous in the `RunEvent` callback, measured at
+   **5.27 s** packaged (vs ~2.5 min in dev): fix, or accept with the measurement attached. _Carried
+   over from 2026-09-11 and not re-checked. The first build changes when the daemon starts, which may
+   change this question._
+
+_What became of the 2026-09-11 list: its step 3 was done (the two fail-opens are filed as #73 and
+#74); step 4 by #77; step 5 by #76; step 8 was overtaken by smoke run 4. Step 2 is now #95. Step 9
+("resume the roadmap: #55, then #56, then #57") is superseded by the build order above. Step 10 told
+every clone to set `core.hooksPath` to `.githooks`; that directory went with the embargo guard on
+2026-08-30. Step 1 (open the PR for `fix/flaky-cap-race-test`) was not re-checked; #72 is still open._
 
 _Also open: **#54** (retire the spike branches/worktrees — the three stale worktrees were pruned
 2026-09-11; the local-only branch deletions await a go-ahead), **#58** (signing certs → first signed
-release), **#59** (README screenshot), **#61** (plugin loading model: blank tabs with no loading or
+release), **#61** (plugin loading model: blank tabs with no loading or
 failure affordance). **#51** (the packaged smoke) and **#53** are resolved._
 
 ## Session log
+
+### 2026-11-29 — Direction change: the Command Center becomes a session organizer
+
+**The owner decided eight things today.** They are recorded here as decisions. None is a result.
+
+**1. What the Command Center is now.** A lightweight, free, single-window desktop app that organises
+coding-agent sessions across many project folders. Claude Code is the first and primary agent. It is
+a session board, not an IDE: a sidebar of sessions grouped by project, the selected session's
+terminal in the centre, details at the side. It replaces having one VS Code window per project.
+
+**2. Why.** Working on several projects means several editor windows. Closing an editor window or
+panel ends the live session process. The Claude Code desktop app does not remember the starting
+folder and shows no prompt-cache status. Other consolidating tools are paid or are not Claude-first.
+Nothing shows, per session and at a glance, how long until the prompt cache goes cold.
+
+**3. The requirements it is built to.** One window for sessions across all projects; per-session
+prompt-cache status read from the transcript (a 5-minute or 1-hour lifetime, and the app reads
+which); per-session status (working, waiting on the operator, idle); folders that persist; sessions
+hosted by the app in terminals, so closing the window does not end them, with one-action resume of
+any past session; local and private, reading `~/.claude` with no cloud service and no account;
+configurable launch profiles for agent CLIs, plus a "session source" per tool whose history is read
+(one exists, for Claude Code); and an IDE-style interface replacing the "tactical HUD".
+
+**4. Division of responsibility with the orchestrator.** Orchestration — deciding what work runs, on
+which agent or model, and verifying it — belongs to the orchestrator, a separate, private project by
+the same owner. The Command Center does not orchestrate; it is the operator's window. The
+orchestrator's work will appear here through an adapter that lives in the orchestrator. This
+repository's side is a documented way for an external source to supply sessions and work items, which
+is not designed yet (roadmap O5).
+
+**5. The fleet engine becomes optional.** `fleetd`, `fleet-core` and the harness protocol crates stay
+in the repository, tested, as an optional job runner. The engine is no longer the product's centre,
+it is off by default, and no new engine features are planned here. The Fleet view and the Projects
+board remain as secondary views. The planned engine work is **parked**, not deleted: the harness
+supervisor track (SP-2a/b/c, SP-3, SP-4), the "factory" milestone plans, and the engine-side
+competitive-gap items.
+
+**6. Roadmap decision P5 is resolved: environment.**
+
+**7. The build order locked on 2026-07-16 is superseded.** The new order: the first build; hardening
+and a watched smoke run on Windows, then macOS and Linux; notifications and a plan-usage panel; a
+session daemon; the external-source contract; more session sources and launch profiles (Antigravity
+first, with no shared context between tools); Remote Control. A native chat renderer in place of
+terminals was considered and not adopted for now.
+
+**8. The membership test and North Star are restated.** A feature belongs if it helps the operator
+run, see and resume agent sessions from one window, cheaply and locally.
+
+**State of the work.** The first build was written on `feat/session-organizer` in parallel lanes
+during this session. At the time of this entry the branch's committed history was still `main`'s
+(`7015609`), with the new code uncommitted in the worktree. The build's automated checks pass on
+Windows, and an automated smoke run of the real debug app passed on Windows 11; the figures are in
+the State summary under "Checked on 2026-11-29". **No person has watched or operated the app, nothing
+has built or run it on macOS or Linux, and nothing is committed, merged or released.**
+
+**Documents rewritten this session:** `README.md`, `docs/command-center-vision.md`,
+`docs/ROADMAP.md`, this file, a note at the top of `docs/design/current-state.md`, and the docs
+graph (`ROUTER.md`, `index.md`, `state.md`). The earlier vision is summarised in the vision
+document's History section; nothing shipped was removed from the roadmap.
+
+**What was checked, and what was not.** The engine's restart-recovery demo and a demo mission were
+run and behave as the README describes, apart from the demo cost figure (see the State summary). The
+README no longer states a test count; the counts from this session's runs are in the State summary.
+When the documents were rewritten the new build, the test suites and the app had not been run. They
+were run later in the session, and "State of the work" above gives the result. This file's older
+State summary paragraphs were marked, not re-audited.
+
+**Found while rewriting, not fixed** (each is in Next steps): `docs/quickstart.md`,
+`cockpit/ui/README.md` and `docs/design/claude-design-brief.md` still describe the fleet cockpit as
+the product; the app's bundle still requires the fleet daemon binary although the daemon is now
+optional; and issues #55 and #81–#94 track work that is now parked. _Later in the session
+`docs/quickstart.md` and `cockpit/ui/README.md` were rewritten on the branch; Next steps has the
+current list._
+
+**Engine bug fixes are maintenance.** The owner confirmed on 2026-11-29 that the open engine bug
+fixes (#72, #73, #74) are maintenance of the optional engine, not new engine features (roadmap
+section E).
+
+**Private project names.** Names of unrelated private projects were removed from the working tree on
+this branch; the git history is unchanged, pending the owner's decision on a one-time history rewrite
+(the **History** row in the roadmap's human-gated table).
 
 ### 2026-09-11 — Work audit: reconciled the records, root-caused the spend-cap race
 
@@ -238,10 +468,10 @@ falls back under the ceiling. Seed `19.95` instead of `16` and the refusal holds
 
 **Found, not fixed** (each now in Next steps): `fmt + clippy` is not a required check, so three PRs
 merged past it while red; `parse_blockers` counts an absent marker as zero blockers; `create_mission`
-discards `upsert_unit`'s error. **Cleaned:** three worktrees pointing at the pre-reorg
-`D:/MajorProjects/CURRENT/` path were pruned.
+discards `upsert_unit`'s error. **Cleaned:** three worktrees pointing at the repository's
+pre-reorg path were pruned.
 
-### 2026-08-30 — Built the Telltale Worker here, then pivoted it out; removed the embargo guard
+### 2026-08-30 — Built the feedback service's Worker here, then pivoted it out; removed the embargo guard
 
 **Three PRs opened.** [#62](https://github.com/adbarc92/command-center/pull/62) removes the **embargo
 guard** in full — hooks, script, CI job, denylist, README section — the embargo having been lifted
@@ -250,7 +480,7 @@ guard** in full — hooks, script, CI job, denylist, README section — the emba
 reports; branch protection was updated in the same breath. Conflicts with `main` (PR #49 landed
 mid-session) resolved in `af11995`.
 
-[#63](https://github.com/adbarc92/command-center/pull/63) carries the **Telltale spec and plan**. The
+[#63](https://github.com/adbarc92/command-center/pull/63) carries the **feedback service's spec and plan**. The
 spec lost roughly half its mass across three rounds of adversarial critique: the entire crash-side
 pipeline was deleted once it became clear it was **reimplementing Sentry** (whose native GitHub
 integration already opens one issue per group), and fleet dispatch was cut because it would have
@@ -260,26 +490,28 @@ pipeline whose input is internet-authored text.
 [#64](https://github.com/adbarc92/command-center/pull/64) built the **ingest Worker** — eleven TDD
 tasks, each independently reviewed, plus a whole-branch review and a final fix wave. 82 tests, zero
 runtime dependencies. That process found **six defects in the plan's own reference code**, including
-a registry entry pointing at `adbarc92/tenzy`, which does not exist — `gh api` silently follows a
-transfer redirect to `OpenBarclay/tenzy`, and the primary PAT cannot write to an org repo.
+a registry entry pointing at a repository slug that does not exist — `gh api` silently follows a
+transfer redirect to the same repository under a GitHub organisation, and the primary PAT cannot write
+to an org repo.
 
-**Then the pivot.** Telltale was never meant to live in this repo — the operator's earlier "put it in
-Command Center" was about the *spec*, and it was extended to the implementation without being put to
-them. Telltale becomes its own app and repo; this repo keeps only the `feedback` source adapter.
+**Then the pivot.** The feedback service was never meant to live in this repo — the operator's earlier
+"put it in Command Center" was about the *spec*, and it was extended to the implementation without
+being put to them. The feedback service becomes its own app and repo; this repo keeps only the
+`feedback` source adapter.
 **#64 is to be closed, not merged.** Full extraction plan:
 [`docs/handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md`](handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md).
 
-**Pivot executed, same session.** [`adbarc92/telltale`](https://github.com/adbarc92/telltale) created
-(private) and seeded by `git subtree split --prefix=telltale`, carrying all **17 commits** with
-`telltale/` as the repo root. The extracted tree was verified *before* pushing — `npm ci` clean,
+**Pivot executed, same session.** Its own private repository was created
+and seeded by `git subtree split` of the subdirectory, carrying all **17 commits** with
+that subdirectory as the repo root. The extracted tree was verified *before* pushing — `npm ci` clean,
 `npx vitest run` → **82 passed, 1 skipped**, `npm run check` → exit 0 — confirming every in-code path
-was already relative to `telltale/`. Spec and plan followed as `docs/design.md` and `docs/plan.md`
-(telltale PR #1), with cross-links repaired and a **Defects found during execution** section added to
+was already relative to the subdirectory. Spec and plan followed as `docs/design.md` and `docs/plan.md`
+(PR #1 in the new repository), with cross-links repaired and a **Defects found during execution** section added to
 the plan so its six known-defective reference snippets cannot be rebuilt by anyone following it.
 
-**The handoff's step 3 turned out to be a no-op.** It called for `git rm -r telltale/` on a branch off
-`chore/remove-embargo-guard` and a revert of the `vitest (telltale)` CI job. Neither existed there:
-`telltale/` was only ever on #64's branch, and the CI job with it. Because #64 was closed rather than
+**The handoff's step 3 turned out to be a no-op.** It called for a `git rm -r` of the subdirectory on
+a branch off `chore/remove-embargo-guard` and a revert of its `vitest` CI job. Neither existed there:
+the subdirectory was only ever on #64's branch, and the CI job with it. Because #64 was closed rather than
 merged, nothing entered this repo's history and there was nothing to strip. What *was* worth
 salvaging were the two docs that existed only on that branch — the pivot handoff and this STATUS
 entry — cherry-picked onto #62 before #64 closed. **#64 and #63 are both closed.**
@@ -417,9 +649,9 @@ activation → root-caused and fixed it. **Branch `feat/plugin-runtime`, HEAD `d
   free** by bringing #47's `.gitignore` entry across. Found `cockpit/ui/node_modules` **empty**
   (collateral from the 2026-08-09 cleanup): both JS gates were failing with `'vitest' is not
   recognized`, a toolchain failure that would have read as a code failure mid-smoke. `npm ci` fixed
-  it. The port-8080 holder turned out to be an unrelated `purposefull` Spring Boot server in an agent
+  it. The port-8080 holder turned out to be an unrelated Spring Boot server in an agent
   worktree, which **exited on its own** — never killed anything.
-- **The bug (smoke checklist 1.5).** Clicking AUDIENCE froze the entire UI. `plugin_launch` was a
+- **The bug (smoke checklist 1.5).** Clicking ANNOUNCE froze the entire UI. `plugin_launch` was a
   **synchronous** `#[tauri::command]`, so it ran on the main event-loop thread — the *same* P3
   finding that had already forced the embedding commands to be `async` — and blocked there on
   `docker compose build` plus the health/ready probe budgets. The code had predicted this in a
@@ -441,7 +673,7 @@ activation → root-caused and fixed it. **Branch `feat/plugin-runtime`, HEAD `d
   **a running dev app blocks any rebuild of this crate.**
 - **Gate 5, split.** Containers: **PASS** (0 after graceful quit, against a verified 0 baseline).
   Process exit: **ANOMALY** — the `app` process outlived its window. Recorded, not diagnosed.
-- **Found but not ours:** Audience's `video` container busy-polls at ~100% of a core while idle.
+- **Found but not ours:** the announcements app's `video` container busy-polls at ~100% of a core while idle.
 - **Deliberately not done:** the `docs/ROADMAP.md` reconcile (next-step 5) — it is stale and
   contradicts this file, but it should be rewritten against a merged #49, not a pending one.
 - Session artifacts (launcher + full 11-item checklist) were staged in the session scratchpad; the

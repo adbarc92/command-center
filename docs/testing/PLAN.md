@@ -153,7 +153,7 @@ The green predicate is `exit == 0 AND failures == 0 AND dne == 0 AND methods > 0
 | `vitest` | `npm test` in `cockpit/ui` | **yes** (advisory) | **GREEN** — 23 files, 166 tests, 0 failed, 0 skipped, 0 todo (suite grew from 135) |
 | `node-embargo` | ~~`node --test scripts/embargo-guard.test.mjs`~~ | **gone** | **RUNNER DELETED** — removed with the whole embargo guard in `cb11214` (2026-08-30). The tier can never execute again; zero rows in this run's inventory. Tier and its entries (`GAP-122`, `GAP-123`) need retiring together — R7 |
 | `node-session-state` | `node --test "plugins/session-state/test/*.test.mjs"` | **NO** | **GREEN** — 52 tests, 52 pass, 0 fail, 0 skipped, 0 todo |
-| `pytest` (budget-checkpoint) | `uv run pytest` | **NO** | **COULD NOT RUN** — `Failed to canonicalize script path`, exit 1. The `.venv` shims (`pytest.exe`, `py.test.exe`) embed the pre-reorg `D:\MajorProjects\CURRENT\…` path. `(static-only)`; no transition licensed — R8 |
+| `pytest` (budget-checkpoint) | `uv run pytest` | **NO** | **COULD NOT RUN** — `Failed to canonicalize script path`, exit 1. The `.venv` shims (`pytest.exe`, `py.test.exe`) embed the repository's pre-reorg path. `(static-only)`; no transition licensed — R8 |
 | `pytest` (cache-countdown) | `uv run pytest` | **NO** | **COULD NOT RUN** — same cause, same disposition |
 | `manual` | watched GUI session | n/a | Runs 2 and 3 executed the checklist end to end; **most rows now carry a recorded result**. Still never executed: 1.2 and 1.7 (both BLOCKED by D-3, now fixed by #68 but not re-run) and 1.10 (recorded explicitly as *"NOT RIGOROUSLY VERIFIED — worked incidentally, operator did not observe"*) |
 
@@ -223,7 +223,7 @@ the `plugin_launch` main-thread-blocking defect and the `stop_all_owned` / conta
 lifecycle (Gate 5) were being written by another agent while this plan was produced — the working tree
 showed `M .../plugins/manager.rs` and a new `cockpit/ui/src-tauri/tests/tauri_command_threading.rs`.
 Those two areas are **in progress, covered separately** and are recorded here only as context, never
-as gaps to act on: entries `GAP-005` (1.5 AUDIENCE activation) and `GAP-009`/`GAP-010` (Gate 5) carry
+as gaps to act on: entries `GAP-005` (1.5 ANNOUNCE activation) and `GAP-009`/`GAP-010` (Gate 5) carry
 `ratification_pending` for that reason and are excluded from the ranked index's call to action.
 
 Neighbouring code that is *not* carved out was scanned normally — `embedding.rs`, `view_plugins.rs`,
@@ -245,7 +245,7 @@ Durable — carried across runs until a human answers. Nothing below has been ap
 | R5 | Carve-out release | `GAP-005`, `GAP-009`, `GAP-010` are parked as "covered separately". Release them back into the ranking once the concurrent app-plugin-runtime test work lands, or mark them `covered` with the covering test. |
 | R6 | Tier `in_ci` key | `tier_map` here carries a non-standard `in_ci` boolean per tier. It is the single most load-bearing fact this plan discovered and there was nowhere else in the schema to put it. Ratify the key or move it. **2026-09-11: the key proved its worth and also proved insufficient** — `in_ci: true` no longer distinguishes a gate that blocks from one that merely reports. Consider `in_ci` + `required`. |
 | **R7** | Retire the `node-embargo` tier **and** `GAP-122` / `GAP-123` together | Their whole subject — guard, test file, both git hooks, denylist and CI job — was deleted in `cb11214`. Rename-follow was performed on all three anchors and terminates at that commit with no successor. **"The subject code was deleted" is not one of the twelve legal transitions**, so no status was moved. A human must decide: retire the entries, and drop the tier from `tier_map`, in one edit. |
-| **R8** | The `pytest` tier cannot run on this machine | `uv run pytest` fails in both tools with `Failed to canonicalize script path`; the `.venv` console shims embed the pre-reorg `D:\MajorProjects\CURRENT\…` path. This is the **fourth** instance of reorg fallout (after the Rust build cache and the audience venv, both recorded in #67). The fix is `uv sync`, which mutates the working tree — out of scope for this skill, which writes only this file. Ratify whether a broken-runner tier should keep `reports-dne` or drop to `cannot-distinguish` permanently. |
+| **R8** | The `pytest` tier cannot run on this machine | `uv run pytest` fails in both tools with `Failed to canonicalize script path`; the `.venv` console shims embed the repository's pre-reorg path. This is the **fourth** instance of reorg fallout (after the Rust build cache and a private announcements app's venv, both recorded in #67). The fix is `uv sync`, which mutates the working tree — out of scope for this skill, which writes only this file. Ratify whether a broken-runner tier should keep `reports-dne` or drop to `cannot-distinguish` permanently. |
 | **R9** | `GAP-110`'s closure conditions | It is the run's ONE confirmed demotion, but its refuter attached four conditions, two of which are now satisfied here (`tier_map` flags flipped; the per-tier table and coverage hole #1 rewritten). Still outstanding: **no regression pin exists** — `scripts/ci-shape.test.mjs` is absent, so deleting `jobs.test-ui` would trip no test — and the entry's title still says "135 tests" where the suite is now 166. |
 | **R10** | `GAP-005`, `GAP-009`, `GAP-010` — proposed `covered`, all three REFUTED | Each is human-marked, so nothing moved. The refutations are substantive, not procedural: `GAP-009`'s proposed covering tests are the half `manager.rs`'s own comments disclaim, and one of them asserts a condition satisfied by a `std::mem::take` *before any thread spawns*; `GAP-010`'s guard test passes unchanged if you delete the call site that fixed the defect. For `GAP-005` the responsiveness **fact** was not refuted — only the claim that two existing tests cover it — so its `last_manual_pass` has been updated to the run-2/run-3 evidence and R5 still needs a human answer. |
 | **R11** | Lane A was not dispatched this run | Only Lane B (re-verification) ran, across all 13 modules. New-gap scanning was skipped deliberately: the register already holds 132 entries, the stated objective was retirement and reconciliation, and R3 sets the precedent for bounding dispatch on large runs. **Consequence to accept or reject:** genuinely new gaps in the 13 changed modules were not looked for this run. |
@@ -306,7 +306,7 @@ tie-break is `(impact desc, likelihood desc, GAP id asc)`.
 | **45** | `GAP-090` | **16** (L4×I4) | The reference plugin's `esc`/`render` are structurally untestable, and `esc` guards `innerHTML` |
 | **46** | `GAP-119` | **16** (L4×I4) | Failed and halted units keep their volumes forever, and nothing has ever looked |
 | **47** | `GAP-001` | **15** (L3×I5) | Smoke 1.1: switcher shows all four destinations (manual) |
-| **48** | `GAP-005` | **15** (L3×I5) | Smoke 1.5: AUDIENCE app-plugin activation stays responsive (manual) — measured PASS recorded; no automated cover |
+| **48** | `GAP-005` | **15** (L3×I5) | Smoke 1.5: ANNOUNCE app-plugin activation stays responsive (manual) — measured PASS recorded; no automated cover |
 | **49** | `GAP-009` | **15** (L3×I5) | Smoke 1.9a: Gate 5 container teardown on quit (manual) — PASS recorded; container removal itself still untested |
 | **50** | `GAP-019` | **15** (L3×I5) | Resumed T2/T3: rejecting the oracle is a silent no-op |
 | **51** | `GAP-021` | **15** (L3×I5) | A successful T3 ship orphans the unit's named volume |
@@ -326,7 +326,7 @@ tie-break is `(impact desc, likelihood desc, GAP id asc)`.
 | **65** | `GAP-066` | **15** (L3×I5) | The `ccplugin://` origin is written three ways, and the CSP form is Windows-only |
 | **66** | `GAP-067` | **15** (L3×I5) | `127.0.0.1:8787` is hand-mirrored in four places and only one of them honours `CC_ADDR` |
 | **67** | `GAP-070` | **15** (L3×I5) | `run_halyard` shells out with no timeout from a synchronous Tauri command |
-| **68** | `GAP-071` | **15** (L3×I5) | The Audience HTTP commands have no client timeout and an unasserted error-policy asymmetry |
+| **68** | `GAP-071` | **15** (L3×I5) | The announcements-app HTTP commands have no client timeout and an unasserted error-policy asymmetry |
 | **69** | `GAP-073` | **15** (L3×I5) | `App.svelte`'s app-plugin compositing effect never exercises the overlay park/restore pair |
 | **70** | `GAP-074` | **15** (L3×I5) | The ResizeObserver rect-glue effect is asserted nowhere, teardown included |
 | **71** | `GAP-075` | **15** (L3×I5) | No test in the repo ever mounts a view-plugin iframe from `App.svelte` |
@@ -431,7 +431,7 @@ grouping live in the Index (§4), never here.
 | **decision** | — |
 | **rationale** | — |
 
-**Risk rationale.** The row asks a human to eyeball that FLEET + PROJECTS + REFERENCE + AUDIENCE all
+**Risk rationale.** The row asks a human to eyeball that FLEET + PROJECTS + REFERENCE + ANNOUNCE all
 appear. `Switcher.test.ts` tests the presentational component against hand-written props; App's
 *composition* of host views + discovered view-plugins + `plugins_list` app-plugins into that prop is
 asserted nowhere, and neither is `activeSwitcherId`'s nested-ternary precedence. Scored 3 rather than
@@ -526,7 +526,7 @@ dead in the suite, and a version-skewed message is dropped silently with no ack.
 this row checks happens over a `MessageChannel`, which jsdom provides natively. This row can be
 retired from the human gate once those land.
 
-### GAP-005 — Smoke 1.5: AUDIENCE app-plugin activation stays responsive (manual) — measured PASS recorded; no automated cover
+### GAP-005 — Smoke 1.5: ANNOUNCE app-plugin activation stays responsive (manual) — measured PASS recorded; no automated cover
 
 | field | value |
 |---|---|
@@ -546,7 +546,7 @@ retired from the human gate once those land.
 | **decision** | — |
 | **rationale** | — |
 
-**Risk rationale.** The row that earned the whole smoke its keep: clicking AUDIENCE froze the UI
+**Risk rationale.** The row that earned the whole smoke its keep: clicking ANNOUNCE froze the UI
 because `plugin_launch` was a synchronous `#[tauri::command]` running `docker compose build` on the
 main event-loop thread. Root-caused and fixed in `db74a47`, pinned by two tests in
 `src/App.appPlugin.test.ts` — but **verified only by automated gates, never in a watched window**.
@@ -2493,7 +2493,7 @@ gates it: this crate's tests do not run in CI (`GAP-057`).
 non-zero exit with stderr, non-JSON stdout); then the one that matters — a `sleep 30` stub must return
 within a bounded time, which fails today and forces a timeout to exist.
 
-### GAP-071 — The Audience HTTP commands have no client timeout and an unasserted error-policy asymmetry
+### GAP-071 — The announcements-app HTTP commands have no client timeout and an unasserted error-policy asymmetry
 
 | field | value |
 |---|---|
@@ -2501,7 +2501,7 @@ within a bounded time, which fails today and forces a timeout to exist.
 | **claim_type** | `untested-symbol` |
 | **layer** | tauri-host |
 | **verified_by** | automated |
-| **anchors** | `cockpit/ui/src-tauri/src/dashboard.rs:audience_health`, `cockpit/ui/src-tauri/src/dashboard.rs:audience_posts` |
+| **anchors** | `cockpit/ui/src-tauri/src/dashboard.rs:announce_health`, `cockpit/ui/src-tauri/src/dashboard.rs:announce_posts` |
 | **risk** | L3 × I5 = **15** |
 | **observations** | coverage_pts=4, branches=3 (branch_pts=2), churn_90d=3 (churn_pts=3) |
 | **anchor_sites** | 2 |
@@ -2514,7 +2514,7 @@ within a bounded time, which fails today and forces a timeout to exist.
 and stalls leaves the invoke promise pending forever — and `Dashboard.svelte:refresh()` awaits
 sequentially, so `pulling` never clears, REFRESH stays disabled, and the unrelated LOCAL lane never
 polls. Only `unwrap_posts` is tested; neither transport is. The two commands also take **opposite**
-error policies (`audience_health` swallows every transport error into `Ok(false)`, `audience_posts`
+error policies (`announce_health` swallows every transport error into `Ok(false)`, `announce_posts`
 propagates) and nothing pins that as deliberate, so a refactor could flip a down backend into a hard
 failure the adapter is not written to handle.
 
@@ -2575,7 +2575,7 @@ installs. The two existing tests cover only the healthy/not-healthy gate; neithe
 overlay. Same class as the defect that froze the UI — a native-boundary contract the UI half must
 honour. Note the pin would still be **local-only** until `npm test` reaches CI (`GAP-110`).
 
-**Concrete test.** Activate audience, emit `healthy`, assert one `plugin_show`; call
+**Concrete test.** Activate announce, emit `healthy`, assert one `plugin_show`; call
 `fleet.requestRealLaunch(...)`, assert one `plugin_hide` and no `plugin_show` while open; cancel and
 assert `plugin_show` count is 2. Plus: no re-issue of `plugin_hide` on an unrelated `pluginState` write.
 
@@ -3180,7 +3180,7 @@ handshake. Pre-automate the shell half (`GAP-076`).
 | **rationale** | — |
 
 **Risk rationale.** **Phase-3 confirmed.** `App.svelte` hardcodes
-`scanRoots: ['D:/MajorProjects'], maxDepth: 5, pins: [], excludes: []` as a literal — not from
+`scanRoots: ['~/projects'], maxDepth: 5, pins: [], excludes: []` as a literal — not from
 `import.meta.env`, a settings file, or a command — and the Rust side has no default/env/home fallback
 either. On any other machine `walkdir` swallows the io error, `scan_local_projects` returns `Ok([])`,
 and `localCards` returns `[]` with health `ok`: the LOCAL lane renders as **absence indistinguishable
@@ -3248,7 +3248,7 @@ both promises hold only for the call inside the `try`. In `halyardCards` the `st
 `parseRoadmapItems` run outside the `try`, and the latter runs `marked`'s lexer on unvalidated
 third-party markdown read verbatim off disk — so **one malformed ROADMAP.md anywhere in a scanned tree
 takes down the whole board's refresh loop**, including the healthy lanes, as an unhandled rejection
-(`refresh` has no catch). Note the asymmetry: the Audience command normalizes via a tested
+(`refresh` has no catch). Note the asymmetry: the announcements-app command normalizes via a tested
 `unwrap_posts`; Halyard has no equivalent.
 
 **Concrete test.** `halyardCards` with `status()` resolving to an object, `null`, and a JSON string —
@@ -3290,24 +3290,24 @@ assert the card is Blocked with gate `approval`. It is `Live` with no blocked af
 | **claim_type** | `untested-branch` |
 | **layer** | vitest |
 | **verified_by** | automated |
-| **anchors** | `cockpit/ui/src/lib/dashboard/adapters/audience.ts:pipelineFor#default-arm`, `cockpit/ui/src/lib/dashboard/adapters/halyard.ts:pipelineFor#default-arm` |
+| **anchors** | `cockpit/ui/src/lib/dashboard/adapters/announce.ts:pipelineFor#default-arm`, `cockpit/ui/src/lib/dashboard/adapters/halyard.ts:pipelineFor#default-arm` |
 | **risk** | L4 × I3 = **12** |
 | **observations** | coverage_pts=4, branches=18 (branch_pts=4), churn_90d=1 (churn_pts=2) |
 | **anchor_sites** | 2 |
 | **first_seen** | 2026-08-13 |
 | **last_verified** | 2026-09-11 @ `10150fd` |
-| **ratification_pending** | HALF-CLOSED, 1 of 2 anchor_sites. PR #69 (d1de1c7) rewrote audience pipelineFor into a CLASSIFY record with an explicit fallback and added adapters.test.ts:119 with fixture status 'a_status_from_the_future' — a direct hit on the audience anchor. The halyard default arm (halyard.ts:61) still has no unrecognised-state fixture, so the entry does not close. Consider splitting per-adapter. |
+| **ratification_pending** | HALF-CLOSED, 1 of 2 anchor_sites. PR #69 (d1de1c7) rewrote announce pipelineFor into a CLASSIFY record with an explicit fallback and added adapters.test.ts:119 with fixture status 'a_status_from_the_future' — a direct hit on the announce anchor. The halyard default arm (halyard.ts:61) still has no unrecognised-state fixture, so the entry does not close. Consider splitting per-adapter. |
 | **decision** | — |
 | **rationale** | — |
 
 **Risk rationale.** Both `default:` arms map an unknown native state to `{ stage: null }` → `Idle` with
 `health: 'ok'` — indistinguishable from a genuinely idle project. So contract drift in either upstream
-(an Audience backend adding `scheduled`, a Halyard release-state rename) silently mis-stages real work
+(an announcements-app backend adding `scheduled`, a Halyard release-state rename) silently mis-stages real work
 as idle rather than surfacing it: the exact class of defect the whole declared-vs-inferred machinery
 exists to prevent. The tests enumerate only states that already map, so the drift arm is the one arm
 with no coverage, and nothing checks either mapping against its producer.
 
-**Concrete test.** Table-drive both adapters with absent states — audience: `scheduled`, `queued`, `''`,
+**Concrete test.** Table-drive both adapters with absent states — announce: `scheduled`, `queued`, `''`,
 `APPROVAL-PENDING` (case drift); halyard: `canary`, `staged`, `shipped`, `null` — asserting either an
 explicit "unrecognized state: X" in `detail` with `health: 'degraded'`, or at minimum pinning today's
 behaviour so a future mapping change is visible.
@@ -3320,7 +3320,7 @@ behaviour so a future mapping change is visible.
 | **claim_type** | `untested-symbol` |
 | **layer** | vitest |
 | **verified_by** | automated |
-| **anchors** | `cockpit/ui/src/lib/dashboard/api.ts:tauriHalyardReader`, `cockpit/ui/src/lib/dashboard/api.ts:tauriAudienceReader` |
+| **anchors** | `cockpit/ui/src/lib/dashboard/api.ts:tauriHalyardReader`, `cockpit/ui/src/lib/dashboard/api.ts:tauriAnnounceReader` |
 | **risk** | L3 × I3 = **9** |
 | **observations** | coverage_pts=5, branches=0 (branch_pts=1), churn_90d=1 (churn_pts=2) |
 | **anchor_sites** | 2 |
@@ -3438,18 +3438,18 @@ of "which stages are off-pipeline" can drift silently. Add a fourth off-pipeline
 | **claim_type** | `duplicated-logic` |
 | **layer** | vitest |
 | **verified_by** | automated |
-| **anchors** | `cockpit/ui/src/lib/dashboard/adapters/halyard.ts:halyardCards#catch-card`, `cockpit/ui/src/lib/dashboard/adapters/audience.ts:unknownCard`, `cockpit/ui/src/lib/dashboard/adapters/local.ts:localCards#catch-card` |
+| **anchors** | `cockpit/ui/src/lib/dashboard/adapters/halyard.ts:halyardCards#catch-card`, `cockpit/ui/src/lib/dashboard/adapters/announce.ts:unknownCard`, `cockpit/ui/src/lib/dashboard/adapters/local.ts:localCards#catch-card` |
 | **risk** | L3 × I3 = **9** |
 | **observations** | coverage_pts=3, branches=3 (branch_pts=2), churn_90d=2 (churn_pts=2) |
 | **anchor_sites** | 3 |
 | **first_seen** | 2026-08-13 |
 | **last_verified** | 2026-09-11 @ `10150fd` |
-| **ratification_pending** | STRENGTHENED: feedback.ts:62-73 (c94feac) is a FOURTH hand-copied degraded-card clone alongside halyard.ts:99-114, audience.ts:107-123 and local.ts:52-57, with divergent family/projectId/detail. Each adapter still calls now() twice. Risk should rise, not fall. |
+| **ratification_pending** | STRENGTHENED: feedback.ts:62-73 (c94feac) is a FOURTH hand-copied degraded-card clone alongside halyard.ts:99-114, announce.ts:107-123 and local.ts:52-57, with divergent family/projectId/detail. Each adapter still calls now() twice. Risk should rise, not fall. |
 | **decision** | — |
 | **rationale** | — |
 
 **Risk rationale.** Three copies of the degraded `ProjectCard` literal with real divergences: local and
-halyard omit `family` while audience sets it; the `projectId` conventions differ; the `detail` prefixes
+halyard omit `family` while announce sets it; the `projectId` conventions differ; the `detail` prefixes
 differ. `ProjectCard`'s stated purpose is being the **one** render contract, so adding a required field
 means finding all three by hand — and the `downSources` banner keys off `health === 'unknown'` in all
 of them. Only two are asserted in any depth. A fourth adapter would copy it a fourth time. Related:

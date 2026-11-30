@@ -1,0 +1,556 @@
+// A stand-in backend for developing the Sessions view in a plain browser (`npm run dev`).
+// Nothing here runs inside the Tauri shell: `defaultSessionsApi` imports this file only when
+// `inTauri()` is false. Delete the file and that import when the mock is no longer wanted.
+//
+// It invents a dozen projects and about sixty sessions that cover every status and every
+// stage of the cache fuse, three terminals that are "already running" (to exercise
+// re-attaching), and a fake pty that prints a banner, echoes what is typed and exits on
+// `exit`. A fake agent session also writes a "transcript" a moment after it starts, so the
+// provisional row can be watched turning into a real one.
+
+import type { SessionsApi } from './api';
+import { encodeBase64 } from './format';
+import type {
+  LastEntryKind,
+  PtyDataEvent,
+  PtyExitEvent,
+  PtyInfo,
+  PtySpawnRequest,
+  SessionSummary,
+  TranscriptEntry,
+} from './types';
+
+const ROOT = 'C:/Users/dev/code';
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+/** Resuming anything in this folder fails, to show the missing-folder error. */
+const MISSING_FOLDER = `${ROOT}/spike-vector-search`;
+
+const PROJECTS: { name: string; ageMs: number; count: number }[] = [
+  { name: 'atlas-api', ageMs: 0, count: 9 },
+  { name: 'billing-service', ageMs: 0, count: 7 },
+  { name: 'docs-site', ageMs: 0, count: 6 },
+  { name: 'mobile-app', ageMs: 0, count: 8 },
+  { name: 'design-tokens', ageMs: 2 * HOUR, count: 4 },
+  { name: 'infra-terraform', ageMs: 9 * HOUR, count: 6 },
+  { name: 'data-pipeline', ageMs: 2 * DAY, count: 5 },
+  { name: 'search-indexer', ageMs: 5 * DAY, count: 4 },
+  { name: 'spike-vector-search', ageMs: 11 * DAY, count: 2 },
+  { name: 'legacy-importer', ageMs: 24 * DAY, count: 4 },
+  { name: 'hackweek-2025', ageMs: 71 * DAY, count: 3 },
+  { name: 'old-marketing-site', ageMs: 190 * DAY, count: 2 },
+];
+
+const TITLES = [
+  'Add rate limiting to the public endpoints',
+  'Fix flaky websocket reconnect test',
+  'Migrate invoices table to a partitioned layout',
+  'Rewrite the getting-started guide',
+  'Investigate crash on cold start',
+  'Bump dependencies and regenerate the lockfile',
+  'Extract the retry policy into its own module',
+  'Why is the nightly build twice as slow?',
+  'Add structured logging to the worker',
+  'Review the pull request for the cache layer',
+  'Port the date helpers to Temporal',
+  'Make the importer resumable after a failure',
+  'Tighten the types on the event bus',
+  'Draft the changelog for 4.2',
+  'Remove the feature flag for the new editor',
+  'Profile memory use in the indexer',
+  'Split the monolith config file per environment',
+  'Write a migration for nullable due dates',
+  'Add keyboard shortcuts to the command palette',
+  'Explain how the auth middleware decides scopes',
+  'Replace moment with date-fns in the reports module',
+  'Reproduce the timezone bug in the scheduler',
+  'Set up preview deployments for pull requests',
+  'Clean up dead code in the payments webhook handler with a very long title that should truncate',
+];
+
+const MODELS = ['claude-opus-4-5', 'claude-sonnet-4-5', 'claude-haiku-4-5'];
+const BRANCHES = ['main', 'feat/rate-limit', 'fix/reconnect', 'chore/deps', 'docs/guide', 'spike/partitioning'];
+
+/** Deterministic pseudo-random numbers, so the mock looks the same on every reload. */
+function rng(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function uuidFrom(rand: () => number): string {
+  const hex = (n: number) =>
+    Array.from({ length: n }, () => Math.floor(rand() * 16).toString(16)).join('');
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
+}
+
+interface Scripted {
+  project: string;
+  title: string;
+  lastEntry: LastEntryKind;
+  /** How long ago the transcript was last written. */
+  quietMs: number;
+  ttlSeconds: number;
+  /** How long ago the cache was last touched. */
+  touchedMs: number;
+  /** Has a running terminal in the mock backend from the start. */
+  hosted?: 'alive' | 'exited';
+  /** The transcript keeps being written, as if a session were running in another window. */
+  external?: boolean;
+}
+
+// One of everything the view has to show. The rest of the sessions are generated.
+const SCRIPTED: Scripted[] = [
+  { project: 'atlas-api', title: TITLES[0], lastEntry: 'tool_result', quietMs: 4_000, ttlSeconds: 3600, touchedMs: 4 * MIN, hosted: 'alive' },
+  { project: 'atlas-api', title: TITLES[1], lastEntry: 'assistant_text', quietMs: 4 * MIN + 10_000, ttlSeconds: 300, touchedMs: 4 * MIN + 10_000, hosted: 'alive' },
+  { project: 'billing-service', title: TITLES[2], lastEntry: 'tool_use', quietMs: 2 * MIN, ttlSeconds: 3600, touchedMs: 42 * MIN, hosted: 'alive' },
+  { project: 'docs-site', title: TITLES[3], lastEntry: 'assistant_text', quietMs: 53 * MIN, ttlSeconds: 3600, touchedMs: 53 * MIN, hosted: 'alive' },
+  { project: 'billing-service', title: TITLES[5], lastEntry: 'assistant_text', quietMs: 22 * MIN, ttlSeconds: 300, touchedMs: 22 * MIN, hosted: 'exited' },
+  { project: 'mobile-app', title: TITLES[4], lastEntry: 'tool_use', quietMs: 1_000, ttlSeconds: 300, touchedMs: 1_000, external: true },
+  { project: 'mobile-app', title: TITLES[6], lastEntry: 'assistant_text', quietMs: 3 * MIN, ttlSeconds: 300, touchedMs: 3 * MIN },
+  { project: 'docs-site', title: TITLES[7], lastEntry: 'assistant_text', quietMs: 25 * MIN, ttlSeconds: 3600, touchedMs: 25 * MIN },
+  { project: 'atlas-api', title: TITLES[8], lastEntry: 'assistant_text', quietMs: 35 * MIN, ttlSeconds: 300, touchedMs: 35 * MIN },
+];
+
+interface MockPty {
+  info: PtyInfo;
+  output: Uint8Array[];
+  line: string;
+}
+
+export interface MockOptions {
+  now?: () => number;
+}
+
+export function createMockApi(options: MockOptions = {}): SessionsApi {
+  const now = options.now ?? (() => Date.now());
+  const t0 = now();
+  const rand = rng(20261129);
+  const encoder = new TextEncoder();
+
+  const sessions = new Map<string, SessionSummary>();
+  const external = new Set<string>();
+  const ptys = new Map<string, MockPty>();
+  const dataHandlers = new Set<(e: PtyDataEvent) => void>();
+  const exitHandlers = new Set<(e: PtyExitEvent) => void>();
+  let picked = 0;
+
+  function addSession(project: string, fields: Partial<SessionSummary> & { lastActivityMs: number }): SessionSummary {
+    const id = uuidFrom(rand);
+    const contextTokens = 20_000 + Math.floor(rand() * 160_000);
+    const summary: SessionSummary = {
+      id,
+      source: 'claude-code',
+      storeKey: `C--Users-dev-code-${project}`,
+      projectDir: `${ROOT}/${project}`,
+      title: null,
+      lastPrompt: null,
+      gitBranch: BRANCHES[Math.floor(rand() * BRANCHES.length)],
+      model: MODELS[Math.floor(rand() * MODELS.length)],
+      permissionMode: rand() < 0.3 ? 'acceptEdits' : 'default',
+      startedAtMs: fields.lastActivityMs - Math.floor(rand() * 3 * HOUR) - 5 * MIN,
+      fileMtimeMs: fields.lastActivityMs,
+      fileSizeBytes: 40_000 + Math.floor(rand() * 900_000),
+      lastEntry: 'assistant_text',
+      lastStopReason: 'end_turn',
+      cache: null,
+      contextTokens,
+      totalCostUsd: Math.round(rand() * 900) / 100,
+      ...fields,
+    };
+    sessions.set(id, summary);
+    return summary;
+  }
+
+  for (const s of SCRIPTED) {
+    const summary = addSession(s.project, {
+      title: s.title,
+      lastPrompt: s.title,
+      lastActivityMs: t0 - s.quietMs,
+      lastEntry: s.lastEntry,
+      lastStopReason: s.lastEntry === 'assistant_text' ? 'end_turn' : 'tool_use',
+    });
+    summary.cache = {
+      lastTouchMs: t0 - s.touchedMs,
+      ttlSeconds: s.ttlSeconds,
+      cachedTokens: Math.round((summary.contextTokens ?? 0) * 0.95),
+    };
+    if (s.external) external.add(summary.id);
+    if (s.hosted) {
+      const ptyId = `mock-pty-${ptys.size + 1}`;
+      const alive = s.hosted === 'alive';
+      ptys.set(ptyId, {
+        info: {
+          ptyId,
+          cwd: summary.projectDir,
+          program: 'claude',
+          args: ['--resume', summary.id],
+          sessionId: summary.id,
+          profileId: 'claude',
+          title: s.title,
+          startedAtMs: summary.startedAtMs ?? t0,
+          alive,
+          exitCode: alive ? null : 0,
+        },
+        output: [
+          encoder.encode(
+            `\x1b[2mMock terminal: this session was already running when the window opened.\x1b[0m\r\n` +
+              `${s.title}\r\n\r\n` +
+              (alive ? '> ' : 'Session ended.\r\n'),
+          ),
+        ],
+        line: '',
+      });
+    }
+  }
+
+  // A plain terminal that was already open.
+  ptys.set('mock-pty-shell', {
+    info: {
+      ptyId: 'mock-pty-shell',
+      cwd: `${ROOT}/atlas-api`,
+      program: '',
+      args: [],
+      sessionId: null,
+      profileId: 'shell',
+      title: 'Terminal',
+      startedAtMs: t0 - 18 * MIN,
+      alive: true,
+      exitCode: null,
+    },
+    output: [encoder.encode(`Mock terminal in ${ROOT}/atlas-api\r\n$ `)],
+    line: '',
+  });
+
+  // The generated rest: idle sessions spread back in time behind each project's newest.
+  for (const p of PROJECTS) {
+    const scripted = SCRIPTED.filter((s) => s.project === p.name).length;
+    for (let i = scripted; i < p.count; i++) {
+      const lastActivityMs = t0 - p.ageMs - (i + 1) * (3 * HOUR + Math.floor(rand() * 20 * HOUR));
+      const title = TITLES[Math.floor(rand() * TITLES.length)];
+      const roll = rand();
+      addSession(p.name, {
+        // Mostly titled; some fall back to the last prompt, a few have neither.
+        title: roll < 0.75 ? title : null,
+        lastPrompt: roll < 0.93 ? title : null,
+        lastActivityMs,
+        cache: { lastTouchMs: lastActivityMs, ttlSeconds: rand() < 0.5 ? 300 : 3600, cachedTokens: 30_000 + Math.floor(rand() * 120_000) },
+      });
+    }
+  }
+
+  function emit(pty: MockPty, text: string): void {
+    const bytes = encoder.encode(text);
+    pty.output.push(bytes);
+    const event: PtyDataEvent = { ptyId: pty.info.ptyId, dataB64: encodeBase64(bytes) };
+    for (const h of dataHandlers) h(event);
+  }
+
+  function exit(pty: MockPty, exitCode: number | null): void {
+    if (!pty.info.alive) return;
+    pty.info = { ...pty.info, alive: false, exitCode };
+    for (const h of exitHandlers) h({ ptyId: pty.info.ptyId, exitCode });
+  }
+
+  /** The fake agent "writes its transcript": the session shows up in the next scan. */
+  function touchSession(pty: MockPty, change: (s: SessionSummary) => void): void {
+    const id = pty.info.sessionId;
+    if (!id) return;
+    const t = now();
+    const s: SessionSummary = sessions.get(id) ?? {
+      id,
+      source: 'claude-code',
+      storeKey: 'mock-new',
+      projectDir: pty.info.cwd,
+      title: null,
+      lastPrompt: null,
+      gitBranch: 'main',
+      model: MODELS[0],
+      permissionMode: 'default',
+      startedAtMs: pty.info.startedAtMs,
+      lastActivityMs: t,
+      fileMtimeMs: t,
+      fileSizeBytes: 0,
+      lastEntry: 'other',
+      lastStopReason: null,
+      cache: null,
+      contextTokens: null,
+      totalCostUsd: 0,
+    };
+    const next = { ...s, lastActivityMs: t, fileMtimeMs: t, fileSizeBytes: s.fileSizeBytes + 2048 };
+    change(next);
+    sessions.set(id, next);
+  }
+
+  function runLine(pty: MockPty, line: string): void {
+    const prompt = pty.info.sessionId ? '> ' : '$ ';
+    if (line.trim() === 'exit') {
+      emit(pty, 'Session ended.\r\n');
+      exit(pty, 0);
+      return;
+    }
+    if (!line.trim()) {
+      emit(pty, prompt);
+      return;
+    }
+    if (!pty.info.sessionId) {
+      emit(pty, `mock: ${line}: nothing runs here\r\n${prompt}`);
+      return;
+    }
+    touchSession(pty, (s) => {
+      s.title ??= line.slice(0, 120);
+      s.lastPrompt = line;
+      s.lastEntry = 'user';
+    });
+    setTimeout(() => {
+      if (!pty.info.alive) return;
+      emit(pty, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`);
+      touchSession(pty, (s) => {
+        s.lastEntry = 'assistant_text';
+        s.lastStopReason = 'end_turn';
+        s.contextTokens = (s.contextTokens ?? 18_000) + 1200;
+        s.cache = { lastTouchMs: now(), ttlSeconds: 300, cachedTokens: s.contextTokens };
+        s.totalCostUsd = Math.round(((s.totalCostUsd ?? 0) + 0.04) * 100) / 100;
+      });
+    }, 2500);
+  }
+
+  return {
+    async sessionsScan(modifiedSinceMs) {
+      const t = now();
+      for (const id of external) {
+        const s = sessions.get(id);
+        if (s) {
+          sessions.set(id, {
+            ...s,
+            lastActivityMs: t,
+            fileMtimeMs: t,
+            cache: s.cache && { ...s.cache, lastTouchMs: t },
+          });
+        }
+      }
+      const all = [...sessions.values()];
+      return structuredClone(
+        modifiedSinceMs === undefined ? all : all.filter((s) => s.fileMtimeMs >= modifiedSinceMs),
+      );
+    },
+
+    async sessionTranscript(_storeKey, id) {
+      const s = sessions.get(id);
+      if (!s) throw `No transcript found for session ${id}`;
+      return mockTranscript(s);
+    },
+
+    async ptySpawn(req: PtySpawnRequest) {
+      if (req.cwd === MISSING_FOLDER) throw `The folder does not exist: ${req.cwd}`;
+      const pty: MockPty = {
+        info: {
+          ptyId: req.ptyId,
+          cwd: req.cwd,
+          program: req.program,
+          args: req.args,
+          sessionId: req.sessionId ?? null,
+          profileId: req.profileId ?? null,
+          title: req.title ?? null,
+          startedAtMs: now(),
+          alive: true,
+          exitCode: null,
+        },
+        output: [],
+        line: '',
+      };
+      ptys.set(req.ptyId, pty);
+      const command = [req.program || 'shell', ...req.args].join(' ');
+      setTimeout(() => {
+        emit(
+          pty,
+          `\x1b[2mMock terminal: no real process is running.\x1b[0m\r\n` +
+            `${command}\r\n` +
+            `in ${req.cwd}\r\n\r\n` +
+            `Type and press Enter. Type \x1b[1mexit\x1b[0m to end.\r\n` +
+            (req.sessionId ? '> ' : '$ '),
+        );
+      }, 30);
+      if (req.sessionId) setTimeout(() => pty.info.alive && touchSession(pty, () => {}), 2000);
+      return { ...pty.info };
+    },
+
+    async ptyWrite(ptyId, data) {
+      const pty = ptys.get(ptyId);
+      if (!pty?.info.alive) return;
+      for (const ch of data) {
+        if (ch === '\r' || ch === '\n') {
+          emit(pty, '\r\n');
+          const line = pty.line;
+          pty.line = '';
+          runLine(pty, line);
+        } else if (ch === '\x7f' || ch === '\b') {
+          if (pty.line) {
+            pty.line = pty.line.slice(0, -1);
+            emit(pty, '\b \b');
+          }
+        } else if (ch === '\x03') {
+          pty.line = '';
+          emit(pty, `^C\r\n${pty.info.sessionId ? '> ' : '$ '}`);
+        } else if (ch >= ' ') {
+          pty.line += ch;
+          emit(pty, ch);
+        }
+      }
+    },
+
+    async ptyResize() {},
+
+    async ptyKill(ptyId) {
+      const pty = ptys.get(ptyId);
+      if (pty) exit(pty, null);
+    },
+
+    async ptyForget(ptyId) {
+      ptys.delete(ptyId);
+    },
+
+    async ptyList() {
+      return [...ptys.values()].map((p) => ({ ...p.info }));
+    },
+
+    async ptySnapshot(ptyId) {
+      const pty = ptys.get(ptyId);
+      if (!pty) throw `No terminal with id ${ptyId}`;
+      const total = pty.output.reduce((n, b) => n + b.length, 0);
+      const all = new Uint8Array(total);
+      let at = 0;
+      for (const b of pty.output) {
+        all.set(b, at);
+        at += b.length;
+      }
+      return encodeBase64(all);
+    },
+
+    async pickFolder() {
+      picked++;
+      return `${ROOT}/picked-folder-${picked}`;
+    },
+
+    onPtyData(handler) {
+      dataHandlers.add(handler);
+      return () => dataHandlers.delete(handler);
+    },
+
+    onPtyExit(handler) {
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
+    },
+
+    async ready() {},
+  };
+}
+
+/** A plausible conversation: prose, a code block, tool calls with results, an error, thinking. */
+function mockTranscript(s: SessionSummary): TranscriptEntry[] {
+  const start = s.startedAtMs ?? s.lastActivityMs - 20 * MIN;
+  const step = Math.max(1000, Math.floor((s.lastActivityMs - start) / 8));
+  let n = 0;
+  const at = () => start + step * n;
+  const id = () => `${s.id}-${n++}`;
+  const title = s.title ?? s.lastPrompt ?? 'Take a look at the failing test';
+  return [
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'user',
+      model: null,
+      blocks: [{ kind: 'text', text: `${title}.\n\nStart with \`src/server/limits.ts\` and keep the change small.` }],
+    },
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'assistant',
+      model: s.model,
+      blocks: [
+        { kind: 'thinking', text: 'The request is narrow. Read the file first, then check who calls it before changing the signature.' },
+        { kind: 'text', text: "I'll read the current implementation and its callers first." },
+        { kind: 'tool_use', name: 'Read', inputPreview: '{ "file_path": "src/server/limits.ts" }' },
+      ],
+    },
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'user',
+      model: null,
+      blocks: [
+        {
+          kind: 'tool_result',
+          isError: false,
+          preview:
+            "export function allow(key: string): boolean {\n  const bucket = buckets.get(key) ?? newBucket();\n  return bucket.take(1);\n}\n// <script>alert('this is file content, shown as text')</script>",
+        },
+      ],
+    },
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'assistant',
+      model: s.model,
+      blocks: [
+        { kind: 'tool_use', name: 'Bash', inputPreview: '{ "command": "npm test -- limits" }' },
+      ],
+    },
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'user',
+      model: null,
+      blocks: [
+        {
+          kind: 'tool_result',
+          isError: true,
+          preview: 'FAIL src/server/limits.test.ts\n  ✕ refills after the window (31 ms)\n\nExpected: true\nReceived: false',
+        },
+      ],
+    },
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'assistant',
+      model: s.model,
+      blocks: [
+        {
+          kind: 'text',
+          text:
+            'The bucket never refills because the window start is only set once. Two changes:\n\n' +
+            '1. Reset `windowStart` when the window has passed.\n' +
+            '2. Take the clock as a parameter so the test does not sleep.\n\n' +
+            '```ts\nif (now - bucket.windowStart >= WINDOW_MS) {\n  bucket.tokens = LIMIT;\n  bucket.windowStart = now;\n}\n```\n\n' +
+            'Raw HTML in a reply stays text: <img src=x onerror="alert(1)"> and <b>this is not bold</b>.\n\n' +
+            'Background on the algorithm: [token bucket](https://en.wikipedia.org/wiki/Token_bucket).',
+        },
+        { kind: 'tool_use', name: 'Edit', inputPreview: '{ "file_path": "src/server/limits.ts", "old_string": "return bucket.take(1);", "new_string": "refill(bucket, now);\\n  return bucket.take(1);" }' },
+      ],
+    },
+    {
+      uuid: id(),
+      timestampMs: at(),
+      role: 'user',
+      model: null,
+      blocks: [{ kind: 'tool_result', isError: false, preview: 'The file src/server/limits.ts has been updated.' }],
+    },
+    {
+      uuid: id(),
+      timestampMs: s.lastActivityMs,
+      role: 'assistant',
+      model: s.model,
+      blocks: [
+        {
+          kind: 'text',
+          text: 'Done. The limiter now refills each window and the test passes without sleeping.\n\n| File | Change |\n| --- | --- |\n| `limits.ts` | refill per window |\n| `limits.test.ts` | inject the clock |\n\nWant me to apply the same pattern to the upload endpoint?',
+        },
+      ],
+    },
+  ];
+}

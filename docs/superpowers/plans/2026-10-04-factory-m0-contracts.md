@@ -10,7 +10,7 @@
 
 **Tech Stack:** Rust 2021 (toolchain 1.93), `serde` 1, `serde_json` 1, `schemars` 1.2, `sha2` 0.10, std threads and `mpsc`. No async, no new crates.
 
-**Spec:** The ReqDrive factory design v0.4, in the private nexus repository: https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-10-04-reqdrive-factory-design.md
+**Spec:** The ReqDrive factory design v0.4, which is kept in a private repository.
 
 The protocol monitor, the kit's violation mapping, the `harness-fake` changes and the widened
 `CapBreach` / `Stall` / `OracleTampering` rows come from the SP-2a supervisor spec in this
@@ -563,7 +563,7 @@ In `crates/harness-protocol/src/types.rs`, inside `mod tests`, add:
     fn order_0_1() -> serde_json::Value {
         json!({
             "unit_id": "u1",
-            "work_item": {"kind": "issue", "ref": "adbarc92/audience#82"},
+            "work_item": {"kind": "issue", "ref": "owner/example-app#82"},
             "tier": "t1",
             "task": "one line",
             "repo": {"url": "https://example.invalid/r.git", "slug": "example/r", "base_branch": "main"},
@@ -2048,7 +2048,7 @@ Register the module in `crates/harness-protocol/src/lib.rs`:
 --- a/crates/harness-protocol/src/lib.rs
 +++ b/crates/harness-protocol/src/lib.rs
 @@ -6,11 +6,13 @@
- //! `docs/specs/2026-09-14-swappable-harness-design.md` §3.
+ //! design, which is kept in a private repository.
  
  mod codec;
 +mod hash;
@@ -5502,7 +5502,7 @@ mod tests {
     fn a_case_sets_the_tier_and_keeps_everything_else_from_the_override() {
         let mut over = work_order(Tier::T3);
         over.unit_id = "override-7".into();
-        over.repo.slug = "adbarc92/command-center-agent-sandbox".into();
+        over.repo.slug = "owner/sandbox".into();
         let mut cfg = KitConfig::new(vec!["harness".into()]);
         assert_eq!(order_for(&cfg, Tier::T2), work_order(Tier::T2));
 
@@ -5777,8 +5777,8 @@ fn sandbox_order() -> WorkOrder {
     let mut order = work_order(Tier::T3);
     order.unit_id = "override-7".into();
     order.branch = "agent/override-7".into();
-    order.repo.url = "https://github.com/adbarc92/command-center-agent-sandbox.git".into();
-    order.repo.slug = "adbarc92/command-center-agent-sandbox".into();
+    order.repo.url = "https://github.com/owner/sandbox.git".into();
+    order.repo.slug = "owner/sandbox".into();
     order
 }
 
@@ -5814,7 +5814,7 @@ fn an_inline_work_order_reaches_the_harness_in_every_case() {
     for line in units {
         assert!(
             line.starts_with(
-                "harness-fake unit override-7 on adbarc92/command-center-agent-sandbox \
+                "harness-fake unit override-7 on owner/sandbox \
                  branch agent/override-7 tier "
             ),
             "{line}"
@@ -5990,7 +5990,7 @@ The kit's README will carry a complete work order for the sandbox repository. A 
             .and_then(|rest| rest.split("```").next())
             .expect("the README has a json example");
         let order = parse_work_order(json).expect("the README's example is valid");
-        assert_eq!(order.repo.slug, "adbarc92/command-center-agent-sandbox");
+        assert_eq!(order.repo.slug, "owner/sandbox");
     }
 ```
 
@@ -6049,7 +6049,7 @@ it. The two version cases stop at `initialize` and send no work order.
 
 ## The sandbox repository
 
-Point a real harness at `adbarc92/command-center-agent-sandbox`. It exists to be changed by agents.
+Point a real harness at `owner/sandbox`. It exists to be changed by agents.
 Do not point the kit at a repository you care about: a conformant harness builds a branch in it.
 
 This is a complete work order for it. Replace `work_item.ref` with a real issue in that repository.
@@ -6057,12 +6057,12 @@ This is a complete work order for it. Replace `work_item.ref` with a real issue 
 ```json
 {
   "unit_id": "conformance-sandbox-1",
-  "work_item": { "kind": "issue", "ref": "adbarc92/command-center-agent-sandbox#1" },
+  "work_item": { "kind": "issue", "ref": "owner/sandbox#1" },
   "tier": "t1",
   "task": "Conformance run against the sandbox repository.",
   "repo": {
-    "url": "https://github.com/adbarc92/command-center-agent-sandbox.git",
-    "slug": "adbarc92/command-center-agent-sandbox",
+    "url": "https://github.com/owner/sandbox.git",
+    "slug": "owner/sandbox",
     "base_branch": "main"
   },
   "branch": "agent/conformance-sandbox-1",
@@ -6404,9 +6404,9 @@ interrupt means are the caller's decisions.
 ## The contract
 
 `contract/harness-protocol.contract.json` is the JSON Schema for every message, pinned by canonical
-SHA-256 in `tests/contract.rs` and registered in NEXUS `docs/contracts/README.md`. To change the
-protocol on purpose, re-bless with `HARNESS_PROTOCOL_BLESS=1 cargo test -p harness-protocol --test
-contract`, update the pinned hash, and update the NEXUS registry row in the same change.
+SHA-256 in `tests/contract.rs` and registered in the owner's private contract registry. To change
+the protocol on purpose, re-bless with `HARNESS_PROTOCOL_BLESS=1 cargo test -p harness-protocol
+--test contract`, update the pinned hash, and update the registry row in the same change.
 
 ## Checking your harness
 

@@ -79,7 +79,7 @@ Road below. **This handoff is the deliverable — do not auto-dispatch; the user
   outright with no collision risk.
 - **Depends on / blocks:** **blocks the human's P3 spike** (they run gates 2–5 against this build).
 - **Done when:** `cd cockpit/ui && npm run sidecar` then `cargo build --manifest-path src-tauri/Cargo.toml`
-  exits 0, and `npm run tauri dev` launches a window where "show" renders Audience (`:3000`) inside the
+  exits 0, and `npm run tauri dev` launches a window where "show" renders a private announcements app (`:3000`) inside the
   placeholder rect and "hide"/resize reposition it. (Agent proves it *builds + renders*; the timed/visual
   gates are the human's.)
 - **Verify:** `npm run sidecar && cargo build --manifest-path src-tauri/Cargo.toml; echo "EXIT=$?"`

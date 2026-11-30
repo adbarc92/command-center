@@ -113,7 +113,7 @@ signal does not block implementation.
   `cockpit/plugin-sdk/`, `plugins/reference/`. Merged conflict-free.
 - **Lane A** (app-plugin core): `src-tauri/src/plugins/*` (manifest/discovery/lifecycle already
   on main, extended), Tauri `unstable` pinned `=2.11.2`, `capabilities/default.json` `app::*`
-  capability, Audience proving manifest + dev-list discovery. Merged conflict-free.
+  capability, the proving manifest for a private announcements app + dev-list discovery. Merged conflict-free.
 - **Lane S** (this integration, single writer of the three shared files):
   - `tauri.conf.json`: host CSP — `frame-src http://ccplugin.localhost` + `connect-src` for
     fleetd (`127.0.0.1:8787` http/ws).
@@ -153,16 +153,16 @@ an automated run. Steps:
 1. **Dev seam env** (so `ccplugin://` + app discovery resolve to the repo in dev):
    - `CC_VIEW_PLUGINS_DEV=<repo>/plugins`
    - `CC_PLUGIN_SDK=<repo>/cockpit/plugin-sdk/index.js`  (served as `<id>/sdk.js`)
-   - `CC_APP_PLUGINS_DEV=<repo>/cockpit/ui/src-tauri/app-plugins`  (for the Audience app tab)
+   - `CC_APP_PLUGINS_DEV=<repo>/cockpit/ui/src-tauri/app-plugins`  (for the ANNOUNCE app tab)
 2. **Dev:** `cd cockpit/ui && npm run desktop` (or `tauri dev`). Verify:
    - Switcher shows FLEET (default, ops grid unchanged) + PROJECTS + REFERENCE (view-plugin) +
-     AUDIENCE (app-plugin).
+     ANNOUNCE (app-plugin).
    - REFERENCE → sandboxed iframe renders, `plugin-hello`→`ready` completes, a policed `launch`
      round-trips, `command-ack` rejection path fires; **no network** from the plugin.
-   - AUDIENCE → native webview appears over the reserved rect; resize the window and confirm the
+   - ANNOUNCE → native webview appears over the reserved rect; resize the window and confirm the
      webview stays glued; trigger a host overlay (stage a REAL launch) and confirm the webview
      **parks off-screen** (hide-on-overlay across the native boundary), then restores on close.
-   - Switch AUDIENCE→FLEET→AUDIENCE with no leak / no orphaned webview; Fleet state preserved.
+   - Switch ANNOUNCE→FLEET→ANNOUNCE with no leak / no orphaned webview; Fleet state preserved.
    - Verify Vite HMR still works under the new host CSP (P4 spike gate d).
 3. **Packaged:** `npm run bundle` → run `target/release/*app*.exe`; repeat the above. Confirm the
    `ccplugin://` scheme + child webview both work in the packaged build (no dev server).
@@ -178,7 +178,7 @@ app-plugin checklist unmeasurable until fixed.
 **Environment note.** `cockpit/ui/node_modules` was empty at session start (collateral from the
 2026-08-09 cleanup), so `npm run check` / `npm test` failed with `'vitest' is not recognized` —
 a toolchain failure, not a code failure. `npm ci` restored it. Port 8080 was held by an unrelated
-`purposefull` Spring Boot process which exited on its own before launch.
+Spring Boot process which exited on its own before launch.
 
 | Item | Result |
 |---|---|
@@ -186,7 +186,7 @@ a toolchain failure, not a code failure. `npm ci` restored it. Port 8080 was hel
 | 1.2 fleet regression canary | not run |
 | 1.3 REFERENCE view-plugin | not run |
 | 1.4 command policy round-trip | not run |
-| **1.5 AUDIENCE activation** | **FAIL — UI froze on tab click (root-caused + fixed, see below)** |
+| **1.5 ANNOUNCE activation** | **FAIL — UI froze on tab click (root-caused + fixed, see below)** |
 | 1.6 rect glue on resize | not run |
 | 1.7 park-on-overlay | not run |
 | 1.8 no leak on switch | not run |
@@ -232,12 +232,12 @@ checkpoint-per-item. Nine of eleven items had never been executed before this ru
 
 **Environment notes — two of these invalidate assumptions the handoff was written on.**
 
-- `docker ps` was empty at preflight, but `docker ps -a` was **not**: `audience-minio-1`,
-  `audience-postgres-1` and `audience-redis-1` sat in **`Created`** state, left behind by Smoke
-  run 1. They broke the first AUDIENCE launch outright:
-  `Conflict. The container name "/audience-redis-1" is already in use`.
+- `docker ps` was empty at preflight, but `docker ps -a` was **not**: `announce-minio-1`,
+  `announce-postgres-1` and `announce-redis-1` sat in **`Created`** state, left behind by Smoke
+  run 1. They broke the first ANNOUNCE launch outright:
+  `Conflict. The container name "/announce-redis-1" is already in use`.
 - **The handoff's "images are prebuilt, so no 20-min build" is wrong.** `compose build` runs
-  regardless; it rebuilt `audience-video` and `audience-ai_content` before `up`.
+  regardless; it rebuilt `announce-video` and `announce-ai_content` before `up`.
 - The pre-warmed Tauri build was stale after `main` merged up — the `app` crate rebuilt cold
   (16m22s). Budget that for the packaged pass too.
 
@@ -250,7 +250,7 @@ checkpoint-per-item. Nine of eleven items had never been executed before this ru
 | 1.3c no network from plugin | **PASS** — `connect-src 'none'` delivered on the plugin document |
 | 1.4a policed `launch` round-trip | **PARTIAL** — bridge round-trip works; terminal ack is `REJECTED (sink-error)` from **D-3** |
 | 1.4b `command-ack` rejection path | **PASS** — `REJECTED (real-requires-confirm)`, correct reasonClass |
-| **1.5 AUDIENCE activation** | **PASS — 1,127 samples, 0 unresponsive** |
+| **1.5 ANNOUNCE activation** | **PASS — 1,127 samples, 0 unresponsive** |
 | 1.6 rect glue on resize | **PASS** |
 | 1.7 park-on-overlay | **BLOCKED** by **D-3** — overlay unreachable, mechanism untested |
 | 1.8 no leak on switch | **PASS** |
@@ -353,7 +353,7 @@ make it exit *promptly*.
 
 #### D-5 — a failed app-plugin launch is invisible in the UI *(NOT fixed)*
 
-The first AUDIENCE launch failed on the container-name conflict and the UI showed **nothing** — no
+The first ANNOUNCE launch failed on the container-name conflict and the UI showed **nothing** — no
 chip, no error state. `plugin_launch` returns "dispatched", so there is no rejected promise, and the
 background failure never reached the shell. Operator comment: *"It's empty, and I see no UX to
 indicate anything is loading, which is a problem in itself."*
@@ -415,25 +415,25 @@ three-week-old build).
 
 | Item | Result |
 |---|---|
-| 2.1 switcher renders | **PASS** — FLEET · PROJECTS · REFERENCE. AUDIENCE correctly absent (see note) |
-| 2.1b AUDIENCE with dev discovery root | **PASS** |
+| 2.1 switcher renders | **PASS** — FLEET · PROJECTS · REFERENCE. ANNOUNCE correctly absent (see note) |
+| 2.1b ANNOUNCE with dev discovery root | **PASS** |
 | 2.2 fleet regression canary | **BLOCKED** by **D-3** |
 | **2.3a REFERENCE iframe renders (packaged)** | **PASS — first time the view-plugin runtime has ever worked packaged** |
 | 2.3b `plugin-hello`→`ready` | **PASS** — `connected · caps: log-append, real-launch-confirm` |
 | 2.3c no network from plugin | **NOT RUN** — release build has no devtools (F12 confirmed dead); criterion unreachable |
 | **2.4 view-plugin receives state (D-7)** | **PASS** — badge read `DAEMON: DEGRADED`, i.e. off its static `DAEMON: ?` default |
 | 2.4a policed `launch` round-trip | **NOT RUN** — the demo-launch button was never exercised this run (gap in the run, not a defect) |
-| **2.5 AUDIENCE activation responsiveness** | **PASS — 632 samples, 0 unresponsive**, across compose-up and a 0→10 container ramp |
-| 2.5b Audience web app renders | **PASS** — real content in the embedded child webview |
+| **2.5 ANNOUNCE activation responsiveness** | **PASS — 632 samples, 0 unresponsive**, across compose-up and a 0→10 container ramp |
+| 2.5b The announcements app's web app renders | **PASS** — real content in the embedded child webview |
 | 2.6 rect glue on resize | **PASS** (see verbatim note) |
 | 2.7 park-on-overlay | **BLOCKED** by **D-3** |
 | **2.8 no leak on switch** | **PASS — measured**, 3 switch cycles: webview2 procs 31→31, mem +0.19% (noise), app threads 29→28 |
 | **2.9 Gate 5 — teardown + exit** | **PASS** — 10 containers → **0**, process exit **5.27 s**, `fleetd-serve` reaped, port 8787 released |
 
-**2.1's AUDIENCE note — not a defect.** `PluginManager::roots()` (`manager.rs:35`) has only two
+**2.1's ANNOUNCE note — not a defect.** `PluginManager::roots()` (`manager.rs:35`) has only two
 roots: `CC_APP_PLUGINS_DEV` and `~/.command-center/app-plugins`. Unlike view-plugins there is
-deliberately **no packaged resource root**, and the audience manifest is a dev fixture (it hard-codes
-`"cwd": "D:/MajorProjects/CURRENT/audience"`). A clean packaged build correctly shows no app-plugin.
+deliberately **no packaged resource root**, and the announce manifest is a dev fixture (it hard-codes
+`"cwd": "D:/projects/announce"`). A clean packaged build correctly shows no app-plugin.
 Items 2.5/2.6/2.8 were then run with `CC_APP_PLUGINS_DEV` set — recorded honestly as **packaged
 binary, dev discovery seam**; discovery is not what those items test, embedding is.
 
@@ -446,7 +446,7 @@ observation to start from.
 away."* That is **not** a pass; it is an unobserved item. The 1 Hz trace is what scored it. This is
 the case Smoke run 2 never produced and the reason the sampler runs by default.
 
-**A premature D-5 was avoided.** The operator first reported the AUDIENCE pane as *"empty pane, no
+**A premature D-5 was avoided.** The operator first reported the ANNOUNCE pane as *"empty pane, no
 error, no spinner"* — the exact D-5 signature. The instrument contradicted it: containers had been up
 for only 9–15 s and the health/ready gates had not yet passed. On re-run with
 `http://localhost:8080/health` → **200** and `http://localhost:3000` → **307** (both inside
@@ -527,17 +527,17 @@ The gap is integration-boundary and **bundle-content** coverage, not unit covera
 passed** (+3, the new ratchet) · `npm test` **139 passed** (+2, the D-7 proxy lane) ·
 `npm run check` **354 files, 0 errors / 0 warnings**.
 
-**Residue after the run:** 0 `audience` containers, 0 `app`/`fleetd-serve` processes, port 8787 free.
+**Residue after the run:** 0 `announce` containers, 0 `app`/`fleetd-serve` processes, port 8787 free.
 
 ### Smoke run 4 — 2026-09-14 (dev) → **1.10 PASS**; 1.2 and 1.7 dropped
 
-Run alongside NEXUS `SMOKE-LAP-01` items 8–12 (results are recorded there). Cockpit started with
-`npm run desktop` on `main` @ `5982958`. The sidecar health-gated at `http://127.0.0.1:8787/health`
-and logged `health OK — cockpit may connect`.
+Run alongside items 8–12 of the owner's private smoke checklist (results are recorded there).
+Cockpit started with `npm run desktop` on `main` @ `5982958`. The sidecar health-gated at
+`http://127.0.0.1:8787/health` and logged `health OK — cockpit may connect`.
 
 | Item | Result |
 |---|---|
-| 1.2 fleet regression canary | **DROPPED** by the operator. It needs real units in `fleetd`, meaning agent containers and real spend. Deferred until Dispatch (NEXUS GAP-S05) exists. |
+| 1.2 fleet regression canary | **DROPPED** by the operator. It needs real units in `fleetd`, meaning agent containers and real spend. Deferred until Dispatch (a planned feature) exists. |
 | 1.7 park-on-overlay | **DROPPED** for the same reason: it needs a unit parked in `awaiting_oracle_approval`. |
 | **1.10 HMR under host CSP** | **PASS.** With the devtools Console open, the agent changed `Dashboard.svelte`'s wordmark to `PROJECT BOARD · HMR`. The operator saw it **"changed in place"**, with no blank flash or reload, and **"no new red errors"** in the Console, so nothing `Refused to connect` and no CSP violation. The Vite log agrees: `[vite] (client) hmr update /src/views/Dashboard.svelte`, not a page reload. The edit was reverted, and `git diff` is empty. |
 

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   newBoard,
   pollHalyard,
-  pollAudience,
+  pollAnnounce,
   pollFeedback,
   pollLocal,
   seedFleet,
@@ -15,8 +15,8 @@ import {
   replaceSource,
 } from './store';
 import type { HalyardReader } from './adapters/halyard';
-import type { AudienceReader } from './adapters/audience';
-import type { FeedbackReader, TelltaleIssue } from './adapters/feedback';
+import type { AnnounceReader } from './adapters/announce';
+import type { FeedbackReader, FeedbackIssue } from './adapters/feedback';
 import type { LocalReader } from './adapters/local';
 import type { Snapshot } from '../types';
 
@@ -27,20 +27,20 @@ const halyardReader = (statuses: any[], queue: any[] = []): HalyardReader => ({
   status: async () => statuses,
   queue: async () => queue,
 });
-const audienceReader = (alive: boolean, posts: any[] = []): AudienceReader => ({
+const announceReader = (alive: boolean, posts: any[] = []): AnnounceReader => ({
   health: async () => alive,
   posts: async () => posts,
 });
-const feedbackIssue = (over: Partial<TelltaleIssue> = {}): TelltaleIssue => ({
-  repo: 'adbarc92/hexy', number: 1, title: 'crash on launch', body: '',
-  kind: 'crash', project: 'hexy', isOpen: true, hasAssignee: false,
+const feedbackIssue = (over: Partial<FeedbackIssue> = {}): FeedbackIssue => ({
+  repo: 'example-org/example-app', number: 1, title: 'crash on launch', body: '',
+  kind: 'crash', project: 'example-app', isOpen: true, hasAssignee: false,
   createdIso: '2026-06-08T12:00:00Z', updatedIso: '2026-06-08T12:00:00Z',
-  labels: ['telltale', 'telltale:crash'],
-  url: 'https://github.com/adbarc92/hexy/issues/1',
+  labels: ['feedback', 'feedback:crash'],
+  url: 'https://github.com/example-org/example-app/issues/1',
   ...over,
 });
 const feedbackReader = (
-  issues: TelltaleIssue[] = [],
+  issues: FeedbackIssue[] = [],
   errors: Array<{ project: string; message: string }> = [],
 ): FeedbackReader => ({ issues: async () => ({ issues, errors }) });
 
@@ -73,14 +73,14 @@ describe('board composition', () => {
       {},
       NOW,
     );
-    // Audience backend DOWN
-    board = await pollAudience(board, audienceReader(false), {}, NOW);
+    // Announcements-app backend DOWN
+    board = await pollAnnounce(board, announceReader(false), {}, NOW);
 
     const halyard = cardList(board).find((c) => c.source === 'halyard')!;
-    const audience = cardList(board).find((c) => c.source === 'audience')!;
+    const announce = cardList(board).find((c) => c.source === 'announce')!;
     expect(halyard.health).toBe('ok'); // unaffected
     expect(halyard.stage).toBe('Live');
-    expect(audience.health).toBe('unknown'); // greyed
+    expect(announce.health).toBe('unknown'); // greyed
   });
 
   it('re-polling a source replaces only its cards', async () => {
@@ -139,10 +139,10 @@ describe('live fleet phase advance (§6.3 push)', () => {
 describe('live plugin state (§6.4 push)', () => {
   it('a plugin://state event updates the hosted-app card', () => {
     let board = newBoard();
-    board = applyPluginState(board, { id: 'audience', name: 'Audience', state: 'building' }, {}, NOW);
-    expect(board.cards['app-plugin:audience'].stage).toBe('Build');
-    board = applyPluginState(board, { id: 'audience', name: 'Audience', state: 'healthy', url: 'http://localhost:3000' }, {}, NOW);
-    expect(board.cards['app-plugin:audience'].stage).toBe('Live');
+    board = applyPluginState(board, { id: 'announce', name: 'Announce', state: 'building' }, {}, NOW);
+    expect(board.cards['app-plugin:announce'].stage).toBe('Build');
+    board = applyPluginState(board, { id: 'announce', name: 'Announce', state: 'healthy', url: 'http://localhost:3000' }, {}, NOW);
+    expect(board.cards['app-plugin:announce'].stage).toBe('Live');
   });
 });
 
@@ -204,7 +204,7 @@ describe('feedback poll', () => {
 
     const cards = cardList(board).filter((c) => c.source === 'feedback');
     expect(cards.length).toBe(1);
-    expect(cards[0].projectId).toBe('feedback:hexy');
+    expect(cards[0].projectId).toBe('feedback:example-app');
   });
 
   it('replaces only the feedback lane, leaving other sources standing', async () => {
@@ -227,14 +227,14 @@ describe('feedback poll', () => {
     let board = newBoard();
     board = await pollFeedback(
       board,
-      feedbackReader([feedbackIssue({ project: 'hexy' })], [{ project: 'lineage', message: 'config_error: no token' }]),
+      feedbackReader([feedbackIssue({ project: 'example-app' })], [{ project: 'another-app', message: 'config_error: no token' }]),
       {},
       NOW,
     );
 
     // The healthy project still renders; the failure is surfaced, not swallowed.
     const cards = cardList(board).filter((c) => c.source === 'feedback');
-    expect(cards.some((c) => c.projectId === 'feedback:hexy')).toBe(true);
-    expect(JSON.stringify(cards)).toContain('lineage');
+    expect(cards.some((c) => c.projectId === 'feedback:example-app')).toBe(true);
+    expect(JSON.stringify(cards)).toContain('another-app');
   });
 });

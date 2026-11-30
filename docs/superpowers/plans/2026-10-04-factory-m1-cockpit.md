@@ -36,7 +36,7 @@ dispatch panel.
 2.11.2 (Rust 2021) with `tauri-plugin-shell`, `reqwest` 0.12 and `getrandom` 0.3; Node 20 in
 CI.
 
-**Spec:** The ReqDrive factory design v0.4, in the private nexus repository: https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-10-04-reqdrive-factory-design.md
+**Spec:** The ReqDrive factory design v0.4, which is kept in a private repository.
 
 The API this plan builds against is defined in
 `docs/superpowers/plans/2026-10-04-factory-m1-control-plane.md` ("the control-plane plan"
@@ -3166,7 +3166,7 @@ describe('FleetStore seq-tagged log tail (log-append source)', () => {
 --- a/cockpit/ui/src/lib/dashboard/adapters/adapters.test.ts
 +++ b/cockpit/ui/src/lib/dashboard/adapters/adapters.test.ts
 @@ -3,7 +3,7 @@
- import { audienceCards, type AudienceReader } from './audience';
+ import { announceCards, type AnnounceReader } from './announce';
  import { fleetCard, fleetCardsFromSnapshots } from './fleet';
  import { appPluginCard, appPluginCards } from './appPlugin';
 -import type { Snapshot } from '../../types';
@@ -3197,7 +3197,7 @@ describe('FleetStore seq-tagged log tail (log-append source)', () => {
 -import type { Phase, Snapshot } from '../types';
 +import type { PhaseDto, UnitSummary } from '../generated/fleet-api';
  import { halyardCards, type HalyardReader } from './adapters/halyard';
- import { audienceCards, type AudienceReader } from './adapters/audience';
+ import { announceCards, type AnnounceReader } from './adapters/announce';
  import { feedbackCards, type FeedbackReader } from './adapters/feedback';
 @@ -101,7 +101,7 @@
  /** Seed fleet cards from `GET /units` snapshots on load. */
@@ -3225,8 +3225,8 @@ describe('FleetStore seq-tagged log tail (log-append source)', () => {
 --- a/cockpit/ui/src/lib/dashboard/store.test.ts
 +++ b/cockpit/ui/src/lib/dashboard/store.test.ts
 @@ -18,7 +18,7 @@
- import type { AudienceReader } from './adapters/audience';
- import type { FeedbackReader, TelltaleIssue } from './adapters/feedback';
+ import type { AnnounceReader } from './adapters/announce';
+ import type { FeedbackReader, FeedbackIssue } from './adapters/feedback';
  import type { LocalReader } from './adapters/local';
 -import type { Snapshot } from '../types';
 +import type { UnitSummary } from '../generated/fleet-api';
@@ -3250,7 +3250,7 @@ describe('FleetStore seq-tagged log tail (log-append source)', () => {
 --- a/cockpit/ui/src/views/Dashboard.svelte
 +++ b/cockpit/ui/src/views/Dashboard.svelte
 @@ -24,7 +24,7 @@
-   import type { AudienceReader } from '../lib/dashboard/adapters/audience';
+   import type { AnnounceReader } from '../lib/dashboard/adapters/announce';
    import type { FeedbackReader } from '../lib/dashboard/adapters/feedback';
    import type { LocalReader } from '../lib/dashboard/adapters/local';
 -  import type { Snapshot, Phase } from '../lib/types';
@@ -3259,7 +3259,7 @@ describe('FleetStore seq-tagged log tail (log-append source)', () => {
  
    // Injectable seams so the board renders/tests in isolation (no Tauri required).
 @@ -34,9 +34,9 @@
-     audienceReader?: AudienceReader;
+     announceReader?: AnnounceReader;
      feedbackReader?: FeedbackReader;
      localReader?: LocalReader;
 -    fleetSnapshots?: Snapshot[];
@@ -3714,8 +3714,8 @@ Expected: `Tests  4 failed (4)`: two with `Unable to find an element by:
  import { fleet } from './lib/store.svelte';
 -import * as api from './lib/api';
  
- const AUDIENCE = { id: 'audience', name: 'Audience', icon: '', url: 'http://localhost:3000' };
- const TAB = 'switch-app:audience';
+ const ANNOUNCE = { id: 'announce', name: 'Announce', icon: '', url: 'http://localhost:3000' };
+ const TAB = 'switch-app:announce';
 @@ -57,9 +56,8 @@
      },
    );
@@ -4030,7 +4030,7 @@ mod tests {
     #[test]
     fn only_the_main_webview_may_read_the_token() {
         assert!(may_read_token("main"));
-        for other in ["app::audience", "app::main", "main2", "Main", "", " main"] {
+        for other in ["app::announce", "app::main", "main2", "Main", "", " main"] {
             assert!(!may_read_token(other), "{other:?} was allowed");
         }
     }
@@ -4296,7 +4296,7 @@ mod tests {
  mod local_projects;
  // PLUGIN RUNTIME (Lane S integration):
 @@ -68,6 +70,7 @@
-             dashboard::audience_posts,
+             dashboard::announce_posts,
              dashboard::feedback_issues,
              local_projects::scan_local_projects,
 +            token::fleetd_token,

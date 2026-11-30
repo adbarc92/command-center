@@ -70,18 +70,18 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         let packaged = tmp.join("packaged");
         let user = tmp.join("user");
-        fs::create_dir_all(packaged.join("audience")).unwrap();
-        fs::create_dir_all(user.join("audience")).unwrap();
-        // both define id "audience"; user dir should win
-        let base = r#"{"id":"audience","name":"NAME","apiVersion":1,"url":"http://localhost:3000",
+        fs::create_dir_all(packaged.join("announce")).unwrap();
+        fs::create_dir_all(user.join("announce")).unwrap();
+        // both define id "announce"; user dir should win
+        let base = r#"{"id":"announce","name":"NAME","apiVersion":1,"url":"http://localhost:3000",
             "lifecycle":{"start":"x","health":{"url":"h"},"ready":{"url":"r"}}}"#;
         fs::write(
-            packaged.join("audience/app-plugin.json"),
+            packaged.join("announce/app-plugin.json"),
             base.replace("NAME", "Packaged"),
         )
         .unwrap();
         fs::write(
-            user.join("audience/app-plugin.json"),
+            user.join("announce/app-plugin.json"),
             base.replace("NAME", "User"),
         )
         .unwrap();

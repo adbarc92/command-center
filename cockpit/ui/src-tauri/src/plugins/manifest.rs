@@ -154,15 +154,15 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    const AUDIENCE_JSON: &str = r#"{
-      "id": "audience",
-      "name": "Audience",
+    const ANNOUNCE_JSON: &str = r#"{
+      "id": "announce",
+      "name": "Announce",
       "apiVersion": 1,
       "icon": "icon.svg",
       "url": "http://localhost:3000",
       "lifecycle": {
         "managed": true,
-        "cwd": "D:/MajorProjects/CURRENT/audience",
+        "cwd": "D:/srv/announce",
         "build": { "cmd": "docker compose -f docker-compose.prod.yml build",
                    "args": { "NODE_ENV": "development" }, "timeout": 1200000 },
         "start": "docker compose -f docker-compose.prod.yml up",
@@ -175,8 +175,8 @@ mod tests {
 
     #[test]
     fn parses_a_full_manifest() {
-        let m = Manifest::from_json(AUDIENCE_JSON).expect("should parse");
-        assert_eq!(m.id, "audience");
+        let m = Manifest::from_json(ANNOUNCE_JSON).expect("should parse");
+        assert_eq!(m.id, "announce");
         assert_eq!(m.api_version, 1);
         assert_eq!(m.url, "http://localhost:3000");
         assert_eq!(m.lifecycle.health.ok_status, vec![200]);
@@ -184,12 +184,12 @@ mod tests {
         // webview block omitted → defaults
         assert_eq!(m.webview.popups, Popups::Allow);
         assert_eq!(m.webview.external_links, ExternalLinks::InApp);
-        assert_eq!(m.window_title(), "Audience"); // title defaults to name
+        assert_eq!(m.window_title(), "Announce"); // title defaults to name
     }
 
     #[test]
     fn rejects_unknown_api_version() {
-        let json = AUDIENCE_JSON.replace("\"apiVersion\": 1", "\"apiVersion\": 99");
+        let json = ANNOUNCE_JSON.replace("\"apiVersion\": 1", "\"apiVersion\": 99");
         let m = Manifest::from_json(&json).unwrap();
         assert!(matches!(
             m.validate(),
@@ -199,16 +199,16 @@ mod tests {
 
     #[test]
     fn accepts_supported_api_version() {
-        let m = Manifest::from_json(AUDIENCE_JSON).unwrap();
+        let m = Manifest::from_json(ANNOUNCE_JSON).unwrap();
         assert!(m.validate().is_ok());
     }
 
     #[test]
     fn resolves_relative_cwd_against_manifest_dir() {
-        let mut m = Manifest::from_json(AUDIENCE_JSON).unwrap();
+        let mut m = Manifest::from_json(ANNOUNCE_JSON).unwrap();
         m.lifecycle.cwd = Some("backend".into());
-        let resolved = m.resolved_cwd(Path::new("/plugins/audience"));
-        assert_eq!(resolved, Path::new("/plugins/audience/backend"));
+        let resolved = m.resolved_cwd(Path::new("/plugins/announce"));
+        assert_eq!(resolved, Path::new("/plugins/announce/backend"));
     }
 
     #[test]
@@ -217,23 +217,23 @@ mod tests {
         // is absolute only on Windows, and elsewhere gets joined to the manifest dir.
         // Pick a path the host actually agrees is absolute so the intent holds on both.
         let abs = if cfg!(windows) {
-            "D:/MajorProjects/CURRENT/audience"
+            "D:/srv/announce"
         } else {
-            "/srv/audience"
+            "/srv/announce"
         };
-        let mut m = Manifest::from_json(AUDIENCE_JSON).unwrap();
+        let mut m = Manifest::from_json(ANNOUNCE_JSON).unwrap();
         m.lifecycle.cwd = Some(abs.into());
-        let resolved = m.resolved_cwd(Path::new("/plugins/audience"));
+        let resolved = m.resolved_cwd(Path::new("/plugins/announce"));
         assert_eq!(resolved, Path::new(abs));
     }
 
     #[test]
     fn uses_manifest_dir_when_cwd_is_absent() {
-        let mut m = Manifest::from_json(AUDIENCE_JSON).unwrap();
+        let mut m = Manifest::from_json(ANNOUNCE_JSON).unwrap();
         m.lifecycle.cwd = None;
         assert_eq!(
-            m.resolved_cwd(Path::new("/plugins/audience")),
-            Path::new("/plugins/audience")
+            m.resolved_cwd(Path::new("/plugins/announce")),
+            Path::new("/plugins/announce")
         );
     }
 }

@@ -1,38 +1,85 @@
-/* ── FLEET COMMAND — tactical command-center HUD ───────────────────────────
-   Deep blue-black, phosphor-cyan primary, amber/red status. Oxanium display +
-   IBM Plex Mono data. Scanline + grid atmosphere. */
+/* Command Center: design tokens and shared primitives.
+
+   The interface is an IDE-style workbench: activity bar, sidebar, tabbed main area, inspector,
+   status bar. Three rules hold everywhere:
+     1. Colour means state. Surfaces and text are neutral graphite; hue appears only for a
+        session's status, the cache's heat, the focus ring and errors.
+     2. The cache fuse is the one loud element. Nothing else glows, pulses for decoration or
+        animates on load.
+     3. Sentence case, tabular numerals for anything that counts or ticks, monospace only for
+        terminals, paths and code.
+
+   Components style themselves with these tokens and the `ui-` classes below. A component that
+   needs a colour or size not listed here adds a token here; it does not hard-code one. */
 
 :root {
-  --bg: #060a0f;
-  --bg-grid: #0a121a;
-  --panel: #0b131c;
-  --panel-2: #0f1924;
-  --elev: #122231;
-  --line: #16273500;
-  --line-1: #1a2c3b;
-  --line-2: #244055;
-  --line-hot: #2f5d77;
+  /* Surfaces, from the window floor up. */
+  --surface-0: #131416; /* main area, terminal */
+  --surface-1: #18191c; /* sidebar, inspector, status bar */
+  --surface-2: #1e2024; /* pane headers, inputs, tab strip */
+  --surface-3: #25272c; /* hover */
+  --surface-4: #2d3036; /* selected, pressed */
+  --border: #26282d;
+  --border-strong: #383b42;
 
-  --text: #b9ccd9;
-  --text-dim: #6f8a9e;
-  --text-faint: #445d6f;
+  /* Text. */
+  --fg: #e6e4df;
+  --fg-muted: #a9a69f;
+  --fg-subtle: #76746f;
+  --fg-faint: #504f4c;
 
-  --cyan: #2fe3d6;
-  --cyan-dim: #1aa79e;
-  --cyan-glow: rgba(47, 227, 214, 0.35);
-  --amber: #f0b429;
-  --green: #35d07f;
-  --blue: #4aa8ff;
-  --red: #ff5d6c;
-  --violet: #b08cff;
+  /* Focus, selection and links. */
+  --accent: #86b0e8;
+  --accent-contrast: #0e1826; /* text on an accent fill */
+  --accent-wash: rgba(134, 176, 232, 0.14);
 
-  --font-display: 'Oxanium', system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  /* Session status. */
+  --st-working: #3fc6a8;
+  --st-waiting: #c9a2ff; /* waiting on the operator */
+  --st-idle: #76746f;
+  --st-ok: #6fcf8e;
+  --st-error: #f2646e;
+  --st-working-wash: rgba(63, 198, 168, 0.14);
+  --st-waiting-wash: rgba(201, 162, 255, 0.16);
+  --st-error-wash: rgba(242, 100, 110, 0.14);
+  --st-ok-wash: rgba(111, 207, 142, 0.14);
+
+  /* Cache heat: the fuse burns from hot to cold as the prompt cache's time runs out. */
+  --heat-hot: #ff8a3d;
+  --heat-warm: #f2c14e;
+  --heat-cooling: #9fb3c8;
+  --heat-cold: #5f7896;
+
+  /* Type. */
+  --font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Cascadia Code', ui-monospace, Consolas, 'Liberation Mono', monospace;
+  --font-terminal: 'Cascadia Code', 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+
+  /* Metrics. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --row-h: 28px;
+  --tab-h: 34px;
+  --activitybar-w: 44px;
+  --statusbar-h: 24px;
+  --radius: 4px;
+  --radius-sm: 3px;
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(0, 0, 0, 0.55); /* dims the workbench behind a modal */
 
   color-scheme: dark;
-  font-family: var(--font-mono);
-  font-size: 14px;
-  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+  color: var(--fg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -48,30 +95,8 @@ body {
 }
 
 body {
-  background:
-    radial-gradient(1200px 700px at 80% -10%, rgba(47, 227, 214, 0.06), transparent 60%),
-    radial-gradient(900px 600px at -10% 110%, rgba(74, 168, 255, 0.05), transparent 60%),
-    linear-gradient(var(--bg-grid) 1px, transparent 1px) 0 0 / 100% 34px,
-    var(--bg);
-  background-attachment: fixed;
+  background: var(--surface-0);
   overflow: hidden;
-}
-
-/* faint scanline shimmer over everything */
-body::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background: repeating-linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0.015) 0,
-    rgba(255, 255, 255, 0.015) 1px,
-    transparent 2px,
-    transparent 3px
-  );
-  z-index: 9999;
-  mix-blend-mode: overlay;
 }
 
 #app {
@@ -80,55 +105,498 @@ body::after {
   flex-direction: column;
 }
 
-::selection {
-  background: var(--cyan-glow);
-  color: #021;
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
 }
 
-/* thin tactical scrollbars */
+::selection {
+  background: var(--accent-wash);
+}
+
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--line-2);
-  border-radius: 0;
+  background: var(--surface-4);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 5px;
 }
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
+/* ── type helpers ───────────────────────────────────────────────────────── */
 .mono {
   font-family: var(--font-mono);
 }
-.disp {
-  font-family: var(--font-display);
+.ui-num {
+  font-variant-numeric: tabular-nums;
+}
+.ui-muted {
+  color: var(--fg-muted);
+}
+.ui-subtle {
+  color: var(--fg-subtle);
+}
+.ui-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
-@keyframes pulse {
+/* ── panes ──────────────────────────────────────────────────────────────── */
+/* A pane is a column: a header row, then a scrolling body. */
+.ui-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+}
+.ui-pane-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--tab-h);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.ui-pane-header > .ui-spacer,
+.ui-spacer {
+  flex: 1;
+  min-width: 0;
+}
+.ui-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.ui-section-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-1);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--fg-subtle);
+}
+
+/* ── rows (trees and lists) ─────────────────────────────────────────────── */
+.ui-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--row-h);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-md);
+  color: var(--fg-muted);
+  cursor: pointer;
+  position: relative;
+}
+.ui-row:hover {
+  background: var(--surface-3);
+  color: var(--fg);
+}
+.ui-row.selected,
+.ui-row[aria-selected='true'] {
+  background: var(--surface-4);
+  color: var(--fg);
+}
+.ui-row.selected::before,
+.ui-row[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+/* ── tabs ───────────────────────────────────────────────────────────────── */
+.ui-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  height: var(--tab-h);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ui-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 240px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  font-size: var(--fs-sm);
+  color: var(--fg-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ui-tab:hover {
+  color: var(--fg);
+  background: var(--surface-3);
+}
+.ui-tab.active,
+.ui-tab[aria-selected='true'] {
+  color: var(--fg);
+  background: var(--surface-0);
+  box-shadow: inset 0 1px 0 var(--accent);
+}
+
+/* ── controls ───────────────────────────────────────────────────────────── */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ui-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.ui-btn:active:not(:disabled) {
+  background: var(--surface-4);
+}
+.ui-btn:disabled {
+  color: var(--fg-faint);
+  cursor: default;
+}
+.ui-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+.ui-btn.primary:hover:not(:disabled) {
+  background: #9cc0ee;
+}
+.ui-btn.primary:disabled {
+  background: var(--surface-3);
+  border-color: var(--border);
+  color: var(--fg-faint);
+}
+.ui-btn.danger {
+  border-color: var(--st-error);
+  color: var(--st-error);
+}
+.ui-btn.danger:hover:not(:disabled) {
+  background: var(--st-error-wash);
+}
+.ui-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-muted);
+}
+.ui-btn.ghost:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--fg);
+}
+/* A square, icon-only button. Always give it an aria-label and a title. */
+.ui-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+}
+.ui-icon-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--fg);
+}
+.ui-icon-btn:disabled {
+  color: var(--fg-faint);
+  cursor: default;
+}
+
+.ui-input,
+.ui-select,
+.ui-textarea {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-0);
+  font-size: var(--fs-sm);
+  color: var(--fg);
+  min-width: 0;
+}
+.ui-textarea {
+  height: auto;
+  padding: 6px 8px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.ui-input::placeholder,
+.ui-textarea::placeholder {
+  color: var(--fg-subtle);
+}
+.ui-input:focus-visible,
+.ui-select:focus-visible,
+.ui-textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+.ui-label {
+  display: block;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--fg-muted);
+}
+
+/* ── state marks ────────────────────────────────────────────────────────── */
+/* A status dot. Set data-tone to working | waiting | idle | ok | error. */
+.ui-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st-idle);
+}
+.ui-dot[data-tone='working'] {
+  background: var(--st-working);
+  animation: ui-breathe 1.6s ease-in-out infinite;
+}
+.ui-dot[data-tone='waiting'] {
+  background: var(--st-waiting);
+}
+.ui-dot[data-tone='idle'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--st-idle);
+}
+.ui-dot[data-tone='ok'] {
+  background: var(--st-ok);
+}
+.ui-dot[data-tone='error'] {
+  background: var(--st-error);
+}
+
+/* A small labelled state. Same data-tone values as the dot, plus info. */
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--surface-3);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.ui-badge[data-tone='working'] {
+  background: var(--st-working-wash);
+  color: var(--st-working);
+}
+.ui-badge[data-tone='waiting'] {
+  background: var(--st-waiting-wash);
+  color: var(--st-waiting);
+}
+.ui-badge[data-tone='ok'] {
+  background: var(--st-ok-wash);
+  color: var(--st-ok);
+}
+.ui-badge[data-tone='error'] {
+  background: var(--st-error-wash);
+  color: var(--st-error);
+}
+.ui-badge[data-tone='info'] {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+/* The cache fuse: a 2px track whose fill shrinks as the cache's time runs out.
+   Set --fuse (0 to 1, the fraction of the lifetime left) and data-heat to
+   hot | warm | cooling | cold on the element. */
+.ui-fuse {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--surface-4);
+  overflow: hidden;
+}
+.ui-fuse::after {
+  content: '';
+  display: block;
+  height: 100%;
+  width: calc(var(--fuse, 0) * 100%);
+  background: var(--heat-cold);
+  transition: width 1s linear;
+}
+.ui-fuse[data-heat='hot']::after {
+  background: var(--heat-hot);
+}
+.ui-fuse[data-heat='warm']::after {
+  background: var(--heat-warm);
+}
+.ui-fuse[data-heat='cooling']::after {
+  background: var(--heat-cooling);
+}
+.ui-fuse[data-heat='cold']::after {
+  width: 0;
+}
+/* Text in the same heat colours, for the time-left readout. */
+[data-heat-text='hot'] {
+  color: var(--heat-hot);
+}
+[data-heat-text='warm'] {
+  color: var(--heat-warm);
+}
+[data-heat-text='cooling'] {
+  color: var(--heat-cooling);
+}
+[data-heat-text='cold'] {
+  color: var(--heat-cold);
+}
+
+/* ── small pieces ───────────────────────────────────────────────────────── */
+.ui-kv {
+  display: grid;
+  grid-template-columns: minmax(84px, max-content) 1fr;
+  gap: 6px var(--sp-3);
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+}
+.ui-kv dt {
+  color: var(--fg-subtle);
+}
+.ui-kv dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.ui-kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  text-align: center;
+  color: var(--fg-muted);
+}
+/* An empty or failed state: say what is missing and offer the next action. */
+.ui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  max-width: 46ch;
+  padding: var(--sp-5);
+  color: var(--fg-muted);
+}
+.ui-empty h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--fg);
+}
+.ui-empty p {
+  margin: 0;
+}
+.ui-divider {
+  height: 1px;
+  margin: var(--sp-2) 0;
+  background: var(--border);
+  border: 0;
+}
+/* An inline message: what happened and what to do about it. Neutral by default; set
+   data-tone to error | waiting | info when the message reports that state. */
+.ui-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: 6px var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.ui-notice > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.ui-notice[data-tone='error'] {
+  background: var(--st-error-wash);
+  color: var(--st-error);
+}
+.ui-notice[data-tone='waiting'] {
+  background: var(--st-waiting-wash);
+  color: var(--st-waiting);
+}
+.ui-notice[data-tone='info'] {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+@keyframes ui-breathe {
   0%,
   100% {
     opacity: 1;
   }
   50% {
-    opacity: 0.35;
+    opacity: 0.4;
   }
 }
-@keyframes blip {
-  from {
-    transform: translateY(3px);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
-}
-@keyframes sweep {
-  from {
-    background-position: -200% 0;
-  }
-  to {
-    background-position: 200% 0;
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

@@ -17,6 +17,7 @@
 //! plus a background async task) so it survives webview reloads — a JS-side
 //! babysitter would be torn down on every reload.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -68,9 +69,16 @@ struct StatusPayload {
 pub struct SidecarSupervisor {
     child: Mutex<Option<CommandChild>>,
     shutting_down: Mutex<bool>,
+    /// Set by the first [`start`]; the supervisor task then runs until shutdown.
+    started: AtomicBool,
 }
 
 impl SidecarSupervisor {
+    /// True for exactly one caller: the one that should spawn the supervisor task.
+    fn claim_start(&self) -> bool {
+        !self.is_shutting_down() && !self.started.swap(true, Ordering::SeqCst)
+    }
+
     fn store_child(&self, child: CommandChild) {
         *self.child.lock().unwrap() = Some(child);
     }
@@ -94,16 +102,31 @@ impl SidecarSupervisor {
     }
 }
 
-/// Spawn the supervisor background task. Call once from `.setup()`.
+/// Start supervising fleetd, if nothing has yet. Idempotent: the supervisor task
+/// is spawned by the first call only, and a call during shutdown does nothing.
+///
+/// fleetd is optional. It starts with the app only when the operator's config
+/// says so (`fleetAutostart`), and otherwise on demand through [`fleetd_start`].
 ///
 /// Returns immediately; the task runs on the Tauri async runtime and keeps the
 /// sidecar alive (health-gating + restarting) until [`SidecarSupervisor::shutdown`]
 /// is invoked.
-pub fn spawn_supervisor(app: &AppHandle) {
+pub fn start(app: &AppHandle) {
+    if !supervisor_state(app).claim_start() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         supervise(app).await;
     });
+}
+
+/// `fleetd_start {}` — start the fleetd daemon if it is not already being
+/// supervised. Progress arrives on `fleetd://status`, as it does at launch.
+#[tauri::command]
+pub async fn fleetd_start(app: AppHandle) -> Result<(), String> {
+    start(&app);
+    Ok(())
 }
 
 /// The supervisor loop: (re)spawn → pipe logs → health-gate → wait-for-exit →
@@ -253,4 +276,27 @@ fn supervisor_state(app: &AppHandle) -> tauri::State<'_, SidecarSupervisor> {
 
 fn emit_status(app: &AppHandle, status: Status, code: Option<i32>) {
     let _ = app.emit(STATUS_EVENT, StatusPayload { status, code });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SidecarSupervisor;
+
+    /// `fleetd_start` is idempotent: however many times the UI calls it (and whether or not
+    /// `fleetAutostart` already started fleetd), exactly one supervisor task is spawned.
+    #[test]
+    fn only_the_first_start_spawns_a_supervisor() {
+        let supervisor = SidecarSupervisor::default();
+        assert!(supervisor.claim_start(), "the first start must spawn");
+        assert!(!supervisor.claim_start(), "a second start must do nothing");
+        assert!(!supervisor.claim_start());
+    }
+
+    /// A start that arrives while the app is exiting must not bring fleetd back.
+    #[test]
+    fn nothing_starts_once_shutdown_has_begun() {
+        let supervisor = SidecarSupervisor::default();
+        supervisor.shutdown();
+        assert!(!supervisor.claim_start());
+    }
 }

@@ -41,8 +41,10 @@ export class FleetStore {
   // Live `phase_changed` subscribers (the Dashboard wires one here so its fleet lane
   // advances off the very same stream the cockpit already consumes — no second socket).
   private phaseListeners = new Set<PhaseListener>();
-  // Guards against double-connecting (e.g. a re-mounted Fleet view re-calling reconnect).
-  private started = false;
+  // True once `start()` has run. The fleet engine is optional and off by default, so the
+  // shell reads this to decide whether to show fleet state at all (status bar, approval
+  // overlay). It also guards against double-connecting (a second `start()` is a no-op).
+  started = $state(false);
 
   // ── view-plugin command-sink support (Lane V) ──────────────────────────────
   // The store is the SINGLE command sink: every daemon write (built-in ops grid AND
@@ -156,7 +158,11 @@ export class FleetStore {
     return sinceSeq <= 0 ? tail.slice() : tail.filter((l) => l.seq > sinceSeq);
   }
 
-  /** First-mount entry point: connect once, return a teardown the view can ignore. */
+  /**
+   * Connect once. Not called at app mount: the shell calls it when the operator starts the
+   * fleet daemon, when `fleetAutostart` is set, or when a daemon is already reachable (see
+   * `shell/fleetControl.svelte.ts`). Once started it stays up across view switches.
+   */
   start(): void {
     if (this.started) return;
     this.started = true;
@@ -254,6 +260,8 @@ export class FleetStore {
   /** Close every socket. Call only on real teardown (app unmount), not a view switch. */
   dispose(): void {
     Object.values(this.sockets).forEach((s) => s.close());
+    this.sockets = {};
+    this.started = false; // a later `start()` (a re-mounted app) connects again
   }
 }
 

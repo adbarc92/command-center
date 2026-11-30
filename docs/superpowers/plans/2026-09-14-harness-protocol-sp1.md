@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2021 (toolchain 1.93), `serde` 1, `serde_json` 1, `schemars` 1.2, `sha2` 0.10 (dev-only), std threads + `mpsc` (no async in SP-1).
 
-**Spec:** NEXUS [`docs/specs/2026-09-14-swappable-harness-design.md`](https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-09-14-swappable-harness-design.md) — §3 (protocol v0) and §6 items 1, 2 and 7. ADR: NEXUS `docs/adr/0003-swappable-harness.md` (proposed).
+**Spec:** the swappable-harness design, which is kept in a private repository — §3 (protocol v0) and §6 items 1, 2 and 7. Its architecture decision record, kept in the same place, was still proposed when this plan was written.
 
 ## Global Constraints
 
@@ -17,7 +17,7 @@
 - **Wire names are exactly the spec's:** `initialize`, `unit/start`, `unit/event`, `gate/request`, `unit/halt`, `unit/resume`, `unit/abandon`, `unit/result`.
 - **Enum wire strings are snake_case**; tiers are `t1`/`t2`/`t3` (matching `fleet-core`'s `Tier` serde, `crates/fleet-core/src/tier.rs:7`).
 - **`fleet-core` and `fleetd` are not modified in SP-1.** The protocol crate declares its own mirror enums; mapping to `fleet-core` is SP-2.
-- **Canonical contract hash** = SHA-256 of `serde_json::to_string(&serde_json::from_str::<Value>(file))`, which equals NEXUS `docs/contracts/README.md`'s `JSON.stringify(JSON.parse(raw))` because the committed file is written from a `serde_json::Value` (sorted keys). Verified by spike, 2026-09-14.
+- **Canonical contract hash** = SHA-256 of `serde_json::to_string(&serde_json::from_str::<Value>(file))`, which equals the `JSON.stringify(JSON.parse(raw))` rule of the owner's private contract registry because the committed file is written from a `serde_json::Value` (sorted keys). Verified by spike, 2026-09-14.
 - **New dependencies allowed:** `schemars = "1.2"` (runtime, protocol crate only) and `sha2 = "0.10"` (dev-dependency only). No others.
 - **CI must stay green under** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 - **Windows:** child-process kill is `Child::kill()` in SP-1; Job Objects are SP-2 (spec §9).
@@ -99,8 +99,8 @@ sha2 = "0.10"
 //!
 //! A harness is a child process that runs one unit of work. It speaks JSON-RPC 2.0, one message
 //! per line, over stdin/stdout. This crate holds only the shapes on that wire; it has no IO beyond
-//! the line codec and no knowledge of `fleet-core`. See NEXUS
-//! `docs/specs/2026-09-14-swappable-harness-design.md` §3.
+//! the line codec and no knowledge of `fleet-core`. It implements §3 of the swappable-harness
+//! design, which is kept in a private repository.
 
 mod types;
 
@@ -133,12 +133,12 @@ mod tests {
     fn work_item_reference_is_ref_and_optional_fields_are_omitted() {
         let item = WorkItem {
             kind: WorkItemKind::Issue,
-            reference: "adbarc92/audience#82".into(),
+            reference: "owner/example-app#82".into(),
             fingerprint: None,
         };
         assert_eq!(
             to_value(&item).unwrap(),
-            json!({"kind": "issue", "ref": "adbarc92/audience#82"})
+            json!({"kind": "issue", "ref": "owner/example-app#82"})
         );
     }
 
@@ -861,19 +861,20 @@ git commit -m "feat(harness-protocol): JSON-RPC envelope, method names, line cod
 
 **Interfaces:**
 - Consumes: every type from Tasks 1–2.
-- Produces: `pub struct ProtocolSchema` (JsonSchema-only root), `pub fn schema_json() -> String` (pretty JSON written from a `serde_json::Value`, trailing newline), and the committed contract file plus its canonical SHA-256 — the value Task 10 registers in NEXUS.
+- Produces: `pub struct ProtocolSchema` (JsonSchema-only root), `pub fn schema_json() -> String` (pretty JSON written from a `serde_json::Value`, trailing newline), and the committed contract file plus its canonical SHA-256 — the value Task 10 registers in the owner's private contract registry.
 
-**Why the hash check agrees with NEXUS's rule:** the committed file is written from a `serde_json::Value`, so reparsing it and re-serialising compactly (Rust) and `JSON.stringify(JSON.parse(raw))` (Node) produce the same bytes in the same key order. The 2026-09-14 spike measured identical digests with `schemars` 1.2.2. CRLF checkouts don't matter because both sides hash parsed JSON.
+**Why the hash check agrees with that registry's rule:** the committed file is written from a `serde_json::Value`, so reparsing it and re-serialising compactly (Rust) and `JSON.stringify(JSON.parse(raw))` (Node) produce the same bytes in the same key order. The 2026-09-14 spike measured identical digests with `schemars` 1.2.2. CRLF checkouts don't matter because both sides hash parsed JSON.
 
 - [ ] **Step 1: Write the failing contract tests**
 
 `crates/harness-protocol/tests/contract.rs`:
 
 ```rust
-//! The harness protocol is a cross-repository wire contract (NEXUS `docs/contracts/README.md`).
-//! Two guarantees: the committed schema equals what the types generate (drift gate), and the
-//! committed file's canonical SHA-256 equals the pinned constant (tamper-evidence). To change the
-//! protocol on purpose: re-bless, update `CONTRACT_SHA256`, and update the NEXUS registry row.
+//! The harness protocol is a cross-repository wire contract, registered in the owner's private
+//! contract registry. Two guarantees: the committed schema equals what the types generate (drift
+//! gate), and the committed file's canonical SHA-256 equals the pinned constant (tamper-evidence).
+//! To change the protocol on purpose: re-bless, update `CONTRACT_SHA256`, and update the registry
+//! row.
 
 use harness_protocol::schema_json;
 use sha2::{Digest, Sha256};
@@ -907,7 +908,7 @@ fn generated_schema_matches_the_committed_contract() {
     let generated: serde_json::Value = serde_json::from_str(&generated).unwrap();
     assert_eq!(
         committed, generated,
-        "wire types changed: re-bless the contract, update CONTRACT_SHA256 and the NEXUS registry"
+        "wire types changed: re-bless the contract, update CONTRACT_SHA256 and the private registry"
     );
 }
 
@@ -917,7 +918,7 @@ fn committed_contract_hash_is_pinned() {
     assert_eq!(
         canonical_sha256(&committed),
         CONTRACT_SHA256,
-        "contract moved: this constant and NEXUS docs/contracts/README.md must change together"
+        "contract moved: this constant and the private contract registry must change together"
     );
 }
 
@@ -2554,7 +2555,8 @@ In `.github/workflows/ci.yml`, insert this job immediately after the `test:` job
 ```yaml
 
   # ---------------------------------------------------------------------------
-  # Harness conformance (NEXUS spec 2026-09-14-swappable-harness-design §6.2, §6.7).
+  # Harness conformance (§6.2 and §6.7 of the swappable-harness design, which is kept
+  # in a private repository).
   # Runs the conformance kit's CLI against harness-fake. This check must be
   # REQUIRED on main: an advisory check here would repeat GAP-133.
   # ---------------------------------------------------------------------------
@@ -2585,7 +2587,8 @@ In `.github/workflows/ci.yml`, insert this job immediately after the `test:` job
 # harness-protocol
 
 The wire contract between `fleetd` (the control plane) and a **harness**, the process that runs
-one unit of work. Design: NEXUS `docs/specs/2026-09-14-swappable-harness-design.md` §3.
+one unit of work. It implements §3 of the swappable-harness design, which is kept in a private
+repository.
 
 ## Transport
 
@@ -2618,9 +2621,9 @@ Refuse an `initialize` from a different protocol **major** with error code `-320
 ## The contract
 
 `contract/harness-protocol.contract.json` is the JSON Schema for every message, pinned by canonical
-SHA-256 in `tests/contract.rs` and registered in NEXUS `docs/contracts/README.md`. To change the
-protocol on purpose, re-bless with `HARNESS_PROTOCOL_BLESS=1 cargo test -p harness-protocol --test
-contract`, update the pinned hash, and update the NEXUS registry row in the same change.
+SHA-256 in `tests/contract.rs` and registered in the owner's private contract registry. To change
+the protocol on purpose, re-bless with `HARNESS_PROTOCOL_BLESS=1 cargo test -p harness-protocol
+--test contract`, update the pinned hash, and update the registry row in the same change.
 
 ## Checking your harness
 
@@ -2646,7 +2649,7 @@ git add .github/workflows/ci.yml crates/harness-protocol/README.md
 git commit -m "ci: required harness conformance check; README for harness authors"
 git push -u origin feat/harness-protocol-sp1
 gh pr create --base main --title "SP-1: harness protocol v0, conformance kit, harness-fake" \
-  --body "Implements SP-1 of NEXUS docs/specs/2026-09-14-swappable-harness-design.md (plan: docs/superpowers/plans/2026-09-14-harness-protocol-sp1.md)."
+  --body "Implements SP-1 of the swappable-harness design (plan: docs/superpowers/plans/2026-09-14-harness-protocol-sp1.md)."
 ```
 Expected: CI runs both `cargo test (workspace)` and the new `harness conformance`, and both are green.
 
@@ -2663,50 +2666,11 @@ Expected: `["cargo test (workspace)","harness conformance"]`.
 
 ---
 
-### Task 10: Register the contract in NEXUS
+### Task 10: Register the contract in the owner's private contract registry
 
-**Files (NEXUS repository, `D:\MajorProjects\NEXUS`):**
-- Create: `docs/contracts/harness-protocol.contract.json`, vendored **byte-for-byte** from `command-center/crates/harness-protocol/contract/harness-protocol.contract.json`
-- Modify: `docs/contracts/README.md` (registry table)
+Register the contract in the owner's private contract registry: the committed contract file, copied byte-for-byte, and its `CONTRACT_SHA256` value (Task 3). That step happens outside this repository, so it has no steps here.
 
-**Interfaces:**
-- Consumes: the committed contract file and the `CONTRACT_SHA256` constant (Task 3).
-- Produces: a NEXUS registry row. Each **consumer** vendors the same file and pins the same hash in its own test when it is built: `fleetd` in SP-2, `harness-reqdrive` in SP-4. SP-1 has no consumer test to write.
-
-**Prerequisite:** the NEXUS design PR (branch `docs/swappable-harness-design`) is merged, so the registry can cite the spec on `main`.
-
-- [ ] **Step 1: Branch and vendor the file**
-
-```bash
-cd D:/MajorProjects/NEXUS
-git fetch origin && git checkout -b docs/register-harness-protocol-contract origin/main
-cp ../INFRASTRUCTURE/command-center/crates/harness-protocol/contract/harness-protocol.contract.json docs/contracts/
-```
-
-- [ ] **Step 2: Verify the vendored hash equals the pinned constant**
-
-```bash
-node -e "const c=require('crypto');const f=require('fs').readFileSync('docs/contracts/harness-protocol.contract.json','utf8');console.log(c.createHash('sha256').update(JSON.stringify(JSON.parse(f))).digest('hex'))"
-```
-Expected: exactly the `CONTRACT_SHA256` value in `command-center/crates/harness-protocol/tests/contract.rs`. If not, stop: the file was not copied byte-for-byte.
-
-- [ ] **Step 3: Add the registry row**
-
-In `docs/contracts/README.md`, append a row to the **Registry** table, putting the verified digest in the last column:
-
-```markdown
-| [`harness-protocol.contract.json`](./harness-protocol.contract.json) — harness protocol v0, JSON-RPC over stdio ([spec](../specs/2026-09-14-swappable-harness-design.md) §3) | `command-center` · `crates/harness-protocol` | every harness: `harness-fake` (SP-1), `fleetd` supervisor + `harness-claude-docker` (SP-2), `harness-reqdrive` (SP-4) | `<the CONTRACT_SHA256 value from Step 2>` |
-```
-
-- [ ] **Step 4: Commit and open the PR**
-
-```bash
-git add docs/contracts/harness-protocol.contract.json docs/contracts/README.md
-git commit -m "docs(contracts): register the harness protocol v0 contract"
-git push -u origin docs/register-harness-protocol-contract
-gh pr create --base main --title "Register the harness protocol v0 contract" \
-  --body "Vendors command-center crates/harness-protocol/contract/harness-protocol.contract.json and records its canonical SHA-256 (SP-1 of docs/specs/2026-09-14-swappable-harness-design.md)."
-```
+Each **consumer** vendors the same file and pins the same hash in its own test when it is built: `fleetd` in SP-2, `harness-reqdrive` in SP-4. SP-1 has no consumer test to write.
 
 ---
 

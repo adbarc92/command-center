@@ -28,7 +28,7 @@ and the decision that a unit is done, which it takes only from evidence it check
 `git`, `gh` and `docker` reached by running the programs; `tempfile`, `tower`,
 `tokio-tungstenite` and `reqwest` in tests only.
 
-**Spec:** The ReqDrive factory design v0.4, in the private nexus repository: https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-10-04-reqdrive-factory-design.md
+**Spec:** The ReqDrive factory design v0.4, which is kept in a private repository.
 
 The supervisor's behaviour is specified in this repository, in
 `docs/superpowers/specs/2026-09-16-sp2a-harness-supervisor-design.md` ("the supervisor spec"
@@ -10780,8 +10780,8 @@ pub enum SettingsError {
 /// max_concurrent = 3
 ///
 /// [[repo]]
-/// slug = "adbarc92/command-center-agent-sandbox"
-/// url = "https://github.com/adbarc92/command-center-agent-sandbox"
+/// slug = "owner/sandbox"
+/// url = "https://github.com/owner/sandbox"
 /// base_branch = "main"
 /// ```
 pub fn settings(
@@ -15664,7 +15664,7 @@ are deliberately before them.
 | `cargo test -p fleet-admission --features testkit` | the same |
 | `cargo xtask test static --root-only`, `unit`, `contract` | exit 0 |
 | *Git-Bash:* `grep -rn "unimplemented!" crates/fleet-admission/src` | no output |
-| *Git-Bash:* `grep -n "5\.0\|1800\|node --test\|command-center-agent-sandbox" crates/fleet-admission/src/admission.rs` | no output: no cap, command or repository is hard-coded (issue #90) |
+| *Git-Bash:* `grep -n "5\.0\|1800\|node --test\|owner/sandbox" crates/fleet-admission/src/admission.rs` | no output: no cap, command or repository is hard-coded (issue #90) |
 | `git diff --name-only origin/factory/m1...HEAD` | only paths under **Owns** |
 
 ### Done when
@@ -21351,7 +21351,7 @@ fn with_only_a_token_the_settings_are_todays_defaults() {
     assert_eq!(s.admission.repos.len(), 1);
     assert_eq!(
         s.admission.repos[0].slug,
-        "adbarc92/command-center-agent-sandbox"
+        "owner/sandbox"
     );
     assert_eq!(s.admission.repos[0].base_branch, "main");
     assert_eq!(
@@ -22509,7 +22509,7 @@ carry. What happens to each:
 | `cargo test -p fleetd --lib` | every remaining unit test passes; the two deleted ones are named in the pull request |
 | `cargo xtask test static --root-only`, `unit`, `contract`, `integration` | exit 0 |
 | *Git-Bash:* `grep -rn "unimplemented!" crates/fleetd/src/wire.rs` | no output |
-| *Git-Bash:* `grep -n "command-center-agent-sandbox\|node --test\|cc-agent:dev" crates/fleetd/src/wire.rs` | only the lines that build the default `Settings` and the demo unit's `UnitSpec` |
+| *Git-Bash:* `grep -n "owner/sandbox\|node --test\|cc-agent:dev" crates/fleetd/src/wire.rs` | only the lines that build the default `Settings` and the demo unit's `UnitSpec` |
 | *PowerShell:* `$env:FLEETD_TOKEN = $null; cargo run -p fleetd --bin serve; "EXIT=$LASTEXITCODE"` | the message of `AuthError::Missing` and `EXIT=1`: no address is bound |
 | *PowerShell:* `$env:FLEETD_TOKEN = 'verify-token-0123456789abcdef0123456789'; $env:CC_ADDR = '0.0.0.0:8787'; cargo run -p fleetd --bin serve; "EXIT=$LASTEXITCODE"` | the message of `AuthError::NotLoopback` and `EXIT=1` |
 | `git diff --name-only origin/factory/m1...HEAD` | only paths under **Owns** |
@@ -23445,10 +23445,10 @@ the operator.
 - [ ] `factory/m1` is at the commit of merge-order step 5, and the table above is green there.
 - [ ] A checkout of that commit for the proof, which touches no other worktree:
       `git -C D:/MajorProjects/INFRASTRUCTURE/command-center worktree add --detach D:/MajorProjects/.swarm-wt/m1-proof origin/factory/m1`.
-- [ ] The sandbox repository `adbarc92/command-center-agent-sandbox` has, on `main`:
+- [ ] The sandbox repository `owner/sandbox` has, on `main`:
       `.reqdrive/config.toml` (the format of `docs/repo-config.md`, its image pinned to a
       digest) and one T1 spec at `.reqdrive/specs/<spec id>.md` whose `work_item` is
-      `adbarc92/command-center-agent-sandbox#<N>` for an open issue `<N>`, whose scope names
+      `owner/sandbox#<N>` for an open issue `<N>`, whose scope names
       files that exist there, and which has no open question and no unconfirmed invariant.
 - [ ] The sandbox's test command writes a JUnit report in which every test case names its
       file. Node 22.17.1's built-in reporter does not (lane CC-E2E, Task 2); if the sandbox's
@@ -23480,8 +23480,8 @@ the operator.
       max_concurrent = 1
 
       [[repo]]
-      slug = "adbarc92/command-center-agent-sandbox"
-      url = "https://github.com/adbarc92/command-center-agent-sandbox"
+      slug = "owner/sandbox"
+      url = "https://github.com/owner/sandbox"
       base_branch = "main"
       ```
 
@@ -23509,7 +23509,7 @@ the operator.
       ```powershell
       $h = @{ Authorization = "Bearer $env:FLEETD_TOKEN" }
       $base = 'http://127.0.0.1:8787'
-      $repo = 'adbarc92/command-center-agent-sandbox'
+      $repo = 'owner/sandbox'
       ```
 
 **The run**
@@ -23564,7 +23564,7 @@ failure of the proof to hide: read `pause_reason`, and decide.
 - [ ] The unit's phase is `done`, and `pr_url` is a pull request on the sandbox repository.
 - [ ] `gh pr view <pr_url> --json state,headRefName,headRefOid,body`: state `OPEN`; the branch
       is `factory/<N>-<unit id>`; the body has a `Fixes` line for issue `<N>` and the trailer
-      `Work-Item: adbarc92/command-center-agent-sandbox#<N>`.
+      `Work-Item: owner/sandbox#<N>`.
 - [ ] The pull request's first commit adds `.reqdrive/specs/<spec id>.md` and nothing else, and
       `git show <first commit>:.reqdrive/specs/<spec id>.md | sha256sum` (Git-Bash, in a clone
       of the sandbox) prints the hash you signed.

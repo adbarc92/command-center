@@ -181,7 +181,8 @@ jobs:
         run: cargo test --workspace
 
   # ---------------------------------------------------------------------------
-  # Harness conformance (NEXUS spec 2026-09-14-swappable-harness-design §6.2, §6.7).
+  # Harness conformance (§6.2 and §6.7 of the swappable-harness design, which is kept
+  # in a private repository).
   # Runs the conformance kit's CLI against harness-fake. This check must be
   # REQUIRED on main: an advisory check here would repeat GAP-133.
   # ---------------------------------------------------------------------------

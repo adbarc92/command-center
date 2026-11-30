@@ -4,12 +4,12 @@
 > Date: 2026-06-07. Branch context: `feat/view-plugins` (this is the **app-plugins** slice — a
 > different SP5 feature from view-plugins; see "Relationship to view-plugins" below).
 > Parent: `docs/command-center-vision.md` (SP5 = view plugins + **app plugins** + mobile/remote).
-> Proving plugin this cycle: **Audience**.
+> Proving plugin this cycle: **a private announcements app**.
 
 ## 1. Goal & scope
 
 Host *other whole apps* (first-party web apps) inside the command-center dashboard so the
-operator works from one window: the fleet ops grid plus launchable apps like Audience, switched
+operator works from one window: the fleet ops grid plus launchable apps like the announcements app, switched
 from a top-level switcher.
 
 **In scope (this cycle):**
@@ -17,9 +17,9 @@ from a top-level switcher.
 - **Host-managed lifecycle:** the Rust side starts/stops each app's backend, health-checks it,
   then shows its UI.
 - **Child-webview runtime:** each app renders in a Tauri v2 child webview (its own origin).
-- **Top-level switcher:** `[Fleet] [Audience] [+ …]`; the existing ops grid is the default
+- **Top-level switcher:** `[Fleet] [Announce] [+ …]`; the existing ops grid is the default
   entry and stays in-DOM.
-- **Audience** as the single proving plugin.
+- **The announcements app** as the single proving plugin.
 
 **Out of scope (roadmap — see §5):** headless apps, third-party plugins & isolation, a host↔app
 data bridge, production auth (Clerk), secrets management, mobile/remote. **Halyard is deferred**
@@ -37,7 +37,7 @@ separate slices. This spec does not touch view-plugins.
 3. **Embedding primitive = Tauri v2 child webview** (approach "B"): a real top-level browsing
    context (own origin → cookies/popups/network work), positioned/shown by Rust over a content
    rect the Svelte shell reserves. **Fallback = separate `WebviewWindow` per app ("C")** if
-   overlay/z-order proves too fiddly. Plain `<iframe>` ("A") rejected — fights Audience's
+   overlay/z-order proves too fiddly. Plain `<iframe>` ("A") rejected — fights the announcements app's
    cookie/popup/origin needs. ⚠️ Child webviews require Tauri's `unstable` Cargo feature.
 4. **Host manages lifecycle:** Rust starts/stops each app's backend (via `tauri-plugin-shell`,
    already a dep), health-polls, then shows the webview.
@@ -45,7 +45,7 @@ separate slices. This spec does not touch view-plugins.
    roadmap item. Arbitrary shell in the manifest is the accepted trust surface.
 6. **No host↔app data bridge:** apps are self-contained; the host only frames/launches/manages.
 7. **Shell navigation:** top-level switcher; the ops grid is the default entry (in-DOM, trusted).
-8. **Halyard deferred; Audience proves the slice.**
+8. **Halyard deferred; the announcements app proves the slice.**
 
 ## 2. Plugin manifest & contract
 
@@ -53,17 +53,17 @@ Each plugin ships an `app-plugin.json`:
 
 ```jsonc
 {
-  "id": "audience",
-  "name": "Audience",
+  "id": "announce",
+  "name": "Announce",
   "apiVersion": 1,                  // host refuses unsupported versions
   "icon": "icon.svg",
   "url": "http://localhost:3000",   // the head the host loads in a webview
 
   "lifecycle": {
     "managed": true,                // host starts/stops the backend
-    "cwd": "D:/MajorProjects/CURRENT/audience",
+    "cwd": "D:/projects/announce",
     // First-run build (may take minutes): bakes the dev auth/origin posture into the images.
-    // Audience's auth + API origin are BUILD-TIME constants (see "Auth & origin" below), so
+    // the announcements app's auth + API origin are BUILD-TIME constants (see "Auth & origin" below), so
     // devAuth/fake-providers must be set as build args, NOT runtime env.
     "build": {
       "cmd": "docker compose -f docker-compose.prod.yml build",
@@ -81,27 +81,27 @@ Each plugin ships an `app-plugin.json`:
   "webview": {                      // optional; host defaults applied when omitted
     "popups": "allow",              // "allow" → OAuth window.open opens a child webview sharing
                                     //   this app's session partition (so it can postMessage/poll
-                                    //   its opener, which Audience's OAuth does every 2s/120s)
+                                    //   its opener, which the announcements app's OAuth does every 2s/120s)
     "externalLinks": "in-app",      // "in-app" | "system-browser": top-level navigations to an
                                     //   external HTTPS origin (Stripe checkout) and back stay in
                                     //   the app webview ("in-app"); use "system-browser" to punt
                                     //   genuinely-leaving links to the OS browser
-    "title": "Audience"             // default = name; only consumed by the "C" fallback window
+    "title": "Announce"             // default = name; only consumed by the "C" fallback window
   }
 }
 ```
 
-**Two probes, two distinct meanings.** `health` (Audience api `:8080/health`) is the **real
-readiness gate** — a 200 means the backend the web UI depends on is live. `ready` (Audience web
+**Two probes, two distinct meanings.** `health` (the announcements app's api `:8080/health`) is the **real
+readiness gate** — a 200 means the backend the web UI depends on is live. `ready` (the announcements app's web
 `:3000`) is **liveness of the web server only** — "the server is serving," not "every page
 renders." The host gates "show the webview" on **both** probes passing. A probe passes when the
-response status is in its `okStatus` set; this matters because Audience's root `/`
+response status is in its `okStatus` set; this matters because the announcements app's root `/`
 **302-redirects to `/dashboard`** (digest), so the `ready` probe must accept 3xx, not just 2xx,
 or a perfectly healthy Next.js server would be marked `error`. We do **not** try to assert "every
 page renders correctly" — SSR pages can still surface an error state if a downstream fetch lags;
 `health` (api up) is the strongest gate we can cheaply assert, and it precedes a usable UI.
 
-**Build vs. runtime env — the critical Audience constraint.** Audience bakes both its **auth
+**Build vs. runtime env — the critical announcements-app constraint.** The announcements app bakes both its **auth
 posture and its API origin at Docker *build* time** (`next.config.mjs` inlines
 `NEXT_PUBLIC_API_URL`; the prod compose passes auth/origin as build *args*). A runtime
 `NODE_ENV=development` on `docker compose up` does **not** retroactively flip a prod-built image
@@ -112,25 +112,25 @@ images are absent) before `start`; this is a multi-minute, one-time cost reflect
 `build.timeout` and surfaced as a distinct `building` state (§3).
 
 **Auth & origin precondition (proving cycle).** The child webview having a real origin and a
-working cookie jar does **not** by itself solve Audience auth: Audience has **no login UI**, and
+working cookie jar does **not** by itself solve announcements-app auth: the announcements app has **no login UI**, and
 its client 401s on every authed call when the Clerk `__session` cookie is absent (digest). A
 fresh webview has no such cookie and no way to obtain one. The *only* auth path this cycle is the
 **devAuth build** above (api fabricates an identity from `DEV_WORKSPACE_ID`/`DEV_USER_ID`, no
 cookie needed). Real Clerk auth is roadmap (§5). Equally, browser→api calls work only because web
-(`:3000`) and api (`:8080`) are **same-site localhost as built**; Audience's Hono api registers
+(`:3000`) and api (`:8080`) are **same-site localhost as built**; the announcements app's Hono api registers
 **no CORS**, so any future origin shift (hosted backend, `tauri://`/`app://` scheme) breaks all
 authed fetches — a same-origin-as-built precondition, called out so the build doesn't assume
 otherwise.
 
 **`webview` block** is optional. All three fields have host defaults (`popups: "allow"`,
 `externalLinks: "in-app"`, `title: name`), so a minimal plugin omits the block entirely. It
-exists to handle Audience's two webview-fighting behaviors (OAuth `window.open` popups; Stripe
+exists to handle the announcements app's two webview-fighting behaviors (OAuth `window.open` popups; Stripe
 full-page redirects) and to title the "C" fallback window.
 
 **Path resolution.** `cwd` (and any relative `build.cmd`/`start` paths) resolve **relative to the
 manifest file's own directory** so a discovered/packaged plugin is portable; an absolute path is
-allowed only as an escape hatch. The proving-cycle Audience manifest happens to use a
-machine-specific absolute `cwd` (`D:/MajorProjects/CURRENT/audience`) — that's the escape hatch,
+allowed only as an escape hatch. The proving-cycle announcements-app manifest happens to use a
+machine-specific absolute `cwd` (`D:/projects/announce`) — that's the escape hatch,
 not the norm; path-resolution is a defined part of the contract, not an accident of one machine.
 
 **Discovery seam** (mirrors view-plugins): dev list | packaged scan ∪
@@ -159,7 +159,7 @@ stopped → building → starting → health-probing → ready-probing → healt
    └──────────────────► starting (skip build)
 ```
 
-`building` is its own state because Audience's first launch is a multi-minute Docker image build
+`building` is its own state because the announcements app's first launch is a multi-minute Docker image build
 (7 images + infra); folding it into `starting` would make the UI look hung. Skipped when
 `build.cmd` is absent or images already exist.
 
@@ -206,7 +206,7 @@ strings):** `stopped`, `building`, `starting`, `health-probing`, `ready-probing`
   spawned `start`.
 - **Port conflict / start failure:** probe never passes before `timeout`, or child exits non-zero
   → `error` with the last stderr line, surfaced on the switcher chip.
-- **Fixed ports / single-instance:** Audience hardcodes `:3000`/`:8080` (build-baked), so two
+- **Fixed ports / single-instance:** the announcements app hardcodes `:3000`/`:8080` (build-baked), so two
   app plugins on the same ports cannot coexist. Acceptable this cycle (one proving plugin); a
   port-allocation/remap story is roadmap (§5).
 - **Crash while healthy:** the stdout/stderr task watches for `Terminated` → flips back to
@@ -216,7 +216,7 @@ strings):** `stopped`, `building`, `starting`, `health-probing`, `ready-probing`
 
 ## 4. Embedding & switcher
 
-**Switcher (Svelte, in the topbar).** A row `[Fleet] [Audience] [+ …]`, each entry showing the
+**Switcher (Svelte, in the topbar).** A row `[Fleet] [Announce] [+ …]`, each entry showing the
 manifest `icon` + `name` + a **state chip** reusing the existing chip pattern (rate-limited /
 awaiting-slot) to render the canonical `plugin://state` values (§3): `building` / `starting` /
 `health-probing` / `ready-probing` / `healthy` / `error` (`stopped` = no chip). `[+ …]`
@@ -250,13 +250,13 @@ dropdown) triggers a hide. Likewise, native-view repositioning **trails** the ho
 so on window resize the webview visibly lags its rect for a frame or two; this is inherent to
 overlay compositing, not a bug, and the spike's pass bar (§6) is set with that in mind.
 
-**Keep-alive:** webviews are **hidden, not destroyed**, on switch-away (Audience is expensive to
+**Keep-alive:** webviews are **hidden, not destroyed**, on switch-away (the announcements app is expensive to
 cold-start and holds session state). The backend also keeps running; stopping it is an explicit
 user action or app-quit (§3), not a tab switch.
 
-**`webview` manifest block applied here — navigation matrix for Audience's hardest flows:**
+**`webview` manifest block applied here — navigation matrix for the announcements app's hardest flows:**
 - **OAuth (`window.open`)** → `popups: "allow"` opens a **child webview in the same session
-  partition** as the app. The invariant: Audience's OAuth popup must `postMessage`/poll its opener
+  partition** as the app. The invariant: the announcements app's OAuth popup must `postMessage`/poll its opener
   to complete the connect, so it **must share the opener's session partition** — a popup in a
   foreign partition wouldn't share the session. (The exact poll cadence is incidental and not
   something the host depends on.)
@@ -266,7 +266,7 @@ user action or app-quit (§3), not a tab switch.
   origin (Stripe) — explicitly allowed; the "trusted first-party" trust model (§5) governs the
   *plugin*, not every origin it may navigate to.
 - **Genuinely-leaving links** → set `externalLinks: "system-browser"` to hand off to the OS
-  browser. Not needed for Audience's core flows this cycle.
+  browser. Not needed for the announcements app's core flows this cycle.
 
 **Fallback "C" (separate `WebviewWindow`) — a likely outcome, not a remote one.** Because the
 hide-on-overlay coordination and resize-lag above are real friction, the spike (§6) may well land
@@ -299,7 +299,7 @@ upstream.
 **Roadmap (out of scope — named so we don't build them now):**
 - **Third-party plugins + isolation** — sandboxed origins, permission prompts, signed manifests,
   a capability allowlist gating shell/network. The big one; the rest is downstream of it.
-- **Production auth** — Audience's Clerk `__session` cookie path (we run `devAuth` this cycle).
+- **Production auth** — the announcements app's Clerk `__session` cookie path (we run `devAuth` this cycle).
 - **Host↔app bridge** — a typed channel if a future app needs fleet data.
 - **Secrets management** — manifest `env` is plaintext today; real keys (Stripe/Runway/LLM,
   `TOKEN_ENC_KEY` KMS) need a secrets store, not the manifest.
@@ -324,7 +324,7 @@ upstream.
 A throwaway branch proving the riskiest dependency end-to-end. Each gate is pass/fail:
 1. **`unstable` feature builds** — add Tauri's `unstable` Cargo feature (pinned version) + webview
    capabilities; app compiles & runs in dev + packaged.
-2. **Renders a real app at a URL** — child webview loads Audience's web head (`:3000`) in **both**
+2. **Renders a real app at a URL** — child webview loads the announcements app's web head (`:3000`) in **both**
    `npm run dev` and a packaged bundle.
 3. **Real-origin behaviors work** — cookies persist; an OAuth-style `window.open` popup opens; a
    full-page redirect navigates.
@@ -370,7 +370,7 @@ trust survive unchanged).
    proved them as a pair). Carry the spike's throwaway Svelte glue forward as the starting point
    rather than stubbing the Rust side against a mock and re-deriving the seam. *(Use
    `frontend-design` for the shell UI.)*
-4. **Wire Audience end-to-end** — its manifest, the credential-free dev (devAuth/fake) build path,
+4. **Wire the announcements app end-to-end** — its manifest, the credential-free dev (devAuth/fake) build path,
    launch→use→quit.
 
 ### Testing strategy (matched to each layer)
@@ -384,7 +384,7 @@ trust survive unchanged).
   an injectable event source rather than a hardwired `tauri-plugin-shell` `CommandEvent` task (so
   crash→error is tested by emitting a fake `Terminated`). With those four seams, transitions,
   timeout→error, partial-stack adopt, and crash→error are all pure-unit-tested. One slow
-  integration test (feature-flagged) does a real `build`→`start`→health→`stop` against Audience's
+  integration test (feature-flagged) does a real `build`→`start`→health→`stop` against the announcements app's
   fake-provider stack and asserts no orphaned containers via `docker ps`.
 - **Embedding:** not meaningfully unit-testable (OS/webview seam) → covered by the spike + a
   manual smoke checklist for dev & packaged.
@@ -397,7 +397,7 @@ spike-and-smoke. `verification-before-completion` gates each "done" claim on rea
 `requesting-code-review` before merge.
 
 ## Artifacts & references
-- Audience digest: `docs/digests/audience-digest.md` (embedding constraints).
+- Announcements-app digest: `docs/digests/announce-digest.md` (embedding constraints).
 - Halyard digest: `docs/digests/halyard-digest.md` (why it's deferred — headless).
 - Halyard head brief: `docs/superpowers/HANDOFF-2026-06-07-halyard-head.md`.
 - Precedent: `cockpit/ui/src-tauri/src/lib.rs` (sidecar babysitter),
@@ -410,16 +410,16 @@ spike-and-smoke. `verification-before-completion` gates each "done" claim on rea
 ### Critique Round 1
 An independent reviewer found eight load-bearing flaws, several existential to the proving cycle:
 
-1. **Build-time vs. runtime env (existential).** Audience bakes auth posture + API origin at
+1. **Build-time vs. runtime env (existential).** The announcements app bakes auth posture + API origin at
    Docker *build* time, so a runtime `NODE_ENV=development` on a prod-built stack does **not**
    enable devAuth. **Resolved:** split the manifest into `build` (with `args`, baked) vs. `env`
    (runtime); added a `building` state and `build.cmd` run on first launch; documented the
    contradiction in §2 ("Build vs. runtime env").
-2. **"Cookies just work" doesn't solve auth (existential).** Audience has no login UI and 401s
+2. **"Cookies just work" doesn't solve auth (existential).** The announcements app has no login UI and 401s
    without a Clerk `__session` cookie a fresh webview can't get. **Resolved:** added an explicit
    "Auth & origin precondition" in §2 — the *only* auth path this cycle is the devAuth build;
-   webview cookie-jar capability is irrelevant to Audience auth.
-3. **Ready probe rejects healthy server.** Audience root `/` 302-redirects, so a 2xx-only probe
+   webview cookie-jar capability is irrelevant to announcements-app auth.
+3. **Ready probe rejects healthy server.** The announcements app's root `/` 302-redirects, so a 2xx-only probe
    marks a healthy Next.js server `error`. **Resolved:** added per-probe `okStatus` sets
    (`ready` accepts 3xx); reframed `health`=readiness gate, `ready`=liveness only.
 4. **60s health timeout too short for a cold 7-image build.** **Resolved:** separated `build`
@@ -435,7 +435,7 @@ An independent reviewer found eight load-bearing flaws, several existential to t
    `unstable` feature, and webview-API capabilities applied to dynamically-created webview labels
    (the spawn is unconstrained by the JS allowlist; the webview APIs are not).
 8. **CORS / fixed-port / adopt-TOCTOU.** **Resolved:** §2 states the same-origin-as-built
-   precondition (Audience api has no CORS); §3 notes fixed `:3000`/`:8080` single-instance and
+   precondition (the announcements app's api has no CORS); §3 notes fixed `:3000`/`:8080` single-instance and
    the adopt check-then-act race, both accepted for a single-plugin single-user cycle.
 
 ### Critique Round 2
@@ -451,7 +451,7 @@ mostly in lifecycle failure/recovery semantics and spike falsifiability:
    stale-content flash, scroll+focus preserved, ≥10 trials) with a named owner recording the call.
 3. **`cwd` was a hardcoded absolute dev path in a "packageable" contract.** **Resolved:** §2 now
    defines path resolution as relative-to-manifest-dir, absolute as escape hatch (which the
-   Audience proving manifest uses).
+   announcements-app proving manifest uses).
 4. **`ExitRequested` teardown lacked a concurrency/deadline contract.** **Resolved:** §3 now
    specifies concurrent (join-all) `stop` under a single *total* deadline kept under the OS
    force-kill ceiling, with kill fallback.
@@ -462,7 +462,7 @@ mostly in lifecycle failure/recovery semantics and spike falsifiability:
 6. **Build order split embedding (3) and shell (4)** though they're one contract proven together
    in the spike. **Resolved:** §6 merges them into one "embedding + shell coordination" slice that
    carries the spike's Svelte glue forward; webview-label scheme (`app::<id>`) named in step 0.
-7. **`externalLinks`/`popups` defaults asserted to "just work"** against Audience's hardest flows.
+7. **`externalLinks`/`popups` defaults asserted to "just work"** against the announcements app's hardest flows.
    **Resolved:** §2 adds a `"system-browser"` option; §4 spells out the navigation matrix (OAuth
    popup shares the session partition; Stripe is a top-level nav to a third-party origin and back,
    explicitly allowed despite first-party trust governing the plugin not every origin).
@@ -484,7 +484,7 @@ all cheap, resolved:
 3. **[MED] Crash-under-kept-alive-webview seam was open** — `healthy → error` left a hidden
    webview bound to a dead `:3000` with no recreate path. **Resolved:** §3 now destroys the
    kept-alive webview on `healthy → error`, so the next launch takes §4's "first show: create".
-4. **[LOW] OAuth justification rested on a poll number** from an undiffed Audience branch.
+4. **[LOW] OAuth justification rested on a poll number** from an undiffed announcements-app branch.
    **Resolved:** §4 reframes the requirement as the invariant (popup must share the opener's
    session partition to postMessage/poll), with the cadence noted as incidental.
 

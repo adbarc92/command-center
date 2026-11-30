@@ -141,7 +141,7 @@ mod tests {
 
     fn manifest() -> Manifest {
         Manifest::from_json(
-            r#"{"id":"audience","name":"Audience","apiVersion":1,
+            r#"{"id":"announce","name":"Announce","apiVersion":1,
           "url":"http://localhost:3000",
           "lifecycle":{"cwd":"/x","build":{"cmd":"build","timeout":1000},
             "start":"up","stop":"down","env":{},
@@ -373,7 +373,7 @@ mod tests {
         };
         let sink = RecordingSink::default();
         // Given an owned, healthy plugin whose child has exited, the watcher flips to error.
-        let flipped = check_crash("audience", 7, &spawner, &sink);
+        let flipped = check_crash("announce", 7, &spawner, &sink);
         assert!(flipped);
         assert_eq!(sink.states.lock().unwrap().last().unwrap().1, "error");
     }
@@ -386,7 +386,7 @@ mod tests {
             exited: Mutex::new(false),
         };
         let sink = RecordingSink::default();
-        let flipped = check_crash("audience", 7, &spawner, &sink);
+        let flipped = check_crash("announce", 7, &spawner, &sink);
         assert!(!flipped);
         assert!(sink.states.lock().unwrap().is_empty());
     }

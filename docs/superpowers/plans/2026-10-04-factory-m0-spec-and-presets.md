@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2021 (toolchain 1.93), `serde` 1, `serde-saphyr` 1.3 (YAML), `sha2` 0.10, `quick-xml` 0.42, `toml` 1, `serde_json` 1; `regex` 1 as a dev-dependency only.
 
-**Spec:** The ReqDrive factory design v0.4, in the private nexus repository: https://github.com/adbarc92/nexus/blob/main/docs/specs/2026-10-04-reqdrive-factory-design.md
+**Spec:** The ReqDrive factory design v0.4, which is kept in a private repository.
 
 ## Global Constraints
 
@@ -21,7 +21,7 @@
 - **Frozen names.** The public names in this plan come from the program's shared-interface draft. Do not rename or reshape them. If a task cannot be done without changing one, stop and report.
 - **Nothing else.** Do what the tasks say. Anything else you notice goes in the final report, not in the diff.
 - **No cost, no outside contact.** This work does not deploy, publish, call a paid API or post anywhere.
-- **Public repository.** `command-center` is public. Nothing written in the private nexus repository may be copied here, whether into code, a comment, a commit message or the pull request. Doctrine is cited by principle id only.
+- **Public repository.** `command-center` is public. Nothing written in a private repository may be copied here, whether into code, a comment, a commit message or the pull request. Doctrine is cited by principle id only.
 - **Commits and the pull request.** No `Co-Authored-By` line and no "Generated with" footer, anywhere. Each lane opens one pull request against `factory/m0` and leaves it open: it never merges, never pushes to `main` and never rewrites pushed history.
 
 **Conventions, taken from `crates/fleet-core` and `crates/harness-protocol`.**

@@ -58,7 +58,7 @@ The two features are **not cleanly independent**, and each is **internally seria
 - **View-plugin runtime** build order is a chain: `store.svelte.ts` → `bridge.ts` → host overlay
   → loader + scheme + view-switcher → reference plugin. Each step needs the previous.
 - **App-plugin embedding** build order is a chain: manifest → lifecycle manager → embedding +
-  shell coordination → Audience wiring.
+  shell coordination → wiring a private announcements app.
 - **Three hot files are written by BOTH features:**
   `cockpit/ui/src/App.svelte` (both add a topbar switcher + swap the content region),
   `cockpit/ui/src-tauri/src/lib.rs` (view-plugins register the `ccplugin://` scheme; app-plugins
@@ -93,7 +93,7 @@ Excluded / out of scope this swarm:
 
 | Shared file | Owner | V requests | A requests |
 |---|---|---|---|
-| `cockpit/ui/src/App.svelte` | **Lane S** | view-switcher entry + in-DOM sandboxed-iframe content-swap | topbar switcher `[Fleet][Audience][+]` + reserved-rect placeholder + `ResizeObserver` rect-emit + `overlay-open/close` signal + Fleet-stays-in-DOM |
+| `cockpit/ui/src/App.svelte` | **Lane S** | view-switcher entry + in-DOM sandboxed-iframe content-swap | topbar switcher `[Fleet][Announce][+]` + reserved-rect placeholder + `ResizeObserver` rect-emit + `overlay-open/close` signal + Fleet-stays-in-DOM |
 | `cockpit/ui/src-tauri/src/lib.rs` | **Lane S** | `ccplugin://` scheme registration + plugin-doc CSP **response header** (carry the proven `spike_view_plugins.rs` code — incl. `Access-Control-Allow-Origin: *` and `script-src … http://ccplugin.localhost`) | `plugin_show`/`plugin_hide`/`plugin_set_rect` command bodies + `app::<id>` webview-label scheme + registration |
 | `cockpit/ui/src-tauri/tauri.conf.json` | **Lane S** | host CSP `frame-src http://ccplugin.localhost` | capabilities ref / any webview config |
 
@@ -149,22 +149,22 @@ Svelte glue, config-key deltas) so Lane S can paste-and-reconcile in one write.
 ### Lane A — App-plugin embedding core   ·   ✅ ready
 - **Spec:** [`app-plugins-design.md`](superpowers/specs/2026-06-07-app-plugins-design.md) build
   order **0–2** owned here; step **3** (embedding + shell coordination) delivered as a contract
-  request to Lane S; step **4** (Audience e2e) at integration.
+  request to Lane S; step **4** (announcements-app e2e) at integration.
 - **Goal:** trusted child-webview app plugins — manifest + discovery, the lifecycle manager
-  (spawn/probe/stop/adopt-don't-respawn), the Rust embedding commands, wired to Audience.
+  (spawn/probe/stop/adopt-don't-respawn), the Rust embedding commands, wired to the announcements app.
 - **Owns (exclusive write):** `cockpit/ui/src-tauri/src/plugins/**` (extend the existing
   `manifest.rs`/`state.rs`/`manager.rs`/`seams.rs` scaffolds), `cockpit/ui/src-tauri/capabilities/default.json`
   (webview perms — app-plugin-only), `cockpit/ui/src-tauri/Cargo.toml` (`tauri = { features =
-  ["unstable"] }` + **pin the exact Tauri version**), app-plugin manifest files, Audience dev-auth wiring.
+  ["unstable"] }` + **pin the exact Tauri version**), app-plugin manifest files, announcements-app dev-auth wiring.
 - **Reads (no write):** `cockpit/ui/src-tauri/src/lib.rs` (sidecar-babysitter precedent),
-  `tauri.conf.json`, `App.svelte`, `docs/digests/audience-digest.md`, `spikes/SPIKE-RESULTS-app-plugins.md`.
+  `tauri.conf.json`, `App.svelte`, `docs/digests/announce-digest.md`, `spikes/SPIKE-RESULTS-app-plugins.md`.
 - **Shared contract:** files requests to **Lane S** for the App.svelte / lib.rs / tauri.conf.json
   entries in the table above — supplying the **exact Rust command bodies + Svelte glue snippets**
   (the spike proved the Rust+shell pair; carry that glue forward rather than re-deriving it).
 - **Internal order (one agent, serial):** manifest + discovery (pure unit) → **lifecycle manager**
   with injectable seams **Clock / Probe / Spawner / EventSink** (pure-unit: transitions,
   timeout→error, partial-stack adopt, crash→error) → embedding command bodies (from the P3 spike) as
-  the contract-request bundle → Audience manifest + credential-free dev path.
+  the contract-request bundle → announcements-app manifest + credential-free dev path.
 - **Done when:** `cargo test` green for manifest (parse valid/invalid, `apiVersion` refusal,
   discovery union/precedence) + lifecycle (state machine via the four fake seams); the embedding
   command bodies + shell glue are delivered as a contract-request bundle to Lane S. **Real embedding

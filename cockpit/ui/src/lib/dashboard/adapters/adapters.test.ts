@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { halyardCards, type HalyardReader } from './halyard';
-import { audienceCards, type AudienceReader } from './audience';
+import { announceCards, type AnnounceReader } from './announce';
 import { fleetCard, fleetCardsFromSnapshots } from './fleet';
 import { appPluginCard, appPluginCards } from './appPlugin';
 import type { Snapshot } from '../../types';
@@ -79,16 +79,16 @@ describe('halyard adapter', () => {
   });
 });
 
-// ── §6.2 Audience ─────────────────────────────────────────────────────────────
-describe('audience adapter', () => {
-  function reader(alive: boolean, posts: any[] = []): AudienceReader {
+// ── §6.2 Announce ─────────────────────────────────────────────────────────────
+describe('announce adapter', () => {
+  function reader(alive: boolean, posts: any[] = []): AnnounceReader {
     return { health: async () => alive, posts: async () => posts };
   }
 
-  // Every status below is one Audience actually emits, taken from its generated
-  // PostStatusSchema and pinned in audience.contract.test.ts. The previous version of
-  // this block asserted on 'published', 'rejected' and 'approval-pending' — three
-  // strings Audience has never emitted — so it was green against an invention.
+  // Every status below is one the announcements app actually emits, taken from its
+  // generated PostStatusSchema and pinned in announce.contract.test.ts. The previous
+  // version of this block asserted on 'published', 'rejected' and 'approval-pending' —
+  // three strings the app has never emitted — so it was green against an invention.
   it('maps every real post status onto a canonical stage', async () => {
     const cases: Array<[string, string]> = [
       ['draft', 'Spec'],
@@ -102,33 +102,33 @@ describe('audience adapter', () => {
       ['failed', 'Failed'],
     ];
     for (const [status, expected] of cases) {
-      const cards = await audienceCards(reader(true, [{ id: '1', status }]), { now: NOW });
+      const cards = await announceCards(reader(true, [{ id: '1', status }]), { now: NOW });
       expect(cards[0].stage, status).toBe(expected);
     }
   });
 
   it('awaiting_approval → Blocked (the approve-before-post gate)', async () => {
-    // The defect this replaces: Audience emits `awaiting_approval`, the adapter
+    // The defect this replaces: the app emits `awaiting_approval`, the adapter
     // looked for `approval-pending`, so the one gate that must stop for a human
     // fell through to `default` and never fired.
-    const cards = await audienceCards(reader(true, [{ id: '1', status: 'awaiting_approval' }]), { now: NOW });
+    const cards = await announceCards(reader(true, [{ id: '1', status: 'awaiting_approval' }]), { now: NOW });
     expect(cards[0].stage).toBe('Blocked');
     expect(cards[0].blocked?.gate).toBe('approval');
   });
 
   it('a status absent from the contract classifies as nothing, and does not throw', async () => {
-    const cards = await audienceCards(reader(true, [{ id: '1', status: 'a_status_from_the_future' }]), { now: NOW });
+    const cards = await announceCards(reader(true, [{ id: '1', status: 'a_status_from_the_future' }]), { now: NOW });
     expect(cards[0].stage).not.toBe('Blocked');
     expect(cards[0].stage).not.toBe('Live');
   });
 
   it('failed → Failed', async () => {
-    const cards = await audienceCards(reader(true, [{ id: '1', status: 'failed' }]), { now: NOW });
+    const cards = await announceCards(reader(true, [{ id: '1', status: 'failed' }]), { now: NOW });
     expect(cards[0].stage).toBe('Failed');
   });
 
   it('backend /health down → one Idle + unknown card (§6.2)', async () => {
-    const cards = await audienceCards(reader(false), { now: NOW });
+    const cards = await announceCards(reader(false), { now: NOW });
     expect(cards).toHaveLength(1);
     expect(cards[0].stage).toBe('Idle');
     expect(cards[0].health).toBe('unknown');
@@ -136,7 +136,7 @@ describe('audience adapter', () => {
 
   it('rolls up past the threshold into one card', async () => {
     const posts = Array.from({ length: 12 }, (_, i) => ({ id: `${i}`, status: i < 3 ? 'awaiting_approval' : 'fully_published' }));
-    const cards = await audienceCards(reader(true, posts), { now: NOW, rollupThreshold: 8 });
+    const cards = await announceCards(reader(true, posts), { now: NOW, rollupThreshold: 8 });
     expect(cards).toHaveLength(1);
     expect(cards[0].stage).toBe('Blocked');
     expect(cards[0].detail).toContain('3 awaiting approval');
@@ -205,21 +205,21 @@ describe('app-plugin adapter', () => {
       ['healthy', 'Live'],
     ];
     for (const [state, expected] of cases) {
-      const card = appPluginCard({ id: 'audience', name: 'Audience', state }, { now: NOW });
+      const card = appPluginCard({ id: 'announce', name: 'Announce', state }, { now: NOW });
       expect(card.stage, state).toBe(expected);
     }
   });
 
   it('error → Failed with degraded health and the stderr line in detail', () => {
-    const card = appPluginCard({ id: 'audience', name: 'Audience', state: 'error', errorLine: 'port in use' }, { now: NOW });
+    const card = appPluginCard({ id: 'announce', name: 'Announce', state: 'error', errorLine: 'port in use' }, { now: NOW });
     expect(card.stage).toBe('Failed');
     expect(card.health).toBe('degraded');
     expect(card.detail).toContain('port in use');
   });
 
   it('carries a family tag so it groups with the work-axis card', () => {
-    const card = appPluginCard({ id: 'audience', name: 'Audience', state: 'healthy', url: 'http://localhost:3000' }, { now: NOW });
-    expect(card.family).toBe('audience');
+    const card = appPluginCard({ id: 'announce', name: 'Announce', state: 'healthy', url: 'http://localhost:3000' }, { now: NOW });
+    expect(card.family).toBe('announce');
     expect(card.url).toBe('http://localhost:3000');
   });
 

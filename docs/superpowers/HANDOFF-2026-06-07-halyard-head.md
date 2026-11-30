@@ -21,7 +21,7 @@ plugin until it grows a web head. **That is your task: build that head.**
 - **Halyard codebase digest** (authoritative, agent-oriented):
   `d:\MajorProjects\CURRENT\command-center\docs\digests\halyard-digest.md`. Read it in full —
   it maps Halyard's library exports, CLI, state model, config, and integration constraints.
-- **Halyard repo:** `D:\MajorProjects\INFRASTRUCTURE\halyard` (its `design.md` is the
+- **Halyard repo:** `~/projects/halyard` (its `design.md` is the
   declared source of truth; `docs/INTEGRATION.md` documents the library surface).
 - **App-plugins design spec** (the contract your head must satisfy):
   `docs/superpowers/specs/2026-06-07-app-plugins-design.md` in the command-center repo.

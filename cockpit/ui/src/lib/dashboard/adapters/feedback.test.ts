@@ -4,25 +4,25 @@ import {
   FEEDBACK_SOURCE,
   type FeedbackReader,
   type FeedbackIssuesResponse,
-  type TelltaleIssue,
+  type FeedbackIssue,
 } from './feedback';
 
 const NOW = () => new Date('2026-06-09T12:00:00Z');
 
-function issue(over: Partial<TelltaleIssue> = {}): TelltaleIssue {
+function issue(over: Partial<FeedbackIssue> = {}): FeedbackIssue {
   return {
-    repo: 'adbarc92/hexy',
+    repo: 'example-org/example-app',
     number: 1,
     title: 'crash on launch',
     body: '',
     kind: 'bug',
-    project: 'hexy',
+    project: 'example-app',
     isOpen: true,
     hasAssignee: false,
     createdIso: '2026-06-08T12:00:00Z', // 1 day old ⇒ "new this week"
     updatedIso: '2026-06-08T12:00:00Z',
-    labels: ['telltale'],
-    url: 'https://github.com/adbarc92/hexy/issues/1',
+    labels: ['feedback'],
+    url: 'https://github.com/example-org/example-app/issues/1',
     ...over,
   };
 }
@@ -37,16 +37,16 @@ describe('feedback adapter', () => {
     const cards = await feedbackCards(
       reader({
         issues: [
-          issue({ project: 'hexy', number: 1 }),
-          issue({ project: 'hexy', number: 2 }),
-          issue({ project: 'tenzy', number: 3, repo: 'OpenBarclay/tenzy' }),
+          issue({ project: 'example-app', number: 1 }),
+          issue({ project: 'example-app', number: 2 }),
+          issue({ project: 'another-app', number: 3, repo: 'example-org/another-app' }),
         ],
       }),
       { now: NOW },
     );
 
     expect(cards).toHaveLength(2);
-    expect(cards.map((c) => c.projectId).sort()).toEqual(['feedback:hexy', 'feedback:tenzy']);
+    expect(cards.map((c) => c.projectId).sort()).toEqual(['feedback:another-app', 'feedback:example-app']);
     expect(cards.every((c) => c.source === FEEDBACK_SOURCE)).toBe(true);
   });
 
@@ -90,7 +90,7 @@ describe('feedback adapter', () => {
     expect(card.blocked).toEqual({
       gate: 'manual',
       action: 'triage crash report',
-      deepLink: 'https://github.com/adbarc92/hexy/issues/1',
+      deepLink: 'https://github.com/example-org/example-app/issues/1',
     });
   });
 
@@ -105,7 +105,7 @@ describe('feedback adapter', () => {
     expect(card.blocked).toBeNull();
   });
 
-  it('an unassigned BUG is not Blocked — crash is the whitelist, not telltale:*', async () => {
+  it('an unassigned BUG is not Blocked — crash is the whitelist, not the label prefix', async () => {
     const [card] = await feedbackCards(
       reader({ issues: [issue({ kind: 'bug', hasAssignee: false })] }),
       { now: NOW },
@@ -118,32 +118,32 @@ describe('feedback adapter', () => {
       reader({
         issues: [
           issue({ number: 1, kind: 'bug' }),
-          issue({ number: 2, kind: 'crash', hasAssignee: false, url: 'https://github.com/adbarc92/hexy/issues/2' }),
+          issue({ number: 2, kind: 'crash', hasAssignee: false, url: 'https://github.com/example-org/example-app/issues/2' }),
         ],
       }),
       { now: NOW },
     );
     expect(card.stage).toBe('Blocked');
-    expect(card.blocked?.deepLink).toBe('https://github.com/adbarc92/hexy/issues/2');
+    expect(card.blocked?.deepLink).toBe('https://github.com/example-org/example-app/issues/2');
   });
 
   // ── §6.3 partial failure ──────────────────────────────────────────────────
   it('one failing repo degrades only that project, never the lane', async () => {
     const cards = await feedbackCards(
       reader({
-        issues: [issue({ project: 'hexy' })],
-        errors: [{ project: 'pawsport', message: '403 archived' }],
+        issues: [issue({ project: 'example-app' })],
+        errors: [{ project: 'another-app', message: '403 archived' }],
       }),
       { now: NOW },
     );
 
     expect(cards).toHaveLength(2);
-    const hexy = cards.find((c) => c.projectId === 'feedback:hexy')!;
-    const paws = cards.find((c) => c.projectId === 'feedback:pawsport')!;
+    const good = cards.find((c) => c.projectId === 'feedback:example-app')!;
+    const bad = cards.find((c) => c.projectId === 'feedback:another-app')!;
 
-    expect(hexy.health).toBe('ok'); // the good repo is untouched
-    expect(paws.health).toBe('unknown');
-    expect(paws.detail).toBe('unreachable: 403 archived');
+    expect(good.health).toBe('ok'); // the good repo is untouched
+    expect(bad.health).toBe('unknown');
+    expect(bad.detail).toBe('unreachable: 403 archived');
   });
 
   it('a reader that throws yields the single synthetic __source__ card', async () => {
@@ -167,7 +167,7 @@ describe('feedback adapter', () => {
     const [card] = await feedbackCards(reader({ issues: [issue()] }), {
       now: NOW,
       overrides: {
-        'feedback:hexy': {
+        'feedback:example-app': {
           stage: 'Live',
           reason: 'shipped',
           setBy: 'alex',

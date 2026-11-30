@@ -5,7 +5,7 @@
 // The plugin manager emits `plugin://state` events `{ id, state }` (push-style, §8),
 // so this feeds the board live. This answers "is the hosted app up", not "what stage
 // is the work in" — deliberately a second card on a second axis, grouped by `family`
-// with §6.2's post-run card (the Audience double-count is by design, not a bug).
+// with §6.2's post-run card (the announcements-app double-count is by design, not a bug).
 //
 // NOTE: this source has NO DATA until `feat/app-plugins` merges (the plugin manager
 // that emits these events is on that branch). The adapter is coded to the documented
@@ -97,7 +97,7 @@ export function appPluginCard(u: PluginUnit, opts: AppPluginAdapterOpts = {}): P
     staleAfterSec,
     health: u.state === 'error' ? 'degraded' : 'ok',
     url: u.url,
-    family: u.id, // groups with the same-id work-axis card (e.g. "audience")
+    family: u.id, // groups with the same-id work-axis card (e.g. "announce")
   };
 }
 

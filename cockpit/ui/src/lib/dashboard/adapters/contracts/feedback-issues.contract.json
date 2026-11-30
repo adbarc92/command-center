@@ -1,8 +1,8 @@
 {
-  "contract": "telltale GET /v1/issues",
+  "contract": "feedback service GET /v1/issues",
   "version": 1,
-  "producer": "telltale · src/read.ts · TelltaleIssueDTO / IssuesResponse",
-  "consumer": "command-center · cockpit/ui/src/lib/dashboard/adapters/feedback.ts · TelltaleIssue / FeedbackIssuesResponse",
+  "producer": "feedback service · src/read.ts · issue DTO / IssuesResponse",
+  "consumer": "command-center · cockpit/ui/src/lib/dashboard/adapters/feedback.ts · FeedbackIssue / FeedbackIssuesResponse",
   "issueFields": {
     "repo": "string",
     "number": "number",
@@ -24,22 +24,22 @@
   "sample": {
     "issues": [
       {
-        "repo": "adbarc92/hexy",
+        "repo": "example-org/example-app",
         "number": 1,
         "title": "crash on launch",
         "body": "opened the app and it closed immediately",
         "kind": "crash",
-        "project": "hexy",
+        "project": "example-app",
         "isOpen": true,
         "hasAssignee": false,
         "createdIso": "2026-06-08T12:00:00Z",
         "updatedIso": "2026-06-08T12:00:00Z",
-        "labels": ["telltale", "telltale:crash"],
-        "url": "https://github.com/adbarc92/hexy/issues/1"
+        "labels": ["feedback", "feedback:crash"],
+        "url": "https://github.com/example-org/example-app/issues/1"
       }
     ],
     "errors": [
-      { "project": "lineage", "message": "config_error: no token for the org account" }
+      { "project": "another-app", "message": "config_error: no token for the org account" }
     ]
   }
 }

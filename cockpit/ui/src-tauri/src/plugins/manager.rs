@@ -151,8 +151,8 @@ pub fn plugins_list(mgr: State<'_, PluginManager>) -> Vec<serde_json::Value> {
 /// a standing note that it "may block up to the probe timeout (~180 s)". The smoke proved it
 /// out: a *synchronous* Tauri command runs on the main event-loop thread — the same P3 finding
 /// that forced the embedding commands to be `async` (see `embedding.rs`) — and the sequence
-/// blocks on `docker compose build` (a 20-minute budget for Audience) plus the health and
-/// ready probe budgets. The entire UI froze from the tab click until the stack came up.
+/// blocks on `docker compose build` (a 20-minute budget for the announcements app) plus the
+/// health and ready probe budgets. The entire UI froze from the tab click until the stack came up.
 ///
 /// A dedicated OS thread, deliberately not an async-runtime worker: every seam in the sequence
 /// is blocking (`Command::status`, `ureq`, `thread::sleep`), so handing it to the runtime would
@@ -217,24 +217,24 @@ mod tests {
     use crate::plugins::manifest::Popups;
     use std::path::Path;
 
-    /// The shipped Audience proving manifest lives in the repo (dev-list root) and must
-    /// parse, validate, and carry the credential-free dev posture (spec §2 + audience
+    /// The shipped proving manifest (the announcements app) lives in the repo (dev-list root)
+    /// and must parse, validate, and carry the credential-free dev posture (spec §2 + announce
     /// digest): fake providers baked as BUILD args, and devAuth selected at runtime env.
     #[test]
-    fn shipped_audience_manifest_is_credential_free_dev() {
+    fn shipped_announce_manifest_is_credential_free_dev() {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("app-plugins/audience/app-plugin.json");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("app-plugins/announce/app-plugin.json");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        let m = Manifest::from_json(&text).expect("audience manifest parses");
-        m.validate().expect("audience manifest validates");
+        let m = Manifest::from_json(&text).expect("announce manifest parses");
+        m.validate().expect("announce manifest validates");
 
-        assert_eq!(m.id, "audience");
+        assert_eq!(m.id, "announce");
         let lc = &m.lifecycle;
 
         // Fake providers are BUILD args (baked into the image — a runtime env can't flip a
         // prod-built Next image to devAuth/fake; spec §2 "build vs runtime env").
-        let build = lc.build.as_ref().expect("audience has a build step");
+        let build = lc.build.as_ref().expect("announce has a build step");
         assert_eq!(
             build.args.get("NODE_ENV").map(String::as_str),
             Some("development")
@@ -249,7 +249,7 @@ mod tests {
         );
 
         // devAuth is selected at runtime (NODE_ENV) and fabricates an identity from
-        // DEV_WORKSPACE_ID/DEV_USER_ID (audience digest) — so no Clerk cookie is needed.
+        // DEV_WORKSPACE_ID/DEV_USER_ID (announce digest) — so no Clerk cookie is needed.
         assert_eq!(
             lc.env.get("NODE_ENV").map(String::as_str),
             Some("development")
@@ -257,7 +257,7 @@ mod tests {
         assert!(lc.env.contains_key("DEV_WORKSPACE_ID"));
         assert!(lc.env.contains_key("DEV_USER_ID"));
 
-        // Audience root `/` 302-redirects to /dashboard → the ready probe must accept 3xx
+        // The app's root `/` 302-redirects to /dashboard → the ready probe must accept 3xx
         // or a perfectly healthy Next server is marked `error` (spec §2, critique R1 #3).
         assert!(lc.ready.ok_status.contains(&302));
         assert_eq!(lc.health.ok_status, vec![200]);
@@ -272,16 +272,16 @@ mod tests {
     fn dev_list_root_is_discovered() {
         let tmp = std::env::temp_dir().join("appplugins_devroot_test");
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("audience")).unwrap();
+        std::fs::create_dir_all(tmp.join("announce")).unwrap();
         let text = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("app-plugins/audience/app-plugin.json"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("app-plugins/announce/app-plugin.json"),
         )
         .unwrap();
-        std::fs::write(tmp.join("audience/app-plugin.json"), text).unwrap();
+        std::fs::write(tmp.join("announce/app-plugin.json"), text).unwrap();
 
         let found = discover(&[tmp.as_path()]);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].manifest.id, "audience");
+        assert_eq!(found[0].manifest.id, "announce");
     }
 
     // ---- Gate 5: teardown selection -------------------------------------------------
@@ -337,11 +337,11 @@ mod tests {
     #[test]
     fn teardown_selects_owned_and_leaves_adopted_running() {
         let targets = teardown_targets(
-            &running(&[("audience", true), ("adopted", false)]),
-            &discovered(&["audience", "adopted"]),
+            &running(&[("announce", true), ("adopted", false)]),
+            &discovered(&["announce", "adopted"]),
         );
         let ids: Vec<&str> = targets.iter().map(|(m, _)| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["audience"]);
+        assert_eq!(ids, vec!["announce"]);
     }
 
     /// A running id whose discovery record has vanished (plugin dir deleted or renamed while
@@ -350,11 +350,11 @@ mod tests {
     #[test]
     fn teardown_skips_running_id_with_no_discovery_record() {
         let targets = teardown_targets(
-            &running(&[("audience", true), ("vanished", true)]),
-            &discovered(&["audience"]),
+            &running(&[("announce", true), ("vanished", true)]),
+            &discovered(&["announce"]),
         );
         let ids: Vec<&str> = targets.iter().map(|(m, _)| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["audience"]);
+        assert_eq!(ids, vec!["announce"]);
     }
 
     /// EVERY owned stack is selected, not just the first — a partial teardown is precisely the
@@ -374,9 +374,9 @@ mod tests {
     /// only finds the right stack if it runs where the compose file lives.
     #[test]
     fn teardown_target_carries_the_plugins_own_directory() {
-        let targets = teardown_targets(&running(&[("audience", true)]), &discovered(&["audience"]));
+        let targets = teardown_targets(&running(&[("announce", true)]), &discovered(&["announce"]));
         let (m, dir) = &targets[0];
-        assert_eq!(dir, &PathBuf::from("/plugins/audience"));
+        assert_eq!(dir, &PathBuf::from("/plugins/announce"));
         assert_eq!(m.resolved_cwd(dir), PathBuf::from("/x")); // absolute cwd wins over the dir
     }
 
@@ -386,8 +386,8 @@ mod tests {
     #[test]
     fn stop_all_owned_clears_the_running_map_including_adopted() {
         let mgr = PluginManager::default();
-        *mgr.discovered.lock().unwrap() = discovered(&["audience", "adopted"]);
-        *mgr.running.lock().unwrap() = running(&[("audience", true), ("adopted", false)]);
+        *mgr.discovered.lock().unwrap() = discovered(&["announce", "adopted"]);
+        *mgr.running.lock().unwrap() = running(&[("announce", true), ("adopted", false)]);
 
         mgr.stop_all_owned(5_000);
 
@@ -402,8 +402,8 @@ mod tests {
     #[test]
     fn stop_all_owned_is_idempotent_and_the_second_pass_is_immediate() {
         let mgr = PluginManager::default();
-        *mgr.discovered.lock().unwrap() = discovered(&["audience"]);
-        *mgr.running.lock().unwrap() = running(&[("audience", true)]);
+        *mgr.discovered.lock().unwrap() = discovered(&["announce"]);
+        *mgr.running.lock().unwrap() = running(&[("announce", true)]);
 
         mgr.stop_all_owned(5_000);
         let t = Instant::now();

@@ -61,8 +61,8 @@ fn demo_spec(floor: u32) -> UnitSpec {
         gate: GateConfig {
             min_review_rounds: floor.max(1),
         },
-        repo_url: "https://github.com/adbarc92/command-center-agent-sandbox".into(),
-        repo_slug: "adbarc92/command-center-agent-sandbox".into(),
+        repo_url: "https://github.com/owner/sandbox".into(),
+        repo_slug: "owner/sandbox".into(),
         base_branch: "main".into(),
         branch: "agent/demo-u1".into(),
         test_cmd: "node --test".into(),

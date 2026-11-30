@@ -96,7 +96,7 @@ Docker.
 
 ## Serial / human-gated track (needs you, not swarmable)
 
-- **P3 — app-plugins webview spike, gates 2–5** (watched GUI + Audience up at :3000). Gate 1 already
+- **P3 — app-plugins webview spike, gates 2–5** (watched GUI + a private announcements app up at :3000). Gate 1 already
   PASS on `spike/app-plugins-webview`. Unblocks app-plugin **embedding** (a later lane).
 - **P4 — view-plugin handshake spike** (iframe sandbox + MessagePort). Unblocks the view-plugin runtime.
 - **S3 — one live paid T1 mission** (set `ANTHROPIC_API_KEY`; real tokens; human-watched). The last
