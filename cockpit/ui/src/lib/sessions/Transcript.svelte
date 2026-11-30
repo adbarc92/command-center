@@ -5,11 +5,12 @@
   // parses off the page's thread, escapes raw HTML and strips anything outside a short
   // allowlist; tool input and output are plain text nodes. A click on a link never navigates the app window.
   import { tick, untrack } from 'svelte';
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import Wrench from '@lucide/svelte/icons/wrench';
   import { openExternal } from './api';
   import { hasControl } from './args';
   import { displayText } from './display';
-  import { absoluteTime, errorText, relativeTime } from './format';
+  import { absoluteTime, errorText, formatTokens, relativeTime } from './format';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import { describeTarget } from './markdown-links';
   import type { SessionsStore } from './store.svelte';
@@ -52,6 +53,12 @@
 
   const canResume = $derived(store.resumeProfile(summary) !== null);
   const status = $derived(store.statusOf(summary.id));
+  const standing = $derived(store.standing(summary.id));
+  /** Some other window is writing it. */
+  const elsewhere = $derived(standing.elsewhere || status.status === 'working');
+  /** New entries are scrolled to. So at the end, until the operator says otherwise. */
+  // svelte-ignore state_referenced_locally
+  let following = $state(at.atEnd);
   // A string, so the transcript is re-read when the file changes and not on every re-render.
   const loadKey = $derived(`${summary.storeKey}\n${summary.id}\n${summary.fileMtimeMs}`);
 
@@ -91,7 +98,7 @@
         // already there. Otherwise what is being read stays where it is when entries above it
         // drop out.
         if (first && !at.atEnd) goBack();
-        else if (first || atBottom) scroller.scrollTop = scroller.scrollHeight;
+        else if (first || (atBottom && following)) scroller.scrollTop = scroller.scrollHeight;
         else {
           const kept = places.find(({ el }) => scroller.contains(el));
           if (kept) scroller.scrollTop += kept.el.getBoundingClientRect().top - kept.top;
@@ -143,6 +150,7 @@
     scrolled = true;
     if (!entries) return;
     at.atEnd = isAtBottom();
+    following = at.atEnd;
     at.scrollTop = scroller.scrollTop;
     at.anchor = null;
     const edge = scroller.getBoundingClientRect().top;
@@ -159,6 +167,14 @@
     scroller.scrollTop = scrollTop;
     const el = anchor ? scroller.querySelectorAll('.entry')[keys.indexOf(anchor.key)] : undefined;
     if (anchor && el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.top;
+  }
+
+  /** What another window writes is followed at the end of the list, so that is where it goes. */
+  function follow() {
+    following = !following;
+    if (!following) return;
+    scroller.scrollTop = scroller.scrollHeight;
+    at.atEnd = true;
   }
 
   /** Only when it is made: from then on whether it is open is the element's own business. */
@@ -336,16 +352,31 @@
 <div class="transcript" data-testid="transcript">
   <div class="bar">
     <span class="ui-badge">Read only</span>
-    <span class="ui-truncate grow">
-      {#if status.status === 'working'}
+    <span class="grow">
+      {#if elsewhere}
         This session looks active in another window. Resuming it here would run it twice.
       {:else}
-        Last active {relativeTime(summary.lastActivityMs, store.now)}. Resume to continue it in a terminal here.
+        Last active {relativeTime(summary.lastActivityMs, store.now)}. Resume to continue it in a terminal
+        here{#if standing.phase === 'cold'}; its cache is cold, so your first message re-sends
+          {standing.atStake === null ? 'the whole context' : `${formatTokens(standing.atStake)} tokens`} at full price
+          (estimate){/if}.
       {/if}
     </span>
+    {#if elsewhere}
+      <button
+        type="button"
+        class="ui-btn small"
+        class:on={following}
+        aria-pressed={following}
+        title={following ? 'New messages are scrolled to as they are written' : 'Go to the newest message and stay there'}
+        onclick={follow}
+      >
+        <ArrowDownToLine size={13} aria-hidden="true" /> Follow
+      </button>
+    {/if}
     <button
       type="button"
-      class="ui-btn primary"
+      class="ui-btn small"
       disabled={!canResume || resuming}
       title={canResume ? `Resume in ${displayText(summary.projectDir) || 'its folder'}` : 'No launch profile can resume this session'}
       onclick={resume}
@@ -488,14 +519,24 @@
     align-items: center;
     gap: var(--sp-2);
     min-height: var(--tab-h);
-    padding: var(--sp-1) var(--sp-3);
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
     border-bottom: 1px solid var(--border);
     background: var(--surface-1);
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
+  .bar .ui-btn,
+  .bar .ui-badge {
+    flex: none;
+  }
+  .bar .on {
+    background: var(--surface-4);
+    border-color: var(--fg-muted);
+  }
   .grow {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .problem {
     flex: none;
