@@ -94,7 +94,15 @@ describe('the mock backend', () => {
     const api = createMockApi();
     let output = '';
     const exits: (number | null)[] = [];
-    api.onPtyData((e) => e.ptyId === 'p' && (output += new TextDecoder().decode(decodeBase64(e.dataB64))));
+    let next = 0;
+    let offsetsInOrder = true;
+    api.onPtyData((e) => {
+      if (e.ptyId !== 'p') return;
+      const bytes = decodeBase64(e.dataB64);
+      output += new TextDecoder().decode(bytes);
+      offsetsInOrder &&= e.offset === next;
+      next = e.offset + bytes.length;
+    });
     api.onPtyExit((e) => e.ptyId === 'p' && exits.push(e.exitCode));
 
     const info = await api.ptySpawn({ ptyId: 'p', cwd: 'C:/x', program: '', args: [], cols: 80, rows: 24 });
@@ -104,7 +112,11 @@ describe('the mock backend', () => {
 
     await api.ptyWrite('p', 'hello\r');
     expect(output).toContain('hello\r\n');
-    expect(decodeBase64(await api.ptySnapshot('p')).length).toBeGreaterThan(0);
+    const snapshot = await api.ptySnapshot('p');
+    expect(decodeBase64(snapshot.dataB64).length).toBeGreaterThan(0);
+    // The contract: the snapshot covers exactly the bytes emitted so far, and each chunk says where it starts.
+    expect(snapshot.endOffset).toBe(next);
+    expect(offsetsInOrder).toBe(true);
 
     await api.ptyWrite('p', 'exit\r');
     expect(exits).toEqual([0]);

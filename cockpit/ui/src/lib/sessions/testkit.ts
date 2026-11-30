@@ -12,6 +12,7 @@ import type {
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
+  PtySnapshot,
   PtySpawnRequest,
   SessionSummary,
   TranscriptEntry,
@@ -130,10 +131,13 @@ export interface FakeApi extends SessionsApi {
   /** Replace to control a call: return a pending promise, reject, and so on. */
   scanImpl: (modifiedSinceMs?: number) => Promise<SessionSummary[]>;
   spawnImpl: (req: PtySpawnRequest) => Promise<PtyInfo>;
-  snapshotImpl: (ptyId: string) => Promise<string>;
+  snapshotImpl: (ptyId: string) => Promise<PtySnapshot>;
+  writeImpl: (ptyId: string, data: string) => Promise<void>;
+  resizeImpl: (ptyId: string, cols: number, rows: number) => Promise<void>;
   pickImpl: () => Promise<string | null>;
   callsTo(name: string): unknown[][];
-  emitData(ptyId: string, text: string): void;
+  /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
+  emitData(ptyId: string, text: string, offset?: number): void;
   emitExit(ptyId: string, exitCode: number | null): void;
 }
 
@@ -142,6 +146,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
   const now = init.now ?? (() => T0);
   const b64 = (text: string) => encodeBase64(new TextEncoder().encode(text));
+  const byteLength = (text: string) => new TextEncoder().encode(text).length;
+  // How many bytes each pty has emitted. What a snapshot holds at first was emitted before.
+  const emitted = new Map<string, number>();
+  const position = (ptyId: string) => emitted.get(ptyId) ?? byteLength(api.snapshots[ptyId] ?? '');
 
   const api: FakeApi = {
     sessions: init.sessions ?? [],
@@ -163,11 +171,14 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       alive: true,
       exitCode: null,
     }),
-    snapshotImpl: async (ptyId) => b64(api.snapshots[ptyId] ?? ''),
+    snapshotImpl: async (ptyId) => ({ dataB64: b64(api.snapshots[ptyId] ?? ''), endOffset: position(ptyId) }),
+    writeImpl: async () => {},
+    resizeImpl: async () => {},
     pickImpl: async () => 'C:/work/picked',
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
-    emitData(ptyId, text) {
-      for (const h of dataHandlers) h({ ptyId, dataB64: b64(text) });
+    emitData(ptyId, text, offset = position(ptyId)) {
+      emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
+      for (const h of dataHandlers) h({ ptyId, offset, dataB64: b64(text) });
     },
     emitExit(ptyId, exitCode) {
       for (const h of exitHandlers) h({ ptyId, exitCode });
@@ -187,9 +198,11 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     },
     async ptyWrite(ptyId, data) {
       api.calls.push({ name: 'ptyWrite', args: [ptyId, data] });
+      return api.writeImpl(ptyId, data);
     },
     async ptyResize(ptyId, cols, rows) {
       api.calls.push({ name: 'ptyResize', args: [ptyId, cols, rows] });
+      return api.resizeImpl(ptyId, cols, rows);
     },
     async ptyKill(ptyId) {
       api.calls.push({ name: 'ptyKill', args: [ptyId] });
@@ -249,8 +262,11 @@ export class FakeTerminal implements TerminalAdapter {
   open(container: HTMLElement): void {
     this.container = container;
   }
-  write(bytes: Uint8Array): void {
+  /** Parses at once. Like a real terminal, it answers "what are you?" through its input. */
+  write(bytes: Uint8Array, parsed?: () => void): void {
     this.written.push(bytes);
+    if (new TextDecoder().decode(bytes).includes('\x1b[c')) this.type('\x1b[?1;2c');
+    parsed?.();
   }
   onInput(handler: (data: string) => void): () => void {
     this.#handlers.add(handler);

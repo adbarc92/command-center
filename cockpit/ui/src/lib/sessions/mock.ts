@@ -244,10 +244,16 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     }
   }
 
+  /** The mock keeps everything, so the stream position is what it holds. */
+  function emitted(pty: MockPty): number {
+    return pty.output.reduce((n, b) => n + b.length, 0);
+  }
+
   function emit(pty: MockPty, text: string): void {
     const bytes = encoder.encode(text);
+    const offset = emitted(pty);
     pty.output.push(bytes);
-    const event: PtyDataEvent = { ptyId: pty.info.ptyId, dataB64: encodeBase64(bytes) };
+    const event: PtyDataEvent = { ptyId: pty.info.ptyId, offset, dataB64: encodeBase64(bytes) };
     for (const h of dataHandlers) h(event);
   }
 
@@ -422,14 +428,14 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     async ptySnapshot(ptyId) {
       const pty = ptys.get(ptyId);
       if (!pty) throw `No terminal with id ${ptyId}`;
-      const total = pty.output.reduce((n, b) => n + b.length, 0);
+      const total = emitted(pty);
       const all = new Uint8Array(total);
       let at = 0;
       for (const b of pty.output) {
         all.set(b, at);
         at += b.length;
       }
-      return encodeBase64(all);
+      return { dataB64: encodeBase64(all), endOffset: total };
     },
 
     async pickFolder() {

@@ -8,6 +8,7 @@ import type {
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
+  PtySnapshot,
   PtySpawnRequest,
   SessionSummary,
   TranscriptEntry,
@@ -22,7 +23,7 @@ export interface SessionsApi {
   ptyKill(ptyId: string): Promise<void>;
   ptyForget(ptyId: string): Promise<void>;
   ptyList(): Promise<PtyInfo[]>;
-  ptySnapshot(ptyId: string): Promise<string>;
+  ptySnapshot(ptyId: string): Promise<PtySnapshot>;
   pickFolder(): Promise<string | null>;
   /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
   onPtyData(handler: (event: PtyDataEvent) => void): () => void;
@@ -59,7 +60,7 @@ export function createTauriApi(): SessionsApi {
     ptyKill: (ptyId) => invoke<void>('pty_kill', { ptyId }),
     ptyForget: (ptyId) => invoke<void>('pty_forget', { ptyId }),
     ptyList: () => invoke<PtyInfo[]>('pty_list'),
-    ptySnapshot: (ptyId) => invoke<string>('pty_snapshot', { ptyId }),
+    ptySnapshot: (ptyId) => invoke<PtySnapshot>('pty_snapshot', { ptyId }),
     pickFolder: () => invoke<string | null>('pick_folder'),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),

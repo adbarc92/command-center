@@ -13,7 +13,7 @@
 //   pty_kill           { ptyId: string }                            -> void
 //   pty_forget         { ptyId: string }                            -> void   (drop an exited pty's record)
 //   pty_list           {}                                           -> PtyInfo[]
-//   pty_snapshot       { ptyId: string }                            -> string (base64 of retained output)
+//   pty_snapshot       { ptyId: string }                            -> PtySnapshot (the retained output)
 //   config_get         {}                                           -> AppConfig
 //   config_set         { config: AppConfig }                        -> void
 //   pick_folder        {}                                           -> string | null
@@ -120,8 +120,19 @@ export interface PtyInfo {
   exitCode: number | null;
 }
 
+/** The output the backend retains for a pty, and how far into its stream that reaches. */
+export interface PtySnapshot {
+  /** Base64 of raw terminal bytes. The oldest output may have been dropped. */
+  dataB64: string;
+  /** Raw output bytes emitted as `pty://data` so far, all covered by this snapshot. After
+   *  showing it, drop every live byte whose stream position is below this. */
+  endOffset: number;
+}
+
 export interface PtyDataEvent {
   ptyId: string;
+  /** The stream position of the chunk's first byte: it covers [offset, offset + byte length). */
+  offset: number;
   /** Base64 of raw terminal bytes; a chunk may end inside a UTF-8 sequence. */
   dataB64: string;
 }

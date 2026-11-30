@@ -58,8 +58,15 @@
           return;
         }
         created = t;
-        offInput = t.onInput((data) => store.write(ptyId, data));
-        detach = store.attachTerminal(ptyId, (bytes) => t.write(bytes));
+        // Input starts after any replayed output, or the terminal's answers to queries in it
+        // would be typed into the running process.
+        detach = store.attachTerminal(
+          ptyId,
+          (bytes, parsed) => t.write(bytes, parsed),
+          () => {
+            if (!disposed) offInput = t.onInput((data) => store.write(ptyId, data));
+          },
+        );
         term = t;
       })
       .catch((err) => {

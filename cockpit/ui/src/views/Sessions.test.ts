@@ -5,6 +5,7 @@ import Transcript from '../lib/sessions/Transcript.svelte';
 import { SessionsStore } from '../lib/sessions/store.svelte';
 import { statusBar } from '../lib/shell/statusbar.svelte';
 import {
+  deferred,
   FakeClock,
   fakeApi,
   fakeTerminals,
@@ -207,6 +208,18 @@ describe('Sessions view: tabs and the main area', () => {
     expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'ls\r']]);
   });
 
+  it('does not type answers to the queries in a replayed snapshot into the running process', async () => {
+    const { api, terminals } = await mountView({ ...world(), snapshots: { 'p-live': 'what are you? \x1b[c' } });
+    await waitFor(() => expect(terminals.made[0]?.text).toContain('what are you?'));
+    await settle();
+    expect(api.callsTo('ptyWrite')).toEqual([]);
+
+    terminals.made[0].type('ls\r'); // typed once the replay is over
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'ls\r']]);
+    api.emitData('p-live', '\x1b[c'); // the process asking now
+    await settle();
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'ls\r'], ['p-live', '\x1b[?1;2c']]);
+  });
   it('keeps a hidden terminal alive but never opens, fits or focuses it', async () => {
     const { api, terminals } = await mountView();
     await waitFor(() => expect(terminals.made).toHaveLength(1));
@@ -428,6 +441,64 @@ describe('Sessions view: starting and ending', () => {
     expect(terminalRow.querySelector('.ui-dot, .ui-fuse')).toBeNull();
   });
 
+  it('asks before resuming in a folder on another machine, naming it, and asks once per host', async () => {
+    const { api } = await mountView({
+      sessions: [
+        summary({ id: 'remote', title: 'Remote one', projectDir: '//files/team\u202e/<b>app</b>' }),
+        summary({ id: 'remote-2', title: 'Remote two', projectDir: '//files/other' }),
+      ],
+    });
+    await fireEvent.click(rowButton('remote'));
+    const resume = () => within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' });
+    await fireEvent.click(resume());
+    let dialog = await screen.findByRole('dialog', { name: 'Connect to another computer?' });
+    expect(dialog.textContent).toContain('files');
+    // The folder is untrusted text: shown as text, with nothing hidden in it.
+    expect(dialog.textContent).toContain('//files/team\\u{202e}/<b>app</b>');
+    expect(dialog.querySelector('b')).toBeNull();
+    expect((document.activeElement as HTMLElement).textContent).toContain('Cancel');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+
+    await fireEvent.click(resume());
+    dialog = await screen.findByRole('dialog');
+    await fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+
+    await fireEvent.click(resume());
+    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
+    // Once its process is up, the resumed session's tab comes to the front; not over the next click.
+    await waitFor(() => expect(within(row('remote')).getByTestId('live-mark')).toBeTruthy());
+    await settle();
+    await fireEvent.click(rowButton('remote-2'));
+    await fireEvent.click(resume());
+    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(2));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('starts one session however often the New session form is submitted', async () => {
+    const { api } = await mountView();
+    const gate = deferred<void>();
+    const spawn = api.spawnImpl;
+    api.spawnImpl = async (req) => {
+      await gate.promise;
+      return spawn(req);
+    };
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    const form = screen.getByTestId('new-session-form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    // Closed while it is starting, and opened and submitted again.
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    gate.resolve();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+  });
   it('keeps the dialog open with the reason when the session cannot start', async () => {
     const { api } = await mountView();
     api.spawnImpl = async () => {
