@@ -240,6 +240,10 @@ conversation. Claude Code's transcript holds the turn, and each subagent's trans
 `subagents` folder, which the app does not read today. Open: where the view appears next to a hosted
 session's terminal. Needs a design before any code.
 
+The owner added on 2026-11-30 that the interface reads as too businesslike: it should also be easy to use
+and nice to look at, with Claude Code desktop and Antigravity named as reference points (for feel, not to
+copy). The look and the turn view are designed together.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
