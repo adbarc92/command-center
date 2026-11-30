@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { liveSession, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
+import { density } from '../lib/shell/density.svelte';
 import { workbench } from '../lib/shell/workbench.svelte';
 import { chord, focusedPane, MIN, mountView, row, rowButton, setupSessionsTests, tabs, typingTerminals, world } from './testing/sessions-world';
 
@@ -525,6 +526,18 @@ describe('the explorer: with a lot in it', () => {
     expect(drawn().length).toBeLessThan(15);
     const at = screen.getAllByTestId('project').find((p) => p.dataset.projectKey === 'c:/work/folder-100')!;
     expect([at.style.getPropertyValue('--at'), at.getAttribute('aria-posinset')]).toEqual(['700', '101']);
+  });
+
+  it('draws what is in view also once the rows are of another height', async () => {
+    await mountView({ sessions: many() });
+    const folders = screen.getByTestId('folders');
+    folders.style.setProperty('--row-tree-h', '48px');
+    density.apply('compact');
+    await settle();
+    folders.scrollTop = 48 * 7 * 100;
+    await fireEvent.scroll(folders);
+    expect(drawn()).toContain('c:/work/folder-100');
+    density.apply('comfortable');
   });
 
   it('keeps what is in front and the row in the tab order, and End reaches what was not drawn', async () => {

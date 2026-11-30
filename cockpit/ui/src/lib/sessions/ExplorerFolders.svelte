@@ -7,10 +7,11 @@
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Pin from '@lucide/svelte/icons/pin';
   import Plus from '@lucide/svelte/icons/plus';
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { allKey, blocksInView, countOf, folderMeta, OLDER_META, totalRows, type Block } from './explorer';
   import type { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerActions, { type RowAction } from './ExplorerActions.svelte';
+  import { density } from '../shell/density.svelte';
   import { displayText } from './format';
   import SessionRow from './SessionRow.svelte';
   import StateGlyph from './StateGlyph.svelte';
@@ -51,6 +52,7 @@
   const query = $derived(store.filter.trim());
 
   function measure() {
+    rowPx = parseFloat(getComputedStyle(scroller).getPropertyValue('--row-tree-h')) || rowPx;
     const height = scroller.clientHeight;
     if (height > 0) shown = Math.ceil(height / rowPx) + 1; // out of sight it has none
   }
@@ -58,12 +60,20 @@
     first = Math.max(0, Math.floor((scroller.scrollTop - (list?.offsetTop ?? 0)) / rowPx));
   }
   onMount(() => {
-    rowPx = parseFloat(getComputedStyle(scroller).getPropertyValue('--row-tree-h')) || rowPx;
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(scroller);
     return () => observer.disconnect();
+  });
+
+  // Rows of another height.
+  $effect(() => {
+    void density.choice;
+    untrack(() => {
+      measure();
+      onscroll();
+    });
   });
 
   // Another filter is another list.
@@ -206,9 +216,9 @@
     position: relative; /* the list is measured from here */
     flex: 1 1 0;
     /* Some of it is always there, however much is running. */
-    min-height: calc(var(--row-tree-h) * 5.5);
+    min-height: calc(var(--section-h) + var(--row-tree-h) * 3.5);
     overflow: hidden auto;
-    scroll-padding-top: var(--control-h);
+    scroll-padding-top: var(--section-h);
     padding-bottom: var(--sp-2);
   }
   h2 {
@@ -218,11 +228,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    height: var(--control-h);
+    height: var(--section-h);
     margin: 0;
-    padding: 0 var(--sp-1) 0 var(--sp-5);
+    padding: 0 var(--row-inset) 0 calc(var(--row-inset) + var(--row-pad) + var(--glyph) + var(--sp-2));
     background: var(--surface-1);
-    font-size: var(--fs-md);
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--fg-muted);
   }
@@ -241,8 +251,8 @@
   .block {
     position: absolute;
     top: calc(var(--at) * var(--row-tree-h));
-    left: 0;
-    right: 0;
+    left: var(--row-inset);
+    right: var(--row-inset);
   }
   .row {
     position: relative;
@@ -250,21 +260,23 @@
   .main {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     width: 100%;
     height: var(--row-tree-h);
-    padding: 0 var(--sp-2) 0 var(--sp-1);
+    padding: 0 var(--row-pad);
     border: 0;
+    border-radius: var(--radius-sm);
     background: transparent;
     text-align: left;
+    font-size: var(--fs-row);
     color: var(--fg);
     cursor: pointer;
   }
   .row:hover .main {
-    background: var(--surface-3);
+    background: var(--row-hover);
   }
   .indented {
-    padding-left: var(--sp-5);
+    padding-left: calc(var(--row-pad) + var(--glyph) + var(--sp-2));
   }
   .main :global(.chev) {
     flex: none;
@@ -295,7 +307,7 @@
     align-items: center;
     gap: var(--sp-1);
     padding-left: var(--sp-1);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-row-sm);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     color: var(--fg-subtle);
@@ -315,8 +327,9 @@
   }
   .none {
     height: var(--row-tree-h);
-    padding: 0 var(--sp-2) 0 var(--sp-5);
+    padding: 0 var(--row-pad) 0 calc(var(--row-pad) + var(--glyph) + var(--sp-2));
     line-height: var(--row-tree-h);
+    font-size: var(--fs-sm);
     color: var(--fg-subtle);
   }
 </style>

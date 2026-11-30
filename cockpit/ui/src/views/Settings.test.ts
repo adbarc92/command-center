@@ -359,6 +359,17 @@ describe('Settings: appearance and holding keys', () => {
     expect(within(group).getByRole('radio', { name: 'Light' })).toBe(choice(group, 'light'));
   });
 
+  it('is comfortable unless told otherwise, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('density');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['comfortable', 'compact']);
+    expect(choice(group, 'comfortable').checked).toBe(true);
+    await fireEvent.click(choice(group, 'compact'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ density: 'compact' });
+    expect(within(group).getByRole('radio', { name: 'Compact' })).toBe(choice(group, 'compact'));
+    expect(choice(group, 'compact').checked).toBe(true);
+  });
+
   it('says what each way of holding keys does, and keeps the choice', async () => {
     const { getByTestId } = render(Settings);
     const group = getByTestId('guard-mode');

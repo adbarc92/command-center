@@ -136,11 +136,10 @@
     display: grid;
     grid-template-columns: minmax(max-content, 1fr) minmax(var(--goto-min-w), var(--goto-w)) minmax(0, 1fr);
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
     height: var(--topbar-h);
     padding: 0 var(--sp-2);
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-2);
+    background: var(--surface-1);
   }
   .side,
   nav {
@@ -153,11 +152,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: var(--control-h);
-    padding: 0 9px;
+    height: var(--control-sm-h);
+    padding: 0 var(--sp-3);
     border: 0;
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     background: transparent;
+    font-size: var(--fs-row);
     color: var(--fg-muted);
     cursor: pointer;
   }
@@ -188,17 +188,18 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: var(--control-h);
+    height: calc(var(--control-h) - 2px);
     min-width: 0;
-    padding: 0 var(--sp-2);
-    border: 1px solid var(--border-strong);
+    padding: 0 var(--sp-3);
+    border: 1px solid transparent;
     border-radius: var(--radius);
-    background: var(--surface-1);
+    background: var(--btn-soft);
+    font-size: var(--fs-row);
     color: var(--fg-muted);
     cursor: pointer;
   }
   .goto:hover:not(:disabled) {
-    background: var(--surface-0);
+    background: var(--btn-soft-hover);
     color: var(--fg);
   }
   .goto:disabled {

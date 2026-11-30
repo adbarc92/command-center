@@ -73,14 +73,16 @@ describe('Next', () => {
     expect(went()).toBe('');
   });
 
-  it('says that nothing is waiting, or nothing else', async () => {
+  // The bar names Next and the counts only while something waits.
+  it('says that nothing else is waiting, and nothing at all when nothing is', async () => {
     const w = world();
     await mount({ ...w, sessions: w.sessions.slice(1), ptys: w.ptys.slice(1), live: w.live.slice(1) });
     await click(rowButton('turn'));
     expect(screen.getByTestId('next-none').textContent).toContain('Nothing else is waiting on you');
     workbench.store!.setAside('turn', true);
     await settle();
-    expect(screen.getByTestId('next-none').textContent).toContain('Nothing is waiting on you');
+    expect(screen.queryByTestId('next-none')).toBeNull();
+    expect(screen.queryByTestId('next')).toBeNull();
     workbench.store!.setAside('turn', false);
     // Behind Settings, it is not where the operator is.
     workbench.show('settings');
@@ -139,7 +141,7 @@ describe('the one solid fill', () => {
 });
 
 describe('the counts and the folder', () => {
-  const item = (id: string) => screen.getAllByTestId('status-item').find((i) => i.dataset.key === `sessions:${id}`);
+  const item = (id: string) => screen.queryAllByTestId('status-item').find((i) => i.dataset.key === `sessions:${id}`);
 
   it('a click on a count is no keyboard jump, and pressing it with a key is one', async () => {
     await mount();
@@ -150,6 +152,21 @@ describe('the counts and the folder', () => {
     await click(rowButton('past'));
     await fireEvent.click(item('waiting')!);
     await waitFor(() => expect(screen.getByTestId('guard')).toBeTruthy());
+  });
+
+  it('are there only while something waits', async () => {
+    const w = world();
+    await mount({
+      ...w,
+      ptys: [...w.ptys, ptyInfo({ ptyId: 'p-past', sessionId: 'past', startedAtMs: START })],
+      live: [...w.live, liveSession({ sessionId: 'past', ptyId: 'p-past', status: 'busy' })],
+    });
+    await settle();
+    expect(item('waiting')!.textContent).toContain('2 waiting on you');
+    expect(item('working')!.textContent).toContain('1 working');
+    for (const id of ['ask', 'turn']) workbench.store!.setAside(id, true);
+    await settle();
+    expect([item('waiting'), item('working')]).toEqual([undefined, undefined]);
   });
 
   it('the folder of what is in front is on the right, with nothing hidden in it', async () => {

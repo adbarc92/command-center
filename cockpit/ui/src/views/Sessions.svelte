@@ -635,14 +635,13 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
-    background: var(--surface-0);
+    background: var(--surface-1);
     overflow: hidden;
   }
   .sidebar-col {
     flex: none;
     min-width: 0;
     max-width: 60%;
-    border-right: 1px solid var(--border);
   }
   .resizer {
     flex: none;
@@ -650,11 +649,28 @@
     margin: 0 -3px 0 -2px;
     z-index: calc(var(--z-head) + 1);
   }
+  /* The sheet, on the ground that the explorer and the bars are on. */
   .main {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
+    border: solid var(--border);
+    border-width: 1px 0 0 1px;
+    border-top-left-radius: var(--radius-sheet);
+    background: var(--surface-0);
+    overflow: hidden;
+  }
+  /* What a terminal says lines up with what is over it, and its focus ring is round as the sheet is. */
+  .slot :global([data-testid='terminal-pane'] > .wrap) {
+    padding-left: var(--gutter);
+  }
+  .slot :global([data-testid='terminal-pane'] > .wrap::after) {
+    inset: 0 4px 4px;
+    border-radius: var(--radius-sm);
+  }
+  .slot :global([data-testid='terminal-pane']:has([data-testid='guard']) > .wrap::after) {
+    border-color: transparent; /* the keys go nowhere */
   }
   .stage {
     position: relative;
@@ -698,7 +714,9 @@
     overflow: auto;
   }
   .empty .ui-empty {
-    max-width: 640px;
+    max-width: 720px;
+    margin: 0 auto;
+    padding-top: clamp(var(--sp-5), 8vh, 96px);
   }
   .empty p {
     max-width: 60ch;
@@ -717,6 +735,7 @@
   }
   .empty .ui-row {
     font-size: var(--fs-sm);
+    padding-right: var(--sp-3);
   }
   .empty h3 .ui-num {
     font-weight: 400;

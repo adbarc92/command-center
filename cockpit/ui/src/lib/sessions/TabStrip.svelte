@@ -1,6 +1,7 @@
 <script lang="ts">
   // The tabs of one group. Closing a tab never ends a running session. A tab can be dragged along
-  // its group, into another, or to the side; its menu does the same without a pointer.
+  // its group, into another, or to the side; its menu does the same without a pointer. One alone looks
+  // like a title, for it is that: the row is always there, and always as high.
   import { tick, untrack } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Columns2 from '@lucide/svelte/icons/columns-2';
@@ -31,6 +32,7 @@
   let { store, group, onend, onresume, menuOpen = $bindable(false) }: Props = $props();
 
   const many = $derived(store.layout.groups.length > 1);
+  const single = $derived(group.tabs.length === 1);
   const waits = (tab: TabView) => tab.kind === 'session' && store.standing(tab.sessionId).section === 'waiting';
   const hint = $derived(
     `${store.prefs.chord('leave')}: from a terminal to its tab\n` +
@@ -273,7 +275,15 @@
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-<div class="strip" class:focused={group.focused} bind:this={strip} {onclickcapture}>
+<div
+  class="strip"
+  class:focused={group.focused}
+  class:single
+  data-testid="tab-strip"
+  data-single={single}
+  bind:this={strip}
+  {onclickcapture}
+>
   <div
     class="ui-tabs"
     role="tablist"
@@ -420,8 +430,12 @@
     position: relative;
     flex: none;
     display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     min-width: 0;
-    background: var(--surface-2);
+    height: var(--tab-h);
+    /* The first tab's words are over what is under them. */
+    padding: 0 var(--sp-2) 0 calc(var(--gutter) - var(--tab-pad));
   }
   .ui-tabs {
     flex: 1;
@@ -437,6 +451,22 @@
     min-width: 112px;
     padding: 0;
   }
+  /* A title, nearer to what is under it than to what is over it. */
+  .strip.single {
+    padding-top: calc(var(--tab-h) - var(--tab-pill-h) - 6px);
+  }
+  .single .ui-tab {
+    max-width: none;
+    background: transparent;
+    font-size: var(--fs-title);
+    font-weight: 600;
+  }
+  .single .ui-tab .tab-main {
+    padding-right: calc(var(--control-sm-h) + var(--sp-2));
+  }
+  .single .ui-tab:not(:hover, :focus-within) .close {
+    opacity: 0;
+  }
   .ui-tab.dragged {
     opacity: 0.5;
   }
@@ -450,9 +480,12 @@
     align-items: center;
     gap: var(--sp-2);
     align-self: stretch;
-    padding: 0 var(--sp-5) 0 var(--sp-3);
+    padding: 0 calc(var(--control-sm-h) + 2px) 0 var(--tab-pad);
     border: 0;
+    border-radius: var(--radius);
     background: transparent;
+    font-size: inherit;
+    font-weight: inherit;
     color: inherit;
     cursor: pointer;
   }
@@ -491,9 +524,6 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    height: var(--tab-h);
-    padding: 0 var(--sp-1);
-    border-bottom: 1px solid var(--border);
   }
   .all {
     width: auto;
@@ -503,10 +533,11 @@
   }
   .mark {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: 6px;
+    bottom: 6px;
     width: 3px;
     margin-left: -1px;
+    border-radius: 3px;
     background: var(--accent);
     pointer-events: none;
   }

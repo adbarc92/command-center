@@ -11,6 +11,7 @@ import { tick } from 'svelte';
 import App from './App.svelte';
 import { appConfig } from './lib/config.svelte';
 import { statusBar } from './lib/shell/statusbar.svelte';
+import { density } from './lib/shell/density.svelte';
 import { theme } from './lib/shell/theme.svelte';
 import { workbench } from './lib/shell/workbench.svelte';
 
@@ -169,6 +170,58 @@ describe('App shell: the theme', () => {
     choose('dark');
     await waitFor(() => expect(chosen()).toBe('dark'));
     expect(localStorage.getItem('command-center.theme')).toBe('light');
+  });
+});
+
+describe('App shell: the density', () => {
+  const chosen = () => document.documentElement.dataset.density;
+  const choose = (value: string) => {
+    appConfig.value = { ...appConfig.value, ui: { workbench: { density: value } } };
+  };
+  afterEach(() => {
+    choose('comfortable');
+    appConfig.loaded = true;
+    appConfig.readFailed = false;
+    density.apply('comfortable');
+    theme.apply('system');
+  });
+
+  it('is the one in Settings, and is remembered for the next time the window opens', async () => {
+    render(App);
+    await appConfig.load();
+    choose('compact');
+    await waitFor(() => expect(chosen()).toBe('compact'));
+    expect(localStorage.getItem('command-center.density')).toBe('compact');
+    choose('comfortable');
+    await waitFor(() => expect(chosen()).toBeUndefined());
+    expect(localStorage.getItem('command-center.density')).toBe('comfortable');
+  });
+
+  it('stays the remembered one until the settings have been read, and while they cannot be', async () => {
+    density.remember('compact');
+    density.restore();
+    appConfig.value = { ...appConfig.value, ui: {} };
+    appConfig.loaded = false;
+    render(App);
+    await tick();
+    expect(chosen()).toBe('compact');
+    appConfig.readFailed = true;
+    appConfig.loaded = true;
+    await tick();
+    expect(chosen()).toBe('compact');
+    choose('comfortable');
+    await waitFor(() => expect(chosen()).toBeUndefined());
+    expect(localStorage.getItem('command-center.density')).toBe('compact'); // not what was saved
+  });
+
+  it('follows its own setting only: a theme chosen meanwhile leaves it', async () => {
+    density.remember('compact');
+    density.restore();
+    appConfig.value = { ...appConfig.value, ui: { workbench: { theme: 'dark' } } };
+    appConfig.readFailed = true;
+    render(App);
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
+    expect(chosen()).toBe('compact');
   });
 });
 

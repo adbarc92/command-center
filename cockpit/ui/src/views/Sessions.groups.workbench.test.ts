@@ -141,6 +141,44 @@ describe('the context strip and the seam', () => {
   });
 });
 
+describe('the head of a group', () => {
+  const tabRow = () => document.querySelector<HTMLElement>('[data-testid="group"][data-focused="true"] [data-testid="tab-strip"]')!;
+
+  it('has the title of its one session where the tabs would be, and says it once', async () => {
+    await mount();
+    await openKept('turn');
+    expect(tabRow().dataset.single).toBe('true');
+    expect(within(tabRow()).getByRole('tab', { name: 'Has finished' })).toBeTruthy();
+    expect(strip().queryByTestId('strip-title')).toBeNull();
+    // It is still a tab: it can be closed, and the keyboard goes to it.
+    expect(within(tabRow()).getByRole('button', { name: 'Close Has finished' })).toBeTruthy();
+  });
+
+  it('has tabs when there are more, and the title of the one in front under them', async () => {
+    await mount();
+    await openKept('turn');
+    await openKept('busy');
+    expect(tabRow().dataset.single).toBe('false');
+    expect(strip().getByTestId('strip-title').textContent).toBe('Is busy');
+    expect(strip().getByTestId('strip-title').getAttribute('dir')).toBe('auto');
+    await click(within(tab('turn')).getByRole('tab'));
+    expect(strip().getByTestId('strip-title').textContent).toBe('Has finished');
+    store().closeTab('s:busy', { pointer: true });
+    await waitFor(() => expect(tabRow().dataset.single).toBe('true'));
+    expect(strip().queryByTestId('strip-title')).toBeNull();
+  });
+
+  it('is the same for each group by itself', async () => {
+    await mount();
+    await openKept('turn');
+    await openKept('busy');
+    store().openToSide('s:busy', { pointer: true });
+    await settle();
+    expect(screen.getAllByTestId('tab-strip').map((el) => el.dataset.single)).toEqual(['true', 'true']);
+    expect(screen.queryByTestId('strip-title')).toBeNull();
+  });
+});
+
 describe('Details', () => {
   it('take the keyboard, and give it back to the terminal on Escape', async () => {
     const { api } = await mount();
