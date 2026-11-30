@@ -459,6 +459,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return mockTranscript(s);
     },
 
+    async sessionAgents() {
+      return [];
+    },
+
     async ptySpawn(req: PtySpawnRequest) {
       if (req.cwd === MISSING_FOLDER) throw `The folder does not exist: ${req.cwd}`;
       const pty: MockPty = {
