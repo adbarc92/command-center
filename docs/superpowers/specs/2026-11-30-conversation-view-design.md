@@ -128,13 +128,29 @@ tokens are changed, not duplicated. *(call)*
 
 ## The reply box
 
-It is shown only for a session hosted here. It can be used only when the live record says *idle* or *busy*.
-When it says *waiting*, or nothing is known, the box is replaced by **Answer in terminal**.
+It is shown only for a session hosted here. **It sends only when the live record says *idle*.** While it says
+*busy*, the box can be written in and says that it can be sent when the agent has finished. When it says
+*waiting*, or nothing is known, **Answer in terminal** stands in its place, with the draft kept.
 
-1. On Send the live record is read again; if it is not idle or busy, nothing is sent and the text stays.
+*Tried on 2026-11-30 with Claude Code 2.1.332 on Windows, in a pty, default permission mode:*
+
+| At | Record | A bracketed paste alone | Enter after it would |
+|---|---|---|---|
+| an approval | waiting | is ignored (`1`, `2`, `y`, words) | choose the first answer, "Yes" |
+| a question | waiting | goes into its free-text answer | answer |
+| a menu (`/model`) | waiting | is ignored | choose |
+| the trust prompt | no record | is ignored | choose the default, "No, exit" |
+| busy | busy | goes into the prompt | queue the message |
+| idle | idle | goes into the prompt | send it |
+
+So a paste is safe and Enter is not: a busy agent can ask at any moment, and an Enter meant for the prompt would
+then approve. An idle one asks nothing until it is given something, except where a background agent's end sets it
+going again; the second look in step 3 leaves that a window of milliseconds. Sending while busy is left out.
+
+1. On Send the live record is read again; if it is not idle, nothing is sent and the draft stays.
 2. The text goes as one bracketed paste through `store.write`, cleaned as pasted text is today.
-3. Enter is sent separately, only if the record still allows it; otherwise the terminal is shown with the
-   text in its prompt.
+3. The record is read once more; Enter is sent only if it is still idle and has been since before step 1.
+   Otherwise the terminal is shown with the text in its prompt, and the box says so.
 4. The approval guard: while keys are held, the box cannot be used and says so; a draft is never dropped.
    Going to the terminal by keyboard counts as an arrival, so it holds keys if the agent waits, also when the
    session was already in front; by pointer it does not. The overlay is shown over the terminal as today.
@@ -142,12 +158,7 @@ When it says *waiting*, or nothing is known, the box is replaced by **Answer in 
 5. A text that begins with `/` or `!` is not sent: the box says to use the terminal. Such input opens menus
    the conversation cannot show. *(call)*
 
-Between a check and the write the agent can still ask something, so a paste could reach a question. Step 3
-keeps an Enter from following it, and whether a paste alone can choose an answer in Claude Code **must be
-tested before the box is built**, and also what the record says while a menu or a trust, resume or survey
-prompt is open. If a paste can choose, or such a prompt is reported as idle, the box ships for *idle* only
-with what was learned, or not at all. Text already in
-the terminal's prompt cannot be seen by the app; the pasted text then joins it. Drafts survive switching
+Text already in the terminal's prompt cannot be seen by the app; the pasted text then joins it. Drafts survive switching
 sessions and are not saved to disk. *(call)*
 
 ## Data
@@ -158,7 +169,7 @@ sessions and are not saved to disk. *(call)*
   field, not from the cut preview. Fixtures are recorded from real files with the content replaced.
 - A read goes back to the start of the last turn that the operator began, up to the present hard limits;
   past them the view says the turn's start is not shown and offers more. Earlier turns are read when opened.
-  While an agent works, only what was appended is read.
+  While an agent works it is read again at most every two seconds. *(call; was: only what was appended)*
 - A new command lists a session's subagents: id, description, type, started, last activity, finished or
   not known, and the report. It is asked for again while a session in front works or the folder's time
   changes. An agent belongs to the turn of the call that started it, however late it ends; a nested one is
@@ -175,7 +186,7 @@ sessions and are not saved to disk. *(call)*
 2. Conversation view for past sessions (replaces the transcript view), with folded commands and summary.
 3. The same for hosted sessions, with the terminal switch and the agents panel.
 4. Header, list, tabs and the look, dark and light, with Compact.
-5. The reply box, if step 1 allows it.
+5. The reply box.
 
 Each step is usable on its own. All of it is one draft pull request after #100 merges. Size: large.
 

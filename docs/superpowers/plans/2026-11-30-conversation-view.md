@@ -131,9 +131,7 @@ Replaces `Transcript.svelte` for past sessions and keeps what its tests demand (
   where there is room. Screens at 980, 1440 and 2560 in both themes, looked at. Commit.
 
 ### Task 6: the reply box (`ReplyBox.svelte`, `reply.ts`, tests), after the experiment
-- [ ] Experiment, recorded in the spec: a real agent in a scratch folder, default permission mode, at an approval, a question, a menu, a
-  trust prompt and while busy: what a bracketed paste alone does, and what the live record says. If a paste can choose anything,
-  or such a prompt is reported idle or busy, restrict as the spec says.
+- [x] Experiment: done 2026-11-30, in the spec. The box sends only when idle.
 - [ ] Tests for every rule under "The reply box" in the spec and review focus 3. Implement; commit.
 
 ### Task 7: together
