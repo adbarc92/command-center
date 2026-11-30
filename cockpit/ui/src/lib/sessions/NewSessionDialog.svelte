@@ -1,10 +1,17 @@
 <script lang="ts">
-  // Pick a folder and a launch profile, then start.
-  import { onDestroy } from 'svelte';
+  // Pick a folder and a launch profile, then start. The folder field has the keyboard, with the
+  // folder of what is in front chosen: Enter starts there, and typing searches.
+  import Folder from '@lucide/svelte/icons/folder';
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import { badgeFor } from './badges';
   import { displayText } from './display';
-  import { errorText, normalizePath, projectKey } from './format';
+  import { errorText, folderName, normalizePath, projectKey } from './format';
   import Modal from './Modal.svelte';
+  import { folderOptions, type FolderOption } from './new-session';
+  import ProfileBadge from './ProfileBadge.svelte';
   import type { SessionsStore } from './store.svelte';
+  import { intoView } from './switcher-go';
 
   interface Props {
     store: SessionsStore;
@@ -18,32 +25,90 @@
   let { store, folder: initialFolder, onclose, onlatefailure }: Props = $props();
 
   const uid = $props.id();
+  /** Folders drawn; more are found by typing. */
+  const SHOWN = 60;
+  const PAGE = 6;
 
   /** Folders picked with Browse in this dialog, which the project list does not know yet. */
   let browsed = $state<string[]>([]);
-  const folders = $derived.by(() => {
-    const known = store.groups.filter((g) => g.path && !g.hidden).map((g) => ({ path: g.path, name: g.name }));
-    const keys = new Set(known.map((f) => projectKey(f.path)));
-    const extra = [...browsed, initialFolder ?? '']
-      .filter((p) => p && !keys.has(projectKey(p)))
-      .map((p) => ({ path: normalizePath(p), name: normalizePath(p) }));
-    return [...extra, ...known];
-  });
+  const known = $derived(store.groups.filter((g) => g.path && !g.hidden).map((g) => ({ path: g.path, name: g.name })));
 
-  // With nothing else to go on, offer the most recent project.
+  /** Where the operator is: in the folder of what is in front. With nothing open, the most recent one. */
+  function startingFolder(): string {
+    const { selected } = store;
+    const here = selected?.pty?.cwd || (selected?.kind === 'session' ? store.folderOf(selected.sessionId) : '');
+    return normalizePath(initialFolder || here || known[0]?.path || '');
+  }
+  /** The folder that is chosen. */
+  let folder = $state(startingFolder());
+  /** The one that leads the list while nothing is typed. */
   // svelte-ignore state_referenced_locally
-  let folder = $state(
-    normalizePath(initialFolder ?? store.selected?.pty?.cwd ?? store.groups.find((g) => g.path && !g.hidden)?.path ?? ''),
-  );
+  let lead = $state(folder);
+  /** What is typed to search by; null while the field shows the chosen folder. */
+  let typed = $state<string | null>(null);
+
+  const source = $derived({ known, extra: [...browsed, initialFolder ?? '', lead] });
+  const all = $derived(folderOptions(typed, source));
+  const options = $derived.by(() => {
+    if (typed !== null) return all.slice(0, SHOWN);
+    const key = projectKey(lead);
+    return [...all.filter((o) => o.key === key), ...all.filter((o) => o.key !== key)].slice(0, SHOWN);
+  });
+  const more = $derived(all.length - options.length);
+  const at = $derived(folder ? options.findIndex((o) => o.key === projectKey(folder)) : -1);
+
   // svelte-ignore state_referenced_locally
   let profileId = $state(store.profile(store.config.defaultProfileId)?.id ?? store.profiles[0]?.id ?? '');
   let starting = $state(false);
   let error = $state<string | null>(null);
+  let input: HTMLInputElement;
 
   let gone = false;
+  onMount(() => input.select());
   onDestroy(() => (gone = true));
 
   const chosenProfile = $derived(store.profile(profileId));
+  const shownName = $derived(typed ?? (folder ? (options[at]?.name ?? folderName(folder)) : ''));
+
+  function oninput(event: Event & { currentTarget: HTMLInputElement }) {
+    typed = event.currentTarget.value;
+    folder = folderOptions(typed, source)[0]?.path ?? '';
+    toTop();
+  }
+
+  function toTop() {
+    document.getElementById(`${uid}-list`)?.scrollTo?.(0, 0);
+  }
+
+  async function move(to: number) {
+    const option = options[Math.max(0, Math.min(to, options.length - 1))];
+    if (!option) return;
+    folder = option.path;
+    await tick();
+    intoView(`${uid}-option-${at}`);
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown') void move(at + 1);
+    else if (event.key === 'ArrowUp') void move(at - 1);
+    else if (event.key === 'PageDown') void move(at + PAGE);
+    else if (event.key === 'PageUp') void move(at - PAGE);
+    // Enter held down since before this opened does not start anything.
+    else if (event.key !== 'Enter' || !event.repeat) return;
+    event.preventDefault();
+  }
+
+  /** Chosen: the field shows it, and the next thing typed searches again. */
+  function pick(option: FolderOption) {
+    folder = lead = option.path;
+    typed = null;
+    void tick().then(() => {
+      toTop();
+      input.focus();
+      input.select();
+    });
+  }
 
   async function browse() {
     error = null;
@@ -52,7 +117,9 @@
       if (!picked) return;
       const path = normalizePath(picked);
       if (!browsed.includes(path)) browsed = [path, ...browsed];
-      folder = path;
+      folder = lead = path;
+      typed = null;
+      toTop();
     } catch (err) {
       error = `Could not open the folder picker: ${errorText(err)}`;
     }
@@ -76,35 +143,82 @@
   }
 </script>
 
-<Modal title="New session" {onclose}>
+<Modal title="New session" wide {onclose}>
   <form onsubmit={start} data-testid="new-session-form">
     <label class="ui-label" for="{uid}-folder">Folder</label>
     <div class="line">
-      <select id="{uid}-folder" class="ui-select" bind:value={folder} data-autofocus>
-        {#if folders.length === 0}
-          <option value="" disabled>No folders yet. Use Browse.</option>
-        {/if}
-        {#each folders as f (f.path)}
-          <option value={f.path} title={displayText(f.path)}>{displayText(f.name)}</option>
-        {/each}
-      </select>
+      <input
+        id="{uid}-folder"
+        class="ui-input"
+        role="combobox"
+        aria-expanded="true"
+        aria-autocomplete="list"
+        aria-controls="{uid}-list"
+        aria-activedescendant={at >= 0 ? `${uid}-option-${at}` : undefined}
+        aria-describedby="{uid}-where"
+        placeholder="Search folders, or paste a full path"
+        spellcheck="false"
+        autocomplete="off"
+        data-autofocus
+        value={shownName}
+        {oninput}
+        {onkeydown}
+        bind:this={input}
+      />
       <button type="button" class="ui-btn" onclick={browse}>Browse…</button>
     </div>
-    <p class="path mono ui-truncate" title={displayText(folder)}>{displayText(folder) || 'Choose where the session should run.'}</p>
-
-    <label class="ui-label" for="{uid}-profile">Start with</label>
-    <div class="line">
-      <select id="{uid}-profile" class="ui-select" bind:value={profileId}>
-        {#each store.profiles as p (p.id)}
-          <option value={p.id}>{p.label}</option>
-        {/each}
-      </select>
+    <!-- A click does not take the keyboard from the field. -->
+    <!-- svelte-ignore a11y_interactive_supports_focus -->
+    <div id="{uid}-list" class="folders" role="listbox" aria-label="Folders, most recent first" onmousedown={(e) => e.preventDefault()}>
+      {#each options as o, n (o.key)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          id="{uid}-option-{n}"
+          class="ui-row"
+          role="option"
+          tabindex="-1"
+          aria-selected={n === at}
+          data-testid="folder-option"
+          data-path={o.path}
+          title={displayText(o.path)}
+          onclick={() => pick(o)}
+        >
+          {#if o.unused}<FolderPlus size={14} aria-hidden="true" />{:else}<Folder size={14} aria-hidden="true" />{/if}
+          <span class="ui-truncate name">{displayText(o.name)}</span>
+          <span class="ui-truncate where mono">{displayText(o.path)}</span>
+          {#if o.unused}<span class="unused">not used yet</span>{/if}
+        </div>
+      {/each}
     </div>
-    <p class="path ui-truncate">
+    {#if options.length === 0}
+      <p class="hint" role="status">
+        {known.length === 0 && typed === null ? 'No folders yet. Browse for one, or paste a full path.' : 'No folder matches. Browse for one, or paste a full path.'}
+      </p>
+    {:else if more > 0}
+      <p class="hint ui-num">{more.toLocaleString()} more. Type to find one.</p>
+    {/if}
+    <p id="{uid}-where" class="path mono ui-truncate" title={displayText(folder)}>
+      {displayText(folder) || 'Choose where the session should run.'}
+    </p>
+
+    <fieldset>
+      <legend class="ui-label">Start with</legend>
+      <div class="profiles">
+        {#each store.profiles as p (p.id)}
+          {@const badge = badgeFor(p, store.config.defaultProfileId)}
+          <label class="profile">
+            <input type="radio" name="{uid}-profile" value={p.id} bind:group={profileId} />
+            <span class="ui-truncate">{displayText(p.label)}</span>
+            {#if badge}<span aria-hidden="true"><ProfileBadge {badge} name={p.label} /></span>{/if}
+          </label>
+        {/each}
+      </div>
+    </fieldset>
+    <p class="note">
       {#if chosenProfile && !chosenProfile.source}
         A plain terminal: no session is recorded, so there is no cache or status to show.
       {:else if chosenProfile}
-        Runs <span class="mono">{chosenProfile.program}</span> in the folder as a new session.
+        Runs <span class="mono">{displayText(chosenProfile.program)}</span> in the folder as a new session.
       {/if}
     </p>
 
@@ -128,13 +242,97 @@
     display: flex;
     gap: var(--sp-2);
   }
-  .line .ui-select {
+  .line .ui-input {
     flex: 1;
   }
-  .path {
-    margin: var(--sp-1) 0 var(--sp-3);
-    font-size: var(--fs-xs);
+  .folders {
+    max-height: calc(var(--row-h) * 5.5);
+    margin-top: var(--sp-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-0);
+    overflow: auto;
+  }
+  .folders:empty {
+    display: none;
+  }
+  .folders .ui-row {
+    font-size: var(--fs-sm);
+  }
+  .folders .ui-row > :global(svg) {
+    flex: none;
+  }
+  .name {
+    flex: 1 0 auto;
+    max-width: 55%;
+    font-size: var(--fs-md);
+    color: var(--fg);
+  }
+  .where {
+    flex: 0 1 auto;
     color: var(--fg-subtle);
+  }
+  .unused {
+    flex: none;
+    color: var(--fg-muted);
+  }
+  .hint,
+  .path,
+  .note {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  .path {
+    margin-bottom: var(--sp-3);
+    color: var(--fg-muted);
+  }
+  .note {
+    margin-bottom: var(--sp-3);
+  }
+  fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    padding: 0;
+  }
+  .profiles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-2);
+    max-height: calc(var(--row-h) * 4);
+    overflow: auto;
+  }
+  .profile {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: var(--control-h);
+    max-width: 100%;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .profile:hover {
+    background: var(--surface-3);
+  }
+  .profile:has(:checked) {
+    background: var(--surface-4);
+    color: var(--fg);
+  }
+  .profile:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .profile input {
+    margin: 0;
+    accent-color: var(--accent);
   }
   .problem {
     margin: 0 0 var(--sp-3);

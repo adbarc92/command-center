@@ -65,8 +65,10 @@ describe('StatusBarView.svelte', () => {
     expect(button.tagName).toBe('BUTTON');
     expect(button.getAttribute('title')).toBe('Opens something');
     expect(text.tagName).not.toBe('BUTTON');
-    await fireEvent.click(button);
-    expect(onclick).toHaveBeenCalledOnce();
+    await fireEvent.click(button, { detail: 1 });
+    expect(onclick.mock.calls).toEqual([[{ pointer: true }]]);
+    await fireEvent.click(button); // as Enter does
+    expect(onclick.mock.calls[1]).toEqual([{ pointer: false }]);
   });
 
   it('follows the store: a changed or cleared contribution updates the bar', () => {

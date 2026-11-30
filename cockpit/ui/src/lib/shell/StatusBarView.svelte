@@ -2,6 +2,7 @@
   // The shell's bottom bar. Views contribute items through the `statusBar` store; the shell
   // adds the app version on the right.
   import { version } from '../../../package.json';
+  import { byPointer } from '../sessions/guard';
   import NextReturn from '../sessions/NextReturn.svelte';
   import { workbench } from './workbench.svelte';
   import { statusBar, type StatusItem } from './statusbar.svelte';
@@ -15,9 +16,9 @@
   let { onactivate }: Props = $props();
 
   /** The owner is the part of the key before the first colon (see `statusBar.items`). */
-  function activate(i: StatusItem & { key: string }) {
+  function activate(event: MouseEvent, i: StatusItem & { key: string }) {
     onactivate?.(i.key.slice(0, i.key.indexOf(':')));
-    i.onclick?.();
+    i.onclick?.({ pointer: byPointer(event) });
   }
 
   const left = $derived(statusBar.items.filter((i) => i.side !== 'right'));
@@ -26,12 +27,12 @@
 
 {#snippet item(i: StatusItem & { key: string })}
   {#if i.onclick}
-    <button type="button" class="item" title={i.title} data-testid="status-item" data-key={i.key} onclick={() => activate(i)}>
+    <button type="button" class="item" title={i.title} data-testid="status-item" data-key={i.key} onclick={(e) => activate(e, i)}>
       {#if i.tone}<span class="ui-dot" data-tone={i.tone}></span>{/if}
       <span class="ui-truncate">{i.text}</span>
     </button>
   {:else}
-    <span class="item" title={i.title} data-testid="status-item" data-key={i.key}>
+    <span class="item" class:mono={i.mono} title={i.title} data-testid="status-item" data-key={i.key}>
       {#if i.tone}<span class="ui-dot" data-tone={i.tone}></span>{/if}
       <span class="ui-truncate">{i.text}</span>
     </span>
@@ -56,6 +57,7 @@
     align-items: stretch;
     justify-content: space-between;
     gap: var(--sp-3);
+    container: status / inline-size;
     height: var(--statusbar-h);
     background: var(--surface-2);
     border-top: 1px solid var(--border);
@@ -68,9 +70,13 @@
     align-items: stretch;
     min-width: 0;
   }
+  .left {
+    flex: 0 1 auto;
+  }
+  /* Where something is gives way before what there is to do. */
   .right {
-    flex: none;
-    max-width: 60%;
+    flex: 0 100 auto;
+    max-width: 40%;
   }
   .item {
     display: flex;
@@ -81,6 +87,9 @@
     border: 0;
     background: transparent;
     white-space: nowrap;
+  }
+  .left .item {
+    flex: none;
   }
   .item .ui-dot {
     width: 6px;
@@ -93,7 +102,16 @@
     background: var(--surface-3);
     color: var(--fg);
   }
+  .item.mono {
+    font-family: var(--font-mono);
+  }
   .version {
+    flex: none;
     color: var(--fg-subtle);
+  }
+  @container status (max-width: 1000px) {
+    .right .item:not(.version) {
+      display: none;
+    }
   }
 </style>
