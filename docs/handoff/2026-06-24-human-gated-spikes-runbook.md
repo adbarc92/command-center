@@ -1,5 +1,7 @@
 # What I need from you — human-gated spikes & tasks (2026-06-24)
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 > ⚠️ **SUPERSEDED (2026-06-25)** — status here is stale (it predates the committed P3 fix and the
 > committed P4 harness). Use **[`2026-06-25-spikes-handoff.md`](2026-06-25-spikes-handoff.md)**, the
 > current human-gated master doc (P3/P4 + S3 + Certs). Kept for history.
@@ -89,7 +91,7 @@ hypothesis (child webview behind the opaque main webview). Ping me — I'll take
 that an untrusted `<iframe sandbox="allow-scripts">` (opaque `"null"` origin) can complete
 the **`plugin-hello → init` MessagePort handshake** reliably, load its own code under a
 strict CSP, and do so in **both** dev and packaged builds. Full design (read before running):
-[`docs/superpowers/specs/2026-06-07-view-plugins-design.md`](../superpowers/specs/2026-06-07-view-plugins-design.md)
+`docs/superpowers/specs/2026-06-07-view-plugins-design.md`
 §"Sandbox, CSP, loader & the Tauri reality".
 
 **Why only you:** it needs a **watched run across dev and packaged** — the handshake timing
@@ -112,7 +114,7 @@ npm run bundle      # then install the MSI/NSIS from src-tauri/target/release/bu
 
 The harness shows a live gate scoreboard (a/b/c-CORS/c-CSP) and a log. Gate (d) — the
 host-app CSP / HMR check — is a documented manual swap; both the gate criteria and the
-fill-in results table now live in [`spikes/SPIKE-RESULTS.md`](../../spikes/SPIKE-RESULTS.md)
+fill-in results table now live in `spikes/SPIKE-RESULTS.md`
 (the "P4 — View-plugin handshake spike" section).
 
 ### The separated go/no-go gates (record each, dev AND packaged)

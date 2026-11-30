@@ -24,18 +24,6 @@ impl ShutdownGuard {
 /// One guard per process; there is exactly one `run()` per process.
 static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 
-mod plugins;
-// LANE-A → SHELL contract: the dashboard's read-seam Tauri commands (§6.1/§6.2).
-mod dashboard;
-// LANE-B → HOST: fleetd-serve sidecar supervisor (health-gate / restart / kill).
-mod sidecar;
-// U4 (spec §4, §6): filesystem discovery + raw reads for the `local` dashboard source.
-mod local_projects;
-// PLUGIN RUNTIME (Lane S integration):
-//  - `view_plugins`: the `ccplugin://` scheme serving sandboxed view-plugin assets (Lane V).
-//  - `embedding`: the app-plugin child-webview show/hide/set_rect commands (Lane A).
-mod embedding;
-mod view_plugins;
 // SESSION ORGANIZER: the contract in `src/lib/sessions/types.ts`.
 //  - `sessions`: every coding-agent session on the machine, read from the agents' transcripts.
 //  - `pty`: the terminals those agents run in.
@@ -51,15 +39,8 @@ mod tray;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         // SESSION ORGANIZER: the native folder picker behind `pick_folder`.
         .plugin(tauri_plugin_dialog::init())
-        .manage(plugins::manager::PluginManager::default())
-        // LANE-B → HOST: holds the live fleetd-serve child so the shutdown hook
-        // can kill it (no orphaned sidecar) and the supervisor can restart it.
-        .manage(sidecar::SidecarSupervisor::default())
-        // PLUGIN RUNTIME (Lane S): warm-pool bookkeeping for app-plugin child webviews.
-        .manage(embedding::WebviewPool::default())
         // SESSION ORGANIZER: the session index (with its summary cache), the pty host, the
         // config writer lock and the tray's menu handle. `Arc` where a command hands the state
         // to the blocking pool.
@@ -70,28 +51,7 @@ pub fn run() {
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
-        // PLUGIN RUNTIME (Lane S): serve sandboxed view-plugin assets over `ccplugin://`
-        // with the plugin-doc CSP + ACAO headers (P4 spike findings). Registered on the
-        // builder so it works in BOTH `tauri dev` and a packaged build.
-        .register_uri_scheme_protocol(view_plugins::SCHEME, |ctx, req| {
-            view_plugins::respond(ctx.app_handle(), req)
-        })
-        // LANE-A → SHELL contract: register the dashboard read-seam commands so the
-        // frontend's `invoke('halyard_status'|'halyard_queue'|'announce_health'|
-        // 'announce_posts')` resolve. Additive only — remove nothing here.
         .invoke_handler(tauri::generate_handler![
-            plugins::manager::plugins_list,
-            plugins::manager::plugin_launch,
-            // PLUGIN RUNTIME (Lane S): app-plugin child-webview embedding (Lane A bundle).
-            embedding::plugin_show,
-            embedding::plugin_hide,
-            embedding::plugin_set_rect,
-            dashboard::halyard_status,
-            dashboard::halyard_queue,
-            dashboard::announce_health,
-            dashboard::announce_posts,
-            dashboard::feedback_issues,
-            local_projects::scan_local_projects,
             // SESSION ORGANIZER (contract: src/lib/sessions/types.ts).
             sessions::sessions_scan,
             sessions::session_transcript,
@@ -105,7 +65,6 @@ pub fn run() {
             config::config_get,
             config::config_set,
             config::pick_folder,
-            sidecar::fleetd_start,
             external::open_external,
         ])
         .setup(|app| {
@@ -127,16 +86,6 @@ pub fn run() {
                 )?;
             }
 
-            // fleetd is optional: the session organizer does not need it. Babysit it as a
-            // sidecar from launch only when the operator's config asks for that; otherwise
-            // the UI starts it on demand with `fleetd_start`. Either way the cockpit talks to
-            // it on 127.0.0.1:8787 (bundled as binaries/fleetd-serve-<target-triple>), and the
-            // supervisor (Rust, survives webview reloads) health-gates on /health, restarts
-            // on crash, and is killed on app exit.
-            if config::load(app.handle()).fleet_autostart {
-                sidecar::start(app.handle());
-            }
-
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -151,16 +100,9 @@ pub fn run() {
                     return;
                 }
                 api.prevent_exit();
-                // LANE-B → HOST: stop the fleetd-serve sidecar first so the
-                // supervisor doesn't respawn it as we tear down, and no
-                // orphaned process is left behind.
-                app_handle.state::<sidecar::SidecarSupervisor>().shutdown();
-                // SESSION ORGANIZER: end every live terminal's process tree, so no agent CLI
-                // outlives the app. Bounded (about a second) and before the plugin teardown,
-                // whose budget is far longer.
+                // End every live terminal's process tree, so no agent CLI outlives the app.
+                // Bounded: about a second.
                 app_handle.state::<Arc<pty::PtyHost>>().kill_all();
-                let mgr = app_handle.state::<plugins::manager::PluginManager>();
-                mgr.stop_all_owned(30_000); // total budget; kept under the OS force-kill ceiling
                 app_handle.exit(0);
                 // LANE-P note — the cosmetic "failed to send message to the
                 // webview" line on clean exit is upstream/benign, not ours:
@@ -168,8 +110,8 @@ pub fn run() {
                 //     (tauri-runtime/src/lib.rs), logged via `log::error!("{e}")`
                 //     INSIDE wry (tauri-runtime-wry), when a final in-flight
                 //     message reaches a webview whose event loop is already
-                //     closing — i.e. strictly AFTER this handler reaped the
-                //     sidecar above, so the shutdown path is unaffected.
+                //     closing — i.e. strictly AFTER this handler ended the
+                //     terminals above, so the shutdown path is unaffected.
                 //   - it only surfaces in DEV: the log plugin is registered
                 //     under `cfg!(debug_assertions)` only, so release bundles
                 //     have no logger installed and the line never reaches users.

@@ -1,5 +1,7 @@
 # Human-Gated Master Handoff — Spikes P3/P4 + S3 + Certs (2026-06-25)
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 > **Purpose.** The **single** doc for everything only *you* can do on the road to a shippable,
 > feature-complete Command Center — two go/no-go spikes that need your eyes, one live paid run, and the
 > code-signing procurement. The engineering backlog is cleared and verified green (see
@@ -107,7 +109,7 @@ npm run bundle          # then install the MSI/NSIS from src-tauri/target/releas
 ```
 
 The harness shows a live gate scoreboard (a / b / c-CORS / c-CSP) and a log. The fill-in results table
-already lives in **[`spikes/SPIKE-RESULTS.md`](../../spikes/SPIKE-RESULTS.md)** ("P4 — View-plugin handshake spike").
+already lives in **`spikes/SPIKE-RESULTS.md`** ("P4 — View-plugin handshake spike").
 
 ### Gates (record each — dev AND packaged)
 

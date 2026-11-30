@@ -1,8 +1,9 @@
 # Command Center — Vision
 
 > Status: **living doc**. Captures project-level decisions that span the whole project.
-> Last updated: 2026-11-29 (direction change: Command Center is now a session organizer.
-> The earlier vision is summarised under [History](#history).)
+> Last updated: 2026-11-29 (Command Center is only a session organizer: the fleet engine,
+> the Projects board and the plugin runtime were removed from this repository. The earlier
+> vision is summarised under [History](#history).)
 
 ## What we're building
 
@@ -73,7 +74,7 @@ Four are new.
 
 ## Key decisions
 
-### Command Center is a session organizer
+### Command Center is only a session organizer
 
 The requirements the product is built to:
 
@@ -86,6 +87,27 @@ The requirements the product is built to:
 - sessions keep running when the window is closed, and any past session can be resumed
   in one action;
 - local and private, as the constraints above say.
+
+Anything that does not serve these requirements does not belong in this repository.
+
+### The fleet engine, the Projects board and the plugin runtime were removed
+
+Decided by the owner on 2026-11-29. Three parts of the earlier product were removed:
+
+- **the fleet engine** (`fleetd`, `fleet-core` and the harness protocol crates), a job
+  runner that drove Claude Code in disposable containers. It was extracted, with its
+  history, to its own private repository;
+- **the Projects board**, which showed the stage of each project;
+- **the plugin runtime**, which hosted *view plugins* (extra views supplied by a plugin)
+  and *app plugins* (whole web apps shown inside the window).
+
+None of the three serves the requirements above, and orchestration belongs to a separate
+project (see below). The app now has two views: Sessions, and Settings, which holds the
+launch profiles. The `session-state` plugin for Claude Code and the standalone helpers in
+`tools/` are not part of the plugin runtime and stay.
+
+If fleet units (the engine's supervised runs) are ever shown here again, they will come
+through the external-source contract, with the adapter on the engine's side.
 
 ### Terminals are hosted by the app
 
@@ -119,29 +141,16 @@ Orchestration means deciding what work runs, on which agent or model, and verify
 That belongs to a separate, private orchestration project by the same owner (called
 *the orchestrator* here). Command Center does not orchestrate.
 
-The orchestrator's work will appear in Command Center through an adapter that lives in
-the orchestrator, not here. Command Center's side is a documented way for an external
-source to supply sessions and work items. That contract is not designed yet and is a
-roadmap item.
-
-### The fleet engine is optional
-
-The fleet engine (`fleetd`, `fleet-core` and the harness protocol crates) is a job runner
-that drives Claude Code in disposable containers under spend caps. It stays in the
-repository, tested and working, as an optional component.
-
-- It is no longer the centre of the product.
-- It is off by default. The app runs with no daemon and no Docker.
-- No new engine features are planned here. The planned engine work is parked in the
-  roadmap, with the reason.
-- Its Fleet view and the Projects board remain as secondary views in the new shell.
+Work from the orchestrator, or from any other program, can appear in Command Center only
+through the *external-source contract*: a documented way for a program outside this
+repository to supply sessions and work items. The adapter that uses the contract lives in
+the other program, not here. The contract is not designed yet and is a roadmap item.
 
 ## History
 
 Until 2026-11-29 this document described a different product. This section records what
-that was and why it changed. The detailed records are unchanged:
-[the SP1 design spec](superpowers/specs/2026-06-05-command-center-sp1-design.md), the
-[roadmap](ROADMAP.md), and the session log in [`STATUS.md`](STATUS.md).
+that was and why it changed. The session log in [`STATUS.md`](STATUS.md) keeps the dated
+record. The design documents of the removed parts are in this repository's git history.
 
 **What the vision was.** Command Center began in June 2026 as a combined command center
 for creating and managing software projects. The original request was five subsystems:
@@ -152,13 +161,15 @@ fleet engine, meaning safe autonomous Claude Code agents that produce mergeable 
 The north star was "useful autonomy". The strategy was "own the engine, design for the
 skin": build the daemon and the cockpit in this repository instead of adopting an
 existing agent-orchestration tool, and keep the view layer replaceable. The work was
-decomposed into SP1 (fleet engine, cockpit and the test oracle), SP2 (onboarding), SP3
-(tracking), SP4 (deployment) and SP5 (the plugin system). In July 2026 the framing was
+decomposed into five sub-projects: SP1 (the fleet engine, its cockpit, meaning its desktop
+interface, and the tests that judged an agent's work), SP2 (onboarding), SP3 (tracking),
+SP4 (deployment) and SP5 (the plugin system). In July 2026 the framing was
 widened to "the operator's one-stop shop for agentic engineering".
 
 **What was built.** SP1 shipped: the daemon, the unit lifecycle, budgets, restart
 recovery and a desktop cockpit styled as a "tactical HUD". So did the Projects board
-(from SP3) and the plugin runtime (from SP5). These are still in the repository.
+(from SP3) and the plugin runtime (from SP5). All of it was removed from this repository on
+2026-11-29, except the desktop shell that the session organizer is built on.
 
 **Why it changed.** Three things moved. First, the role the engine was built for
 (deciding what runs, on which agent, and verifying the result) moved to the orchestrator, so
@@ -169,7 +180,8 @@ had carried an open question since September 2026, "engine or environment?" (dec
 P5). It was resolved on 2026-11-29 as *environment*, in a narrower form than the
 question imagined: a session board, not a full agent development environment.
 
-**Why the engine could be demoted without being rewritten.** The earlier design held
-that every UI is a renderer over the daemon's state stream and holds no state of its
-own. That separation is why the Fleet view can now be one secondary view among others
-and the daemon can be off by default, with no change to the engine.
+**From optional to removed.** The first form of the decision, earlier on 2026-11-29, kept
+the engine in this repository as an optional component that was off by default, and kept
+the Projects board as a secondary view. Later the same day the owner decided to remove
+both, and the plugin runtime with them, for the reason given under
+[Key decisions](#the-fleet-engine-the-projects-board-and-the-plugin-runtime-were-removed).

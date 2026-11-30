@@ -1,14 +1,13 @@
 //! Guard test: no new `#[tauri::command]` may block the main event-loop thread.
 //!
 //! A *synchronous* `#[tauri::command]` is invoked on Tauri's main event-loop thread, so any
-//! blocking work inside it freezes the whole window. This project has now hit that defect
-//! twice:
+//! blocking work inside it freezes the whole window. This project hit that defect
+//! twice, both times in code that has since been removed:
 //!
-//!   1. The embedding commands (P3) — fixed by making them `async`.
-//!   2. `plugin_launch` (Phase-6 smoke item 1.5) — a `docker compose build` with a 20-minute
-//!      budget ran inline, freezing the UI from the tab click until the stack came up. Fixed
-//!      in `db74a47` by dispatching the start sequence to a dedicated OS thread. See
-//!      `spikes/SPIKE-RESULTS.md` → "Smoke run 1".
+//!   1. Commands that created and moved child webviews (P3) — fixed by making them `async`.
+//!   2. A command that ran a `docker compose build` with a 20-minute budget inline (Phase-6
+//!      smoke item 1.5), freezing the UI from the click until the stack came up. Fixed in
+//!      `db74a47` by dispatching the sequence to a dedicated OS thread.
 //!
 //! Both were caught by a human watching a window, and both passed every automated gate on the
 //! way in. This test makes the *class* mechanical. A command is acceptable when it is either:
@@ -18,46 +17,18 @@
 //!
 //! Anything else must be named in `MAIN_THREAD_DEBT`.
 //!
-//! **This is a ratchet, not a clean bill of health.** The list below is the debt that already
-//! existed when the guard was written; the entries marked UNBOUNDED are genuine freeze risks
-//! that simply have not been fixed yet. The value is that a *new* blocking command fails here
-//! immediately, instead of waiting to be discovered as a frozen window six weeks later.
-//!
-//! It also pins the 1.5 fix from the Rust side: delete the `thread::spawn` from
-//! `plugin_launch` and this test goes red, because the command becomes sync, non-dispatching,
-//! and absent from the list.
+//! The list is empty: every command is `async` or dispatches. A *new* blocking command fails
+//! here immediately, instead of waiting to be discovered as a frozen window six weeks later.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Synchronous commands that predate this guard, and why each is tolerated.
+/// Synchronous commands that are tolerated, and why. None today.
 ///
 /// Do NOT add an entry here to make a red build green — make the command `async` instead, or
 /// dispatch its work to a thread. An entry is a promise that someone looked and decided the
 /// freeze risk was acceptable.
-const MAIN_THREAD_DEBT: &[(&str, &str)] = &[
-    (
-        "plugins_list",
-        "BOUNDED: read_dir over at most two shallow roots, one small JSON parse per entry. \
-         No network, no subprocess. Cost is a few milliseconds.",
-    ),
-    (
-        "halyard_status",
-        "UNBOUNDED: spawns the halyard CLI via Command::output() with NO timeout. A hung or \
-         slow CLI freezes the window for as long as it hangs — the same shape as the 1.5 \
-         defect, just with a different blocking call.",
-    ),
-    (
-        "halyard_queue",
-        "UNBOUNDED: same call path as halyard_status, same risk.",
-    ),
-    (
-        "scan_local_projects",
-        "UNBOUNDED: recursive walkdir over operator-configured scan roots, plus a file read \
-         per project found. Cost scales with the size of the operator's disk, not with \
-         anything this repo controls.",
-    ),
-];
+const MAIN_THREAD_DEBT: &[(&str, &str)] = &[];
 
 #[derive(Debug)]
 struct TauriCommand {
@@ -98,7 +69,7 @@ fn no_new_command_blocks_the_main_event_loop() {
          HTTP call, a filesystem walk — the entire window freezes for that long.\n\n\
          {}\n\n\
          Fix by making the command `async fn` (Tauri then runs it on a worker), or by handing\n\
-         the blocking work to a thread and returning immediately, as `plugin_launch` does.\n\
+         the blocking work to a thread and returning immediately.\n\
          Only add to MAIN_THREAD_DEBT in tests/tauri_command_threading.rs if you have looked\n\
          at the work it does and concluded the freeze risk is genuinely acceptable.\n",
         offenders

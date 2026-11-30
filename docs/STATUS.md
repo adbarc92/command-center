@@ -1,47 +1,51 @@
 ---
 stage: Build
-readiness: "session organizer first build built and machine-checked on Windows, not yet watched by a person, not merged; optional fleet engine shipped"
+readiness: "session organizer only; first build not merged, not watched by a person, machine checks predate the removal of engine, board and plugin runtime and must be re-run"
 updated: "2026-11-29"
 name: "Command Center"
 base_branch: "main"
-test_cmd: "cargo test --workspace"
+test_cmd: "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml"
 ---
 
 # Command Center — Status
 
 _Canonical, living status. The **State summary** below is rewritten in place each session; the
 **Session log** is appended newest-first. Supersedes the scattered `docs/handoff/*` snapshots (those
-are frozen history). The front-matter above is the Local-Tracker U1 stage marker — the cockpit reads
-its own `STATUS.md`, so the Command Center appears on its own board as a `local:` card._
+are frozen history). The front-matter above was read by the Projects board, which was removed on
+2026-11-29; nothing in this repository reads it now._
 
 ## State summary
 
-**TL;DR (2026-11-29).** **The Command Center changed direction on 2026-11-29. It is now a session
-organizer:** a lightweight, free, single-window desktop app that organises coding-agent sessions
-across many project folders, with Claude Code as the first and primary agent. A *session* is one
-conversation with a coding agent, together with its saved history. **The first build now exists on
-`feat/session-organizer`, uncommitted. Its automated checks pass on Windows, and an automated smoke
-run of the real debug app passed on Windows 11 on 2026-11-29. No person has watched or operated the
-app yet.** Nothing has built or run it on macOS or Linux, and no interactive Claude Code session has
-been run inside it. Nothing is committed, merged or released; `main` still holds the earlier fleet
-cockpit. The dated record, with what is not verified, is under "Checked on 2026-11-29" below.
-The fleet engine (`fleetd`, `fleet-core`, the harness protocol crates) stays in the repository,
-tested, as an **optional** component that is off by default. Orchestration belongs to a separate,
-private orchestration project by the same owner (called *the orchestrator* here); the Command Center
-does not orchestrate. The vision is in [`command-center-vision.md`](command-center-vision.md) and the
-plan in [`ROADMAP.md`](ROADMAP.md).
+**TL;DR (2026-11-29).** **The Command Center is only a session organizer:** a lightweight, free,
+single-window desktop app that organises coding-agent sessions across many project folders, with
+Claude Code as the first and primary agent. A *session* is one conversation with a coding agent,
+together with its saved history. On 2026-11-29 the owner decided to remove three parts of the earlier
+product from this repository: the **fleet engine** (`fleetd`, `fleet-core` and the harness protocol
+crates), extracted with its history to its own private repository; the **Projects board**; and the
+**plugin runtime** (app plugins and view plugins). None of them serves the product's requirements, and
+orchestration belongs to a separate, private orchestration project by the same owner (called *the
+orchestrator* here). If fleet units (the engine's supervised runs) are ever shown here again, they come
+through the external-source contract (roadmap O5), with the adapter on the other side.
+`plugins/session-state/` (a Claude Code plugin) and `tools/` stay. The vision is in
+[`command-center-vision.md`](command-center-vision.md) and the plan in [`ROADMAP.md`](ROADMAP.md).
 
-**Built on `feat/session-organizer` (uncommitted; machine-checked on Windows; not yet watched by a
-person).** What the first build (roadmap O1) contains:
+**The first build is on `feat/session-organizer`.** It was checkpointed in a commit on that branch
+before the removal; the removal itself is committed on this branch, and its automated checks pass on Windows. **No person has watched or
+operated the app, and nothing has built or run it on macOS or Linux.** Nothing is merged or released;
+`main` still holds an earlier and different application. **The verification record below was made
+before the removal and must be re-run. Nothing has been verified since.**
 
-- the IDE-style shell: an activity bar and a status bar, with the views Sessions, Projects, Fleet and
-  Settings. It replaces the "tactical HUD";
+**What the first build (roadmap O1) contains after the removal:**
+
+- the IDE-style shell: an activity bar and a status bar, with two views, Sessions and Settings (launch
+  profiles only). It replaces the "tactical HUD";
 - the Sessions view: a project tree, a status dot and a cache readout with a fuse bar for each
   session, tabs, hosted terminals, read-only transcripts with a Resume action, and an inspector;
 - the Rust backend: a session index over `~/.claude/projects`, a terminal host, config persistence, a
-  native folder picker, close-to-tray, and opening web links in the external browser;
-- the fleet daemon made optional and off by default, with the Fleet view and the Projects board as
-  secondary views.
+  native folder picker, close-to-tray, and opening web links in the external browser.
+
+The development path is `cd cockpit/ui && npm ci && npm run desktop`, with no sidecar step (a *sidecar*
+was the engine's daemon binary, bundled with the app).
 
 The requirements this build was written to are listed under O1 in [`ROADMAP.md`](ROADMAP.md), with
 which of them the automated run exercised. Session status (working, waiting on the operator, idle) is
@@ -52,26 +56,26 @@ limit of the design:** hosted sessions belong to the app's process, so quitting 
 ends them until the session daemon (roadmap O4) exists. **Known limits of the first build, found on
 2026-11-29:** sessions deleted from disk stay listed until the app restarts; and terminal output
 emitted in the instant a reloaded window re-attaches can appear twice, because the contract has no
-byte offsets. **Still true of the build:** the bundle lists the fleet daemon as a required binary, so
-`npm run sidecar` must run before the app builds.
+byte offsets.
 
 **Build order (set 2026-11-29; supersedes the 2026-07-16 order).**
-1. The first build (O1) — built and machine-checked on Windows; not yet watched by a person.
-2. Hardening and a watched smoke run of it (O2) — Windows, then macOS and Linux.
-3. Notifications when a session needs the operator (C8) and a plan-usage panel (C7).
-4. A session daemon (O4), so sessions survive the app exiting or updating.
-5. The external-source contract (O5), which the orchestrator's adapter will use.
-6. More session sources and launch profiles for other agent tools (O6); Antigravity is the first
+1. The first build (O1) — built; machine checks to be re-run; not yet watched by a person.
+2. A UI design pass (D) — next, before further features.
+3. Hardening and a watched smoke run (O2) — Windows, then macOS and Linux.
+4. Notifications when a session needs the operator (C8) and a plan-usage panel (C7).
+5. A session daemon (O4), so sessions survive the app exiting or updating.
+6. The external-source contract (O5).
+7. More session sources and launch profiles for other agent tools (O6); Antigravity is the first
    named candidate.
-7. Remote Control (R).
+8. Remote Control (R).
 
-**Parked 2026-11-29** (kept in the roadmap's section P with the reason, not deleted): the harness
-supervisor track (SP-2a/b/c, SP-3, SP-4), the "factory" milestone plans, Local-Tracker Phase 2
-dispatch, and the engine-side competitive-gap items. Roadmap decision **P5** ("engine or
-environment?") is **resolved: environment**.
+Roadmap decision **P5** ("engine or environment?") is **resolved: environment**. The engine's roadmap
+sections, including the work parked earlier on 2026-11-29, moved with the engine.
 
-**Checked on 2026-11-29, against `feat/session-organizer` at `7015609` plus uncommitted work.**
-Everything in this record was run on Windows. Nothing in it was watched by a person.
+**Checked on 2026-11-29, before the removal, against `feat/session-organizer` at `7015609` plus
+uncommitted work.** **This record predates the removal of the engine, the board and the plugin runtime
+and must be re-run.** It is kept as it was written, so it names parts that are gone. Everything in it
+was run on Windows. Nothing in it was watched by a person.
 
 _Automated checks, all passing:_
 - `cargo fmt`, `cargo clippy -D warnings` and `cargo test` for both cargo workspaces. Root workspace:
@@ -109,11 +113,13 @@ repository:_
   `PASS` with a 26-event history surviving a hard kill.
 - A demo mission posted to `POST /missions` reaches `phase: done`. Its reported `cost` is `0.09`, a
   scripted figure, not real spend.
-- Branch protection on `main` requires **two** checks, `cargo test (workspace)` and
-  `harness conformance`. The older text below says one.
-- No pull request is open on GitHub. No tag exists.
+- Branch protection on `main` required **two** checks, `cargo test (workspace)` and
+  `harness conformance`. _Changed later the same day: `cargo test (workspace)` is now the only required
+  check, and its job must keep that name._
+- No pull request was open on GitHub. No tag existed.
 
 **NOT verified:**
+- **Anything since the removal.** Every result above is from before it.
 - **No person has watched or operated the app.** The watched smoke run (roadmap O2, the **Smoke** row
   of the human-gated table) is still to do, on Windows first.
 - **macOS and Linux.** Nothing has compiled the build there and nothing has run it. CI on those
@@ -124,248 +130,82 @@ repository:_
   fakes and by the mock in a browser.
 - **The tray icon and its menu.** The window hides and the process survives, but nobody has clicked
   the icon or the menu.
-- **The folder picker returning a chosen path; quitting with live sessions; the fleet autostart
-  setting at launch.**
+- **The folder picker returning a chosen path; quitting with live sessions.**
 - Session status is a heuristic read from the transcript, and the cache time is an estimate.
-- **Nothing is committed, merged or released.** `main` still holds the earlier fleet cockpit.
-
-**Also changed on the branch on 2026-11-29.** The fleet engine has no built-in target repository any
-more: a real mission needs `CC_REPO_URL` and `CC_REPO_SLUG` in the daemon's environment and is
-refused with HTTP 400 otherwise; demo mode needs neither. The dashboard's environment variables were
-renamed and are now `FEEDBACK_BASE_URL`, `FEEDBACK_TOKEN` and `ANNOUNCE_API_URL`.
-
-_Everything from here to **Next steps** was written on or before 2026-09-11 and is kept as the
-record. It was not re-audited on 2026-11-29. A paragraph the direction change makes stale is marked
-**Historical**. Merged since it was written and not reflected in it: #76 (CI asserts the bundle's
-contents), #77 (testing-plan re-run), #78 (smoke run 4), #79 (harness protocol SP-1), #80
-(competitive-gap roadmap pass), #96 (SP-2a spec), #97 (factory plans), #98 (clippy fix) and #99 (docs
-graph)._
-
-**As of 2026-09-11.** The **control plane and workflow layer are feature-complete and tested**, the repo is
-**public**, and `main` is **branch-protected**, with `cargo test (workspace)` as the required check.
-**The embargo guard was removed 2026-08-30** (operator decision; the embargo was lifted 2026-08-29) —
-hooks, script, CI job and denylist are all gone, and `embargo guard` has been **dropped from the
-branch-protection required checks**, without which every PR would have hung forever on a check that
-no longer reports. **CI is now a real gate**: #60 (merged 2026-08-15)
-added rustfmt, clippy, `svelte-check + tsc`, vitest and — critically — `cargo test (cockpit)`, which
-had **never run in CI at all** because `cockpit/ui/src-tauri` is a standalone cargo workspace the
-root `--workspace` never reached. Five of seven test tiers were advisory until that landed. The
-**superseded guard digests are out of public history** (targeted 9-commit `filter-repo` rewrite).
-**The interactive smoke is FINISHED.** Run 2 (dev) and **Run 3 (packaged, 2026-08-16)** are both
-complete, and **#49 is MERGED** (`e2fc3ce`) — the product shell is no longer roadmap. Run 3 scored
-**9 PASS / 2 BLOCKED / 2 NOT RUN / 0 FAIL** and, with
-the fixes that followed, closed **five** defects: **D-7** (view-plugins received no state at all),
-**D-8** (**the packaged bundle shipped no plugin root — no shipped build could load a view-plugin**),
-**D-2** (every plugin was granted every capability; now fails closed), **D-4** (re-verified packaged:
-0.23 s cold exit, 5.27 s with 10 containers) and **D-5** (investigated, **did not reproduce**).
-Across both runs, **`db74a47` is CONFIRMED twice** — 1,127 samples in dev and 632 in packaged, zero
-unresponsive in either.
-
-**September 2026 — the integration with a private feedback service shipped and D-3 is fixed.** Seven PRs landed between
-08-31 and 09-08. The `feedback` source adapter is **no longer unstarted**: #65 landed the adapter and
-its read seam, #66 pinned the wire contract consumer-side, and #67 wired the `feedback_issues` Tauri
-command — without which the adapter had nothing to read at runtime. **#68 fixed D-3**: fleetd serves a
-CORS allowlist (deliberately never `Any` — the daemon binds loopback but takes commands, and loopback
-is reachable from every website the operator's browser visits). **#69** corrected the Announce lane,
-which switched on a status vocabulary a private announcements app has never emitted — `awaiting_approval`, the
-approve-before-post gate, classified as nothing and **silently never blocked**. **#70** transplanted
-reqdrive's prompt discipline into the engine (W2) and recorded that W2's story-shaped half depends on
-W6, a dependency the convergence plan never stated. **#71** ran rustfmt after the fmt gate had been red
-since #67.
-
-**✅ The feedback service has moved OUT of this repo (2026-08-30) — the pivot is complete.** A feedback
-pipeline — authenticated bug reports deduplicated into GitHub issues — was built as a subdirectory
-here (PR #64, 82 tests, fully reviewed). That was the wrong repository. It now lives in
-**its own private repository**, extracted with
-`git subtree split` so all **17 commits** kept their TDD and review history with that subdirectory as
-the repo root. Verified on the extracted tree before pushing: `npm ci` clean, `npx vitest run` →
-**82 passed, 1 skipped**, `npm run check` → exit 0. The spec and plan moved with it
-(`docs/design.md`, `docs/plan.md`); the plan gained a **Defects found during execution** section
-recording six defects in its own reference code, all fixed in `src/`.
-
-**Nothing had to be stripped from this repo.** The subdirectory never existed on `main` or on
-`chore/remove-embargo-guard` — only on PR #64's branch — so closing that PR was sufficient, and its
-`vitest` CI job never reached `main` either. **PR #64 and PR #63 are both closed, not
-merged.** Extraction detail and the six defects are in
-[`docs/handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md`](handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md).
-
-**The integration is BUILT (2026-09-06).** The `feedback` source adapter reads the feedback service's
-`GET /v1/issues` through the `feedback_issues` Tauri command (#65 → #66 → #67). All three traps the
-spec settles were honoured: cards are **`Idle`, never `Build`** (`sortedCards` ranks `Build` above
-`Live`, so one old bug would outrank a live production project); **`Blocked` only for an open
-crash-labelled issue with no assignee** (`blockedCount` is the board's "NEEDS YOU" headline — a
-condition that never clears poisons it); and **`family` remains inert** — written by three adapters,
-read by nothing. `FEEDBACK_BASE_URL` has **no default**: unset means "Intake is not configured on this
-machine", which the adapter must distinguish from "configured but unreachable". **Not yet exercised
-against a live instance of the feedback service.**
-
-**✅ The fleetd spend-cap race is root-caused (2026-09-11), and the cap is not broken.**
-`server::tests::concurrent_missions_cannot_both_breach_the_cap` went red again on `main` at `e1e8ab7`
-([run 34279913946](https://github.com/adbarc92/command-center/actions/runs/34279913946)) inside
-`cargo test (workspace)` — the **only required check**, so it could block any merge at random.
-Instrumenting the admission check with the value it observes proved the atomicity the test asserts
-**is held**: 200/200 runs read `16.00` then `21.00` and refused. The flake was the *scenario*.
-`create_mission` spawns a real driver; a `demo` unit reaches `done` almost immediately; and
-`committed_spend` counts a **terminal** unit by its actual `cost` rather than its
-`MAX(usd_cap, cost)` reservation (deliberate, for a rolling-24h cap). So a unit that finished first
-dropped the total from `21.00` to **`16.09`**, and the second mission was **correctly** admitted.
-Seeding 19.95 rather than 16 makes the refusal hold either way — `24.95` live, `20.04` finished.
-Filed as **#72**; fix on `fix/flaky-cap-race-test`. The `.ok()` that swallows `upsert_unit`'s error,
-long the prime suspect, is **exonerated as the cause** — though it remains a latent fail-open
-(a failed insert would admit a mission with no reservation recorded) worth its own issue.
-
-**Historical — superseded 2026-11-29. Vision as it stood:** the Command Center is the operator's
-**one-stop shop for agentic engineering** — dispatch work, see every project's stage, act without
-alt-tabbing, host the other tools inside it, and (future) **remote-control** it from away-from-desk.
-**Feature-complete before launch.**
-
-**Historical — superseded 2026-11-29. The build order locked on 2026-07-16 (auth-foundation-first):**
-1. **Local-Tracker Phase 2 dispatch** — the keystone (viewer → command surface) + the loopback-auth
-   foundation Remote Control reuses. Specced (Option A), **not built**. _Now parked._
-2. **Embedding swarms — SHIPPED.** #49 merged 2026-08-16 (`e2fc3ce`); the cockpit plugin runtime is
-   on `main`.
-3. **Design overhaul** (needs Claude Design output). _Now folded into the first build as the
-   IDE-style interface._
-4. **Remote Control** — brainstorm→spec after Phase-2 auth lands. _Still last; no longer waits on
-   Phase-2 auth._
-
-**Open PRs (as of 2026-09-11).** None open on GitHub. `fix/flaky-cap-race-test` (#72) is pushed and green locally, but
-**its PR is not yet open**: the repo's TDD-gate hook blocks `gh pr create` because the diff adds no
-new `#[test]`, even though every changed line is inside `mod tests`. It needs a gate exemption or a
-human-run `gh pr create`. #49 merged 2026-08-16.
-
-Items 1.2 / 1.4a / 1.7 were **BLOCKED** behind **D-3** and are now **unblocked**: #68 (merged
-2026-09-08) gives fleetd a CORS allowlist covering the Tauri webview on both platforms (the origin
-differs — `tauri://localhost` vs `http://tauri.localhost`) and the Vite dev server, overridable via
-`FLEETD_ALLOWED_ORIGINS`, credentials disabled. **The three smoke items have not been re-run since**,
-so the ops grid is *expected* to populate but that is unverified. _Later record: smoke run 4
-(2026-09-14, in `spikes/SPIKE-RESULTS.md`) dropped 1.2 and 1.7 because they need real units, and
-passed 1.10._
-
-**Testing plan.** `docs/testing/PLAN.md` (first run 2026-08-13) ranks gaps by likelihood × impact
-across seven tiers. **Reconciled by hand on 2026-08-16** (§1 "Reconciliation") because it had gone
-materially stale: it claimed CI has "exactly three jobs" (it now runs **nine** checks), and it still
-ranked `GAP-006`/`GAP-008`/`GAP-010`/`GAP-012` at the top when runs 2 and 3 had verified all four.
-Those rows are struck through pending a real scan; their `status` fields were **deliberately left
-`open`**, because status is human-owned and retirement belongs to a scan, not a hand edit.
-
-**`GAP-132` was added and is now rank 1** — the register entry for the pattern behind D-1/D-2/D-4/
-D-7/D-8. Six items still **await human ratification** (§3), including `spine_weight`, the Impact axis
-of every score in the file. **A full `testing-plan` re-run is the top-value next action.** _Later
-record: #77 (merged 2026-09-14) is a testing-plan re-run; read `docs/testing/PLAN.md` for its current
-state, including what is still awaiting ratification._
+- **Nothing is merged or released.** `main` still holds an earlier and different application.
 
 **Known gaps / blockers.**
-- **Embargoed token remains in git history** (~193 commits) — deliberately out of scope, unchanged.
-  Removing it from HEAD drops it out of code search, which was the goal. Nothing on any branch tip
-  carries it.
-- **Old digest objects are still fetchable from GitHub by exact SHA.** The rewrite removed them from
-  the branch, from history browsing, from code search, and from every future clone — but a force-push
-  does **not** delete unreachable objects. Verified still served: commits `6016495` / `eb832bd` and
-  blob `ee0ed06`. **Requires a GitHub Support ticket** asking them to garbage-collect unreachable
-  objects on this repo. Until then the exposure is "attacker needs the 40-char SHA", not "gone".
-- **Gate 5 is now CLOSED, and 1.9b was a real defect.** Root-caused in Smoke run 2: the
-  `ExitRequested` handler called `api.prevent_exit()` unconditionally then `app_handle.exit(0)`,
-  which re-emits `ExitRequested` — an **infinite exit loop**. Measured: no window, `Responding=True`,
-  **spinning at 93.9% of a core, 309 s of CPU burned**. **Not** a `tauri dev` artifact (`cargo` was
-  blocked *on* the app, not holding it open). Fixed by a `ShutdownGuard` (`2ab1b49`) and **verified
-  in a watched window**: exits in ~1 s, 0.19 s total CPU. Note `0d05f55` made this *worse* while
-  appearing to rule it out — idempotent teardown turned a slow loop into a hot one. This also
-  explains the standing "don't rebuild the tauri crate while the app runs" trap.
-  **Re-verified in the packaged build (run 3):** 0.23 s cold exit, and **5.27 s with 10 containers
-  up** — including full teardown, sidecar reaped and port 8787 released.
-  **Still open, but lower urgency than assumed:** `stop_all_owned(30_000)` still runs synchronously
-  inside the `RunEvent` callback, so exit is blocked for as long as teardown takes. Dev run 2 saw
-  ~2.5 min; packaged run 3 measured **5.27 s**, so the architectural concern stands but the observed
-  cost does not. **Needs a fix-or-accept decision** with that measurement attached.
-  `docs/SWARM-HANDOFF-plugin-runtime.md` still overstates P3 as "GO"; unchanged.
-- **Gate 5's success criterion used the wrong instrument.** Run 1 recorded PASS on "`docker ps`
-  empty". `docker ps` shows only *running* containers and cannot see the `Created`/`Exited` residue
-  teardown left — residue which then broke run 2's first launch with a container-name conflict.
-  Assert on **`docker ps -a`** scoped to the project. Run 2's teardown genuinely does better: 27→17
-  total, i.e. ten containers **removed**, not merely stopped.
-- **The systemic pattern, now FIVE instances and filed as `GAP-132`.** D-1, D-2, D-7, D-8 and D-4 are
-  one shape: **the dev path is exercised; the path that ships is neither wired nor asserted.**
-  `pluginSrc` was tested against the broken string; `negotiateCapabilities`' result is discarded;
-  `bridge.test.ts` drives fakes so real `$state` proxies are never exercised; and the bundle simply
-  never carried the plugin root. **Twice a test actively *defended* the defect** — `loader.test.ts:52`
-  and `bridge.test.ts:360` both asserted the broken behaviour as correct, which is worse than absent
-  coverage because it converts a gap into a false guarantee.
-  **Correction worth keeping:** it is tempting to say "CI never builds the app". **That is false** —
-  `ci.yml:311` runs `tauri build` on all three OSes and uploads artifacts. Nothing looks *inside* the
-  bundle, which is how D-8 passed a **successful** build. The cheap fix (unzip a CI artifact, assert
-  two files exist) is written up in `GAP-132`.
-- **The announcements app's `video` service busy-polls at ~100% of a core while idle** (last log line is just
-  `video worker started, listening on …`). Different repo, not a #49 blocker, but it skews any
-  performance observation made while the announcements app's stack is up. Worth filing against that app.
-- **Optional cockpit screenshot** for the README (needs a GUI session; the architecture diagram
-  stands in).
-- **Historical — superseded 2026-11-29. Roadmap remainder as it stood:** cockpit design overhaul,
-  Local-Tracker Phase 2 dispatch, Remote Control. The current order is at the top of this summary.
-- **Launch gates (out-of-repo):** code-signing certs and one signed release run. One live paid T1
-  mission (S3) was a launch gate until 2026-11-29; the engine is now optional, so it is no longer one.
+- **An embargoed name remains in git history** (~193 commits), deliberately out of scope; unchanged.
+- **Old digest objects are still fetchable from GitHub by exact SHA** (verified in August 2026, not
+  re-checked). They need a GitHub Support ticket asking for garbage collection (#52).
+- **`GAP-132`**: the dev path is exercised and the path that ships is not. It came from five defects
+  found by earlier smoke runs of the plugin runtime; the pattern is worth guarding against here.
+- **Testing plan.** `docs/testing/PLAN.md` was last scanned on 2026-09-11. On 2026-11-29 the entries
+  about removed code were retired from it. It has no entries for the session organizer's own code, so
+  a new scan is due.
+- **Launch gates (out-of-repo):** code-signing certs and one signed release run.
+- **Release tagging is deliberately deferred** (decided 2026-08-09). `release.yml` fires on any `v*`
+  tag; the signing secrets do not exist, so a tag would produce unsigned installers. The first release
+  should be a signed one.
 
-_**Release tagging is deliberately deferred**, decided 2026-08-09 — not an oversight, and it should
-stop surfacing as an audit finding. `release.yml` fires on any `v*` tag and publishes a **public**
-GitHub Release with bundles attached; the only repo secret configured is `EMBARGO_GUARD_CONFIG`, so
-none of the seven signing secrets exist and a tag today would publish **unsigned** installers
-(SmartScreen / Gatekeeper friction). The first release should be a signed one. Revisit once certs are
-purchased._
+_The State summary written on or before 2026-09-11 described the engine, the board and the plugin
+runtime. It was taken out on 2026-11-29 with them; the session log below and git history keep the
+record._
 
-_Resolved 2026-07-25: repo went public; CI runner billing is moot (Actions is free for public repos).
-The TDD-gate hook is **not** path-blind: it is content-aware and counts `#[test]` additions; the real
-failure was a **stale local `main`**. Resolved 2026-08-09: branch protection, the digest rewrite, and
-the branch/worktree pruning below._
-
-**Next steps (rewritten 2026-11-29).** _Open issues on 2026-11-29: #52, #54–#59, #61, #72–#74,
-#81–#95._
-1. **The owner reviews the uncommitted work on `feat/session-organizer`; then commit it and open a
-   PR.** The first build and its checks are done (see "Checked on 2026-11-29" above), but nothing is
-   committed. CI on macOS and Linux will be the first check of this code on those platforms.
-2. **Run the watched smoke (O2)** on the packaged build as well as the dev build: Windows first, then
+**Next steps (rewritten 2026-11-29, after the removal).**
+1. **Finish the removal, then re-run the automated checks and the automated smoke run** on what
+   remains. Then open a PR for `feat/session-organizer`. CI on macOS and Linux will be the first check
+   of this code on those platforms.
+2. **UI design pass (D)**, before any further feature. Its scope needs the owner.
+3. **Run the watched smoke (O2)** on the packaged build as well as the dev build: Windows first, then
    macOS and Linux. It must cover what the automated run did not: an interactive Claude Code session
    started and resumed in the app, the status and cache indicators changing while the agent works, the
-   tray icon and its menu, the folder picker returning a chosen path, quitting with live sessions, and
-   the fleet autostart setting at launch. Take the README screenshot (#59) of the new interface
-   during it.
-3. **Make an accuracy pass over the status text after the watched run.** Three places state how far
-   the first build has been checked: "Features and status" in `README.md`, the top of this summary,
-   and O1 in `ROADMAP.md`. On 2026-11-29 they were brought up to date with the automated checks and
-   the automated smoke run; they still say no person has operated the app.
-4. **Triage the GitHub issues the direction change affects** (an owner action; none was changed this
-   session). **#55** and **#81–#94** belong to parked work. **#56** (design overhaul) is answered by
-   the first build's interface once that is verified. **#57** (Remote Control) still says it waits on
-   Phase-2 auth.
-5. **Bring the last out-of-date document into line:** `docs/design/claude-design-brief.md` still
-   describes the fleet cockpit as the product. `docs/quickstart.md` and `cockpit/ui/README.md` were
-   rewritten on the branch on 2026-11-29, and the product name in
-   `cockpit/ui/src-tauri/tauri.conf.json` is now "Command Center"; all three are uncommitted. Check
-   the two rewritten documents against the result of the watched run.
-6. **Engine defects stay open** (roadmap section E): **#72** (flaky cap test), **#73** (the review
-   gate passes when the `BLOCKERS=` marker is absent) and **#74** (`create_mission` drops
-   `upsert_unit`'s error). A local branch, `fix/forensic-remediation`, holds unmerged commits whose
-   subjects name #72 and #73; they were not reviewed this session.
-7. **#95 — make the advisory checks required and add a Windows CI job.** `fmt + clippy`, the frontend
-   checks and `cargo test (cockpit)` still cannot block a merge.
-8. **#52 — file the GitHub Support ticket** to GC unreachable objects. No build, no GUI; the cheapest
-   open item and the only one closing a real exposure.
-9. **Decide D-4's second half** — `stop_all_owned` synchronous in the `RunEvent` callback, measured at
-   **5.27 s** packaged (vs ~2.5 min in dev): fix, or accept with the measurement attached. _Carried
-   over from 2026-09-11 and not re-checked. The first build changes when the daemon starts, which may
-   change this question._
+   tray icon and its menu, the folder picker returning a chosen path, and quitting with live sessions.
+   Take the README screenshot (#59) of the new interface during it.
+4. **Make an accuracy pass over the status text** after each of steps 1 and 3: "Features and status" in
+   `README.md`, the top of this summary, and O1 in `ROADMAP.md`.
+5. **Owner: the GitHub issues.** #72–#74 and #81–#95 were transferred to the engine's private
+   repository on 2026-11-29. **#55** (Local-Tracker Phase 2 dispatch) and **#61** (the plugin loading
+   model) are still open here, belong to removed features, and await the owner's decision. **#57**
+   (Remote Control) still says it waits on Phase-2 auth, which is no longer a prerequisite.
+6. **#52 — file the GitHub Support ticket** to garbage-collect unreachable objects.
+7. **Re-scan the testing plan** for the session organizer's own code.
 
-_What became of the 2026-09-11 list: its step 3 was done (the two fail-opens are filed as #73 and
-#74); step 4 by #77; step 5 by #76; step 8 was overtaken by smoke run 4. Step 2 is now #95. Step 9
-("resume the roadmap: #55, then #56, then #57") is superseded by the build order above. Step 10 told
-every clone to set `core.hooksPath` to `.githooks`; that directory went with the embargo guard on
-2026-08-30. Step 1 (open the PR for `fix/flaky-cap-race-test`) was not re-checked; #72 is still open._
-
-_Also open: **#54** (retire the spike branches/worktrees — the three stale worktrees were pruned
-2026-09-11; the local-only branch deletions await a go-ahead), **#58** (signing certs → first signed
-release), **#61** (plugin loading model: blank tabs with no loading or
-failure affordance). **#51** (the packaged smoke) and **#53** are resolved._
+_Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56** (design overhaul;
+see item D in the roadmap), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-11-29 (later) — The fleet engine, the Projects board and the plugin runtime are removed
+
+**The owner decided that the Command Center is only a session organizer.** This goes further than the
+entry below, which kept the engine as an optional component and the board as a secondary view. Where
+the two entries differ, this one is current. Three things are removed from this repository:
+
+1. **The fleet engine** (`fleetd`, `fleet-core` and the harness protocol crates), extracted with its
+   history to its own private repository.
+2. **The Projects board.**
+3. **The plugin runtime** (app plugins and view plugins).
+
+**Why.** None of them serves the requirements: one window, free, lightweight, chats and sessions, cache
+status, persistence, local, open to other agents. Orchestration belongs to the orchestrator. If fleet
+units are ever shown here again, they come through the external-source contract, with the adapter on
+the other side. `plugins/session-state/` and `tools/` stay.
+
+**The next step is a UI design pass,** before further features (roadmap item D).
+
+**GitHub, the same day, as reported by the owner's session:** issues #72–#74 and #81–#95 were
+transferred to the engine's private repository; #55 and #61 are still open here and await the owner's
+decision; `harness conformance` is no longer a required check on `main`, so `cargo test (workspace)` is
+the only one.
+
+**Documents.** Those that moved with the engine, and those that described only removed features, were
+deleted from `docs/` and `spikes/`; git history keeps them. The README, quickstart, vision, roadmap,
+testing plan, release guide, docs graph and this file were rewritten for the decision. Frozen handoffs
+were kept; links in them to deleted files became plain text, with a note at the top of each.
+
+**Verification.** None was done for this entry. The record under "Checked on 2026-11-29" predates the
+removal and must be re-run.
 
 ### 2026-11-29 — Direction change: the Command Center becomes a session organizer
 

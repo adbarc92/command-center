@@ -1,5 +1,7 @@
 # Handoff — Tomorrow's session: finish the launchable shell (organized for parallel dispatch)
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 > ⚠️ **SUPERSEDED (2026-06-25)** — the launchable shell shipped; this plan's lanes are merged.
 > Current: **[`2026-06-25-ship-readiness-swarm-handoff.md`](2026-06-25-ship-readiness-swarm-handoff.md)**;
 > live status: [`docs/ROADMAP.md`](../ROADMAP.md). Kept for history.
@@ -35,8 +37,8 @@ Gate-1 result) remain as worktrees; unmerged `feat/app-plugins` and `feat/view-p
    `FakeRunner`. So L2 becomes *verify-and-harden*, not build (Lane E).
 
 Full lane briefs already exist — **do not re-derive them**, reference:
-- Launch lanes L1/L3/L4/L5: [`docs/swarm/2026-06-09-launch-readiness.md`](../swarm/2026-06-09-launch-readiness.md) §"The lanes".
-- SHELL lane: [`docs/swarm/2026-06-09-stage3-product-buildout.md`](../swarm/2026-06-09-stage3-product-buildout.md) §"Lane SHELL".
+- Launch lanes L1/L3/L4/L5: `docs/swarm/2026-06-09-launch-readiness.md` §"The lanes".
+- SHELL lane: `docs/swarm/2026-06-09-stage3-product-buildout.md` §"Lane SHELL".
 
 ---
 

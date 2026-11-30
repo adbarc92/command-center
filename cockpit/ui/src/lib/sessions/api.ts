@@ -77,9 +77,9 @@ export async function defaultSessionsApi(): Promise<SessionsApi> {
 }
 
 /**
- * Opens a link outside the app window. The contract in ./types has no command for this, so
- * inside the shell it asks the shell plugin and reports whether that worked; the caller falls
- * back to copying the address.
+ * Opens a link outside the app window. Inside the desktop app it asks the backend
+ * (`open_external`) and reports whether that worked; the caller falls back to copying the
+ * address.
  */
 export async function openExternal(url: string): Promise<boolean> {
   if (!/^(https?:|mailto:)/i.test(url)) return false;

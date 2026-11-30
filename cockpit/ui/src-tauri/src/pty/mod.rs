@@ -34,7 +34,7 @@ use tauri::{AppHandle, Emitter};
 pub const DATA_EVENT: &str = "pty://data";
 pub const EXIT_EVENT: &str = "pty://exit";
 /// The window whose webview hosts the terminals. Events are addressed to it rather than
-/// broadcast, so an embedded app-plugin webview is never a recipient of terminal output.
+/// broadcast, so no other webview is ever a recipient of terminal output.
 const UI_WINDOW: &str = "main";
 
 /// Output is flushed to the UI this long after its first unsent byte…

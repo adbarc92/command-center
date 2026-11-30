@@ -5,61 +5,21 @@
   // shortly after each change, so there is no Save button. Text fields commit when the
   // operator leaves them (the `change` event), not on every keystroke: an argument line is
   // stored as an array, and re-rendering it from a half-typed line would fight the typing.
-  import { invoke } from '@tauri-apps/api/core';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
-  import X from '@lucide/svelte/icons/x';
-  import { appConfig, inTauri } from '../lib/config.svelte';
-  import { reason } from '../lib/shell/fleetControl.svelte';
+  import { appConfig } from '../lib/config.svelte';
   import {
     addProfile,
-    addScanRoot,
     applyDraft,
     draftOf,
     emptyDraft,
     joinArgs,
-    normalizeFolder,
     removeProfile,
-    sameFolder,
     type ProfileDraft,
   } from '../lib/shell/settings';
 
   const config = $derived(appConfig.value);
-  // The folder picker is a native dialog, so it exists only in the desktop shell.
-  const shell = inTauri();
-
-  // ── project folders ──────────────────────────────────────────────────────
-  let folderInput = $state('');
-  let folderError = $state<string | null>(null);
-
-  function addFolder(input: string): void {
-    const path = normalizeFolder(input);
-    if (!path) return;
-    if (config.scanRoots.some((r) => sameFolder(r, path))) {
-      folderError = `${path} is already in the list.`;
-      return;
-    }
-    appConfig.update((d) => void addScanRoot(d, path));
-    folderInput = '';
-    folderError = null;
-  }
-
-  function removeFolder(path: string): void {
-    appConfig.update((d) => {
-      d.scanRoots = d.scanRoots.filter((r) => r !== path);
-    });
-  }
-
-  async function browse(): Promise<void> {
-    folderError = null;
-    try {
-      const picked = await invoke<string | null>('pick_folder');
-      if (picked) addFolder(picked);
-    } catch (err) {
-      folderError = `The folder picker could not be opened: ${reason(err)}. Type the path instead.`;
-    }
-  }
 
   // ── launch profiles ──────────────────────────────────────────────────────
   // One form is open at a time: the profile being edited, or the one being added.
@@ -119,13 +79,6 @@
     appConfig.update((d) => void removeProfile(d, id));
     confirmingDelete = null;
     if (editingId === id) editingId = null;
-  }
-
-  // ── fleet engine ─────────────────────────────────────────────────────────
-  function setAutostart(on: boolean): void {
-    appConfig.update((d) => {
-      d.fleetAutostart = on;
-    });
   }
 </script>
 
@@ -199,61 +152,6 @@
       {#if !appConfig.loaded}
         <p class="ui-muted" data-testid="settings-loading">Reading your settings…</p>
       {:else}
-        <!-- ── Project folders ── -->
-        <section class="group" aria-labelledby="set-folders">
-          <h2 id="set-folders">Project folders to scan</h2>
-          <p class="desc">
-            The Projects board lists every project under these folders that keeps a
-            <span class="mono">docs/STATUS.md</span>.
-          </p>
-
-          {#if config.scanRoots.length}
-            <ul class="rows" data-testid="scan-roots">
-              {#each config.scanRoots as root (root)}
-                <li class="row" data-testid="scan-root">
-                  <span class="mono ui-truncate" title={root}>{root}</span>
-                  <span class="ui-spacer"></span>
-                  <button
-                    type="button"
-                    class="ui-icon-btn"
-                    aria-label="Stop scanning {root}"
-                    title="Stop scanning {root}"
-                    onclick={() => removeFolder(root)}
-                  >
-                    <X size={16} strokeWidth={1.5} />
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {:else}
-            <p class="none" data-testid="scan-roots-empty">No folders yet. Add one to fill the Projects board.</p>
-          {/if}
-
-          <form
-            class="add"
-            onsubmit={(e) => {
-              e.preventDefault();
-              addFolder(folderInput);
-            }}
-          >
-            <input
-              class="ui-input mono grow"
-              aria-label="Folder path"
-              placeholder="Path to a folder, for example D:/code"
-              spellcheck="false"
-              data-testid="scan-root-input"
-              bind:value={folderInput}
-            />
-            <button type="submit" class="ui-btn" data-testid="scan-root-add" disabled={!folderInput.trim()}>Add folder</button>
-            {#if shell}
-              <button type="button" class="ui-btn" data-testid="scan-root-browse" onclick={() => void browse()}>Browse…</button>
-            {/if}
-          </form>
-          {#if folderError}
-            <div class="ui-notice" data-tone="error" role="alert" data-testid="scan-root-error">{folderError}</div>
-          {/if}
-        </section>
-
         <!-- ── Launch profiles ── -->
         <section class="group" aria-labelledby="set-profiles">
           <h2 id="set-profiles">Launch profiles</h2>
@@ -358,24 +256,6 @@
             </button>
           {/if}
         </section>
-
-        <!-- ── Fleet engine ── -->
-        <section class="group" aria-labelledby="set-fleet">
-          <h2 id="set-fleet">Fleet engine</h2>
-          <p class="desc">
-            An optional job runner that drives Claude Code in disposable Docker containers under
-            spend caps. It stays off unless you turn this on or start it from the Fleet view.
-          </p>
-          <label class="check">
-            <input
-              type="checkbox"
-              data-testid="fleet-autostart"
-              checked={config.fleetAutostart}
-              onchange={(e) => setAutostart(e.currentTarget.checked)}
-            />
-            Start with the app
-          </label>
-        </section>
       {/if}
     </div>
   </div>
@@ -430,14 +310,12 @@
     color: var(--fg);
   }
   .desc,
-  .hint,
-  .none {
+  .hint {
     margin: 0;
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  .hint,
-  .none {
+  .hint {
     color: var(--fg-subtle);
   }
 
@@ -459,8 +337,7 @@
     padding: 0 var(--sp-1) 0 var(--sp-2);
     font-size: var(--fs-sm);
   }
-  .radio,
-  .check input {
+  .radio {
     flex: none;
     margin: 0;
     accent-color: var(--accent);
@@ -476,13 +353,6 @@
     color: var(--fg-subtle);
   }
 
-  .add {
-    display: flex;
-    gap: var(--sp-2);
-  }
-  .grow {
-    flex: 1;
-  }
   .start {
     align-self: flex-start;
   }
@@ -521,14 +391,5 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--sp-2);
-  }
-
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    align-self: flex-start;
-    min-height: var(--row-h);
-    cursor: pointer;
   }
 </style>

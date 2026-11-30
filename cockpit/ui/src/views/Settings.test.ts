@@ -1,23 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-
-// `pick_folder` is a Tauri command; the mock must be in place before Settings imports `invoke`.
-const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args),
-}));
-
-import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import Settings from './Settings.svelte';
 import { appConfig, defaultConfig } from '../lib/config.svelte';
 
 // Settings is a form over the shared `appConfig` store: every change goes through
 // `appConfig.update`, so these tests act on the form and read `appConfig.value`.
-
-function setShell(on: boolean) {
-  if (on) (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-  else delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
-}
 
 /** Type into a field and leave it, as an operator would (fields commit on `change`). */
 async function type(el: HTMLElement, value: string) {
@@ -26,7 +14,6 @@ async function type(el: HTMLElement, value: string) {
 }
 
 beforeEach(() => {
-  invokeMock.mockReset();
   localStorage.clear();
   appConfig.value = defaultConfig();
   appConfig.loaded = true;
@@ -35,7 +22,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
-  setShell(false);
   await appConfig.flush(); // settle the debounced save so it cannot land in the next test
 });
 
@@ -44,7 +30,7 @@ describe('Settings: loading and errors', () => {
     appConfig.loaded = false;
     const { getByTestId, queryByTestId } = render(Settings);
     expect(getByTestId('settings-loading')).not.toBeNull();
-    expect(queryByTestId('scan-root-input')).toBeNull();
+    expect(queryByTestId('profiles')).toBeNull();
   });
 
   it('shows the config store’s error, and says once that changes save by themselves', () => {
@@ -58,79 +44,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
-      'Project folders to scan',
-      'Launch profiles',
-      'Fleet engine',
-    ]);
-  });
-});
-
-describe('Settings: project folders to scan', () => {
-  it('adds a typed path, normalized, and clears the field', async () => {
-    const { getByTestId, getAllByTestId } = render(Settings);
-    expect(getByTestId('scan-roots-empty')).not.toBeNull();
-
-    const input = getByTestId('scan-root-input') as HTMLInputElement;
-    await fireEvent.input(input, { target: { value: 'D:\\code\\projects\\' } });
-    await fireEvent.click(getByTestId('scan-root-add'));
-
-    expect(appConfig.value.scanRoots).toEqual(['D:/code/projects']);
-    expect(getAllByTestId('scan-root').map((li) => li.textContent?.trim())).toEqual(['D:/code/projects']);
-    expect(input.value).toBe('');
-  });
-
-  it('will not add the same folder twice, and says so', async () => {
-    appConfig.value = { ...defaultConfig(), scanRoots: ['D:/code'] };
-    const { getByTestId } = render(Settings);
-    await fireEvent.input(getByTestId('scan-root-input'), { target: { value: 'd:\\CODE\\' } });
-    await fireEvent.click(getByTestId('scan-root-add'));
-
-    expect(appConfig.value.scanRoots).toEqual(['D:/code']);
-    expect(getByTestId('scan-root-error').textContent).toContain('already in the list');
-  });
-
-  it('disables Add for a blank path', () => {
-    const { getByTestId } = render(Settings);
-    expect((getByTestId('scan-root-add') as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('removes a folder with its own named button', async () => {
-    appConfig.value = { ...defaultConfig(), scanRoots: ['D:/a', 'D:/b'] };
-    const { getByLabelText } = render(Settings);
-    const remove = getByLabelText('Stop scanning D:/a');
-    expect(remove.getAttribute('title')).toBe('Stop scanning D:/a');
-    await fireEvent.click(remove);
-    expect(appConfig.value.scanRoots).toEqual(['D:/b']);
-  });
-
-  it('offers the native folder picker only inside the desktop shell', () => {
-    const { queryByTestId } = render(Settings);
-    expect(queryByTestId('scan-root-browse')).toBeNull();
-  });
-
-  it('adds the folder the native picker returns, and ignores a cancelled pick', async () => {
-    setShell(true);
-    invokeMock.mockResolvedValueOnce('C:\\Users\\me\\code').mockResolvedValueOnce(null);
-    const { getByTestId } = render(Settings);
-
-    await fireEvent.click(getByTestId('scan-root-browse'));
-    await waitFor(() => expect(appConfig.value.scanRoots).toEqual(['C:/Users/me/code']));
-    expect(invokeMock).toHaveBeenCalledWith('pick_folder', undefined);
-
-    await fireEvent.click(getByTestId('scan-root-browse'));
-    await waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(2));
-    expect(appConfig.value.scanRoots).toEqual(['C:/Users/me/code']);
-  });
-
-  it('says what to do when the picker cannot be opened', async () => {
-    setShell(true);
-    invokeMock.mockRejectedValue('command pick_folder not found');
-    const { getByTestId } = render(Settings);
-    await fireEvent.click(getByTestId('scan-root-browse'));
-    const error = await waitFor(() => getByTestId('scan-root-error'));
-    expect(error.textContent).toContain('command pick_folder not found');
-    expect(error.textContent).toContain('Type the path instead');
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles']);
   });
 });
 
@@ -282,27 +196,12 @@ describe('Settings: launch profiles', () => {
   });
 });
 
-describe('Settings: fleet engine', () => {
-  it('toggles "Start with the app" and says what the engine is', async () => {
-    const { getByTestId, getByLabelText } = render(Settings);
-    const toggle = getByLabelText('Start with the app') as HTMLInputElement;
-    expect(toggle).toBe(getByTestId('fleet-autostart'));
-    expect(toggle.checked).toBe(false);
-    expect(toggle.closest('section')!.textContent).toContain('optional job runner');
-
-    await fireEvent.click(toggle);
-    expect(appConfig.value.fleetAutostart).toBe(true);
-    await fireEvent.click(toggle);
-    expect(appConfig.value.fleetAutostart).toBe(false);
-  });
-});
-
 describe('Settings: saving', () => {
   it('saves through the config store shortly after a change, with no Save button', async () => {
-    const { getByTestId, queryByRole } = render(Settings);
+    const { getAllByTestId, queryByRole } = render(Settings);
     expect(queryByRole('button', { name: /^save/i })).toBeNull();
-    await fireEvent.click(getByTestId('fleet-autostart'));
+    await fireEvent.click(within(getAllByTestId('profile')[1]).getByTestId('profile-default'));
     await appConfig.flush();
-    expect(JSON.parse(localStorage.getItem('command-center.config')!).fleetAutostart).toBe(true);
+    expect(JSON.parse(localStorage.getItem('command-center.config')!).defaultProfileId).toBe('shell');
   });
 });

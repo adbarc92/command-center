@@ -17,7 +17,6 @@
 //   config_get         {}                                           -> AppConfig
 //   config_set         { config: AppConfig }                        -> void
 //   pick_folder        {}                                           -> string | null
-//   fleetd_start       {}                                           -> void   (idempotent)
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
 //
 // Events
@@ -160,12 +159,8 @@ export interface Workspace {
 export interface AppConfig {
   version: 1;
   workspaces: Workspace[];
-  /** Roots the Projects board scans for `docs/STATUS.md`. */
-  scanRoots: string[];
   profiles: LaunchProfile[];
   defaultProfileId: string;
-  /** Start the optional fleetd daemon with the app. Off unless the operator turns it on. */
-  fleetAutostart: boolean;
   /** UI state the shell wants back after a restart (selection, pane sizes, open tabs). */
   ui: Record<string, unknown>;
 }

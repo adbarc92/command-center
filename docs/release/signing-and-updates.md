@@ -1,6 +1,6 @@
-# Bundle signing & auto-updates (cockpit / Tauri)
+# Bundle signing & auto-updates (Tauri)
 
-How the Fleet Command cockpit is signed and how its auto-updater is wired, plus
+How the Command Center app is signed and how its auto-updater is wired, plus
 **the exact list of CI secrets** the release workflow consumes. Certificate and
 key *procurement* is a human/external task (Apple Developer Program, a Windows
 Authenticode cert) — this document only describes the wiring and what to obtain.
@@ -174,7 +174,7 @@ No secrets and no certs are needed for local development:
 
 ```bash
 cd cockpit/ui
-npm run sidecar        # build the bundled fleetd-serve sidecar (required first)
+npm ci
 npm run tauri build    # produces UNSIGNED dev bundles
 ```
 
@@ -182,24 +182,3 @@ Because every signing identity in `tauri.conf.json` is `null`/placeholder,
 the build skips signing and notarization and produces installable (if
 OS-untrusted) artifacts. Signing only kicks in when the §4 secrets are present
 (i.e. in CI).
-
----
-
-## 6. Verifying the sidecar supervisor (manual)
-
-The host owns a Rust-side supervisor for the bundled `fleetd-serve` sidecar
-(`cockpit/ui/src-tauri/src/sidecar.rs`). To confirm its three guarantees,
-run the dev app (`cd cockpit/ui && npm run desktop`) and:
-
-- **Health-gate on launch:** on start the log shows `fleetd: sidecar spawned;
-  health-gating on http://127.0.0.1:8787/health` then `fleetd: health OK`. The
-  cockpit can reach fleetd (header daemon badge goes live). A `fleetd://status`
-  event (`starting` → `ready`) is emitted for the UI.
-- **Restart on crash:** kill the child out from under the app —
-  `taskkill /F /IM fleetd-serve.exe` (Windows) or `pkill fleetd-serve`. The log
-  shows `fleetd: sidecar exited … restarting`, then a fresh spawn + health gate
-  within a couple of seconds. The cockpit recovers without an app restart.
-- **Kill on close (no orphans):** close the app window, then check
-  `tasklist | findstr fleetd-serve` (Windows) / `pgrep fleetd-serve` (unix) —
-  it must be **empty**. The supervisor's `shutdown()` runs on `ExitRequested`
-  before the app exits, killing the child and preventing a respawn.

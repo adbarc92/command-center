@@ -13,9 +13,6 @@ name: Release
 #   Updater: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 # If a secret is unset the build still runs but produces an UNSIGNED bundle for
 # that platform (tauri-action / Tauri degrade gracefully).
-#
-# Same load-bearing build order as CI: `npm run sidecar` BEFORE the Tauri build
-# (tauri-action runs the bundle step; we run the sidecar in a prior step).
 
 on:
   push:
@@ -45,9 +42,7 @@ jobs:
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            cockpit/ui/src-tauri
+          workspaces: cockpit/ui/src-tauri
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -76,14 +71,6 @@ jobs:
         working-directory: cockpit/ui
         run: npm ci
 
-      # MUST precede the bundle step — externalBin ("binaries/fleetd-serve") is
-      # resolved at compile time. Release builds ship the OPTIMIZED sidecar
-      # (`sidecar:release` → `--release`); plain `npm run sidecar` is a debug
-      # binary and is for dev only.
-      - name: Build fleetd sidecar (release profile)
-        working-directory: cockpit/ui
-        run: npm run sidecar:release
-
       - name: Build, sign, and publish release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -104,7 +91,7 @@ jobs:
         with:
           projectPath: cockpit/ui
           tagName: ${{ github.ref_name }}
-          releaseName: "Fleet Command ${{ github.ref_name }}"
+          releaseName: "Command Center ${{ github.ref_name }}"
           releaseBody: "See the assets below to download and install this version."
           releaseDraft: true
           prerelease: false

@@ -1,5 +1,7 @@
 # Session Pickup — 2026-06-15 — P3 webview spike (mid-debug)
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 > ⚠️ **SUPERSEDED (2026-06-25)** — the `spike_show` hang documented here is **fixed and committed**
 > (`a41a573` on `spike/app-plugins-webview-v2`). To run P3, use
 > **[`2026-06-25-spikes-handoff.md`](2026-06-25-spikes-handoff.md)**. Kept for history (root-cause + gate-5 plan).
@@ -8,7 +10,7 @@
 **Spike work lives in a worktree, not main:**
 `.claude/worktrees/agent-a709aaf1bcad07d41` on branch `spike/app-plugins-webview-v2` @ `59470d7`.
 **Guide (authoritative for the gates):** [`docs/handoff/2026-06-11-P3-app-plugin-webview-spike-guide.md`](2026-06-11-P3-app-plugin-webview-spike-guide.md)
-**Spec the spike gates:** [`docs/superpowers/specs/2026-06-07-app-plugins-design.md`](../superpowers/specs/2026-06-07-app-plugins-design.md) §6
+**Spec the spike gates:** `docs/superpowers/specs/2026-06-07-app-plugins-design.md` §6
 
 ## Where we are
 

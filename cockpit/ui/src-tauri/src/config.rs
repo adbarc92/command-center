@@ -29,10 +29,8 @@ pub const FILE_NAME: &str = "config.json";
 pub struct AppConfig {
     pub version: u32,
     pub workspaces: Vec<Workspace>,
-    pub scan_roots: Vec<String>,
     pub profiles: Vec<LaunchProfile>,
     pub default_profile_id: String,
-    pub fleet_autostart: bool,
     pub ui: Map<String, Value>,
     /// Fields this build does not know, kept so a round trip does not lose them.
     #[serde(flatten)]
@@ -71,7 +69,6 @@ impl Default for AppConfig {
         Self {
             version: 1,
             workspaces: Vec::new(),
-            scan_roots: Vec::new(),
             profiles: vec![
                 LaunchProfile {
                     id: "claude".into(),
@@ -90,7 +87,6 @@ impl Default for AppConfig {
                 },
             ],
             default_profile_id: "claude".into(),
-            fleet_autostart: false,
             ui: Map::new(),
             extra: Map::new(),
         }
@@ -214,17 +210,12 @@ fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot resolve the config directory: {e}"))
 }
 
-/// The current config, for the backend's own use at startup. Defaults if anything is wrong.
-pub fn load(app: &AppHandle) -> AppConfig {
-    config_dir(app)
-        .map(|dir| load_from(&dir))
-        .unwrap_or_default()
-}
-
 /// `config_get {} -> AppConfig`
 #[tauri::command]
 pub async fn config_get(app: AppHandle) -> Result<AppConfig, String> {
-    Ok(load(&app))
+    Ok(config_dir(&app)
+        .map(|dir| load_from(&dir))
+        .unwrap_or_default())
 }
 
 /// `config_set { config }`
@@ -290,7 +281,6 @@ mod tests {
             json!({
                 "version": 1,
                 "workspaces": [],
-                "scanRoots": [],
                 "profiles": [
                     {
                         "id": "claude",
@@ -310,7 +300,6 @@ mod tests {
                     },
                 ],
                 "defaultProfileId": "claude",
-                "fleetAutostart": false,
                 "ui": {},
             })
         );
@@ -356,8 +345,6 @@ mod tests {
             pinned: true,
             ..Default::default()
         });
-        config.scan_roots.push("D:/Work".into());
-        config.fleet_autostart = true;
         config.default_profile_id = "shell".into();
         config.profiles[0].env = Some(HashMap::from([("A".to_owned(), "b".to_owned())]));
         config.ui.insert("sidebarWidth".into(), json!(320));
@@ -367,7 +354,7 @@ mod tests {
         assert_eq!(names(&dir), [FILE_NAME]);
 
         // Saving again replaces the file in place.
-        config.fleet_autostart = false;
+        config.default_profile_id = "claude".into();
         save_to(&dir, &config).unwrap();
         assert_eq!(load_from(&dir), config);
         assert_eq!(names(&dir), [FILE_NAME]);
@@ -386,16 +373,14 @@ mod tests {
         let dir = tmp();
         fs::write(
             dir.join(FILE_NAME),
-            r#"{ "fleetAutostart": true, "workspaces": [{ "path": "D:/x" }], "profiles": [{ "id": "codex", "program": "codex" }] }"#,
+            r#"{ "defaultProfileId": "codex", "workspaces": [{ "path": "D:/x" }], "profiles": [{ "id": "codex", "program": "codex" }] }"#,
         )
         .unwrap();
         let config = load_from(&dir);
         let defaults = AppConfig::default();
 
-        assert!(config.fleet_autostart);
         assert_eq!(config.version, 1);
-        assert_eq!(config.default_profile_id, "claude");
-        assert_eq!(config.scan_roots, defaults.scan_roots);
+        assert_eq!(config.default_profile_id, "codex");
         assert!(config.ui.is_empty());
         assert_eq!(
             config.workspaces,
@@ -426,7 +411,6 @@ mod tests {
             "workspaces": [
                 { "path": "D:/x", "name": null, "pinned": false, "hidden": false, "color": "teal" }
             ],
-            "scanRoots": [],
             "profiles": [
                 {
                     "id": "claude", "label": "Claude Code", "program": "claude",
@@ -435,7 +419,6 @@ mod tests {
                 }
             ],
             "defaultProfileId": "claude",
-            "fleetAutostart": false,
             "ui": { "anything": [1, 2, { "deep": true }] },
             "futureSetting": { "enabled": true },
             "telemetry": null
@@ -452,6 +435,48 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap();
         assert_eq!(on_disk, original);
         assert_eq!(names(&dir), [FILE_NAME], "a readable file needs no backup");
+    }
+
+    /// Configs written before the Projects board and the fleet engine were removed carry
+    /// `scanRoots` and `fleetAutostart`. They are unknown fields now: never a reason to fall
+    /// back to the defaults, whatever they hold, and never dropped.
+    #[test]
+    fn a_config_with_retired_fields_loads_and_keeps_them() {
+        for (roots, autostart) in [
+            (json!(["D:/Work", "D:/Play"]), json!(true)),
+            (json!("not even a list"), json!(null)),
+        ] {
+            let dir = tmp();
+            let original = json!({
+                "version": 1,
+                "workspaces": [
+                    { "path": "D:/x", "name": "X", "pinned": true, "hidden": false }
+                ],
+                "scanRoots": roots,
+                "profiles": [
+                    {
+                        "id": "codex", "label": "Codex", "program": "codex",
+                        "newArgs": [], "resumeArgs": null, "source": null
+                    }
+                ],
+                "defaultProfileId": "codex",
+                "fleetAutostart": autostart,
+                "ui": { "sidebarWidth": 320 }
+            });
+            fs::write(dir.join(FILE_NAME), original.to_string()).unwrap();
+
+            let config = load_from(&dir);
+            assert_eq!(config.default_profile_id, "codex", "read, not defaulted");
+            assert_eq!(config.workspaces[0].path, "D:/x");
+
+            let to_ui = serde_json::to_value(config).unwrap();
+            let from_ui: AppConfig = serde_json::from_value(to_ui).unwrap();
+            save_to(&dir, &from_ui).unwrap();
+            let on_disk: Value =
+                serde_json::from_str(&fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap();
+            assert_eq!(on_disk, original);
+            assert_eq!(names(&dir), [FILE_NAME], "a readable file needs no backup");
+        }
     }
 
     #[test]
@@ -485,7 +510,7 @@ mod tests {
     fn a_failed_write_reports_an_error_and_keeps_the_old_config() {
         let dir = tmp();
         let config = AppConfig {
-            fleet_autostart: true,
+            default_profile_id: "shell".into(),
             ..Default::default()
         };
         save_to(&dir, &config).unwrap();
@@ -515,7 +540,13 @@ mod tests {
                 scope.spawn(move || {
                     for i in 0..25u32 {
                         let config = AppConfig {
-                            scan_roots: vec![format!("root-{writer}-{i}"); 200],
+                            workspaces: vec![
+                                Workspace {
+                                    path: format!("D:/root-{writer}-{i}"),
+                                    ..Default::default()
+                                };
+                                200
+                            ],
                             ..Default::default()
                         };
                         // The command holds ConfigStore's lock around exactly this call.
@@ -530,7 +561,7 @@ mod tests {
                     let text = fs::read_to_string(dir.join(FILE_NAME)).unwrap_or_default();
                     if !text.is_empty() {
                         let config: AppConfig = serde_json::from_str(&text).unwrap();
-                        assert!(config.scan_roots.is_empty() || config.scan_roots.len() == 200);
+                        assert!(config.workspaces.is_empty() || config.workspaces.len() == 200);
                     }
                 }
             });

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { AppConfigStore, defaultConfig, inTauri, type ConfigBackend } from './config.svelte';
-import type { AppConfig } from './sessions/types';
+import { AppConfigStore, defaultConfig, inTauri, normalizeConfig, type ConfigBackend } from './config.svelte';
+import type { AppConfig, Workspace } from './sessions/types';
 
 // The store is driven through its injected backend, so no Tauri and no localStorage. Time
 // is faked: the save is debounced, and these tests are about exactly when it happens.
@@ -16,8 +16,14 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
+function workspace(path: string): Workspace {
+  return { path, name: null, pinned: false, hidden: false };
+}
+
+const paths = (config: AppConfig) => config.workspaces.map((w) => w.path);
+
 function saved(): AppConfig {
-  return { ...defaultConfig(), scanRoots: ['D:/code'], fleetAutostart: true, defaultProfileId: 'shell' };
+  return { ...defaultConfig(), workspaces: [workspace('D:/code')], defaultProfileId: 'shell' };
 }
 
 function fakeBackend(initial: AppConfig = saved()) {
@@ -40,21 +46,20 @@ afterEach(() => {
 });
 
 describe('defaultConfig', () => {
-  it('ships a Claude Code profile as the default, a plain terminal, and the fleet off', () => {
+  it('ships a Claude Code profile as the default and a plain terminal', () => {
     const config = defaultConfig();
     expect(config.version).toBe(1);
     expect(config.profiles.map((p) => p.id)).toEqual(['claude', 'shell']);
     expect(config.defaultProfileId).toBe('claude');
     expect(config.profiles.some((p) => p.id === config.defaultProfileId)).toBe(true);
-    expect(config.scanRoots).toEqual([]);
-    expect(config.fleetAutostart).toBe(false);
+    expect(config.workspaces).toEqual([]);
   });
 
   it('returns a fresh object each time, so one caller cannot edit another’s defaults', () => {
     const a = defaultConfig();
-    a.scanRoots.push('x');
+    a.workspaces.push(workspace('x'));
     a.profiles[0].newArgs.push('y');
-    expect(defaultConfig().scanRoots).toEqual([]);
+    expect(defaultConfig().workspaces).toEqual([]);
     expect(defaultConfig().profiles[0].newArgs).toEqual(['--session-id', '{sessionId}']);
   });
 });
@@ -110,7 +115,7 @@ describe('AppConfigStore.load', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await vi.advanceTimersByTimeAsync(1_000);
     await store.flush();
     expect(backend.set).not.toHaveBeenCalled();
@@ -130,23 +135,37 @@ describe('AppConfigStore.load', () => {
     expect(store.value).toEqual(saved());
     expect(store.error).toBeNull();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await vi.advanceTimersByTimeAsync(250);
-    expect(backend.stored.scanRoots).toEqual(['D:/code', 'a']);
+    expect(paths(backend.stored)).toEqual(['D:/code', 'a']);
   });
 
   it('fills in fields a saved config lacks or holds with the wrong type', async () => {
-    const partial = { version: 1, scanRoots: ['D:/code'], profiles: [], ui: null } as unknown as AppConfig;
+    const partial = { version: 1, workspaces: [workspace('D:/code')], profiles: [], ui: null } as unknown as AppConfig;
     const backend = fakeBackend(partial);
     const store = new AppConfigStore(backend);
     await store.load();
 
-    expect(store.value.scanRoots).toEqual(['D:/code']); // what was saved is kept
-    expect(store.value.workspaces).toEqual([]);
+    expect(paths(store.value)).toEqual(['D:/code']); // what was saved is kept
     expect(store.value.profiles).toEqual(defaultConfig().profiles); // no profiles would leave nothing to launch
     expect(store.value.defaultProfileId).toBe('claude');
-    expect(store.value.fleetAutostart).toBe(false);
     expect(store.value.ui).toEqual({});
+    expect(normalizeConfig({ version: 1 }).workspaces).toEqual([]);
+    expect(normalizeConfig({ workspaces: 'nope' }).workspaces).toEqual([]);
+  });
+
+  it('loads a config that carries fields this build no longer has, and saves them back untouched', async () => {
+    const retired = { scanRoots: ['D:/work'], fleetAutostart: true };
+    const backend = fakeBackend({ ...saved(), ...retired });
+    const store = new AppConfigStore(backend, 250);
+    await store.load();
+    expect(store.error).toBeNull();
+    expect(paths(store.value)).toEqual(['D:/code']);
+
+    store.update((d) => void d.workspaces.push(workspace('a')));
+    await store.flush();
+    expect(backend.stored).toMatchObject(retired);
+    expect(paths(backend.stored)).toEqual(['D:/code', 'a']);
   });
 
   it('does not write anything by itself', async () => {
@@ -165,11 +184,11 @@ describe('AppConfigStore.update', () => {
     const before = store.value;
 
     store.update((d) => {
-      d.scanRoots.push('D:/more');
+      d.workspaces.push(workspace('D:/more'));
     });
     expect(store.value).not.toBe(before);
-    expect(store.value.scanRoots).toEqual(['D:/code', 'D:/more']);
-    expect(before.scanRoots).toEqual(['D:/code']);
+    expect(paths(store.value)).toEqual(['D:/code', 'D:/more']);
+    expect(paths(before)).toEqual(['D:/code']);
   });
 
   it('saves after the debounce delay, not before', async () => {
@@ -178,13 +197,13 @@ describe('AppConfigStore.update', () => {
     await store.load();
 
     store.update((d) => {
-      d.fleetAutostart = false;
+      d.defaultProfileId = 'claude';
     });
     await vi.advanceTimersByTimeAsync(249);
     expect(backend.set).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(backend.set).toHaveBeenCalledTimes(1);
-    expect(backend.stored.fleetAutostart).toBe(false);
+    expect(backend.stored.defaultProfileId).toBe('claude');
   });
 
   it('collapses a burst of changes into one save holding all of them', async () => {
@@ -192,22 +211,22 @@ describe('AppConfigStore.update', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await vi.advanceTimersByTimeAsync(200);
-    store.update((d) => void d.scanRoots.push('b')); // restarts the delay
+    store.update((d) => void d.workspaces.push(workspace('b'))); // restarts the delay
     await vi.advanceTimersByTimeAsync(200);
     expect(backend.set).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(50);
 
     expect(backend.set).toHaveBeenCalledTimes(1);
-    expect(backend.stored.scanRoots).toEqual(['D:/code', 'a', 'b']);
+    expect(paths(backend.stored)).toEqual(['D:/code', 'a', 'b']);
   });
 
   it('honours the delay it was constructed with', async () => {
     const backend = fakeBackend();
     const store = new AppConfigStore(backend, 1_000);
     await store.load();
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await vi.advanceTimersByTimeAsync(999);
     expect(backend.set).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -221,7 +240,7 @@ describe('AppConfigStore.flush', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await store.flush();
     expect(backend.set).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -233,7 +252,7 @@ describe('AppConfigStore.flush', () => {
     const gate = deferred();
     const order: string[] = [];
     backend.set.mockImplementation(async (config: AppConfig) => {
-      const tag = config.scanRoots.at(-1) ?? '';
+      const tag = paths(config).at(-1) ?? '';
       order.push(`start ${tag}`);
       if (tag === 'first') await gate.promise; // hold the first write open
       backend.stored = structuredClone(config);
@@ -242,9 +261,9 @@ describe('AppConfigStore.flush', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('first'));
+    store.update((d) => void d.workspaces.push(workspace('first')));
     const one = store.flush();
-    store.update((d) => void d.scanRoots.push('second'));
+    store.update((d) => void d.workspaces.push(workspace('second')));
     const two = store.flush();
     await vi.advanceTimersByTimeAsync(0);
     expect(order).toEqual(['start first']); // the second write has not begun
@@ -252,7 +271,7 @@ describe('AppConfigStore.flush', () => {
     gate.resolve();
     await Promise.all([one, two]);
     expect(order).toEqual(['start first', 'end first', 'start second', 'end second']);
-    expect(backend.stored.scanRoots).toEqual(['D:/code', 'first', 'second']);
+    expect(paths(backend.stored)).toEqual(['D:/code', 'first', 'second']);
   });
 
   it('writes the value as it was when the save was asked for', async () => {
@@ -260,14 +279,14 @@ describe('AppConfigStore.flush', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     const flushed = store.flush();
-    store.update((d) => void d.scanRoots.push('b')); // after the snapshot; saved by its own timer
+    store.update((d) => void d.workspaces.push(workspace('b'))); // after the snapshot; saved by its own timer
     await flushed;
-    expect(backend.set.mock.calls[0][0].scanRoots).toEqual(['D:/code', 'a']);
+    expect(paths(backend.set.mock.calls[0][0])).toEqual(['D:/code', 'a']);
 
     await vi.advanceTimersByTimeAsync(250);
-    expect(backend.stored.scanRoots).toEqual(['D:/code', 'a', 'b']);
+    expect(paths(backend.stored)).toEqual(['D:/code', 'a', 'b']);
   });
 });
 
@@ -278,10 +297,10 @@ describe('AppConfigStore errors', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await expect(store.flush()).resolves.toBeUndefined();
     expect(store.error).toBe('Could not save settings: disk full');
-    expect(store.value.scanRoots).toEqual(['D:/code', 'a']);
+    expect(paths(store.value)).toEqual(['D:/code', 'a']);
   });
 
   it('keeps saving after a failed write, and a successful save clears the error', async () => {
@@ -290,14 +309,14 @@ describe('AppConfigStore errors', () => {
     const store = new AppConfigStore(backend, 250);
     await store.load();
 
-    store.update((d) => void d.scanRoots.push('a'));
+    store.update((d) => void d.workspaces.push(workspace('a')));
     await vi.advanceTimersByTimeAsync(250);
     expect(store.error).toContain('disk full');
 
-    store.update((d) => void d.scanRoots.push('b'));
+    store.update((d) => void d.workspaces.push(workspace('b')));
     await vi.advanceTimersByTimeAsync(250);
     expect(store.error).toBeNull();
-    expect(backend.stored.scanRoots).toEqual(['D:/code', 'a', 'b']);
+    expect(paths(backend.stored)).toEqual(['D:/code', 'a', 'b']);
   });
 
   it('leaves the value alone when the change itself throws', async () => {

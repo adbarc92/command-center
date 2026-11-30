@@ -1,6 +1,5 @@
 <script lang="ts" module>
   import type { Component } from 'svelte';
-  import type { StatusTone } from './statusbar.svelte';
 
   /** One destination in the activity bar. */
   export interface ActivityEntry {
@@ -13,10 +12,6 @@
     badge?: number;
     /** What the badge counts, for the tooltip and screen readers ("need you"). */
     badgeLabel?: string;
-    /** A state dot on the icon, for a destination with a lifecycle (an app plugin). */
-    tone?: StatusTone;
-    /** The state in words, added to the tooltip ("starting"). */
-    state?: string;
   }
 </script>
 
@@ -39,7 +34,6 @@
 
   function describe(e: ActivityEntry): string {
     const parts = [e.label];
-    if (e.state) parts.push(`(${e.state})`);
     if (e.badge) parts.push(`· ${e.badge} ${e.badgeLabel ?? 'waiting'}`);
     return parts.join(' ');
   }
@@ -76,9 +70,6 @@
     <Icon size={16} strokeWidth={1.5} />
     {#if e.badge}
       <span class="count ui-num" data-testid="activity-badge-{e.id}" aria-hidden="true">{e.badge > 99 ? '99+' : e.badge}</span>
-    {/if}
-    {#if e.tone}
-      <span class="state ui-dot" data-tone={e.tone} data-testid="activity-state-{e.id}" aria-hidden="true"></span>
     {/if}
   </button>
 {/snippet}
@@ -151,13 +142,5 @@
     font-weight: 600;
     line-height: 14px;
     text-align: center;
-  }
-  .state {
-    position: absolute;
-    right: 9px;
-    bottom: 8px;
-    width: 7px;
-    height: 7px;
-    outline: 2px solid var(--surface-1);
   }
 </style>

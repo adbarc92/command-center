@@ -1,6 +1,3 @@
-# Standalone workspace so the parent Cargo workspace doesn't claim this crate.
-[workspace]
-
 [package]
 name = "app"
 version = "0.1.0"
@@ -23,27 +20,12 @@ tauri-build = { version = "2.6.2", features = [] }
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
-thiserror = "2"
 log = "0.4"
-# LANE-A (app-plugins): the child-webview embedding layer needs Tauri's `unstable`
-# feature (multiwebview: create/position/show/hide child webviews). `unstable` is
-# explicitly NOT semver-stable, so the version is PINNED with `=` — a patch bump can
-# silently change or remove the unstable webview APIs. Note for CI/upgrade docs: bumping
-# this line requires re-verifying the embedding smoke (spec §6 step 0), not a blind bump.
-tauri = { version = "=2.11.2", features = ["unstable", "tray-icon"] }
+tauri = { version = "=2.11.2", features = ["tray-icon"] }
 tauri-plugin-log = "2"
-tauri-plugin-shell = "2"
 # LANE-P (packaging): activate the updater runtime so the `plugins.updater`
 # config Lane B wired in tauri.conf.json actually performs update checks.
 tauri-plugin-updater = "2"
-ureq = "2"
-# LANE-A (dashboard): announcements-app HTTP poll (§6.2). rustls to avoid an OpenSSL system dep.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-# LANE-B (sidecar supervisor): async timers for health-gate polling + restart backoff.
-# Already pulled in transitively by tauri/reqwest; `time` is all the supervisor needs.
-tokio = { version = "1", features = ["time"] }
-sha2 = "0.10"
-walkdir = "2"
 # SESSIONS: host agent CLIs in pseudo-terminals (ConPTY on Windows, openpty elsewhere).
 portable-pty = "0.9"
 # SESSIONS: terminal bytes cross the IPC boundary as base64 (`pty://data`, `pty_snapshot`).
@@ -51,9 +33,8 @@ base64 = "0.22"
 # SESSIONS: the native folder picker behind `pick_folder`. Driven from Rust only, so it needs
 # no capability permission: the webview never calls the plugin's own IPC commands.
 tauri-plugin-dialog = "2"
-# SESSIONS: hand a web or mail link to the system's default handler (`open_external`). Already
-# in the tree through tauri-plugin-shell; named here because we call it directly.
-open = "5"
+# SESSIONS: hand a web or mail link to the system's default handler (`open_external`).
+open = { version = "5", features = ["shellexecute-on-windows"] }
 
 [target.'cfg(unix)'.dependencies]
 # SESSIONS: signal a pty's whole process group on kill (the child is its session leader).

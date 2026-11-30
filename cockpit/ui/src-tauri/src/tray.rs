@@ -124,7 +124,7 @@ fn show_tray(app: &AppHandle, live: usize) -> tauri::Result<()> {
 
 /// Show, restore and focus the main window, and put the tray icon away.
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_window(MAIN_WINDOW) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

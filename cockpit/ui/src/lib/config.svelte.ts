@@ -16,7 +16,6 @@ export function defaultConfig(): AppConfig {
   return {
     version: 1,
     workspaces: [],
-    scanRoots: [],
     profiles: [
       {
         id: 'claude',
@@ -29,7 +28,6 @@ export function defaultConfig(): AppConfig {
       { id: 'shell', label: 'Terminal', program: '', newArgs: [], resumeArgs: null, source: null },
     ],
     defaultProfileId: 'claude',
-    fleetAutostart: false,
     ui: {},
   };
 }
@@ -71,10 +69,8 @@ export function normalizeConfig(saved: unknown): AppConfig {
   if (typeof saved !== 'object' || saved === null) return defaults;
   const config = { ...defaults, ...(saved as Partial<AppConfig>) };
   if (!Array.isArray(config.workspaces)) config.workspaces = defaults.workspaces;
-  if (!Array.isArray(config.scanRoots)) config.scanRoots = defaults.scanRoots;
   if (!Array.isArray(config.profiles) || config.profiles.length === 0) config.profiles = defaults.profiles;
   if (typeof config.defaultProfileId !== 'string') config.defaultProfileId = defaults.defaultProfileId;
-  if (typeof config.fleetAutostart !== 'boolean') config.fleetAutostart = defaults.fleetAutostart;
   if (typeof config.ui !== 'object' || config.ui === null) config.ui = defaults.ui;
   return config;
 }

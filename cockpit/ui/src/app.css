@@ -356,8 +356,7 @@ textarea {
 }
 
 .ui-input,
-.ui-select,
-.ui-textarea {
+.ui-select {
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--border-strong);
@@ -367,19 +366,11 @@ textarea {
   color: var(--fg);
   min-width: 0;
 }
-.ui-textarea {
-  height: auto;
-  padding: 6px 8px;
-  line-height: 1.45;
-  resize: vertical;
-}
-.ui-input::placeholder,
-.ui-textarea::placeholder {
+.ui-input::placeholder {
   color: var(--fg-subtle);
 }
 .ui-input:focus-visible,
-.ui-select:focus-visible,
-.ui-textarea:focus-visible {
+.ui-select:focus-visible {
   outline: none;
   border-color: var(--accent);
 }
@@ -512,20 +503,6 @@ textarea {
   min-width: 0;
   color: var(--fg);
   overflow-wrap: anywhere;
-}
-.ui-kbd {
-  display: inline-block;
-  min-width: 18px;
-  padding: 0 4px;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 16px;
-  text-align: center;
-  color: var(--fg-muted);
 }
 /* An empty or failed state: say what is missing and offer the next action. */
 .ui-empty {

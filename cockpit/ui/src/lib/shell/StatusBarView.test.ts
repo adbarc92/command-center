@@ -1,30 +1,16 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import StatusBarView from './StatusBarView.svelte';
 import { statusBar } from './statusbar.svelte';
-import { fleetControl } from './fleetControl.svelte';
-import { fleet } from '../store.svelte';
-import { newUnit } from '../fleet';
 
-// The shell renders what views contribute through the `statusBar` store, then its own two
-// items: the fleet daemon's state (only once the fleet has been started) and the version.
-
-beforeEach(() => {
-  fleet.units = {};
-  fleet.order = [];
-  fleet.daemon = null;
-  fleet.started = false;
-  fleetControl.starting = false;
-  fleetControl.startError = null;
-  fleetControl.startOrigin = 'operator';
-});
+// The shell renders what views contribute through the `statusBar` store, then its own item,
+// the app version.
 
 afterEach(() => {
   cleanup();
   statusBar.clear('sessions');
   statusBar.clear('other');
-  fleet.started = false;
 });
 
 describe('StatusBarView.svelte', () => {
@@ -101,61 +87,5 @@ describe('StatusBarView.svelte', () => {
     const version = getByTestId('status-version');
     expect(version.textContent).toMatch(/^v\d+\.\d+\.\d+/);
     expect(getByTestId('status-right').lastElementChild).toBe(version);
-  });
-
-  it('says nothing about the fleet until it has been started', () => {
-    const { queryByTestId } = render(StatusBarView);
-    expect(queryByTestId('status-fleet')).toBeNull();
-  });
-
-  it('shows the daemon as connected with unit counts once started, and opens the Fleet view', async () => {
-    fleet.started = true;
-    fleet.daemon = { docker: true, anthropic_key: true, version: '0.1.0' };
-    const working = newUnit('u1', 'a', 'T1');
-    working.phase = 'building';
-    const parked = newUnit('u2', 'b', 'T1');
-    parked.phase = 'needs_human';
-    fleet.units = { u1: working, u2: parked };
-    fleet.order = ['u1', 'u2'];
-    const onopenfleet = vi.fn();
-    const { getByTestId } = render(StatusBarView, { props: { onopenfleet } });
-
-    const item = getByTestId('status-fleet');
-    expect(item.textContent).toContain('Fleet: 1 running, 1 needs you');
-    expect(item.querySelector('.ui-dot')?.getAttribute('data-tone')).toBe('waiting');
-    await fireEvent.click(item);
-    expect(onopenfleet).toHaveBeenCalledOnce();
-  });
-
-  it('shows the daemon as unreachable when a started fleet has no health', () => {
-    fleet.started = true;
-    fleet.daemon = null;
-    const { getByTestId } = render(StatusBarView);
-    const item = getByTestId('status-fleet');
-    expect(item.textContent).toContain('daemon unreachable');
-    expect(item.querySelector('.ui-dot')?.getAttribute('data-tone')).toBe('error');
-  });
-
-  it('reports an autostart that failed, with the reason as the tooltip', () => {
-    fleetControl.startError = 'The fleet daemon could not be started: no sidecar.';
-    fleetControl.startOrigin = 'app';
-    const { getByTestId } = render(StatusBarView);
-    const item = getByTestId('status-fleet');
-    expect(item.textContent).toContain('Fleet: not started');
-    expect(item.getAttribute('title')).toBe('The fleet daemon could not be started: no sidecar.');
-  });
-
-  it('stays quiet about a failed press of the Fleet view’s own button (it is shown there)', () => {
-    fleetControl.startError = 'No fleet daemon is answering.';
-    fleetControl.startOrigin = 'operator';
-    const { queryByTestId } = render(StatusBarView);
-    expect(queryByTestId('status-fleet')).toBeNull();
-  });
-
-  it('shows that the daemon is starting', () => {
-    fleetControl.starting = true;
-    const { getByTestId } = render(StatusBarView);
-    expect(getByTestId('status-fleet').textContent).toContain('Fleet: starting');
-    expect(getByTestId('status-fleet').querySelector('.ui-dot')?.getAttribute('data-tone')).toBe('working');
   });
 });

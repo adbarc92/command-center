@@ -61,22 +61,6 @@ export function joinArgs(args: readonly string[]): string {
 }
 
 /**
- * A folder path as the config stores it: forward slashes, no trailing slash. A drive root
- * (`D:/`) and the filesystem root (`/`) keep theirs. Returns '' for a blank entry.
- */
-export function normalizeFolder(input: string): string {
-  let path = input.trim().replace(/\\/g, '/');
-  if (path.length > 1 && !/^[A-Za-z]:\/$/.test(path)) path = path.replace(/\/+$/, '');
-  return path || (input.trim() ? '/' : '');
-}
-
-/** Whether two stored folder paths name the same folder. Drive paths ignore case. */
-export function sameFolder(a: string, b: string): boolean {
-  const windows = /^[A-Za-z]:/.test(a) || /^[A-Za-z]:/.test(b);
-  return windows ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
-/**
  * An id for a new launch profile: the label in lowercase with dashes, made unique among
  * `taken` by a numeric suffix. Ids are never shown, but sessions remember them, so one is
  * fixed when the profile is created and survives a rename.
@@ -124,14 +108,6 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
   profile.newArgs = splitArgs(draft.newArgs);
   profile.resumeArgs = draft.resumeArgs.trim() ? splitArgs(draft.resumeArgs) : null;
   profile.source = draft.source || null;
-}
-
-/** Adds a scan root. Returns false, changing nothing, for a blank or repeated folder. */
-export function addScanRoot(config: AppConfig, input: string): boolean {
-  const path = normalizeFolder(input);
-  if (!path || config.scanRoots.some((r) => sameFolder(r, path))) return false;
-  config.scanRoots.push(path);
-  return true;
 }
 
 /** Adds a profile built from `draft` and returns its id, which no other profile has. */

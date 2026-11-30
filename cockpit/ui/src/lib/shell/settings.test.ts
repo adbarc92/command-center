@@ -2,15 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { defaultConfig } from '../config.svelte';
 import {
   addProfile,
-  addScanRoot,
   applyDraft,
   draftOf,
   emptyDraft,
   joinArgs,
-  normalizeFolder,
   profileId,
   removeProfile,
-  sameFolder,
   splitArgs,
 } from './settings';
 
@@ -79,37 +76,6 @@ describe('joinArgs', () => {
       ['tab\there'],
     ];
     for (const args of cases) expect(splitArgs(joinArgs(args))).toEqual(args);
-  });
-});
-
-describe('normalizeFolder / sameFolder', () => {
-  it('uses forward slashes and drops a trailing slash', () => {
-    expect(normalizeFolder('  D:\\code\\projects\\ ')).toBe('D:/code/projects');
-    expect(normalizeFolder('/home/me/code//')).toBe('/home/me/code');
-  });
-
-  it('keeps a drive root and the filesystem root', () => {
-    expect(normalizeFolder('D:\\')).toBe('D:/');
-    expect(normalizeFolder('/')).toBe('/');
-  });
-
-  it('returns an empty string for a blank entry', () => {
-    expect(normalizeFolder('   ')).toBe('');
-  });
-
-  it('compares drive paths without regard to case, and other paths exactly', () => {
-    expect(sameFolder('D:/Code', 'd:/code')).toBe(true);
-    expect(sameFolder('/home/Me', '/home/me')).toBe(false);
-  });
-});
-
-describe('scan roots', () => {
-  it('adds a normalized folder once', () => {
-    const config = defaultConfig();
-    expect(addScanRoot(config, 'D:\\code\\')).toBe(true);
-    expect(addScanRoot(config, 'd:/CODE')).toBe(false); // the same folder
-    expect(addScanRoot(config, '  ')).toBe(false);
-    expect(config.scanRoots).toEqual(['D:/code']);
   });
 });
 
