@@ -1,7 +1,7 @@
 # Command Center — Vision
 
 > Status: **living doc**. Captures project-level decisions that span the whole project.
-> Last updated: 2026-11-29 (Command Center is only a session organizer: the fleet engine,
+> Last updated: 2026-11-30 (the layout; on 2026-11-29: Command Center is only a session organizer: the fleet engine,
 > the Projects board and the plugin runtime were removed from this repository. The earlier
 > vision is summarised under [History](#history).)
 
@@ -11,9 +11,10 @@ A **lightweight, free, single-window desktop app that organises coding-agent ses
 across many project folders.** A *session* is one conversation with a coding agent,
 together with its saved history. Claude Code is the first and primary agent.
 
-The window has three parts: a sidebar of sessions grouped by project, the selected
-session's terminal in the centre, and its details at the side. It replaces having one
-VS Code window per project.
+The window has two main parts: the explorer, a list with the sessions that are waiting on
+the operator first, then the others that are running, then the project folders with their
+past sessions; and beside it the terminals. It replaces having one VS Code window per
+project.
 
 The build status of each part is in [`STATUS.md`](STATUS.md), and the order of work is in
 [`ROADMAP.md`](ROADMAP.md). This document records what the project is for and the
@@ -23,8 +24,8 @@ decisions that shape it.
 
 Two statements say what Command Center is by saying what it is not.
 
-- **It is a session board, not an IDE.** The interface is laid out like an IDE (activity
-  bar, sidebar, tabbed main area, inspector, status bar) because that layout is familiar
+- **It is a session board, not an IDE.** The interface is laid out much like an IDE (top
+  bar, explorer, tabs in groups, status bar) because that layout is familiar
   and dense. There is no code editor. The operator (the person using the app) keeps
   their own editor.
 - **It is the operator's window, not an orchestrator.** It shows work and lets the
@@ -79,7 +80,7 @@ Four are new.
 The requirements the product is built to:
 
 - one window for sessions across all projects;
-- per-session prompt-cache status in the sidebar: the time remaining until the cache
+- per-session prompt-cache status in the explorer: the time remaining until the cache
   expires, read from the session's own transcript (the cache lifetime is 5 minutes or
   1 hour depending on the session, and the app reads which);
 - per-session status: working, waiting on the operator, idle;
@@ -102,8 +103,8 @@ Decided by the owner on 2026-11-29. Three parts of the earlier product were remo
   and *app plugins* (whole web apps shown inside the window).
 
 None of the three serves the requirements above, and orchestration belongs to a separate
-project (see below). The app now has two views: Sessions, and Settings, which holds the
-launch profiles. The `session-state` plugin for Claude Code and the standalone helpers in
+project (see below). The app now has two views: Sessions, and Settings (launch
+profiles and preferences). The `session-state` plugin for Claude Code and the standalone helpers in
 `tools/` are not part of the plugin runtime and stay.
 
 If fleet units (the engine's supervised runs) are ever shown here again, they will come
@@ -112,8 +113,8 @@ through the external-source contract, with the adapter on the engine's side.
 ### Terminals are hosted by the app
 
 Each live session runs in a terminal that the app owns. The window can be closed without
-ending the session: while sessions are live it hides to the system tray, or is minimised where a
-tray icon may not be visible.
+ending the session: while sessions are live it hides to the system tray or, on Linux and where no
+tray icon can be shown, the app asks whether to quit or to keep them running.
 
 The app shows the agent's own terminal interface and does not draw its own chat view.
 That gives every feature of the agent on the first day, and it works for any agent that
