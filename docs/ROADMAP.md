@@ -231,6 +231,15 @@ and can be added at any time. A session source is code, and the first task for a
 out what session history it keeps on disk and whether it can be read. This is the organizer's route to
 agent breadth.
 
+### O7. Turn view  ·  💡 requested by the owner 2026-11-30, design under discussion  ·  lane: product
+
+When a session's turn comes back to the operator, the context for answering it is at hand. Partial
+responses written between tool calls are not buried; commands and their output are folded away and can be
+expanded; the closing summary of the turn stands out most; subagents' reports are visible beside the main
+conversation. Claude Code's transcript holds the turn, and each subagent's transcript is in the session's
+`subagents` folder, which the app does not read today. Open: where the view appears next to a hosted
+session's terminal. Needs a design before any code.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
