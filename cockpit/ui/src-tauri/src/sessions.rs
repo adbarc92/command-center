@@ -15,7 +15,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,8 +30,12 @@ pub const CLAUDE_CODE: &str = "claude-code";
 
 /// Read from the start of a transcript for `cwd`, the start time and the first prompt.
 const HEAD_BYTES: u64 = 64 * 1024;
-/// Read once more, wider, when the head held no usable title and the session has no AI title.
+/// Read once more, wider, when the head held no folder, or no usable title for a session that
+/// has none of its own.
 const HEAD_WIDE_BYTES: u64 = 1024 * 1024;
+/// The furthest a head ever reaches, to find the first line that names a folder: a prompt with
+/// pasted images is one line of up to 32 MB, and may be recorded twice.
+const HEAD_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Read from the end of a transcript for everything "last".
 const TAIL_BYTES: u64 = 128 * 1024;
 /// Read once more, wider, when the tail held no assistant usage (one huge trailing line).
@@ -46,6 +50,11 @@ const TRANSCRIPT_REPLY_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// The JSON size of one entry's blocks; the rest are replaced by a marker. A quarter of the
 /// reply, so the newest entries always fit in it.
 const ENTRY_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Blocks in one entry; the rest are replaced by a marker. Each costs the UI a component,
+/// however little text it holds.
+const ENTRY_MAX_BLOCKS: usize = 500;
+/// Blocks in one `session_transcript` reply. The newest entries that fit are kept.
+const REPLY_MAX_BLOCKS: usize = 2000;
 /// JSON values in the content of one transcript line. Each costs up to 600 bytes of memory, which
 /// makes a window full of tiny ones cost gigabytes; a line past this is skipped as malformed.
 const LINE_MAX_VALUES: usize = 500_000;
@@ -68,7 +77,28 @@ const DATE_MAX_MS: i64 = 8_640_000_000_000_000;
 /// JavaScript's `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const DEFAULT_TRANSCRIPT_ENTRIES: usize = 400;
-const MAX_TRANSCRIPT_ENTRIES: usize = 5000;
+/// Every entry has a block, so no reply could hold more.
+const MAX_TRANSCRIPT_ENTRIES: usize = REPLY_MAX_BLOCKS;
+
+/// How Claude Code begins the `user` line it writes when the operator ends a turn: the whole of it
+/// is `[Request interrupted by user]`, or the same with `for tool use`.
+const INTERRUPTED: &str = "[Request interrupted by user";
+/// How the `user` line that records a local slash command begins. A slash command that is itself a
+/// prompt begins with `<command-message>` instead.
+const COMMAND_NAME: &str = "<command-name>";
+/// How the line begins that says the agent will not be asked about the command that follows it.
+const COMMAND_CAVEAT: &str = "<local-command-caveat>";
+/// How the output of a `!` command begins. Unless a caveat came before the command, the agent is
+/// asked to respond to it.
+const BASH_OUTPUT: [&str; 2] = ["<bash-stdout>", "<bash-stderr>"];
+/// How every `user` line that records a command run beside the conversation begins.
+const LOCAL_COMMAND: [&str; 5] = [
+    COMMAND_NAME,
+    "<local-command-",
+    "<bash-input>",
+    BASH_OUTPUT[0],
+    BASH_OUTPUT[1],
+];
 
 // ---------------------------------------------------------------------------------------------
 // Contract types (serialised to the UI)
@@ -269,6 +299,9 @@ pub async fn session_transcript(
 pub struct ClaudeCodeSource {
     root: PathBuf,
     cache: Mutex<HashMap<PathBuf, CachedSummary>>,
+    /// Transcripts whose last read failed. Every scan retries them, however old they are.
+    /// Locked after `cache` where both are held.
+    unread: Mutex<HashSet<PathBuf>>,
     /// How many transcripts have been read and summarised (cache misses). Diagnostic only.
     parses: AtomicUsize,
 }
@@ -293,6 +326,7 @@ impl ClaudeCodeSource {
         Self {
             root,
             cache: Mutex::new(HashMap::new()),
+            unread: Mutex::new(HashSet::new()),
             parses: AtomicUsize::new(0),
         }
     }
@@ -304,7 +338,8 @@ impl ClaudeCodeSource {
     }
 
     /// Every `<root>/<storeKey>/<id>.jsonl`. Subdirectories of a store (`<uuid>/`, `memory/`)
-    /// and anything that is not a top-level `.jsonl` file are ignored.
+    /// and anything that is not a top-level `.jsonl` file are ignored. So is `agent-<id>.jsonl`,
+    /// which is where older versions of Claude Code kept a subagent's transcript.
     fn list_files(&self) -> Vec<TranscriptFile> {
         let mut out = Vec::new();
         let Ok(stores) = std::fs::read_dir(&self.root) else {
@@ -331,7 +366,7 @@ impl ClaudeCodeSource {
                 let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
                     continue;
                 };
-                if !is_session_id(id) {
+                if !is_session_id(id) || id.starts_with("agent-") {
                     continue;
                 }
                 // On Windows the directory listing already carries size and mtime, so this is
@@ -373,24 +408,31 @@ impl SessionSource for ClaudeCodeSource {
         // A full scan is also when sessions deleted from disk leave the cache.
         if modified_since_ms.is_none() {
             let live: HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-            self.cache
-                .lock()
-                .unwrap()
-                .retain(|path, _| live.contains(path.as_path()));
+            let mut cache = self.cache.lock().unwrap();
+            cache.retain(|path, _| live.contains(path.as_path()));
+            let mut unread = self.unread.lock().unwrap();
+            unread.retain(|path| live.contains(path.as_path()));
         }
 
-        let wanted: Vec<&TranscriptFile> = files
-            .iter()
-            .filter(|f| modified_since_ms.map_or(true, |since| f.mtime_ms > since))
-            .collect();
+        let wanted: Vec<&TranscriptFile> = {
+            let unread = self.unread.lock().unwrap();
+            let newer =
+                |f: &TranscriptFile| modified_since_ms.map_or(true, |since| f.mtime_ms > since);
+            files
+                .iter()
+                .filter(|f| newer(f) || unread.contains(&f.path))
+                .collect()
+        };
 
         let mut out = Vec::with_capacity(wanted.len());
         let mut misses: Vec<&TranscriptFile> = Vec::new();
         {
             let cache = self.cache.lock().unwrap();
+            let mut unread = self.unread.lock().unwrap();
             for f in &wanted {
                 match cache.get(&f.path) {
                     Some(hit) if hit.mtime_ms == f.mtime_ms && hit.size == f.size => {
+                        unread.remove(&f.path);
                         out.push(hit.summary.clone())
                     }
                     _ => misses.push(f),
@@ -404,17 +446,24 @@ impl SessionSource for ClaudeCodeSource {
         self.parses.fetch_add(fresh.len(), Ordering::Relaxed);
         {
             let mut cache = self.cache.lock().unwrap();
-            for (f, summary, cacheable) in fresh {
-                if cacheable {
-                    cache.insert(
-                        f.path.clone(),
-                        CachedSummary {
-                            mtime_ms: f.mtime_ms,
-                            size: f.size,
-                            summary: summary.clone(),
-                        },
-                    );
-                }
+            let mut unread = self.unread.lock().unwrap();
+            for (f, summary) in fresh {
+                let Some(summary) = summary else {
+                    // What was last read of it is better than nothing, and nothing is better
+                    // than a row with no folder and no title.
+                    out.extend(cache.get(&f.path).map(|last| last.summary.clone()));
+                    unread.insert(f.path.clone());
+                    continue;
+                };
+                unread.remove(&f.path);
+                cache.insert(
+                    f.path.clone(),
+                    CachedSummary {
+                        mtime_ms: f.mtime_ms,
+                        size: f.size,
+                        summary: summary.clone(),
+                    },
+                );
                 out.push(summary);
             }
         }
@@ -434,11 +483,10 @@ impl SessionSource for ClaudeCodeSource {
     }
 }
 
-/// `(file, summary, cacheable)` for every miss. A summary built from a file that could not be
-/// read is still returned — the session exists — but is not cached, so the next scan retries.
+/// `(file, summary)` for every miss, with no summary for a file that could not be read.
 fn summarise_in_parallel<'a>(
     misses: &[&'a TranscriptFile],
-) -> Vec<(&'a TranscriptFile, SessionSummary, bool)> {
+) -> Vec<(&'a TranscriptFile, Option<SessionSummary>)> {
     if misses.is_empty() {
         return Vec::new();
     }
@@ -454,11 +502,8 @@ fn summarise_in_parallel<'a>(
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(f) = misses.get(i) else { break };
-                let (summary, cacheable) = match summarise_file(f) {
-                    Ok(summary) => (summary, true),
-                    Err(_) => (Summariser::default().finish(f), false),
-                };
-                results.lock().unwrap().push((*f, summary, cacheable));
+                let summary = summarise_file(f).ok();
+                results.lock().unwrap().push((*f, summary));
             });
         }
     });
@@ -526,11 +571,29 @@ struct RawLine {
     tool_ends_turn: Option<bool>,
     permission_mode: Option<String>,
     message: Option<RawMessage>,
+    subtype: Option<String>,
+    compact_metadata: Option<RawCompact>,
+    custom_title: Option<String>,
     ai_title: Option<String>,
     last_prompt: Option<String>,
     #[serde(rename = "totalCostUSD")]
     total_cost_usd: Option<f64>,
     query_source: Option<String>,
+}
+
+/// What is read of a line that may be many megabytes long. Nothing else in it is built, so it
+/// costs no memory beyond its own bytes.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LongLine {
+    timestamp: Option<RawTimestamp>,
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawCompact {
+    trigger: Option<String>,
 }
 
 enum RawTimestamp {
@@ -654,10 +717,13 @@ impl RawLine {
         self.is_sidechain != Some(true)
     }
 
+    /// The folder this line ran in. One with a line break or another control character in its name
+    /// is refused: it can be shown, copied, pasted and typed only as something else.
     fn usable_cwd(&self) -> Option<String> {
+        let unusable = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
         self.cwd
             .clone()
-            .filter(|c| !c.is_empty() && c.len() <= DIR_MAX_BYTES)
+            .filter(|c| !c.is_empty() && c.len() <= DIR_MAX_BYTES && !c.contains(unusable))
     }
 
     /// The prompt a person typed on this `user` line, if it holds one: not a tool result, not a
@@ -666,16 +732,114 @@ impl RawLine {
         if self.is_meta == Some(true) || self.is_compact_summary == Some(true) {
             return None;
         }
-        let is_prompt = |text: &&str| !text.is_empty() && !text.starts_with('<');
-        match self.message.as_ref()?.content.as_ref()? {
-            RawContent::Text(text) => Some(text.trim()).filter(is_prompt),
-            RawContent::Blocks(blocks) => blocks
+        self.texts()
+            .into_iter()
+            .find(|text| !text.is_empty() && !text.starts_with('<') && !is_interrupt_marker(text))
+    }
+
+    /// The text of this line's message, or of each of its text blocks, trimmed.
+    fn texts(&self) -> Vec<&str> {
+        match self.message.as_ref().and_then(|m| m.content.as_ref()) {
+            Some(RawContent::Text(text)) => vec![text.trim()],
+            Some(RawContent::Blocks(blocks)) => blocks
                 .iter()
                 .filter(|b| b.kind.as_deref() == Some("text"))
                 .filter_map(|b| b.text.as_deref())
                 .map(str::trim)
-                .find(is_prompt),
-            RawContent::Other(_) => None,
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The whole of this `user` line records a command run beside the conversation.
+    fn is_local_command(&self) -> bool {
+        let content = self.message.as_ref().and_then(|m| m.content.as_ref());
+        let only_text = match content {
+            Some(RawContent::Blocks(blocks)) => {
+                blocks.iter().all(|b| b.kind.as_deref() == Some("text"))
+            }
+            _ => true,
+        };
+        let texts = self.texts();
+        only_text
+            && !texts.is_empty()
+            && texts
+                .iter()
+                .all(|text| LOCAL_COMMAND.iter().any(|tag| text.starts_with(tag)))
+    }
+
+    /// What this `user` line makes the last entry, or `None` when it says nothing about whose
+    /// turn it is. `command` is what the lines before it said about a local command, and is
+    /// updated for the next.
+    fn user_entry(&self, command: &mut LocalCommand) -> Option<LastEntryKind> {
+        let before = std::mem::take(command);
+        // The operator ended the turn: no reply follows, ever.
+        if self.texts().into_iter().any(is_interrupt_marker) {
+            return Some(LastEntryKind::AssistantText);
+        }
+        if self.has_block("tool_result") {
+            // `toolEndsTurn` marks a tool whose result *is* the end of the turn — an SDK run's
+            // `StructuredOutput`. No reply follows it, ever, so it is not "a tool finished and
+            // the agent has not replied yet": the turn ended, which is what `assistant_text`
+            // tells the status rule.
+            return Some(if self.tool_ends_turn == Some(true) {
+                LastEntryKind::AssistantText
+            } else {
+                LastEntryKind::ToolResult
+            });
+        }
+        if self.is_local_command() {
+            let begins = |tag: &str| self.texts().iter().any(|text| text.starts_with(tag));
+            if BASH_OUTPUT.into_iter().any(begins) {
+                return (before != LocalCommand::Caveat).then_some(LastEntryKind::User);
+            }
+            *command = if begins(COMMAND_CAVEAT) {
+                LocalCommand::Caveat
+            } else if !begins(COMMAND_NAME) {
+                before
+            } else if before == LocalCommand::Caveat {
+                LocalCommand::None
+            } else {
+                LocalCommand::Named
+            };
+            return None;
+        }
+        if self.is_compact_summary == Some(true) {
+            return None;
+        }
+        if self.is_meta == Some(true) {
+            // A command that goes on to ask the agent something (`/goal`) writes its prompt so.
+            return (before == LocalCommand::Named).then_some(LastEntryKind::User);
+        }
+        Some(
+            match self.message.as_ref().and_then(|m| m.content.as_ref()) {
+                Some(RawContent::Text(_) | RawContent::Blocks(_)) => LastEntryKind::User,
+                _ => LastEntryKind::Other,
+            },
+        )
+    }
+
+    /// What this `assistant` line makes the last entry, which was `previous`. Claude Code writes
+    /// one line per block as each is finished, so most lines are not the end of the turn.
+    fn assistant_entry(&self, previous: Option<LastEntryKind>) -> LastEntryKind {
+        if self.has_block("tool_use") {
+            return LastEntryKind::ToolUse;
+        }
+        let stop = self.message.as_ref().and_then(|m| m.stop_reason.as_deref());
+        let goes_on = matches!(stop, Some("tool_use" | "pause_turn"));
+        let thinking_only = self.texts().is_empty()
+            && (self.has_block("thinking") || self.has_block("redacted_thinking"));
+        if stop.is_some() && !goes_on && !thinking_only {
+            return LastEntryKind::AssistantText;
+        }
+        match previous {
+            // More is certain to follow, so what was asked still has no answer.
+            Some(asked @ (LastEntryKind::User | LastEntryKind::ToolResult))
+                if goes_on || (thinking_only && stop.is_none()) =>
+            {
+                asked
+            }
+            _ => LastEntryKind::Other,
         }
     }
 
@@ -687,6 +851,23 @@ impl RawLine {
             _ => false,
         }
     }
+}
+
+/// What the `user` lines just read said about a local command.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LocalCommand {
+    #[default]
+    None,
+    /// The agent will not be asked about the command that comes next.
+    Caveat,
+    /// A slash command ran, and an injected line that follows it is its prompt.
+    Named,
+}
+
+fn is_interrupt_marker(text: &str) -> bool {
+    text.strip_prefix(INTERRUPTED)
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|rest| !rest.contains(']'))
 }
 
 /// The requests the session's own conversation made, as opposed to a subagent's or a side query
@@ -712,6 +893,7 @@ struct Summariser {
     head_permission_mode: Option<String>,
     // From the tail.
     tail_cwd: Option<String>,
+    custom_title: Option<String>,
     ai_title: Option<String>,
     last_prompt: Option<String>,
     git_branch: Option<String>,
@@ -719,6 +901,7 @@ struct Summariser {
     model: Option<String>,
     last_ts_ms: Option<i64>,
     last_entry: Option<LastEntryKind>,
+    command: LocalCommand,
     last_stop_reason: Option<String>,
     last_usage: Option<RawUsage>,
     ttl_seconds: Option<u32>,
@@ -766,37 +949,15 @@ impl Summariser {
                 if let Some(mode) = &line.permission_mode {
                     self.permission_mode = Some(mode.clone());
                 }
-                self.last_entry = Some(
-                    match line.message.as_ref().and_then(|m| m.content.as_ref()) {
-                        // `toolEndsTurn` marks a tool whose result *is* the end of the turn —
-                        // an SDK run's `StructuredOutput`. No reply follows it, ever, so it is
-                        // not "a tool finished and the agent has not replied yet": the turn
-                        // ended, which is what `assistant_text` tells the status rule.
-                        Some(RawContent::Blocks(_))
-                            if line.has_block("tool_result")
-                                && line.tool_ends_turn == Some(true) =>
-                        {
-                            LastEntryKind::AssistantText
-                        }
-                        Some(RawContent::Blocks(_)) if line.has_block("tool_result") => {
-                            LastEntryKind::ToolResult
-                        }
-                        Some(RawContent::Text(_) | RawContent::Blocks(_)) => LastEntryKind::User,
-                        _ => LastEntryKind::Other,
-                    },
-                );
+                if let Some(entry) = line.user_entry(&mut self.command) {
+                    self.last_entry = Some(entry);
+                }
             }
             Some("assistant") if line.is_main_chain() => {
                 let message = line.message.as_ref();
-                self.last_entry = Some(if line.has_block("tool_use") {
-                    LastEntryKind::ToolUse
-                } else {
-                    LastEntryKind::AssistantText
-                });
+                self.last_entry = Some(line.assistant_entry(self.last_entry));
+                self.command = LocalCommand::None;
                 self.last_stop_reason = message.and_then(|m| m.stop_reason.clone());
-                if ts.is_some() {
-                    self.last_assistant_ms = ts;
-                }
                 // `<synthetic>` marks a message Claude Code wrote itself (an API error notice):
                 // it has no model and its usage is all zeroes.
                 if let Some(model) = message
@@ -807,9 +968,31 @@ impl Summariser {
                 }
                 if let Some(usage) = message.and_then(|m| m.usage).filter(|u| u.context() > 0) {
                     self.last_usage = Some(usage);
+                    if ts.is_some() {
+                        self.last_assistant_ms = ts;
+                    }
                     if usage.wrote_cache() {
                         self.ttl_seconds = Some(if usage.written_1h() > 0 { 3600 } else { 300 });
                     }
+                }
+            }
+            // `/compact` runs only between turns, so the agent is back at its prompt. An automatic
+            // one happens in the middle of a turn and changes nothing.
+            Some("system")
+                if line.is_main_chain()
+                    && line.subtype.as_deref() == Some("compact_boundary")
+                    && line
+                        .compact_metadata
+                        .as_ref()
+                        .is_some_and(|compact| compact.trigger.as_deref() == Some("manual")) =>
+            {
+                self.last_entry = Some(LastEntryKind::AssistantText);
+            }
+            // The name the operator gave the session; an empty one takes it back.
+            Some("custom-title") => {
+                if let Some(title) = line.custom_title.as_deref() {
+                    let title = cut_title(title, TITLE_MAX_CHARS);
+                    self.custom_title = Some(title).filter(|title| !title.is_empty());
                 }
             }
             Some("ai-title") => {
@@ -847,7 +1030,7 @@ impl Summariser {
     }
 
     fn has_title(&self) -> bool {
-        self.ai_title.is_some() || self.first_prompt.is_some()
+        self.custom_title.is_some() || self.ai_title.is_some() || self.first_prompt.is_some()
     }
 
     /// Forget everything the head taught, before reading a wider head.
@@ -878,10 +1061,12 @@ impl Summariser {
 
     fn finish(self, file: &TranscriptFile) -> SessionSummary {
         let cache = self.last_usage.map(|usage| CacheInfo {
+            // Not every entrypoint records its requests, and a session can move from one that
+            // does to one that does not: a reply after the last request recorded had one too.
             last_touch_ms: self
                 .last_main_request_ms
                 .or(self.last_any_request_ms)
-                .or(self.last_assistant_ms)
+                .max(self.last_assistant_ms)
                 .or(self.last_ts_ms)
                 .unwrap_or(file.mtime_ms),
             ttl_seconds: self.ttl_seconds.unwrap_or(300),
@@ -899,7 +1084,7 @@ impl Summariser {
                 .or(self.tail_cwd)
                 .map(|cwd| normalise_dir(&cwd))
                 .unwrap_or_default(),
-            title: self.ai_title.or(self.first_prompt),
+            title: self.custom_title.or(self.ai_title).or(self.first_prompt),
             last_prompt: self.last_prompt,
             git_branch: label(self.git_branch.or(self.head_git_branch)),
             model: label(self.model),
@@ -949,12 +1134,29 @@ fn summarise_file(file: &TranscriptFile) -> std::io::Result<SessionSummary> {
         }
     }
     // Sessions that open with large attachments keep their first prompt past the head. It is
-    // only needed as a title when Claude Code has not written one.
-    if !summary.has_title() && size > HEAD_BYTES {
+    // needed for the folder, which the tail cannot be trusted with: the agent may have moved by
+    // then. As a title it is only needed when the session has none of its own.
+    if (summary.head_cwd.is_none() || !summary.has_title()) && size > HEAD_BYTES {
         summary.reset_head();
         for line in parse_lines(&read_head(&mut handle, HEAD_WIDE_BYTES, size)?) {
             summary.head(&line);
         }
+    }
+    // Still in its opening prompt, which may hold pasted images: go on until a line names one.
+    if summary.head_cwd.is_none() && size > HEAD_WIDE_BYTES {
+        // One reader at a time: each may hold a line of many megabytes.
+        static READER: Mutex<()> = Mutex::new(());
+        let _one = READER.lock().unwrap_or_else(|e| e.into_inner());
+        read_first_lines(&mut handle, HEAD_MAX_BYTES, |line| {
+            if let Ok(LongLine { timestamp, cwd }) = serde_json::from_slice(line) {
+                summary.head(&RawLine {
+                    timestamp,
+                    cwd,
+                    ..RawLine::default()
+                });
+            }
+            summary.head_cwd.is_none()
+        })?;
     }
     Ok(summary.finish(file))
 }
@@ -968,6 +1170,26 @@ fn read_head(file: &mut File, want: u64, size: u64) -> std::io::Result<Vec<u8>> 
         bytes.truncate(complete);
     }
     Ok(bytes)
+}
+
+/// Hand over the lines from the start of the file one by one, for as long as `more` wants them. A
+/// line that goes past the first `max` bytes is left out.
+fn read_first_lines(
+    file: &mut File,
+    max: u64,
+    mut more: impl FnMut(&[u8]) -> bool,
+) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut reader = BufReader::new(file.take(max));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line)?;
+        let cut = line.last() != Some(&b'\n') && reader.get_ref().limit() == 0;
+        if line.is_empty() || cut || !more(&line) {
+            return Ok(());
+        }
+    }
 }
 
 /// The last `want` bytes, starting at the first complete line.
@@ -1244,6 +1466,7 @@ fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntr
         // Newest first, so no more is ever built than the reply may hold.
         let mut entries: Vec<TranscriptEntry> = Vec::new();
         let mut reply_bytes = 2; // the array's brackets
+        let mut reply_blocks = 0;
         let mut full = false;
         for entry in non_empty_lines(&bytes)
             .rev()
@@ -1251,7 +1474,10 @@ fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntr
             .filter_map(transcript_entry)
         {
             reply_bytes += json_len(&entry) + 1; // and a comma
-            full = entries.len() >= max_entries || reply_bytes > TRANSCRIPT_REPLY_MAX_BYTES;
+            reply_blocks += entry.blocks.len();
+            full = entries.len() >= max_entries
+                || reply_bytes > TRANSCRIPT_REPLY_MAX_BYTES
+                || reply_blocks > REPLY_MAX_BLOCKS;
             if full {
                 break;
             }
@@ -1296,12 +1522,13 @@ fn cut_text(text: &str) -> String {
     text.chars().take(keep).collect::<String>() + TRUNCATED_MARKER
 }
 
-/// The first blocks that fit in [`ENTRY_MAX_BYTES`], saying how many were left out.
+/// The first [`ENTRY_MAX_BLOCKS`] blocks that fit in [`ENTRY_MAX_BYTES`], saying how many were
+/// left out.
 fn limit_blocks(mut blocks: Vec<TranscriptBlock>) -> Vec<TranscriptBlock> {
     let mut bytes = 0;
-    let fit = blocks.iter().position(|block| {
+    let fit = blocks.iter().enumerate().position(|(i, block)| {
         bytes += json_len(block);
-        bytes > ENTRY_MAX_BYTES
+        i >= ENTRY_MAX_BLOCKS || bytes > ENTRY_MAX_BYTES
     });
     if let Some(fit) = fit {
         let left_out = blocks.len() - fit;
@@ -1532,8 +1759,8 @@ mod tests {
         assert_eq!(
             s.cache,
             Some(CacheInfo {
-                // The API request's time, not the later assistant entry's.
-                last_touch_ms: parse_iso8601_ms("2026-01-01T10:00:02.000Z").unwrap(),
+                // The later of the API request's time and the assistant entry's.
+                last_touch_ms: parse_iso8601_ms("2026-01-01T10:00:09.000Z").unwrap(),
                 ttl_seconds: 3600,
                 cached_tokens: 3200,
             })
@@ -2696,20 +2923,20 @@ mod tests {
             fs::write(store.join(format!("{id}.jsonl")), "{}\n").unwrap();
         }
         let longest = "a".repeat(128);
-        for id in ["agent-a1_b2", "7", longest.as_str()] {
+        for id in ["reagent-a1_b2", "7", longest.as_str()] {
             fs::write(store.join(format!("{id}.jsonl")), "{}\n").unwrap();
         }
 
         let mut ids: Vec<String> = source.scan(None).into_iter().map(|s| s.id).collect();
         ids.sort();
-        assert_eq!(ids, [ID, "7", longest.as_str(), "agent-a1_b2"]);
+        assert_eq!(ids, [ID, "7", longest.as_str(), "reagent-a1_b2"]);
         for id in bad {
             assert!(
                 source.transcript("d--proj", id, 10).is_err(),
                 "{id:?} must not be read"
             );
         }
-        assert!(source.transcript("d--proj", "agent-a1_b2", 10).is_ok());
+        assert!(source.transcript("d--proj", "reagent-a1_b2", 10).is_ok());
     }
 
     #[test]
@@ -2749,6 +2976,632 @@ mod tests {
         let prompt = s.last_prompt.unwrap();
         assert_eq!(prompt.chars().count(), 2000);
         assert!(prompt.ends_with('…'));
+    }
+
+    /// The last entry of a store holding a finished turn and then `after`.
+    fn last_entry_after_a_reply(after: &[&str]) -> Option<LastEntryKind> {
+        let prompt = user("2026-01-01T10:00:01Z", r#""go""#);
+        let reply = assistant("2026-01-01T10:00:02Z", TEXT, "end_turn", USAGE_1H);
+        let mut lines = vec![prompt.as_str(), reply.as_str()];
+        lines.extend(after);
+        only(&store_with(&lines).0).last_entry
+    }
+
+    #[test]
+    fn an_interrupted_turn_is_the_operators_turn() {
+        for marker in [
+            r#"[{"type":"text","text":"[Request interrupted by user]"}]"#,
+            r#"[{"type":"text","text":"[Request interrupted by user for tool use]"}]"#,
+            r#""[Request interrupted by user]""#,
+        ] {
+            let marker = user("2026-01-01T10:00:09Z", marker);
+            let rejected = user(
+                "2026-01-01T10:00:08Z",
+                r#"[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"no"}]"#,
+            );
+            let tool_use = assistant("2026-01-01T10:00:07Z", TOOL_USE, "tool_use", USAGE_1H);
+            let prompt = user("2026-01-01T10:00:06Z", r#""more""#);
+            for before in [
+                vec![prompt.as_str()],
+                vec![prompt.as_str(), tool_use.as_str()],
+                vec![prompt.as_str(), tool_use.as_str(), rejected.as_str()],
+            ] {
+                let mut lines = before;
+                lines.push(marker.as_str());
+                assert_eq!(
+                    last_entry_after_a_reply(&lines),
+                    Some(LastEntryKind::AssistantText),
+                    "{marker}"
+                );
+            }
+            // Nor is it what the session was first asked.
+            assert_eq!(only(&store_with(&[&marker]).0).title, None);
+        }
+        // A prompt that only talks about the marker is a prompt.
+        for prompt in [
+            r#""why does it say [Request interrupted by user]""#,
+            r#""[Request interrupted by user] is in my log, why?""#,
+        ] {
+            assert_eq!(
+                last_entry_after_a_reply(&[&user("2026-01-01T10:00:09Z", prompt)]),
+                Some(LastEntryKind::User),
+                "{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn lines_the_agent_will_not_answer_leave_the_last_entry_alone() {
+        let flagged = |flag: &str| {
+            user("2026-01-01T10:00:09Z", r#""injected""#).replace(
+                r#""type":"user""#,
+                &format!(r#""type":"user","{flag}":true"#),
+            )
+        };
+        let mut lines = vec![flagged("isMeta"), flagged("isCompactSummary")];
+        for text in [
+            r"<command-name>/model</command-name>\n<command-message>model</command-message>",
+            "<local-command-caveat>Caveat: …</local-command-caveat>",
+            "<local-command-stdout>Set model</local-command-stdout>",
+            "<local-command-stderr>no</local-command-stderr>",
+            "<bash-input>ls</bash-input>",
+        ] {
+            lines.push(user("2026-01-01T10:00:09Z", &format!(r#""{text}""#)));
+            lines.push(user(
+                "2026-01-01T10:00:09Z",
+                &format!(r#"[{{"type":"text","text":"{text}"}}]"#),
+            ));
+        }
+        for line in &lines {
+            assert_eq!(
+                last_entry_after_a_reply(&[line]),
+                Some(LastEntryKind::AssistantText),
+                "{line}"
+            );
+            // An agent that is answering goes on answering.
+            let prompt = user("2026-01-01T10:00:03Z", r#""more""#);
+            assert_eq!(
+                last_entry_after_a_reply(&[&prompt, line]),
+                Some(LastEntryKind::User),
+                "{line}"
+            );
+        }
+        // What the agent will answer: a prompt that starts with a tag of its own, one with an
+        // editor's context block, and a command that is itself a prompt (its message comes first).
+        for content in [
+            r#""<div> is not closed, fix it""#,
+            r#"[{"type":"text","text":"<ide_opened_file>a</ide_opened_file>"},{"type":"text","text":"go"}]"#,
+            r#""<command-message>init</command-message>\n<command-name>/init</command-name>""#,
+            r#"[{"type":"image","source":{}}]"#,
+        ] {
+            assert_eq!(
+                last_entry_after_a_reply(&[&user("2026-01-01T10:00:09Z", content)]),
+                Some(LastEntryKind::User),
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_command_is_a_prompt_unless_a_caveat_says_it_is_not() {
+        let line = |text: &str| user("2026-01-01T10:00:09Z", &format!(r#""{text}""#));
+        let input = line("<bash-input>npm test</bash-input>");
+        let caveat = line("<local-command-caveat>Caveat: …</local-command-caveat>")
+            .replace(r#""type":"user""#, r#""type":"user","isMeta":true"#);
+        let model = line(r"<command-name>/model</command-name>\n<command-args></command-args>");
+        let model_out = line("<local-command-stdout>Set model</local-command-stdout>");
+        let attachment = filler(10);
+        for output in [
+            line("<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>"),
+            line("<bash-stderr>Command failed: no</bash-stderr>"),
+        ] {
+            let user = Some(LastEntryKind::User);
+            let finished = Some(LastEntryKind::AssistantText);
+            assert_eq!(last_entry_after_a_reply(&[&input, &output]), user);
+            assert_eq!(
+                last_entry_after_a_reply(&[&caveat, &input, &output]),
+                finished
+            );
+            assert_eq!(
+                last_entry_after_a_reply(&[&caveat, &attachment, &input, &attachment, &output]),
+                finished
+            );
+            // The caveat is about one command: not about the next, and not about what follows a
+            // prompt or a reply.
+            assert_eq!(
+                last_entry_after_a_reply(&[&caveat, &input, &output, &input, &output]),
+                user
+            );
+            assert_eq!(
+                last_entry_after_a_reply(&[&caveat, &model, &model_out, &input, &output]),
+                user
+            );
+            let reply = assistant("2026-01-01T10:00:09Z", TEXT, "end_turn", USAGE_1H);
+            assert_eq!(
+                last_entry_after_a_reply(&[&caveat, &reply, &input, &output]),
+                user
+            );
+            assert_eq!(
+                last_entry_after_a_reply(&[&input, &output, &reply]),
+                finished
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_goes_on_to_ask_the_agent_is_a_prompt() {
+        let line = |text: &str| user("2026-01-01T10:00:09Z", &format!(r#""{text}""#));
+        let meta =
+            |text: &str| line(text).replace(r#""type":"user""#, r#""type":"user","isMeta":true"#);
+        let goal = line(r"<command-name>/goal</command-name>\n<command-args>go</command-args>");
+        let prompt = meta("Work towards the goal");
+        let caveat = meta("<local-command-caveat>Caveat: …</local-command-caveat>");
+        let old_output = line("<local-command-stdout>Goal set</local-command-stdout>");
+        let output = r#"{"isSidechain":false,"type":"system","subtype":"local_command","content":"<local-command-stdout>Goal set</local-command-stdout>","timestamp":"2026-01-01T10:00:09Z"}"#;
+        for output in [output, old_output.as_str()] {
+            assert_eq!(
+                last_entry_after_a_reply(&[&goal, output, &prompt]),
+                Some(LastEntryKind::User)
+            );
+            assert_eq!(
+                last_entry_after_a_reply(&[&goal, output, &prompt, &prompt]),
+                Some(LastEntryKind::User)
+            );
+            // Without a prompt it is only a command; with the caveat, so is all of it.
+            for lines in [
+                vec![goal.as_str(), output],
+                vec![&caveat, &goal, output, &prompt],
+                vec![&goal, output, &caveat],
+                vec![output, &prompt],
+            ] {
+                assert_eq!(
+                    last_entry_after_a_reply(&lines),
+                    Some(LastEntryKind::AssistantText),
+                    "{lines:?}"
+                );
+            }
+            // Answered: an injected line after that is nobody's prompt.
+            let reply = assistant("2026-01-01T10:00:09Z", TEXT, "end_turn", USAGE_1H);
+            assert_eq!(
+                last_entry_after_a_reply(&[&goal, output, &reply, &prompt]),
+                Some(LastEntryKind::AssistantText)
+            );
+        }
+    }
+
+    #[test]
+    fn a_manual_compact_ends_as_the_operators_turn() {
+        let boundary = |trigger: &str| {
+            format!(
+                r#"{{"isSidechain":false,"type":"system","subtype":"compact_boundary","compactMetadata":{{"trigger":"{trigger}","preTokens":5}},"timestamp":"2026-01-01T10:00:08Z"}}"#
+            )
+        };
+        let prompt = user("2026-01-01T10:00:07Z", r#""more""#);
+        let summary = user("2026-01-01T10:00:08Z", r#""This session is continued…""#).replace(
+            r#""type":"user""#,
+            r#""type":"user","isCompactSummary":true"#,
+        );
+        assert_eq!(
+            last_entry_after_a_reply(&[&prompt, &boundary("manual"), &summary]),
+            Some(LastEntryKind::AssistantText)
+        );
+        // One the agent made for itself, in the middle of its turn, does not end it.
+        assert_eq!(
+            last_entry_after_a_reply(&[&prompt, &boundary("auto"), &summary]),
+            Some(LastEntryKind::User)
+        );
+    }
+
+    #[test]
+    fn only_text_that_ends_the_turn_is_a_finished_turn() {
+        const THINKING: &str = r#"{"type":"thinking","thinking":"hm","signature":"s"}"#;
+        const REDACTED: &str = r#"{"type":"redacted_thinking","data":"x"}"#;
+        let line = |block: &str, stop: Option<&str>| {
+            let line = assistant("2026-01-01T10:00:09Z", block, "STOP", USAGE_1H);
+            match stop {
+                Some(stop) => line.replace("STOP", stop),
+                None => line.replace(r#""STOP""#, "null"),
+            }
+        };
+        let prompt = user("2026-01-01T10:00:07Z", r#""more""#);
+        let result = user(
+            "2026-01-01T10:00:08Z",
+            r#"[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]"#,
+        );
+
+        for stop in [
+            "end_turn",
+            "stop_sequence",
+            "max_tokens",
+            "refusal",
+            "model_context_window_exceeded",
+        ] {
+            let both = format!("{THINKING},{TEXT}");
+            for block in [TEXT, &both] {
+                assert_eq!(
+                    last_entry_after_a_reply(&[&prompt, &line(block, Some(stop))]),
+                    Some(LastEntryKind::AssistantText),
+                    "{stop}"
+                );
+            }
+        }
+        // Certainly mid-turn: the prompt, or the tool result, still has no answer.
+        for (block, stop) in [
+            (THINKING, None),
+            (THINKING, Some("tool_use")),
+            (REDACTED, None),
+            (TEXT, Some("tool_use")),
+            (TEXT, Some("pause_turn")),
+        ] {
+            let mid_turn = line(block, stop);
+            assert_eq!(
+                last_entry_after_a_reply(&[&prompt, &mid_turn]),
+                Some(LastEntryKind::User),
+                "{block} {stop:?}"
+            );
+            assert_eq!(
+                last_entry_after_a_reply(&[&prompt, &result, &mid_turn]),
+                Some(LastEntryKind::ToolResult),
+                "{block} {stop:?}"
+            );
+            // After a finished turn it is the sign that another has begun.
+            assert_eq!(
+                last_entry_after_a_reply(&[&mid_turn]),
+                Some(LastEntryKind::Other),
+                "{block} {stop:?}"
+            );
+        }
+        // The transcript does not say: the status rule goes by how long it has been quiet.
+        for (block, stop) in [(TEXT, None), (THINKING, Some("end_turn"))] {
+            assert_eq!(
+                last_entry_after_a_reply(&[&prompt, &line(block, stop)]),
+                Some(LastEntryKind::Other),
+                "{block} {stop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_operators_own_title_wins() {
+        let prompt = user("2026-01-01T10:00:01Z", r#""go""#);
+        let ai = r#"{"type":"ai-title","aiTitle":"The AI title"}"#;
+        let custom = r#"{"type":"custom-title","customTitle":"  My   name ","sessionId":"x"}"#;
+        let cleared = r#"{"type":"custom-title","customTitle":" "}"#;
+        let title = |lines: &[&str]| only(&store_with(lines).0).title;
+        assert_eq!(title(&[&prompt, custom, ai]).as_deref(), Some("My name"));
+        assert_eq!(title(&[&prompt, ai, custom]).as_deref(), Some("My name"));
+        assert_eq!(title(&[&prompt, custom]).as_deref(), Some("My name"));
+        assert_eq!(
+            title(&[&prompt, ai, custom, cleared]).as_deref(),
+            Some("The AI title")
+        );
+        assert_eq!(title(&[&prompt, custom, cleared]).as_deref(), Some("go"));
+        let long = format!(
+            r#"{{"type":"custom-title","customTitle":"{}"}}"#,
+            "n".repeat(500)
+        );
+        assert_eq!(title(&[&long]).unwrap().chars().count(), TITLE_MAX_CHARS);
+    }
+
+    #[test]
+    fn the_project_folder_comes_from_the_first_line_however_long_it_is() {
+        // A pasted prompt past the head, and past the wide head, in a session with a title whose
+        // agent had moved into another folder long before the tail.
+        for bytes in [70 * 1024, 300 * 1024, 2 * 1024 * 1024] {
+            let first = user(
+                "2026-01-01T10:00:01Z",
+                &format!(r#""{}""#, "p".repeat(bytes)),
+            );
+            let moved = assistant("2026-01-01T11:00:00Z", TEXT, "end_turn", USAGE_1H)
+                .replace(r"d:\\Work\\proj", r"d:\\Work\\proj\\sub");
+            let (source, _) = store_with(&[
+                &first,
+                &filler(300 * 1024),
+                &moved,
+                r#"{"type":"ai-title","aiTitle":"A title"}"#,
+            ]);
+            let s = only(&source);
+            assert_eq!(s.project_dir, "D:/Work/proj", "{bytes}");
+            assert_eq!(s.started_at_ms, parse_iso8601_ms("2026-01-01T10:00:01Z"));
+            assert_eq!(s.title.as_deref(), Some("A title"));
+        }
+    }
+
+    #[test]
+    fn the_project_folder_comes_from_the_first_line_that_names_one_however_far_in() {
+        let big_prompt = |bytes: usize| {
+            user(
+                "2026-01-01T10:00:01Z",
+                &format!(r#""{}""#, "p".repeat(bytes)),
+            )
+        };
+        let queued = format!(
+            r#"{{"type":"queue-operation","timestamp":"2026-01-01T10:00:00Z","content":"{}"}}"#,
+            "q".repeat(1536 * 1024)
+        );
+        let moved = assistant("2026-01-01T11:00:00Z", TEXT, "end_turn", USAGE_1H)
+            .replace(r"d:\\Work\\proj", r"d:\\Work\\proj\\sub");
+        for (head, started) in [
+            (vec![queued.clone(), big_prompt(1536 * 1024)], "10:00:00"),
+            (
+                vec![queued.clone(), filler(2 * 1024 * 1024), big_prompt(10)],
+                "10:00:00",
+            ),
+            (vec![big_prompt(17 * 1024 * 1024)], "10:00:01"),
+        ] {
+            let pad = filler(300 * 1024);
+            let mut lines: Vec<&str> = head.iter().map(String::as_str).collect();
+            lines.extend([pad.as_str(), moved.as_str()]);
+            lines.push(r#"{"type":"ai-title","aiTitle":"A title"}"#);
+            let (source, path) = store_with(&lines);
+            let s = only(&source);
+            assert_eq!(s.project_dir, "D:/Work/proj");
+            assert_eq!(
+                s.started_at_ms,
+                parse_iso8601_ms(&format!("2026-01-01T{started}Z"))
+            );
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_head_is_never_read_past_its_limit() {
+        // Lines are handed over one by one; `stop` is the one after which no more are wanted.
+        let head = |file: &mut File, max, stop: &str| {
+            let mut lines = String::new();
+            read_first_lines(file, max, |line| {
+                let line = std::str::from_utf8(line).unwrap();
+                lines.push_str(line);
+                line != stop
+            })
+            .unwrap();
+            lines
+        };
+
+        // No newline in reach: what was read holds no whole line, and reading stopped.
+        let path = tmp().join("endless.jsonl");
+        fs::write(&path, vec![b'x'; 300]).unwrap();
+        let mut file = File::open(&path).unwrap();
+        assert_eq!(head(&mut file, 100, ""), "");
+        assert!(file.stream_position().unwrap() <= 100);
+
+        // A line is read to its end, and no further.
+        fs::write(&path, "aaaa\nbbbbbbbbbbbbbbbbbbbb\ncccc\n").unwrap();
+        let mut file = File::open(&path).unwrap();
+        let b = "bbbbbbbbbbbbbbbbbbbb\n";
+        assert_eq!(head(&mut file, 100, b), "aaaa\nbbbbbbbbbbbbbbbbbbbb\n");
+        assert_eq!(head(&mut file, 20, b), "aaaa\n");
+        assert_eq!(head(&mut file, 100, "aaaa\n"), "aaaa\n");
+        assert_eq!(
+            head(&mut file, 1000, ""),
+            "aaaa\nbbbbbbbbbbbbbbbbbbbb\ncccc\n"
+        );
+        // The last line of a file needs no newline.
+        fs::write(&path, "aaaa\nbb").unwrap();
+        assert_eq!(head(&mut File::open(&path).unwrap(), 100, ""), "aaaa\nbb");
+    }
+
+    /// Nobody else can read `path` while this is held. On Unix the file becomes unopenable, which
+    /// root would not notice, so those tests then skip.
+    struct Unreadable {
+        path: PathBuf,
+        #[cfg(windows)]
+        _handle: File,
+    }
+
+    impl Unreadable {
+        fn new(path: &Path) -> Self {
+            #[cfg(windows)]
+            let _handle = {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap()
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            Self {
+                path: path.to_owned(),
+                #[cfg(windows)]
+                _handle,
+            }
+        }
+        fn works(&self) -> bool {
+            File::open(&self.path).is_err()
+        }
+    }
+
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
+    fn set_mtime(path: &Path, seconds: u64) {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_omitted_and_retried_by_the_next_poll() {
+        let (source, path) = store_with(&[&user("2026-01-01T10:00:01Z", r#""first""#)]);
+        set_mtime(&path, 1_800_000_000);
+        let lock = Unreadable::new(&path);
+        if !lock.works() {
+            return;
+        }
+        assert_eq!(source.scan(None), [], "never a blank row");
+        assert_eq!(source.scan(Some(1_900_000_000_000)), []);
+        drop(lock);
+
+        // The poll asks only for files newer than this one; it owes the file a read.
+        let back = source.scan(Some(1_900_000_000_000));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].title.as_deref(), Some("first"));
+        assert_eq!(back[0].project_dir, "D:/Work/proj");
+        // Once read, the file is an ordinary old one again.
+        assert_eq!(source.scan(Some(1_900_000_000_000)), []);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_keeps_its_last_good_summary() {
+        let (source, path) = store_with(&[&user("2026-01-01T10:00:01Z", r#""first""#)]);
+        set_mtime(&path, 1_800_000_000);
+        let good = only(&source);
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let reply = assistant("2026-01-01T10:00:02Z", TEXT, "end_turn", USAGE_1H);
+        writeln!(f, "{reply}").unwrap();
+        drop(f);
+        set_mtime(&path, 1_800_000_100);
+
+        let lock = Unreadable::new(&path);
+        if !lock.works() {
+            return;
+        }
+        let polled = source.scan(Some(1_800_000_050_000));
+        assert_eq!(polled, std::slice::from_ref(&good));
+        assert_eq!(source.scan(None), [good], "a full scan keeps it too");
+        drop(lock);
+        let back = source.scan(Some(1_900_000_000_000));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].last_entry, Some(LastEntryKind::AssistantText));
+        assert_eq!(source.scan(Some(1_900_000_000_000)), []);
+
+        // A session deleted while it was owed a read is forgotten.
+        set_mtime(&path, 1_800_000_200);
+        let lock = Unreadable::new(&path);
+        assert_eq!(source.scan(None).len(), 1);
+        drop(lock);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(source.scan(None), []);
+        assert!(source.unread.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn subagent_files_at_the_top_of_a_store_are_not_sessions() {
+        let (source, path) = store_with(&[&user("2026-01-01T10:00:01Z", r#""hi""#)]);
+        let sidechain = user("2026-01-01T10:00:01Z", r#""sub""#)
+            .replace(r#""isSidechain":false"#, r#""isSidechain":true"#);
+        let store = path.parent().unwrap();
+        fs::write(store.join("agent-7f3e2a11.jsonl"), sidechain + "\n").unwrap();
+        assert_eq!(only(&source).id, ID);
+        assert_eq!(source.scan(Some(0)).len(), 1);
+    }
+
+    #[test]
+    fn the_cache_was_last_touched_at_the_later_of_the_request_and_the_reply() {
+        let touch = |lines: &[&str]| only(&store_with(lines).0).cache.unwrap().last_touch_ms;
+        let at = |ts: &str| parse_iso8601_ms(ts).unwrap();
+        let request = |ts: &str, source: &str| {
+            format!(r#"{{"type":"api-request","timestamp":"{ts}","querySource":"{source}"}}"#)
+        };
+        let reply = assistant("2026-01-01T10:00:05Z", TEXT, "end_turn", USAGE_1H);
+        // Requests were recorded by the entrypoint that ran the session two hours ago, and are
+        // not by the one running it now.
+        for source in ["sdk", "something_new"] {
+            assert_eq!(
+                touch(&[&request("2026-01-01T08:00:00Z", source), &reply]),
+                at("2026-01-01T10:00:05Z"),
+                "{source}"
+            );
+            assert_eq!(
+                touch(&[&reply, &request("2026-01-01T10:30:00Z", source)]),
+                at("2026-01-01T10:30:00Z"),
+                "{source}"
+            );
+        }
+
+        // What Claude Code wrote itself (an API error notice) is no request.
+        let synthetic = r#"{"type":"assistant","message":{"model":"<synthetic>","stop_reason":"stop_sequence","content":[{"type":"text","text":"API Error"}],"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}},"timestamp":"2026-01-01T14:00:00Z"}"#;
+        assert_eq!(touch(&[&reply, synthetic]), at("2026-01-01T10:00:05Z"));
+        assert_eq!(
+            touch(&[
+                &request("2026-01-01T10:00:00Z", "sdk"),
+                &reply,
+                &synthetic.replace(r#","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}"#, "")
+            ]),
+            at("2026-01-01T10:00:05Z")
+        );
+        assert_eq!(
+            touch(&[&request("2026-01-01T10:00:00Z", "sdk"), &reply, synthetic]),
+            at("2026-01-01T10:00:05Z")
+        );
+    }
+
+    #[test]
+    fn a_cwd_with_control_or_line_separator_characters_is_not_a_folder() {
+        let in_dir = |dir: &str| {
+            user("2026-01-01T10:00:01Z", r#""hi""#).replace(
+                r"d:\\Work\\proj",
+                &serde_json::to_string(dir).unwrap().replace('"', ""),
+            )
+        };
+        for bad in [
+            "D:/proj\r\nStart-Process calc\r\n",
+            "/home/me/a\nb",
+            "/home/me/a\u{0}b",
+            "/home/me/a\u{1b}[2Jb",
+            "/home/me/a\u{7f}b",
+            "/home/me/a\u{85}b",
+            "/home/me/a\u{2028}b",
+            "/home/me/a\u{2029}b",
+        ] {
+            let (source, _) = store_with(&[&in_dir(bad)]);
+            assert_eq!(only(&source).project_dir, "", "{bad:?}");
+            // Neither the head nor the tail's word is taken for it.
+            let good = assistant("2026-01-01T10:00:02Z", TEXT, "end_turn", USAGE_1H);
+            let (source, _) = store_with(&[&in_dir(bad), &good]);
+            assert_eq!(only(&source).project_dir, "D:/Work/proj", "{bad:?}");
+        }
+        for good in [
+            "/home/me/a b & 100% ^!(x)'",
+            "/home/me/日本 é\u{a0}x",
+            "/home/me/👩\u{200d}💻",
+        ] {
+            let (source, _) = store_with(&[&in_dir(good)]);
+            assert_eq!(only(&source).project_dir, good);
+        }
+    }
+
+    #[test]
+    fn a_transcript_of_tiny_blocks_stays_cheap_to_render() {
+        let many = |ts: &str, count: usize| {
+            let block = r#"{"type":"text","text":"a"}"#;
+            assistant(ts, &vec![block; count].join(","), "end_turn", USAGE_1H)
+        };
+        let line = many("2026-01-01T10:00:01Z", 20_000);
+        let (source, _) = store_with(&[&line]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all[0].blocks.len(), 501);
+        assert_eq!(
+            text_of(&all[0].blocks[500]),
+            "[… truncated: 19500 more blocks]"
+        );
+        // Exactly the limit is kept whole.
+        let (source, _) = store_with(&[&many("2026-01-01T10:00:01Z", 500)]);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        assert_eq!(all[0].blocks.len(), 500);
+
+        // And a reply holds a bounded number of blocks, the newest entries of them.
+        let lines: Vec<String> = (0..100)
+            .map(|i| many(&format!("2026-01-01T10:{:02}:{:02}Z", i / 60, i % 60), 300))
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (source, _) = store_with(&refs);
+        let all = source.transcript("d--proj", ID, 400).unwrap();
+        let blocks: usize = all.iter().map(|e| e.blocks.len()).sum();
+        assert_eq!((all.len(), blocks), (6, 1800));
+        assert_eq!(all[5].uuid, "a-2026-01-01T10:01:39Z");
     }
 
     /// Scans the real `~/.claude/projects` and prints counts and timing. Not part of the

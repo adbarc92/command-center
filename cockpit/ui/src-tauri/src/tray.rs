@@ -5,15 +5,19 @@
 //! real. With no live pty, closing does what it always did — the window closes and the app
 //! exits through the normal `ExitRequested` teardown.
 //!
-//! The tray icon exists only while the window is hidden. If it cannot be created the window is
-//! minimised instead, so there is always a way back to it — and on Linux it is always minimised,
-//! because there an icon can be created without an error on a desktop that shows none.
+//! The tray icon exists only while the window is hidden. If it cannot be created the operator is
+//! asked instead: quit, or keep the sessions running in a minimised window. So there is always a
+//! way back to the window and a way to quit. On Linux the question is always asked, and no icon is
+//! ever made: one can be created without an error on a desktop that shows none, and without an
+//! indicator library creating one panics.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::pty::PtyHost;
 
@@ -28,10 +32,12 @@ const APP_NAME: &str = "Command Center";
 /// app-indicator host, which many desktops do not run, and nothing reports that there is none.
 const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
 
-/// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count.
+/// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, and
+/// whether the quit question is open.
 #[derive(Default)]
 pub struct TrayState {
     quit_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    asking: Asking,
 }
 
 /// The Quit item's label: it says what quitting will cost.
@@ -66,21 +72,111 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
     let app = window.app_handle();
     let live = live_sessions(app);
-    if live == 0 {
-        return;
+    let show_tray = || {
+        show_tray(app, live).inspect_err(|e| {
+            log::warn!("tray: cannot create the tray icon ({e}); asking instead");
+        })
+    };
+    match on_close(live, TRAY_IS_CERTAIN, show_tray) {
+        OnClose::Close => {}
+        OnClose::Hide => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        OnClose::Ask => {
+            // Hiding could strand the window, and refusing could strand the operator.
+            api.prevent_close();
+            ask_to_quit(window, live);
+        }
     }
+}
 
-    api.prevent_close();
-    let tray = show_tray(app, live);
-    if let Err(e) = &tray {
-        log::warn!("tray: cannot create the tray icon ({e}); minimising instead");
+/// What a close request on the main window does.
+#[derive(Debug, PartialEq, Eq)]
+enum OnClose {
+    /// Nothing is running: let the window close.
+    Close,
+    /// Keep the sessions running behind a tray icon, whose menu quits.
+    Hide,
+    /// No tray icon to rely on, so nothing else quits either: ask.
+    Ask,
+}
+
+/// `show_tray` is called only where an icon would be relied on: elsewhere it gains nothing, and on
+/// Linux it panics, instead of failing, where no indicator library is installed.
+fn on_close<E>(
+    live: usize,
+    tray_is_certain: bool,
+    show_tray: impl FnOnce() -> Result<(), E>,
+) -> OnClose {
+    if live == 0 {
+        return OnClose::Close;
     }
-    if may_hide(tray.is_ok(), TRAY_IS_CERTAIN) {
-        let _ = window.hide();
+    let tray_created = tray_is_certain && show_tray().is_ok();
+    if may_hide(tray_created, tray_is_certain) {
+        OnClose::Hide
     } else {
-        // Hiding could strand the window: keep it reachable on the taskbar.
-        let _ = window.minimize();
+        OnClose::Ask
     }
+}
+
+/// Whether the operator is being asked whether to quit.
+#[derive(Default)]
+struct Asking(Arc<AtomicBool>);
+
+/// Held while the question is open. Dropping it, answered or not, allows the next.
+struct Question(Arc<AtomicBool>);
+
+impl Asking {
+    /// `None` while a question is already open.
+    fn begin(&self) -> Option<Question> {
+        (!self.0.swap(true, Ordering::SeqCst)).then(|| Question(Arc::clone(&self.0)))
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn quit_question(live_sessions: usize) -> String {
+    let (sessions, them) = match live_sessions {
+        1 => ("1 live session".to_owned(), "it"),
+        n => (format!("{n} live sessions"), "them"),
+    };
+    format!("Quitting ends {sessions}. Keep {them} running to leave the window minimised.")
+}
+
+/// Ask whether to quit, ending the live sessions, or to keep them running in a minimised window.
+/// The dialog is a native one, shown from here: it needs nothing from the page, which may be what
+/// is broken.
+fn ask_to_quit(window: &Window, live: usize) {
+    let app = window.app_handle();
+    // The request may have come from the taskbar, and a minimised window can hide its dialog.
+    show_main_window(app);
+    let Some(question) = app.state::<TrayState>().asking.begin() else {
+        return;
+    };
+    let answered = app.clone();
+    app.dialog()
+        .message(quit_question(live))
+        .title(format!("Quit {APP_NAME}?"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            quit_label(live),
+            "Keep running".to_owned(),
+        ))
+        .parent(window)
+        .show(move |quit| {
+            drop(question);
+            if quit {
+                // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
+                answered.exit(0);
+            } else if let Some(window) = answered.get_webview_window(MAIN_WINDOW) {
+                let _ = window.minimize();
+            }
+        });
 }
 
 /// Whether the window may be hidden, given whether its tray icon was created and whether this is
@@ -183,6 +279,45 @@ mod tests {
             TRAY_IS_CERTAIN,
             cfg!(any(windows, target_os = "macos")),
             "only where the system itself shows tray icons"
+        );
+    }
+
+    #[test]
+    fn closing_with_live_sessions_hides_behind_an_icon_or_asks() {
+        // Nothing to keep alive: the window closes and the app exits, and no icon is made.
+        let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
+        assert_eq!(on_close(0, true, no_tray), OnClose::Close);
+        assert_eq!(on_close(0, false, no_tray), OnClose::Close);
+        // The operator can always get back, and quit, from the icon's menu.
+        assert_eq!(on_close(2, true, || Ok::<(), ()>(())), OnClose::Hide);
+        // No icon: the close button is the only way to quit, so it offers to.
+        assert_eq!(on_close(2, true, || Err(())), OnClose::Ask);
+        // Where an icon proves nothing none is made: on Linux, making one without an indicator
+        // library panics, and takes every session with it.
+        assert_eq!(on_close(2, false, no_tray), OnClose::Ask);
+    }
+
+    #[test]
+    fn one_question_is_asked_at_a_time_and_it_can_always_be_asked_again() {
+        let asking = Asking::default();
+        let question = asking.begin().expect("nothing is being asked");
+        assert!(asking.begin().is_none(), "one at a time");
+        drop(question);
+        // Answered, or dropped without ever having been shown: either way, not stuck.
+        let question = asking.begin().expect("answered");
+        std::thread::spawn(move || drop(question)).join().unwrap();
+        assert!(asking.begin().is_some());
+    }
+
+    #[test]
+    fn the_question_says_what_quitting_costs() {
+        assert_eq!(
+            quit_question(1),
+            "Quitting ends 1 live session. Keep it running to leave the window minimised."
+        );
+        assert_eq!(
+            quit_question(3),
+            "Quitting ends 3 live sessions. Keep them running to leave the window minimised."
         );
     }
 

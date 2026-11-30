@@ -33,6 +33,9 @@ base64 = "0.22"
 # SESSIONS: the native folder picker behind `pick_folder`. Driven from Rust only, so it needs
 # no capability permission: the webview never calls the plugin's own IPC commands.
 tauri-plugin-dialog = "2"
+# SESSIONS: a second launch shows the running window. 2.4 is the last line that accepts the
+# pinned tauri; 2.5 needs 2.12.
+tauri-plugin-single-instance = "~2.4.5"
 # SESSIONS: hand a web or mail link to the system's default handler (`open_external`).
 open = { version = "5", features = ["shellexecute-on-windows"] }
 
