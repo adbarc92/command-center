@@ -1,7 +1,7 @@
 <script lang="ts">
   // The right column: what is known about the selected session, the cache first.
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
-  import { resumeCommand } from './args';
+  import { platformShell, resumeCommand, type ShellKind } from './args';
   import { cacheState, lifetimeLabel } from './cache';
   import CopyButton from './CopyButton.svelte';
   import { absoluteTime, formatCost, formatTokens, relativeTime } from './format';
@@ -21,8 +21,10 @@
   const status = $derived(tab?.kind === 'session' ? store.statusOf(tab.sessionId) : null);
   const cache = $derived(summary ? cacheState(summary.cache, store.now) : null);
   const profile = $derived(summary ? store.resumeProfile(summary) : null);
+  const SHELL_LABELS: Record<ShellKind, string> = { posix: 'bash or zsh', powershell: 'PowerShell' };
+  const shell = platformShell();
   const command = $derived(
-    summary && profile ? resumeCommand(profile, { sessionId: summary.id, cwd: summary.projectDir }) : null,
+    summary && profile ? resumeCommand(profile, { sessionId: summary.id, cwd: summary.projectDir }, shell) : null,
   );
   const folder = $derived(tab?.kind === 'terminal' ? tab.pty.cwd : (summary?.projectDir ?? tab?.pty?.cwd ?? ''));
   const pinned = $derived(folder ? (store.workspaceFor(folder)?.pinned ?? false) : false);
@@ -143,10 +145,10 @@
       </dl>
 
       {#if command}
-        <div class="ui-section-title">Resume from any terminal</div>
+        <div class="ui-section-title" data-testid="resume-shell">Resume from {SHELL_LABELS[shell]}</div>
         <div class="command">
           <code class="mono">{command}</code>
-          <CopyButton value={command} what="resume command" />
+          <CopyButton value={command} what={`resume command for ${SHELL_LABELS[shell]}`} />
         </div>
       {/if}
 

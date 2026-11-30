@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import Sessions from './Sessions.svelte';
 import Transcript from '../lib/sessions/Transcript.svelte';
+import { renderMarkdown } from '../lib/sessions/markdown';
+import { setMarkdownRenderer } from '../lib/sessions/markdown-renderer';
 import { SessionsStore } from '../lib/sessions/store.svelte';
 import { statusBar } from '../lib/shell/statusbar.svelte';
 import {
@@ -17,8 +19,12 @@ import {
 } from '../lib/sessions/testkit';
 import type { AppConfig, PtyInfo, SessionSummary, TranscriptEntry } from '../lib/sessions/types';
 
+// There are no workers here, so Markdown is rendered in place, at once.
+beforeEach(() => setMarkdownRenderer({ cached: renderMarkdown, render: async (text) => renderMarkdown(text) }));
+
 afterEach(() => {
   cleanup();
+  setMarkdownRenderer(null);
   statusBar.clear('sessions');
 });
 
@@ -563,7 +569,7 @@ describe('Sessions view: the inspector', () => {
     for (const expected of ['1 hour', '18 min ago', '80k', '50k', 'claude-test', '$1.25', 'main', 'C:/work/alpha', 'default', 'live']) {
       expect(text, expected).toContain(expected);
     }
-    expect(text).toContain('cd "C:/work/alpha" && claude --resume live');
+    expect(text).toContain("cd -- 'C:/work/alpha' && 'claude' '--resume' 'live'");
   });
 
   it('offers Resume for a past session and pins its folder', async () => {

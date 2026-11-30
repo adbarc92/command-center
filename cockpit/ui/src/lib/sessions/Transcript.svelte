@@ -1,14 +1,14 @@
 <script lang="ts">
   // A past session's conversation, read only, with Resume at the top.
   //
-  // Everything shown here is untrusted text. Prose goes through `renderMarkdown`, which
-  // escapes raw HTML and strips anything outside a short allowlist; tool input and output are
-  // plain text nodes. A click on a link never navigates the app window.
+  // Everything shown here is untrusted text. Prose goes through `markdownRenderer`, which
+  // parses off the page's thread, escapes raw HTML and strips anything outside a short
+  // allowlist; tool input and output are plain text nodes. A click on a link never navigates the app window.
   import { tick, untrack } from 'svelte';
   import Wrench from '@lucide/svelte/icons/wrench';
   import { openExternal } from './api';
   import { absoluteTime, errorText, relativeTime } from './format';
-  import { renderMarkdown } from './markdown';
+  import MarkdownBlock from './MarkdownBlock.svelte';
   import type { SessionsStore } from './store.svelte';
   import type { SessionSummary, TranscriptEntry } from './types';
 
@@ -24,6 +24,7 @@
   const MAX_ENTRIES = 400;
 
   let entries = $state.raw<TranscriptEntry[] | null>(null);
+  const keys = $derived(keysOf(entries ?? []));
   let loadError = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let resuming = $state(false);
@@ -40,34 +41,126 @@
     untrack(() => {
       const mine = ++request;
       const first = entries === null;
-      const atBottom = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40 : true;
       store.api.sessionTranscript(summary.storeKey, summary.id, MAX_ENTRIES).then(
         async (list) => {
           if (mine !== request) return;
+          if (!Array.isArray(list)) {
+            loadError = 'The answer was not a list of entries.';
+            return;
+          }
+          const atBottom = isAtBottom();
+          const places = placesInView();
           entries = list;
           loadError = null;
-          // Open at the end, where the session left off, and stay there if already there.
-          if (first || atBottom) {
+          if (broken.size > 0) {
             await tick();
-            if (scroller) scroller.scrollTop = scroller.scrollHeight;
+            const resets = [...broken];
+            broken.clear();
+            for (const [key, reset] of resets) if (keys.includes(key)) reset();
+          }
+          await tick();
+          if (!scroller) return;
+          // Open at the end, where the session left off, and stay there if already there.
+          // Otherwise what is being read stays where it is when entries above it drop out.
+          if (first || atBottom) scroller.scrollTop = scroller.scrollHeight;
+          else {
+            const kept = places.find(({ el }) => scroller.contains(el));
+            if (kept) scroller.scrollTop += kept.el.getBoundingClientRect().top - kept.top;
           }
         },
         (err) => {
-          if (mine === request) loadError = errorText(err);
+          if (mine === request) loadError = reason(err);
         },
       );
     });
   });
 
-  // Markdown is rendered once per distinct text, not again each time the file is re-read.
-  const rendered = new Map<string, string>();
-  function md(text: string): string {
-    let html = rendered.get(text);
-    if (html === undefined) {
-      html = renderMarkdown(text);
-      rendered.set(text, html);
+  // Parts that failed to render and are showing why; each is tried again when the file is re-read.
+  const broken = new Map<string, () => void>();
+  function onrendererror(key: string, err: unknown, reset: () => void) {
+    console.error('A transcript entry could not be shown', err);
+    broken.set(key, reset);
+  }
+
+  // Markdown is rendered only for what is on screen or nearly.
+  const waiting = new Map<Element, () => void>();
+  let observer: IntersectionObserver | null = null;
+  function whenNear(el: Element, callback: () => void): () => void {
+    if (typeof IntersectionObserver === 'undefined') {
+      callback();
+      return () => {};
     }
-    return html;
+    observer ??= new IntersectionObserver(
+      (seen) => {
+        for (const { target, isIntersecting } of seen) {
+          const call = isIntersecting ? waiting.get(target) : undefined;
+          if (!call) continue;
+          forget(target);
+          call();
+        }
+      },
+      { root: scroller, rootMargin: '600px 0px' },
+    );
+    waiting.set(el, callback);
+    observer.observe(el);
+    return () => forget(el);
+  }
+  function forget(el: Element) {
+    waiting.delete(el);
+    observer?.unobserve(el);
+  }
+  $effect(() => () => observer?.disconnect());
+
+  function isAtBottom(): boolean {
+    return scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40 : true;
+  }
+
+  /** Where each entry that is in view, or below it, is now. */
+  function placesInView(): { el: Element; top: number }[] {
+    if (!scroller) return [];
+    const edge = scroller.getBoundingClientRect().top;
+    const places: { el: Element; top: number }[] = [];
+    for (const el of scroller.querySelectorAll('.entry')) {
+      const { top, bottom } = el.getBoundingClientRect();
+      if (bottom > edge) places.push({ el, top });
+    }
+    return places;
+  }
+
+  /** Markdown changes height when it is rendered. What is being read stays where it is. */
+  function keepPlace(el: Element, change: () => void) {
+    const atBottom = isAtBottom();
+    const before = el.getBoundingClientRect();
+    const above = before.top < scroller.getBoundingClientRect().top;
+    change();
+    if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+    else if (above) scroller.scrollTop += el.getBoundingClientRect().height - before.height;
+  }
+
+  /** Ids come from the transcript and may be empty or repeated, so each is numbered among its equals. */
+  function keysOf(list: readonly TranscriptEntry[]): string[] {
+    const seen = new Map<string, number>();
+    return list.map((entry) => {
+      const id = String(entry?.uuid);
+      const count = seen.get(id) ?? 0;
+      seen.set(id, count + 1);
+      return `${count}:${id}`;
+    });
+  }
+
+  /** Never empty, and never throws, so that a failure always shows. */
+  function reason(err: unknown): string {
+    try {
+      return errorText(err ?? '') || 'No reason was given.';
+    } catch {
+      return 'No reason was given.';
+    }
+  }
+
+  /** Null for a time that is missing or not one a date can hold. */
+  function isoTime(ms: number | null): string | null {
+    const date = new Date(ms ?? NaN);
+    return ms && !Number.isNaN(date.getTime()) ? date.toISOString() : null;
   }
 
   function who(entry: TranscriptEntry): string {
@@ -89,6 +182,8 @@
 
   /** Links open outside the app; if that is not possible the address is copied instead. */
   async function onlinkclick(event: MouseEvent) {
+    // A right click, and any other extra button, arrives as auxclick too. Only the middle one opens.
+    if (event.type === 'auxclick' && event.button !== 1) return;
     const link = (event.target as Element | null)?.closest?.('a[href]');
     if (!link) return;
     event.preventDefault();
@@ -157,45 +252,54 @@
       {#if entries.length >= MAX_ENTRIES}
         <p class="ui-subtle loading">Showing the last <span class="ui-num">{entries.length}</span> entries.</p>
       {/if}
-      {#each entries as entry (entry.uuid)}
-        {@const toolOnly = entry.blocks.every((b) => b.kind === 'tool_result')}
-        <article class="entry" class:tool-only={toolOnly} data-role={entry.role} data-testid="entry">
-          {#if !toolOnly}
-            <header>
-              <span class="who">{who(entry)}</span>
-              {#if entry.model}<span class="mono ui-subtle">{entry.model}</span>{/if}
-              {#if entry.timestampMs}
-                <time class="ui-num ui-subtle" datetime={new Date(entry.timestampMs).toISOString()}>
-                  {absoluteTime(entry.timestampMs)}
-                </time>
-              {/if}
-            </header>
-          {/if}
-          {#each entry.blocks as block, i (i)}
-            {#if block.kind === 'text'}
-              <!-- Sanitised by renderMarkdown: raw HTML escaped, then allowlisted. -->
-              <div class="md">{@html md(block.text)}</div>
-            {:else if block.kind === 'thinking'}
-              <details class="fold">
-                <summary>Thinking</summary>
-                <div class="plain">{block.text}</div>
-              </details>
-            {:else if block.kind === 'tool_use'}
-              <div class="tool">
-                <div class="tool-name"><Wrench size={12} aria-hidden="true" /> {block.name}</div>
-                <pre>{block.inputPreview}</pre>
-              </div>
-            {:else}
-              <details class="fold" class:failed={block.isError}>
-                <summary>
-                  <span class="label">{block.isError ? 'Tool error' : 'Tool result'}</span>
-                  <span class="mono ui-truncate preview">{firstLine(block.preview)}</span>
-                </summary>
-                <pre>{block.preview}</pre>
-              </details>
+      <!-- Not by position: the list moves on as entries are added, and open folds stay with their entry. -->
+      {#each entries as entry, index (keys[index])}
+        <svelte:boundary onerror={(err, reset) => onrendererror(keys[index], err, reset)}>
+          {@const iso = isoTime(entry.timestampMs)}
+          {@const toolOnly = entry.blocks.every((b) => b.kind === 'tool_result')}
+          <article class="entry" class:tool-only={toolOnly} data-role={entry.role} data-testid="entry">
+            {#if !toolOnly}
+              <header>
+                <span class="who">{who(entry)}</span>
+                {#if entry.model}<span class="mono ui-subtle">{entry.model}</span>{/if}
+                {#if entry.timestampMs && iso}
+                  <time class="ui-num ui-subtle" datetime={iso}>
+                    {absoluteTime(entry.timestampMs)}
+                  </time>
+                {/if}
+              </header>
             {/if}
-          {/each}
-        </article>
+            {#each entry.blocks as block, i (i)}
+              {#if block.kind === 'text'}
+                <div class="md"><MarkdownBlock text={block.text} {whenNear} {keepPlace} /></div>
+              {:else if block.kind === 'thinking'}
+                <details class="fold">
+                  <summary>Thinking</summary>
+                  <div class="plain">{block.text}</div>
+                </details>
+              {:else if block.kind === 'tool_use'}
+                <div class="tool">
+                  <div class="tool-name"><Wrench size={12} aria-hidden="true" /> {block.name}</div>
+                  <pre>{block.inputPreview}</pre>
+                </div>
+              {:else}
+                <details class="fold" class:failed={block.isError}>
+                  <summary>
+                    <span class="label">{block.isError ? 'Tool error' : 'Tool result'}</span>
+                    <span class="mono ui-truncate preview">{firstLine(block.preview)}</span>
+                  </summary>
+                  <pre>{block.preview}</pre>
+                </details>
+              {/if}
+            {/each}
+          </article>
+          {#snippet failed(err)}
+            <div class="entry problem" role="alert" data-testid="entry-error">
+              <strong>This entry could not be shown.</strong>
+              <span>{reason(err)}</span>
+            </div>
+          {/snippet}
+        </svelte:boundary>
       {/each}
     {/if}
   </div>
@@ -253,6 +357,8 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
+    /* keepPlace does this, in every engine; doing it twice would move the text. */
+    overflow-anchor: none;
     padding: var(--sp-2) 0 var(--sp-5);
   }
   .loading {

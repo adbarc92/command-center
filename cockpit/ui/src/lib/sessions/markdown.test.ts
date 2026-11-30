@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { escapeHtml, renderMarkdown } from './markdown';
+import { describe, expect, it, vi } from 'vitest';
+import { escapeHtml, parseMarkdown, renderMarkdown } from './markdown';
+import { MAX_DEPTH, MAX_ELEMENTS, MAX_HTML, sanitize } from './sanitize';
 
 /** Parses rendered output the way the page would, so the assertions are about live markup. */
 function dom(markdown: string): HTMLElement {
@@ -88,6 +89,75 @@ describe('renderMarkdown: untrusted input', () => {
     const el = dom('`<script>a</script>`\n\n```html\n<img onerror=x>\n```');
     expect(el.querySelector('script, img')).toBeNull();
     expect(el.querySelector('code')?.textContent).toBe('<script>a</script>');
+  });
+});
+
+// These go past the first layer on purpose: they fail if the allowlist pass is removed or let slip.
+describe('sanitize: the second layer on its own', () => {
+  function clean(html: string): HTMLElement {
+    const host = document.createElement('div');
+    host.innerHTML = sanitize(html)!;
+    return host;
+  }
+
+  it.each([
+    '<script>a()</script>', '<style>*{}</style>', '<iframe src="//x"></iframe>', '<object data="x"></object>', '<embed src="x">',
+    '<img src=x onerror="a()">', '<svg onload="a()"><a href="javascript:a()">x</a></svg>', '<math><mi href="javascript:a()">x</mi></math>',
+    '<form action="//x"><button>b</button></form>', '<video src="x"></video>', '<div style="position:fixed">x</div>', '<base href="//x">',
+    '<link rel="stylesheet" href="//x">', '<meta http-equiv="refresh" content="0;url=//x">', '<template><img src=x></template>',
+    '<details open ontoggle="a()">x</details>', '<input onfocus="a()" autofocus>', '<p><span><b onclick="a()">x</b></span></p>',
+  ])('leaves no live markup of %s', (html) => {
+    const el = clean(html);
+    expect(Array.from(el.querySelectorAll('*')).map((e) => e.tagName).filter((t) => t !== 'P')).toEqual([]);
+  });
+
+  it('strips attributes, and links that go anywhere else', () => {
+    const el = clean(
+      '<p id="a" class="b" style="color:red" onclick="a()">x</p><code class="ui-btn" onclick="a()">c</code><a href="https://ok.example" onclick="a()" style="x" ping="//x">ok</a>' +
+        '<a href="javascript:a()">js</a><a href="file:///c:/x">file</a><a>none</a>',
+    );
+    expect(Array.from(el.querySelector('p')!.attributes)).toEqual([]);
+    expect(Array.from(el.querySelector('code')!.attributes)).toEqual([]);
+    const links = Array.from(el.querySelectorAll('a'));
+    expect(links.map((a) => a.getAttributeNames().sort())).toEqual([['href', 'rel', 'target']]);
+    expect(el.textContent).toBe('xcokjsfilenone');
+  });
+
+  it('is part of rendering: a task list, which the first layer leaves as inputs, comes out as text', () => {
+    const el = dom('- [x] done\n- [ ] not yet');
+    expect(el.querySelector('input')).toBeNull();
+    expect(el.textContent).toMatch(/\[x\] +done/);
+    expect(el.textContent).toMatch(/\[ \] +not yet/);
+  });
+
+  it('refuses a tree that is too large or too deep to check and show quickly', () => {
+    expect(sanitize('x'.repeat(MAX_HTML + 1))).toBeNull();
+    expect(sanitize('<br>'.repeat(MAX_ELEMENTS + 1))).toBeNull();
+    expect(sanitize('<blockquote>'.repeat(MAX_DEPTH + 1) + 'x')).toBeNull();
+    expect(sanitize('<blockquote>'.repeat(MAX_DEPTH - 1) + 'x')).toContain('x');
+  });
+
+  it('refuses it before building the tree, which is itself slow when it is deep', () => {
+    const create = vi.spyOn(document, 'createElement');
+    expect(sanitize('<blockquote>'.repeat(MAX_ELEMENTS))).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    // Closing tags that close nothing do not hide the depth from the check on the tree itself.
+    expect(sanitize('<blockquote></x>'.repeat(MAX_DEPTH + 1))).toBeNull();
+    create.mockRestore();
+  });
+
+  it('stops parsing before one long address is repeated by many reference links', () => {
+    const address = `http://${'a'.repeat(10_000)}`;
+    expect(() => parseMarkdown(`[x]: ${address}\n\n${'[x] '.repeat(1000)}`)).toThrow('Too much link text');
+    expect(() => parseMarkdown(`[x]: ${address}\n\n${'![x] '.repeat(1000)}`)).toThrow('Too much link text');
+    expect(parseMarkdown(`[x]: ${address}\n\n[x] [x]`)).toContain(address);
+  });
+
+  it('shows Markdown it refuses as text', () => {
+    const source = '> '.repeat(MAX_DEPTH + 5) + '<b>deep</b>';
+    const el = dom(source);
+    expect(el.querySelector('blockquote, b')).toBeNull();
+    expect(el.textContent).toBe(source);
   });
 });
 
