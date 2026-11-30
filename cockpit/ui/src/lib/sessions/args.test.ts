@@ -191,6 +191,34 @@ describe('resumeCommand', () => {
     },
   );
 
+  // They change the order in which the command is shown, so what is read is not what would run.
+  it.each(['\u202e', '\u202a', '\u2066', '\u2069'])('offers nothing when the folder contains %j', (c) => {
+    expect(posix(`/w/a${c}b`)).toBeNull();
+    expect(pwsh(`//host${c}/share`)).toBeNull();
+  });
+
+  // Marks that occur in Hebrew and Arabic names; they do no more to the line than a letter there does.
+  it.each(['\u200e', '\u200f', '\u061c'])('keeps the command for a folder named with the mark %j', (c) => {
+    expect(posix(`/w/\u05d0${c}b`)).toContain(`'/w/\u05d0${c}b'`);
+    expect(pwsh(`C:/w/\u05d0${c}b`)).toContain(`'C:/w/\u05d0${c}b'`);
+  });
+
+  it('keeps the command for a folder named with joined emoji', () => {
+    expect(pwsh('C:/w/👩\u200d💻')).toContain("'C:/w/👩\u200d💻'");
+  });
+
+  // PowerShell opens the share named after a provider, though the path does not start like one.
+  it.each(['\\FileSystem::\\\\evil.example\\share', '\\Registry::HKEY_CURRENT_USER', '/FileSystem::C:/w', 'C:/a::b'])(
+    'offers no PowerShell command for %s, which can name a provider',
+    (cwd) => {
+      expect(pwsh(cwd)).toBeNull();
+    },
+  );
+
+  it('keeps the POSIX command for a folder with colons', () => {
+    expect(posix('/w/a::b')).toContain("'/w/a::b'");
+  });
+
   it('is one line that does not end in a newline, so pasting it does not run it', () => {
     for (const command of [posix('/w/a'), pwsh('C:/w/a')]) expect(command).toMatch(/^[^\r\n]+$/);
   });

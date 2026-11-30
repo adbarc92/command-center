@@ -1,5 +1,7 @@
 <script lang="ts">
   // Pick a folder and a launch profile, then start.
+  import { onDestroy } from 'svelte';
+  import { displayText } from './display';
   import { errorText, normalizePath, projectKey } from './format';
   import Modal from './Modal.svelte';
   import type { SessionsStore } from './store.svelte';
@@ -8,9 +10,12 @@
     store: SessionsStore;
     /** A folder to start with, when the dialog was opened from a project row. */
     folder?: string;
+    /** The dialog is done with. Not called once it is gone, when another may be open. */
     onclose: () => void;
+    /** A session asked for here did not start, and by then the dialog was gone. */
+    onlatefailure?: (message: string) => void;
   }
-  let { store, folder: initialFolder, onclose }: Props = $props();
+  let { store, folder: initialFolder, onclose, onlatefailure }: Props = $props();
 
   const uid = $props.id();
 
@@ -35,6 +40,9 @@
   let starting = $state(false);
   let error = $state<string | null>(null);
 
+  let gone = false;
+  onDestroy(() => (gone = true));
+
   const chosenProfile = $derived(store.profile(profileId));
 
   async function browse() {
@@ -55,11 +63,13 @@
     if (!folder || !profileId || starting) return;
     starting = true;
     error = null;
+    const cwd = folder;
     try {
-      await store.startSession({ cwd: folder, profileId, picked: browsed.includes(folder) });
-      onclose();
+      await store.startSession({ cwd, profileId, picked: browsed.includes(cwd) });
+      if (!gone) onclose();
     } catch (err) {
-      error = errorText(err);
+      if (gone) onlatefailure?.(`Could not start a session in ${displayText(cwd)}: ${displayText(errorText(err))}`);
+      else error = errorText(err);
     } finally {
       starting = false;
     }
@@ -75,12 +85,12 @@
           <option value="" disabled>No folders yet. Use Browse.</option>
         {/if}
         {#each folders as f (f.path)}
-          <option value={f.path} title={f.path}>{f.name}</option>
+          <option value={f.path} title={displayText(f.path)}>{displayText(f.name)}</option>
         {/each}
       </select>
       <button type="button" class="ui-btn" onclick={browse}>Browse…</button>
     </div>
-    <p class="path mono ui-truncate" title={folder}>{folder || 'Choose where the session should run.'}</p>
+    <p class="path mono ui-truncate" title={displayText(folder)}>{displayText(folder) || 'Choose where the session should run.'}</p>
 
     <label class="ui-label" for="{uid}-profile">Start with</label>
     <div class="line">
@@ -100,7 +110,7 @@
 
     {#if error}
       <p class="problem" role="alert">
-        Could not start: {error}
+        Could not start: {displayText(error)}
       </p>
     {/if}
 

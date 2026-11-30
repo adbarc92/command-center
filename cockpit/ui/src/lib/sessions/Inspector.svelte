@@ -4,7 +4,8 @@
   import { platformShell, resumeCommand, type ShellKind } from './args';
   import { cacheState, lifetimeLabel } from './cache';
   import CopyButton from './CopyButton.svelte';
-  import { absoluteTime, formatCost, formatTokens, relativeTime } from './format';
+  import { displayHost, displayText } from './display';
+  import { absoluteTime, formatCost, formatTokens, networkHost, relativeTime } from './format';
   import { STATUS_WORDS } from './status';
   import type { SessionsStore, TabView } from './store.svelte';
 
@@ -26,6 +27,16 @@
   const command = $derived(
     summary && profile ? resumeCommand(profile, { sessionId: summary.id, cwd: summary.projectDir }, shell) : null,
   );
+  // Running the command in a network folder contacts that machine, and the folder comes from a
+  // transcript: the command is on screen, and can be copied, only after a click that names it.
+  const host = $derived(command && summary ? networkHost(summary.projectDir) : null);
+  const commandKey = $derived(tab && command ? `${tab.key}\n${command}` : null);
+  let agreed = $state.raw<string | null>(null);
+  const commandShown = $derived(commandKey !== null && (host === null || agreed === commandKey));
+  $effect(() => {
+    void commandKey;
+    return () => (agreed = null);
+  });
   const folder = $derived(tab?.kind === 'terminal' ? tab.pty.cwd : (summary?.projectDir ?? tab?.pty?.cwd ?? ''));
   const pinned = $derived(folder ? (store.workspaceFor(folder)?.pinned ?? false) : false);
 </script>
@@ -46,7 +57,7 @@
       </div>
     {:else}
       <div class="head">
-        <h2 title={tab.title}>{tab.title}</h2>
+        <h2 title={displayText(tab.title)}>{displayText(tab.title)}</h2>
         {#if status}
           <p class="status" data-testid="inspector-status">
             <span class="ui-dot" data-tone={status.status}></span>
@@ -104,17 +115,17 @@
             {:else}<span class="ui-subtle">Not recorded</span>{/if}
           </dd>
           <dt>Model</dt>
-          <dd>{summary.model ?? '—'}</dd>
+          <dd>{displayText(summary.model ?? '—')}</dd>
           <dt>Cost so far</dt>
           <dd class="ui-num">{summary.totalCostUsd !== null ? formatCost(summary.totalCostUsd) : '—'}</dd>
           <dt>Branch</dt>
-          <dd class="mono">{summary.gitBranch ?? '—'}</dd>
+          <dd class="mono">{displayText(summary.gitBranch ?? '—')}</dd>
         {/if}
         <dt>Folder</dt>
         <dd class="with-copy">
           {#if folder}
             <!-- Break the path at its slashes rather than in the middle of a name. -->
-            <span class="mono">{#each folder.split('/') as segment, i (i)}{#if i > 0}/<wbr />{/if}{segment}{/each}</span>
+            <span class="mono">{#each folder.split('/') as segment, i (i)}{#if i > 0}/<wbr />{/if}{displayText(segment)}{/each}</span>
             <CopyButton value={folder} what="folder path" />
           {:else}<span class="ui-subtle">Not recorded</span>{/if}
         </dd>
@@ -126,7 +137,7 @@
           <dt>Last activity</dt>
           <dd title={absoluteTime(summary.lastActivityMs)}>{relativeTime(summary.lastActivityMs, store.now)}</dd>
           <dt>Permissions</dt>
-          <dd>{summary.permissionMode ?? '—'}</dd>
+          <dd>{displayText(summary.permissionMode ?? '—')}</dd>
         {:else if tab.pty}
           <dt>Started</dt>
           <dd title={absoluteTime(tab.pty.startedAtMs)}>{relativeTime(tab.pty.startedAtMs, store.now)}</dd>
@@ -138,7 +149,7 @@
         {#if tab.kind === 'session'}
           <dt>Session id</dt>
           <dd class="with-copy">
-            <span class="mono">{tab.sessionId}</span>
+            <span class="mono">{displayText(tab.sessionId)}</span>
             <CopyButton value={tab.sessionId} what="session id" />
           </dd>
         {/if}
@@ -146,10 +157,25 @@
 
       {#if command}
         <div class="ui-section-title" data-testid="resume-shell">Resume from {SHELL_LABELS[shell]}</div>
-        <div class="command">
-          <code class="mono">{command}</code>
-          <CopyButton value={command} what={`resume command for ${SHELL_LABELS[shell]}`} />
-        </div>
+        {#if host !== null}
+          <div class="network" data-testid="network-command">
+            <p>
+              This folder is not on this computer. Running the command connects to
+              <strong class="mono">{displayHost(host)}</strong>, which can see who is signed in.
+            </p>
+            {#if !commandShown}
+              <button type="button" class="ui-btn" onclick={() => (agreed = commandKey)}>
+                Show the command that connects to {displayHost(host)}
+              </button>
+            {/if}
+          </div>
+        {/if}
+        {#if commandShown}
+          <div class="command">
+            <code class="mono">{command}</code>
+            <CopyButton value={command} what={`resume command for ${SHELL_LABELS[shell]}`} />
+          </div>
+        {/if}
       {/if}
 
       <div class="actions">
@@ -237,6 +263,26 @@
   .with-copy :global(.ui-icon-btn) {
     flex: none;
     margin: -3px 0;
+  }
+  .network {
+    margin: 0 var(--sp-3) var(--sp-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+  }
+  .network p {
+    margin: 0 0 var(--sp-2);
+  }
+  .network strong {
+    color: var(--fg);
+  }
+  .network .ui-btn {
+    max-width: 100%;
+    height: auto;
+    min-height: 26px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .command {
     display: flex;

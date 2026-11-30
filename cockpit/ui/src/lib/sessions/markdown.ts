@@ -8,7 +8,8 @@
 // The view still has to keep link clicks from navigating the app window; see Transcript.svelte.
 
 import { Marked, type Tokens } from 'marked';
-import { MAX_HTML, SAFE_HREF, sanitize } from './sanitize';
+import { SAFE_HREF } from './markdown-links';
+import { MAX_HTML, sanitize } from './sanitize';
 
 export function escapeHtml(text: string): string {
   return text
@@ -40,8 +41,8 @@ const marked = new Marked({
       const label = this.parser.parseInline(token.tokens);
       const href = token.href.trim();
       if (!SAFE_HREF.test(href)) return label;
-      const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-      return `<a href="${escapeHtml(href)}"${title} target="_blank" rel="noopener noreferrer">${label}</a>`;
+      // Its title is left out: it would be shown as if the app said it.
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     },
     image(token: Tokens.Image): string {
       countLink(token);

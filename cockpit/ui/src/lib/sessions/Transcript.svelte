@@ -7,9 +7,13 @@
   import { tick, untrack } from 'svelte';
   import Wrench from '@lucide/svelte/icons/wrench';
   import { openExternal } from './api';
+  import { hasControl } from './args';
+  import { displayText } from './display';
   import { absoluteTime, errorText, relativeTime } from './format';
   import MarkdownBlock from './MarkdownBlock.svelte';
+  import { describeTarget } from './markdown-links';
   import type { SessionsStore } from './store.svelte';
+  import { newTranscriptPlace, type TranscriptPlace } from './transcript-place';
   import type { SessionSummary, TranscriptEntry } from './types';
 
   interface Props {
@@ -18,14 +22,29 @@
     /** Why the last resume failed, if it did. */
     error?: string | null;
     onresume: () => void | Promise<void>;
+    /** Where to open, and where the place is recorded. See transcript-place.ts. */
+    place?: TranscriptPlace;
   }
-  let { store, summary, error = null, onresume }: Props = $props();
+  let { store, summary, error = null, onresume, place }: Props = $props();
 
   const MAX_ENTRIES = 400;
+  // A transcript can hold any number of blocks, and showing one takes time. How many are added at
+  // a time is bounded: for an entry, at first and per click, and for the whole view.
+  const ENTRY_BLOCKS = 100;
+  const VIEW_BLOCKS = 2000;
+  // What a read may add to a view that is full, so that a session can still be followed.
+  const FRESH_BLOCKS = 200;
+
+  // Read once: it belongs to this transcript, whatever is selected by the time it is destroyed.
+  // svelte-ignore state_referenced_locally
+  const at = place ?? newTranscriptPlace();
 
   let entries = $state.raw<TranscriptEntry[] | null>(null);
   const keys = $derived(keysOf(entries ?? []));
   let loadError = $state<string | null>(null);
+  let reading = $state(false);
+  /** How many blocks of each entry are shown. */
+  let shown = $state.raw<Record<string, number>>({});
   let notice = $state<string | null>(null);
   let resuming = $state(false);
   let scroller: HTMLDivElement;
@@ -38,42 +57,118 @@
 
   $effect(() => {
     void loadKey;
-    untrack(() => {
-      const mine = ++request;
-      const first = entries === null;
-      store.api.sessionTranscript(summary.storeKey, summary.id, MAX_ENTRIES).then(
-        async (list) => {
-          if (mine !== request) return;
-          if (!Array.isArray(list)) {
-            loadError = 'The answer was not a list of entries.';
-            return;
-          }
-          const atBottom = isAtBottom();
-          const places = placesInView();
-          entries = list;
-          loadError = null;
-          if (broken.size > 0) {
-            await tick();
-            const resets = [...broken];
-            broken.clear();
-            for (const [key, reset] of resets) if (keys.includes(key)) reset();
-          }
-          await tick();
-          if (!scroller) return;
-          // Open at the end, where the session left off, and stay there if already there.
-          // Otherwise what is being read stays where it is when entries above it drop out.
-          if (first || atBottom) scroller.scrollTop = scroller.scrollHeight;
-          else {
-            const kept = places.find(({ el }) => scroller.contains(el));
-            if (kept) scroller.scrollTop += kept.el.getBoundingClientRect().top - kept.top;
-          }
-        },
-        (err) => {
-          if (mine === request) loadError = reason(err);
-        },
-      );
-    });
+    untrack(load);
   });
+
+  function load() {
+    const mine = ++request;
+    reading = true;
+    store.api.sessionTranscript(summary.storeKey, summary.id, MAX_ENTRIES).then(
+      async (list) => {
+        if (mine !== request) return;
+        reading = false;
+        if (!Array.isArray(list)) {
+          loadError = 'The answer was not a list of entries.';
+          return;
+        }
+        const first = entries === null;
+        const atBottom = isAtBottom();
+        const places = placesInView();
+        shown = shownOf(list);
+        entries = list;
+        loadError = null;
+        if (broken.size > 0) {
+          await tick();
+          const resets = [...broken];
+          broken.clear();
+          for (const [key, reset] of resets) if (keys.includes(key)) reset();
+        }
+        await tick();
+        if (!scroller) return;
+        if (hovered && !scroller.contains(hovered.link)) hovered = null;
+        if (focused && !scroller.contains(focused.link)) focused = null;
+        // Open where it was left, or at the end, where the session left off, and stay there if
+        // already there. Otherwise what is being read stays where it is when entries above it
+        // drop out.
+        if (first && !at.atEnd) goBack();
+        else if (first || atBottom) scroller.scrollTop = scroller.scrollHeight;
+        else {
+          const kept = places.find(({ el }) => scroller.contains(el));
+          if (kept) scroller.scrollTop += kept.el.getBoundingClientRect().top - kept.top;
+        }
+      },
+      (err) => {
+        if (mine !== request) return;
+        reading = false;
+        loadError = reason(err);
+      },
+    );
+  }
+
+  function retry() {
+    if (!reading) load();
+  }
+
+  /**
+   * How many blocks of each entry to show. None that are on screen are taken away, and the rest
+   * of what the view may hold goes to the newest entries first. Every entry shows something, and
+   * what was added since the last read is shown up to a bound of its own.
+   */
+  function shownOf(list: readonly TranscriptEntry[]): Record<string, number> {
+    const ids = keysOf(list);
+    const size = list.map((entry) => (Array.isArray(entry?.blocks) ? entry.blocks.length : 0));
+    const sizeBefore = new Map((entries ?? []).map((entry, i) => [keys[i], entry?.blocks?.length ?? 0]));
+    const onScreen = ids.map((id, i) => Math.min(shown[id] ?? 0, size[i]));
+    let fresh = FRESH_BLOCKS;
+    let left = VIEW_BLOCKS - onScreen.reduce((sum, n) => sum + n, 0);
+    const counts: Record<string, number> = {};
+    for (let i = list.length - 1; i >= 0; i--) {
+      const wanted = Math.min(Math.max(at.shown[ids[i]] ?? 0, ENTRY_BLOCKS), size[i]);
+      // New, or shown whole until now.
+      const isFresh = (shown[ids[i]] ?? 0) >= (sizeBefore.get(ids[i]) ?? 0);
+      const more = Math.max(0, Math.min(wanted - onScreen[i], isFresh ? Math.max(left, fresh) : left));
+      left -= more;
+      if (isFresh) fresh -= more;
+      counts[ids[i]] = Math.max(1, onScreen[i] + more);
+    }
+    return counts;
+  }
+
+  function showMore(key: string) {
+    at.shown[key] = shown[key] + ENTRY_BLOCKS;
+    shown = { ...shown, [key]: at.shown[key] };
+  }
+
+  function onscroll() {
+    scrolled = true;
+    if (!entries) return;
+    at.atEnd = isAtBottom();
+    at.scrollTop = scroller.scrollTop;
+    at.anchor = null;
+    const edge = scroller.getBoundingClientRect().top;
+    for (const [i, el] of scroller.querySelectorAll('.entry').entries()) {
+      const { top, bottom } = el.getBoundingClientRect();
+      if (bottom <= edge) continue;
+      at.anchor = { key: keys[i], top: top - edge };
+      break;
+    }
+  }
+
+  function goBack() {
+    const { scrollTop, anchor } = at;
+    scroller.scrollTop = scrollTop;
+    const el = anchor ? scroller.querySelectorAll('.entry')[keys.indexOf(anchor.key)] : undefined;
+    if (anchor && el) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.top;
+  }
+
+  /** Only when it is made: from then on whether it is open is the element's own business. */
+  function startFold(el: HTMLDetailsElement, fold: string) {
+    if (at.folds.has(fold)) el.open = true;
+  }
+  function onfold(event: Event, fold: string) {
+    if ((event.currentTarget as HTMLDetailsElement).open) at.folds.add(fold);
+    else at.folds.delete(fold);
+  }
 
   // Parts that failed to render and are showing why; each is tried again when the file is re-read.
   const broken = new Map<string, () => void>();
@@ -168,7 +263,12 @@
   }
 
   function firstLine(text: string): string {
-    return text.trimStart().split('\n', 1)[0] ?? '';
+    return text.trimStart().split(/\r\n|\r|\n/, 1)[0] ?? '';
+  }
+
+  /** An error's text, which may name files: what could hide in it is written out, its lines are kept. */
+  function shownError(text: string): string {
+    return text.split(/\r\n|\r|\n/).map(displayText).join('\n');
   }
 
   async function resume() {
@@ -180,6 +280,37 @@
     }
   }
 
+  // Where the link under the pointer goes, or the one that has the focus: the one come to last.
+  let hovered = $state.raw<{ link: Element; url: string } | null>(null);
+  let focused = $state.raw<{ link: Element; url: string } | null>(null);
+  let latest = $state<'pointer' | 'focus'>('pointer');
+  const target = $derived.by(() => {
+    const url = (latest === 'pointer' ? (hovered ?? focused) : (focused ?? hovered))?.url;
+    return url ? describeTarget(url) : null;
+  });
+  function linkAt(event: Event): { link: Element; url: string } | null {
+    const link = (event.target as Element | null)?.closest?.('a[href]');
+    return link ? { link, url: link.getAttribute('href') ?? '' } : null;
+  }
+
+  // Scrolling also brings a link under a pointer that rests, which is not to come to it.
+  let scrolled = false;
+  let pointerAt = '';
+  function onpointer(event: MouseEvent) {
+    const here = `${event.screenX},${event.screenY}`;
+    const over = event.type === 'mouseover';
+    const moved = here !== pointerAt || (over && !scrolled);
+    pointerAt = here;
+    if (over) hovered = linkAt(event);
+    if (!moved) return;
+    scrolled = false;
+    if (hovered) latest = 'pointer';
+  }
+  function onfocusin(event: FocusEvent) {
+    focused = linkAt(event);
+    if (focused) latest = 'focus';
+  }
+
   /** Links open outside the app; if that is not possible the address is copied instead. */
   async function onlinkclick(event: MouseEvent) {
     // A right click, and any other extra button, arrives as auxclick too. Only the middle one opens.
@@ -189,6 +320,10 @@
     event.preventDefault();
     const url = link.getAttribute('href') ?? '';
     if (await openExternal(url)) return;
+    if (hasControl(url)) {
+      notice = `Could not open the link from here. Its address is ${displayText(url)}`;
+      return;
+    }
     try {
       await navigator.clipboard.writeText(url);
       notice = `Could not open the link from here, so its address was copied: ${url}`;
@@ -212,7 +347,7 @@
       type="button"
       class="ui-btn primary"
       disabled={!canResume || resuming}
-      title={canResume ? `Resume in ${summary.projectDir || 'its folder'}` : 'No launch profile can resume this session'}
+      title={canResume ? `Resume in ${displayText(summary.projectDir) || 'its folder'}` : 'No launch profile can resume this session'}
       onclick={resume}
     >
       Resume
@@ -222,9 +357,9 @@
   {#if error}
     <div class="problem" role="alert" data-testid="resume-error">
       <strong>Could not resume this session.</strong>
-      <span>{error}</span>
+      <span>{shownError(error)}</span>
       {#if summary.projectDir}
-        <span>Folder: <span class="mono">{summary.projectDir}</span></span>
+        <span>Folder: <span class="mono">{displayText(summary.projectDir)}</span></span>
       {/if}
       <span>If the folder was moved or deleted, put it back and try again, or start a new session somewhere else.</span>
     </div>
@@ -233,13 +368,34 @@
     <p class="notice" role="status">{notice}</p>
   {/if}
 
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="entries" bind:this={scroller} onclick={onlinkclick} onauxclick={onlinkclick}>
-    {#if loadError}
+  {#if loadError && entries !== null}
+    <div class="problem" role="alert">
+      <strong>The transcript could not be read again.</strong>
+      <span>{shownError(loadError)}</span>
+      <span>What was read before is shown.</span>
+      <button type="button" class="ui-btn retry" disabled={reading} onclick={retry}>Try again</button>
+    </div>
+  {/if}
+
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
+  <div
+    class="entries"
+    bind:this={scroller}
+    onclick={onlinkclick}
+    onauxclick={onlinkclick}
+    onmouseover={onpointer}
+    onmousemove={onpointer}
+    onmouseleave={() => (hovered = null)}
+    {onfocusin}
+    onfocusout={() => (focused = null)}
+    {onscroll}
+  >
+    {#if loadError && entries === null}
       <div class="ui-empty" role="alert">
         <h2>The transcript could not be read</h2>
-        <p>{loadError}</p>
+        <p>{shownError(loadError)}</p>
         <p>The session itself is untouched. You can still resume it.</p>
+        <button type="button" class="ui-btn" disabled={reading} onclick={retry}>Try again</button>
       </div>
     {:else if entries === null}
       <p class="ui-subtle loading">Reading the transcript…</p>
@@ -256,12 +412,14 @@
       {#each entries as entry, index (keys[index])}
         <svelte:boundary onerror={(err, reset) => onrendererror(keys[index], err, reset)}>
           {@const iso = isoTime(entry.timestampMs)}
+          {@const key = keys[index]}
+          {@const hidden = entry.blocks.length - shown[key]}
           {@const toolOnly = entry.blocks.every((b) => b.kind === 'tool_result')}
           <article class="entry" class:tool-only={toolOnly} data-role={entry.role} data-testid="entry">
             {#if !toolOnly}
               <header>
                 <span class="who">{who(entry)}</span>
-                {#if entry.model}<span class="mono ui-subtle">{entry.model}</span>{/if}
+                {#if entry.model}<span class="mono ui-subtle">{displayText(entry.model)}</span>{/if}
                 {#if entry.timestampMs && iso}
                   <time class="ui-num ui-subtle" datetime={iso}>
                     {absoluteTime(entry.timestampMs)}
@@ -269,40 +427,51 @@
                 {/if}
               </header>
             {/if}
-            {#each entry.blocks as block, i (i)}
+            {#each hidden > 0 ? entry.blocks.slice(0, shown[key]) : entry.blocks as block, i (i)}
+              {@const fold = `${i}:${key}`}
               {#if block.kind === 'text'}
                 <div class="md"><MarkdownBlock text={block.text} {whenNear} {keepPlace} /></div>
               {:else if block.kind === 'thinking'}
-                <details class="fold">
+                <details class="fold" use:startFold={fold} ontoggle={(e) => onfold(e, fold)}>
                   <summary>Thinking</summary>
                   <div class="plain">{block.text}</div>
                 </details>
               {:else if block.kind === 'tool_use'}
                 <div class="tool">
-                  <div class="tool-name"><Wrench size={12} aria-hidden="true" /> {block.name}</div>
+                  <div class="tool-name"><Wrench size={12} aria-hidden="true" /> {displayText(block.name)}</div>
                   <pre>{block.inputPreview}</pre>
                 </div>
               {:else}
-                <details class="fold" class:failed={block.isError}>
+                <details class="fold" class:failed={block.isError} use:startFold={fold} ontoggle={(e) => onfold(e, fold)}>
                   <summary>
                     <span class="label">{block.isError ? 'Tool error' : 'Tool result'}</span>
-                    <span class="mono ui-truncate preview">{firstLine(block.preview)}</span>
+                    <span class="mono ui-truncate preview">{displayText(firstLine(block.preview).replace(/\t/g, ' '))}</span>
                   </summary>
                   <pre>{block.preview}</pre>
                 </details>
               {/if}
             {/each}
+            {#if hidden > 0}
+              <button type="button" class="ui-btn more" onclick={() => showMore(key)}>
+                Show {Math.min(hidden, ENTRY_BLOCKS)} more of the {hidden.toLocaleString('en')} parts of this entry that are not shown
+              </button>
+            {/if}
           </article>
           {#snippet failed(err)}
             <div class="entry problem" role="alert" data-testid="entry-error">
               <strong>This entry could not be shown.</strong>
-              <span>{reason(err)}</span>
+              <span>{shownError(reason(err))}</span>
             </div>
           {/snippet}
         </svelte:boundary>
       {/each}
     {/if}
   </div>
+  {#if target}
+    <p class="target" data-testid="link-target">
+      Opens {#if target.host}<strong>{target.host}</strong>{' '}{/if}<span class="mono">{target.address}</span>
+    </p>
+  {/if}
 </div>
 
 <style>
@@ -352,6 +521,40 @@
     font-size: var(--fs-sm);
     color: var(--fg-muted);
     overflow-wrap: anywhere;
+  }
+  .retry {
+    align-self: flex-start;
+    margin-top: var(--sp-1);
+  }
+  /* Over the list, not beside it: showing it moves nothing, the link included. */
+  .target {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    max-width: 100%;
+    max-height: 40%;
+    margin: 0;
+    padding: var(--sp-1) var(--sp-3);
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-left: 0;
+    border-bottom: 0;
+    border-top-right-radius: var(--radius);
+    background: var(--surface-2);
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
+  .target strong {
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .more {
+    height: auto;
+    min-height: 26px;
+    margin-top: var(--sp-1);
+    white-space: normal;
   }
   .entries {
     flex: 1;
@@ -427,6 +630,8 @@
   }
   .md :global(a) {
     color: var(--accent);
+    /* Text before it cannot change the order in which the address in it is shown. */
+    unicode-bidi: isolate;
   }
   .md :global(code),
   pre {

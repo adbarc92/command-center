@@ -24,7 +24,8 @@ describe('renderMarkdown: ordinary Markdown', () => {
     expect(a.getAttribute('href')).toBe('https://example.com/a?b=1&c=2');
     expect(a.getAttribute('rel')).toBe('noopener noreferrer');
     expect(a.getAttribute('target')).toBe('_blank');
-    expect(a.getAttribute('title')).toBe('Docs');
+    // The transcript's own title could name another address; see markdown-links.test.ts.
+    expect(a.hasAttribute('title')).toBe(false);
     expect(dom('<https://example.com>').querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer');
   });
 });
