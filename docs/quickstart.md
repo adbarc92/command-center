@@ -252,7 +252,6 @@ These are the keys the app takes; the others go to the terminal that has the key
 | Run a command | Ctrl+Shift+P | Shift+Cmd+P |
 | Next session waiting on you | Ctrl+Shift+J | Cmd+J |
 | Return to where you were | Ctrl+Shift+H | Shift+Cmd+H |
-| Recent sessions; the other way | Ctrl+Tab; Ctrl+Shift+Tab | Ctrl+Tab; Ctrl+Shift+Tab |
 | Back; Forward | Ctrl+Shift+[; Ctrl+Shift+] | Cmd+[; Cmd+] |
 | New session | Ctrl+Shift+N | Shift+Cmd+N |
 | Resume this session | Ctrl+Shift+R | Shift+Cmd+R |
@@ -261,7 +260,7 @@ These are the keys the app takes; the others go to the terminal that has the key
 | Search all history | Ctrl+Shift+Y | Shift+Cmd+Y |
 | Split, or join | Ctrl+Shift+\\ | Cmd+\\ |
 | Go to the next group | Ctrl+Shift+G | Shift+Cmd+G |
-| Next tab; Previous tab | Ctrl+Shift+PageDown; Ctrl+Shift+PageUp | Ctrl+Shift+PageDown; Ctrl+Shift+PageUp |
+| Next tab; Previous tab | Ctrl+Tab; Ctrl+Shift+Tab | Ctrl+Tab; Ctrl+Shift+Tab |
 | Close tab | Ctrl+Shift+W | Shift+Cmd+W |
 | From a terminal to its tab | Ctrl+Shift+L | Ctrl+Shift+L |
 | Go to the explorer | Ctrl+Shift+E | Shift+Cmd+E |
@@ -269,8 +268,12 @@ These are the keys the app takes; the others go to the terminal that has the key
 | Filter the explorer | Ctrl+Shift+F | Shift+Cmd+F |
 | Settings | Ctrl+, | Cmd+, |
 
-On Windows and Linux, pressing Ctrl+K twice in a terminal sends it to the program there. For
-Recent sessions, hold Ctrl, press Tab to move, and let go to switch.
+On Windows and Linux, pressing Ctrl+K twice in a terminal sends it to the program there. Next tab
+and Previous tab go on into the next or previous group at the end of one. "Recent sessions" has no
+key: run it as a command, move with the arrow keys, and press Enter.
+
+In a terminal, Shift+Enter sends a backslash and a line end, which starts a new line in Claude
+Code. Other programs may take it differently: a shell runs the line.
 
 ---
 

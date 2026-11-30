@@ -44,11 +44,11 @@ Two terms are used throughout:
   the folder a session started in, and it shows no prompt-cache status.
 - **Other tools that consolidate sessions are paid, or are not built around Claude Code
   first.**
-- **Nothing shows how long the prompt cache has left.** The *prompt cache* is the
+- **The time the prompt cache has left is rarely shown.** The *prompt cache* is the
   provider's short-lived store of the conversation so far. While it is warm, continuing
   a session is billed at a fraction of the normal input price. Once it expires (goes
-  *cold*), the next message pays full price to send the whole conversation again. No
-  tool shows, per session and at a glance, how long until that happens.
+  *cold*), the next message pays full price to send the whole conversation again. Few
+  tools show, per session and at a glance, how long until that happens.
 
 ## Features and status
 
