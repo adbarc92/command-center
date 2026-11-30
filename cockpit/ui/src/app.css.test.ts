@@ -89,8 +89,8 @@ describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
         expect(contrast(t(mark), t(surface)), `${mark} on ${surface}`).toBeGreaterThanOrEqual(3);
       }
     }
-    for (const surface of ['surface-0', 'surface-1']) {
-      expect(contrast(t('border-strong'), t(surface)), `border-strong on ${surface}`).toBeGreaterThanOrEqual(2.8);
+    for (const surface of ['surface-0', 'surface-1', 'surface-2']) {
+      expect(contrast(t('border-strong'), t(surface)), `border-strong on ${surface}`).toBeGreaterThanOrEqual(3);
     }
   });
 
@@ -100,5 +100,27 @@ describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
         expect(contrast(t(ansi), t('surface-0')), ansi).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+});
+
+describe('a colour that is only for shapes', () => {
+  /** The rules that set `property` to the token. */
+  const rules = (property: string, token: string) =>
+    [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, , body]) => new RegExp(`(?:^|[\\s;])${property}:\\s*var\\(--${token}\\)`).test(body))
+      .map(([, selector]) => selector.replace(/\/\*[^]*?\*\//g, '').trim().replace(/\s+/g, ' '));
+
+  it('is never the colour of words: --wait-mark colours state marks, --heat the fuse', () => {
+    expect(rules('color', 'wait-mark')).toEqual([".ui-state[data-state='approval'], .ui-state[data-state='turn']"]);
+    expect(rules('color', 'heat-(?:hot|warm|cooling|cold)')).toEqual([]);
+  });
+
+  it('and words’ colour is not that of a dot: in the light theme it looks brown', () => {
+    expect(rules('background', 'st-waiting')).toEqual([]);
+    expect(rules('background', 'wait-mark')).toEqual(['.ui-wait-dot', ".ui-dot[data-tone='waiting']"]);
+  });
+
+  it('nor is the accent the colour of words on its own wash', () => {
+    expect(rules('color', 'accent')).toEqual([]);
   });
 });

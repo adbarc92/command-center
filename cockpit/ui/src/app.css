@@ -28,7 +28,7 @@
   --surface-3: #343b42; /* hover */
   --surface-4: #3b444c; /* selected, pressed */
   --border: #3c444c;
-  --border-strong: #66717b; /* the edge of a control */
+  --border-strong: #74808a; /* the edge of a control */
 
   /* Text. */
   --fg: #e2e6e9;
@@ -124,6 +124,10 @@
   --control-sm-h: 24px;
   --glyph: 14px; /* the state mark, and its smaller form on tabs */
   --glyph-sm: 8px;
+  --goto-w: 460px; /* the top bar's go-to field */
+  --goto-min-w: 160px;
+  --settings-nav-w: 176px;
+  --settings-page-w: 820px;
   --radius: 4px;
   --radius-sm: 3px;
   --radius-pop: 6px;
@@ -136,6 +140,7 @@
 
   --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.45);
   --scrim: rgba(8, 10, 12, 0.55); /* dims the workbench behind a modal */
+  --thumb: #56616b; /* of a scrollbar */
 
   color-scheme: dark;
   font-family: var(--font-ui);
@@ -156,7 +161,7 @@
       --surface-3: #d8dde1;
       --surface-4: #c9d1d7;
       --border: #c3cad0;
-      --border-strong: #7f8a93;
+      --border-strong: #737e87;
 
       --fg: #1b2126;
       --fg-muted: #434e57;
@@ -211,6 +216,7 @@
 
       --shadow-pop: 0 10px 30px rgba(30, 40, 50, 0.22);
       --scrim: rgba(30, 38, 45, 0.35);
+      --thumb: #9aa5ad;
   }
 }
 
@@ -223,7 +229,7 @@
     --surface-3: #d8dde1;
     --surface-4: #c9d1d7;
     --border: #c3cad0;
-    --border-strong: #7f8a93;
+    --border-strong: #737e87;
 
     --fg: #1b2126;
     --fg-muted: #434e57;
@@ -278,6 +284,7 @@
 
     --shadow-pop: 0 10px 30px rgba(30, 40, 50, 0.22);
     --scrim: rgba(30, 38, 45, 0.35);
+    --thumb: #9aa5ad;
 }
 
 * {
@@ -309,6 +316,13 @@ textarea {
   color: inherit;
 }
 
+input[type='checkbox'],
+input[type='radio'] {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 ::selection {
   background: var(--accent-wash);
 }
@@ -317,13 +331,22 @@ textarea {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* On a fill of its own, a ring inside would not be seen. */
+.ui-btn.primary:focus-visible,
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible {
+  outline-offset: 2px;
+}
+.ui-solid:focus-visible {
+  outline-color: currentColor;
+}
 
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--surface-4);
+  background: var(--thumb);
   border: 2px solid transparent;
   background-clip: padding-box;
   border-radius: 5px;
@@ -506,7 +529,7 @@ textarea {
   padding: 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: transparent;
   font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--fg);
@@ -650,6 +673,9 @@ textarea {
   color: var(--urgent-ink);
   font-weight: 600;
 }
+.ui-solid :is(.ui-state, .ui-count, .ui-kbd) {
+  color: inherit;
+}
 /* The waiting dot of a tab. */
 .ui-wait-dot {
   flex: none;
@@ -703,7 +729,7 @@ textarea {
   animation: ui-breathe 1.6s ease-in-out infinite;
 }
 .ui-dot[data-tone='waiting'] {
-  background: var(--st-waiting);
+  background: var(--wait-mark);
 }
 .ui-dot[data-tone='idle'] {
   background: transparent;
@@ -756,7 +782,7 @@ textarea {
 }
 .ui-badge[data-tone='info'] {
   background: var(--accent-wash);
-  color: var(--accent);
+  color: var(--fg);
 }
 
 /* The cache fuse: a 2px track whose fill shrinks as the cache's time runs out.
@@ -788,18 +814,16 @@ textarea {
 .ui-fuse[data-heat='cold']::after {
   width: 0;
 }
-/* Text in the same heat colours, for the time-left readout. */
-[data-heat-text='hot'] {
-  color: var(--heat-hot);
-}
+/* The time left, in words: the colours above, in the shades that text can be read in. */
+[data-heat-text='hot'],
 [data-heat-text='warm'] {
-  color: var(--heat-warm);
+  color: var(--st-waiting);
 }
 [data-heat-text='cooling'] {
-  color: var(--heat-cooling);
+  color: var(--urgent);
 }
 [data-heat-text='cold'] {
-  color: var(--heat-cold);
+  color: var(--cold);
 }
 
 /* ── small pieces ───────────────────────────────────────────────────────── */
@@ -872,7 +896,7 @@ textarea {
 }
 .ui-notice[data-tone='info'] {
   background: var(--accent-wash);
-  color: var(--accent);
+  color: var(--fg);
 }
 
 @keyframes ui-breathe {
@@ -882,6 +906,22 @@ textarea {
   }
   50% {
     opacity: 0.4;
+  }
+}
+
+/* Where the system picks the colours, backgrounds go: what is a mark by its fill keeps it. */
+@media (forced-colors: active) {
+  .ui-wait-dot,
+  .ui-dot,
+  .ui-fuse,
+  .ui-fuse::after,
+  .ui-solid,
+  .ui-profile {
+    forced-color-adjust: none;
+  }
+  :is(.ui-row.selected, .ui-row[aria-selected='true'], .ui-tab.active, .ui-tab[aria-selected='true']):not(:focus-visible) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
   }
 }
 

@@ -33,6 +33,7 @@
 
   let navEl = $state<HTMLElement | null>(null);
   const chord = (id: CommandId) => workbench.store?.prefs.chord(id) ?? '';
+  const aria = (id: CommandId) => workbench.store?.prefs.binding(id).aria || undefined;
   const hint = (label: string, id: CommandId) => (chord(id) ? `${label} (${chord(id)})` : label);
 
   function describe(e: NavEntry): string {
@@ -59,7 +60,9 @@
     <button
       type="button"
       class="ui-icon-btn"
-      aria-label="Show or hide the explorer"
+      aria-label="Explorer"
+      aria-expanded={active === 'sessions' && !!workbench.store?.explorerOpen}
+      aria-keyshortcuts={aria('toggleExplorer')}
       title={hint('Show or hide the explorer', 'toggleExplorer')}
       disabled={!workbench.can('toggleExplorer') || active !== 'sessions'}
       onclick={(e) => workbench.run('toggleExplorer', { pointer: byPointer(e) })}
@@ -78,7 +81,7 @@
           onclick={() => onselect(e.id)}
           {onkeydown}
         >
-          {e.label}
+          <span class="label" data-label={e.label}>{e.label}</span>
           {#if e.badge}
             <span class="count ui-num" data-testid="nav-badge-{e.id}" aria-hidden="true">{e.badge > 99 ? '99+' : e.badge}</span>
           {/if}
@@ -90,6 +93,7 @@
       type="button"
       class="ui-icon-btn"
       aria-label="Back"
+      aria-keyshortcuts={aria('back')}
       title={hint('Back', 'back')}
       disabled={!workbench.can('back')}
       onclick={(e) => workbench.run('back', { pointer: byPointer(e) })}
@@ -100,6 +104,7 @@
       type="button"
       class="ui-icon-btn"
       aria-label="Forward"
+      aria-keyshortcuts={aria('forward')}
       title={hint('Forward', 'forward')}
       disabled={!workbench.can('forward')}
       onclick={(e) => workbench.run('forward', { pointer: byPointer(e) })}
@@ -112,13 +117,15 @@
     class="goto"
     data-testid="goto"
     aria-haspopup="dialog"
+    aria-keyshortcuts={aria('switcher')}
+    title={hint('Go to a session, folder or command', 'switcher')}
     disabled={!workbench.can('switcher')}
     onclick={(e) => workbench.run('switcher', { pointer: byPointer(e) })}
   >
     <Search size={14} aria-hidden="true" />
     <span class="ui-truncate">Go to a session, folder or command</span>
     <span class="ui-spacer"></span>
-    <kbd class="ui-kbd">{chord('switcher')}</kbd>
+    {#if chord('switcher')}<kbd class="ui-kbd" aria-hidden="true">{chord('switcher')}</kbd>{/if}
   </button>
   <div class="side"></div>
 </header>
@@ -127,7 +134,7 @@
   .topbar {
     flex: none;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(200px, 460px) minmax(0, 1fr);
+    grid-template-columns: minmax(max-content, 1fr) minmax(var(--goto-min-w), var(--goto-w)) minmax(0, 1fr);
     align-items: center;
     gap: var(--sp-2);
     height: var(--topbar-h);
@@ -158,6 +165,17 @@
     background: var(--surface-3);
     color: var(--fg);
   }
+  /* Bold is wider. Room is kept for it, so nothing moves when another one is current. */
+  .label {
+    display: inline-grid;
+  }
+  .label::after {
+    content: attr(data-label);
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    font-weight: 600;
+  }
   .entry[aria-current] {
     color: var(--fg);
     font-weight: 600;
@@ -170,7 +188,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: 26px;
+    height: var(--control-h);
     min-width: 0;
     padding: 0 var(--sp-2);
     border: 1px solid var(--border-strong);
@@ -180,6 +198,11 @@
     cursor: pointer;
   }
   .goto:hover:not(:disabled) {
+    background: var(--surface-0);
     color: var(--fg);
+  }
+  .goto:disabled {
+    color: var(--fg-faint);
+    cursor: default;
   }
 </style>
