@@ -73,6 +73,8 @@ const EARLY_EXITS_MAX = 256;
 const DEFAULT_SIZE = { cols: 100, rows: 30 };
 /** Where the sizes of running terminals outlive a reload of the window. */
 const SIZES_KEY = 'command-center.pty-sizes';
+/** Where the sessions that terminals have moved to, and the tabs, outlive a reload of the window. */
+const HOSTS_KEY = 'command-center.pty-hosts';
 /** How often a file that could not be read is asked for again, and how many times. */
 const UNREAD_RETRY_MAX_MS = 300_000;
 const UNREAD_RETRIES = 10;
@@ -169,6 +171,18 @@ interface Follow {
   beside: Set<string>;
 }
 
+/** What a terminal hosts now. The backend knows only what it was started for. */
+interface Hosted {
+  sessionId: string | null;
+  title: string | null;
+  plain: Follow['plain'];
+  left: Follow['left'];
+}
+
+interface Remembered extends Pick<SessionsUiState, 'openTabs' | 'selectedTab'> {
+  hosts: Record<string, Hosted>;
+}
+
 /** Where the operator was when something was started. */
 interface Mark {
   selectedTab: string | null;
@@ -236,6 +250,23 @@ function readSizes(): Map<string, TerminalSize> {
   return sizes;
 }
 
+function readRemembered(): Remembered {
+  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null };
+  const textOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(HOSTS_KEY) ?? '{}') as Partial<Record<keyof Remembered, unknown>>;
+    remembered.openTabs = asStringArray(saved.openTabs);
+    if (typeof saved.selectedTab === 'string') remembered.selectedTab = saved.selectedTab;
+    for (const [ptyId, h] of Object.entries((saved.hosts ?? {}) as Record<string, Hosted | null>)) {
+      const valid = h && textOrNull(h.sessionId) && textOrNull(h.title) && textOrNull(h.left);
+      if (valid && (h.plain === null || textOrNull(h.plain?.title))) remembered.hosts[ptyId] = h;
+    }
+  } catch {
+    // Nothing remembered: the sessions are the ones the backend knows, and the tabs the saved ones.
+  }
+  return remembered;
+}
+
 export class SessionsStore {
   readonly api: SessionsApi;
   #clock: Clock;
@@ -296,6 +327,8 @@ export class SessionsStore {
   /** Counts what the operator does in running terminals. */
   #uses = 0;
   #sizes = readSizes();
+  /** From before a reload of the window. Its `hosts` go once the terminals have been listed. */
+  #remembered = readRemembered();
   #pollHandle: unknown = null;
   #tickHandle: unknown = null;
   #active = true;
@@ -737,9 +770,12 @@ export class SessionsStore {
 
   #setHosted(changes: readonly { pty: PtyInfo; sessionId: string | null; title: string | null }[]): void {
     const byPty = new Map(changes.map(({ pty, sessionId, title }) => [pty.ptyId, { sessionId, title }]));
+    // Of several terminals claiming one session, the tab shows one; the others take no tab with them.
+    const shown = changes.filter(({ pty }) => !pty.sessionId || this.hostBySession.get(pty.sessionId)?.ptyId === pty.ptyId);
     for (const { pty } of changes) this.#noteEnded(pty);
     this.ptys = this.ptys.map((p) => (byPty.has(p.ptyId) ? { ...p, ...byPty.get(p.ptyId) } : p));
-    this.#moveTabs(new Map(changes.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
+    this.#moveTabs(new Map(shown.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
+    this.#remember();
   }
   /** No terminal here runs its session any more. What it wrote until now was its own. */
   #noteEnded(pty: PtyInfo): void {
@@ -819,7 +855,8 @@ export class SessionsStore {
   /** Takes over terminals that were already running in the backend. */
   #adopt(list: readonly PtyInfo[]): void {
     const known = new Set(this.ptys.map((p) => p.ptyId));
-    const fresh = list.filter((p) => !known.has(p.ptyId)).map((p) => this.#withExit(p));
+    const fresh = list.filter((p) => !known.has(p.ptyId)).map((p) => this.#withExit(this.#asRemembered(p)));
+    this.#remembered.hosts = {};
     for (const p of fresh) {
       if (!p.alive) this.#noteEnded(p);
       const ch = this.#channel(p.ptyId);
@@ -828,6 +865,15 @@ export class SessionsStore {
       ch.pendingBytes = 0;
     }
     if (fresh.length) this.ptys = [...this.ptys, ...fresh];
+  }
+
+  /** A pty as the backend described it, hosting what it did before the window was reloaded. */
+  #asRemembered(info: PtyInfo): PtyInfo {
+    const host = this.#remembered.hosts[info.ptyId];
+    if (!host) return info;
+    const { sessionId, title, plain, left } = host;
+    Object.assign(this.#follow(info.ptyId), { plain, left });
+    return { ...info, sessionId, title };
   }
 
   /**
@@ -1300,16 +1346,19 @@ export class SessionsStore {
 
   #restoreUi(): void {
     const saved = (this.#config.value.ui?.sessions ?? {}) as Partial<Record<keyof SessionsUiState, unknown>>;
+    // A reload can come before the last change was saved. The tabs then still are as remembered.
+    const remembered = this.#restored ? null : this.#remembered;
     if (typeof saved.sidebarWidth === 'number') {
       this.sidebarWidth = clamp(saved.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
     }
     if (typeof saved.inspectorOpen === 'boolean') this.inspectorOpen = saved.inspectorOpen;
     this.collapsed = new Set(asStringArray(saved.collapsed));
     // Tabs opened before the saved layout arrived stay, after the restored ones.
-    const restored = asStringArray(saved.openTabs).filter((k) => k.startsWith('s:') || k.startsWith('t:'));
+    const open = [...(remembered?.openTabs ?? []), ...asStringArray(saved.openTabs)];
+    const restored = open.filter((k) => k.startsWith('s:') || k.startsWith('t:'));
     this.tabs = [...new Set([...restored, ...this.tabs])];
     if (!this.selectedTab) {
-      const wanted = typeof saved.selectedTab === 'string' ? saved.selectedTab : null;
+      const wanted = remembered?.selectedTab ?? (typeof saved.selectedTab === 'string' ? saved.selectedTab : null);
       this.selectedTab = wanted && this.tabs.includes(wanted) ? wanted : (this.tabs[0] ?? null);
     }
     this.#restored = true;
@@ -1327,5 +1376,21 @@ export class SessionsStore {
     this.#config.update((draft) => {
       draft.ui = { ...draft.ui, sessions: ui };
     });
+    this.#remember();
+  }
+
+  /** Keeps what a reload of the window would lose. */
+  #remember(): void {
+    const hosts = { ...this.#remembered.hosts };
+    for (const { ptyId, sessionId, title } of this.ptys) {
+      const follow = this.#follows.get(ptyId);
+      hosts[ptyId] = { sessionId, title, plain: follow?.plain ?? null, left: follow?.left ?? null };
+    }
+    const remembered: Remembered = { hosts, openTabs: this.tabs, selectedTab: this.selectedTab };
+    try {
+      sessionStorage.setItem(HOSTS_KEY, JSON.stringify(remembered));
+    } catch {
+      // Only a reload of the window would have used it.
+    }
   }
 }

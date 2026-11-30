@@ -1937,3 +1937,180 @@ describe('consent and look-alike hosts', () => {
     expect(api.callsTo('ptySpawn')).toHaveLength(1);
   });
 });
+
+describe('terminals that moved to another session, after the window is reloaded', () => {
+  type World = ReturnType<typeof setup>;
+  const tick = async ({ clock }: World) => {
+    clock.advance(POLL_MS);
+    await settle();
+  };
+  const view = ({ store }: World) => [store.tabs, store.selectedTab, store.selected?.pty?.ptyId ?? null];
+  const hosts = ({ store }: World) => Object.fromEntries(store.ptys.map((p) => [p.ptyId, p.sessionId]));
+
+  /** The page goes and comes back. The backend still has the session each terminal was started for. */
+  function reload(from: World, over: { config?: Partial<AppConfig> } = {}): World {
+    from.store.stop();
+    const again = setup({ sessions: from.api.sessions, ptys: from.api.ptys, config: from.config.saved(), ...over });
+    again.api.live = from.api.live;
+    return again;
+  }
+
+  /** X, started for A, is on B after /clear; A runs again in a newer terminal, Y, and is in front. */
+  async function duplicateClaim() {
+    const w = setup({ sessions: [summary({ id: 'A', title: 'a' }), summary({ id: 'B', title: 'b' })], ptys: [ptyInfo({ ptyId: 'X', sessionId: 'A' })] });
+    await w.store.start();
+    w.store.openSession('A');
+    w.api.live = [liveSession({ sessionId: 'B', ptyId: 'X' })];
+    await tick(w);
+    w.api.spawnImpl = async (req) => ptyInfo({ ptyId: 'Y', sessionId: req.sessionId ?? null, startedAtMs: T0 });
+    await w.store.resume('A');
+    w.api.ptys = [...w.api.ptys, ptyInfo({ ptyId: 'Y', sessionId: 'A', startedAtMs: T0 })];
+    w.api.live = [liveSession({ sessionId: 'B', ptyId: 'X' }), liveSession({ sessionId: 'A', ptyId: 'Y' })];
+    await tick(w);
+    await settle();
+    expect(view(w)).toEqual([['s:B', 's:A'], 's:A', 'Y']);
+    return w;
+  }
+
+  it('keep their tabs, also when the old session has since been resumed in another one', async () => {
+    const again = reload(await duplicateClaim());
+    const answer = deferred<Awaited<ReturnType<FakeApi['liveImpl']>>>();
+    again.api.liveImpl = () => answer.promise;
+    await again.store.start();
+    await settle();
+    for (let i = 0; i < 4; i++) {
+      expect(view(again)).toEqual([['s:B', 's:A'], 's:A', 'Y']);
+      expect(hosts(again)).toEqual({ X: 'B', Y: 'A' });
+      expect(again.store.statusOf('A').reason).not.toBe('Ended');
+      answer.resolve(again.api.live);
+      await tick(again);
+    }
+  });
+
+  it('stay within reach when an agent run inside one claims to be the main one', async () => {
+    const before = await duplicateClaim();
+    before.api.live = [...before.api.live, liveSession({ sessionId: 'nested', ptyId: 'X' })];
+    await tick(before);
+    const again = reload(before);
+    await again.store.start();
+    for (let i = 0; i < 4; i++) await tick(again);
+    expect(view(again)).toEqual([['s:B', 's:A'], 's:A', 'Y']);
+    again.store.selectTab('s:B');
+    expect(again.store.selected?.pty?.ptyId).toBe('X');
+  });
+
+  it('keep their tabs when one has taken over the session another was started for', async () => {
+    const w = setup({
+      sessions: ['B', 'D', 'N'].map((id) => summary({ id, title: id })),
+      ptys: [ptyInfo({ ptyId: 'X', sessionId: 'D' }), ptyInfo({ ptyId: 'Y', sessionId: 'B', startedAtMs: T0 })],
+    });
+    await w.store.start();
+    w.store.openSession('B');
+    w.store.openSession('D');
+    w.api.live = [liveSession({ sessionId: 'N', ptyId: 'Y' })];
+    await tick(w);
+    w.api.live = [liveSession({ sessionId: 'N', ptyId: 'Y' }), liveSession({ sessionId: 'B', ptyId: 'X' })];
+    await tick(w);
+    expect(view(w)).toEqual([['s:N', 's:B'], 's:B', 'X']);
+
+    const again = reload(w);
+    await again.store.start();
+    for (let i = 0; i < 3; i++) {
+      await tick(again);
+      expect(view(again)).toEqual([['s:N', 's:B'], 's:B', 'X']);
+      expect(hosts(again)).toEqual({ X: 'B', Y: 'N' });
+    }
+    // And after one more.
+    const third = reload(again);
+    await third.store.start();
+    await tick(third);
+    expect(view(third)).toEqual([['s:N', 's:B'], 's:B', 'X']);
+  });
+
+  it('keep their tabs when the settings were not saved in time, or at all', async () => {
+    const w = await duplicateClaim();
+    const again = reload(w, { config: { ui: { sessions: { openTabs: ['s:A'], selectedTab: 's:A' } } } });
+    await again.store.start();
+    await tick(again);
+    expect(view(again)).toEqual([['s:B', 's:A'], 's:A', 'Y']);
+
+    again.store.selectTab('s:B');
+    again.store.closeTab('s:A');
+    const third = reload(again, { config: { ui: { sessions: { openTabs: ['s:A', 's:other'], selectedTab: 's:A' } } } });
+    third.api.sessions = [...third.api.sessions, summary({ id: 'other' })];
+    await third.store.start();
+    await tick(third);
+    expect(third.store.selected?.pty?.ptyId).toBe('X');
+    expect(third.store.tabs).toContain('s:other'); // saved, so never dropped
+  });
+
+  it('are still given back when they were plain ones, once the agent ends', async () => {
+    const w = setup({ sessions: [summary({ id: 'byhand' })], ptys: [ptyInfo({ ptyId: 'p1', title: 'Terminal' })] });
+    await w.store.start();
+    w.store.openTerminal('p1');
+    w.api.live = [liveSession({ sessionId: 'byhand', ptyId: 'p1' })];
+    await tick(w);
+    expect(view(w)).toEqual([['s:byhand'], 's:byhand', 'p1']);
+    const again = reload(w);
+    again.api.live = [];
+    await again.store.start();
+    await settle();
+    expect(view(again)).toEqual([['s:byhand'], 's:byhand', 'p1']);
+    await tick(again);
+    expect(view(again)).toEqual([['t:p1'], 't:p1', 'p1']);
+    expect(again.store.terminals).toMatchObject([{ ptyId: 'p1', title: 'Terminal', sessionId: null }]);
+    // Plain again, it stays so.
+    const third = reload(again);
+    await third.store.start();
+    await settle();
+    expect(view(third)).toEqual([['t:p1'], 't:p1', 'p1']);
+  });
+
+  it('are still given back when an agent run inside had taken one over', async () => {
+    const w = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    await w.store.start();
+    w.store.openSession('a');
+    w.api.live = [liveSession({ sessionId: 'nested', ptyId: 'p1' })];
+    await tick(w);
+    expect(hosts(w)).toEqual({ p1: 'nested' });
+    const again = reload(w);
+    again.api.live = [...w.api.live, liveSession({ sessionId: 'a', ptyId: 'p1' })];
+    await again.store.start();
+    await tick(again);
+    expect(hosts(again)).toEqual({ p1: 'a' });
+    expect(view(again)).toEqual([['s:a'], 's:a', 'p1']);
+  });
+
+  it('leave the tab of the terminal it shows alone when nothing was remembered', async () => {
+    const w = await duplicateClaim();
+    for (const stored of [null, 'nope', 'null', '[]', '{"hosts":7,"openTabs":{},"selectedTab":1}', '{"hosts":{"X":null,"Y":{"sessionId":3}},"openTabs":[1]}']) {
+      const again = reload(w);
+      sessionStorage.clear();
+      if (stored !== null) sessionStorage.setItem('command-center.pty-hosts', stored);
+      const fresh = reload(again);
+      await fresh.store.start();
+      await tick(fresh);
+      expect(view(fresh), String(stored)).toEqual([['s:B', 's:A'], 's:A', 'Y']);
+      expect(hosts(fresh)).toEqual({ X: 'B', Y: 'A' });
+    }
+  });
+
+  it('are remembered until the terminals have been listed, and not for ever', async () => {
+    const w = await duplicateClaim();
+    const again = reload(w);
+    again.api.ptyList = async () => Promise.reject('busy');
+    await again.store.start();
+    again.store.selectTab('s:A');
+    const third = reload(again);
+    await third.store.start();
+    await tick(third);
+    expect(hosts(third)).toEqual({ X: 'B', Y: 'A' });
+
+    third.store.stop();
+    const last = setup({ sessions: w.api.sessions });
+    await last.store.start();
+    last.store.openSession('A');
+    expect(sessionStorage.getItem('command-center.pty-hosts') ?? '').not.toBe('');
+    expect(sessionStorage.getItem('command-center.pty-hosts')).not.toContain('"X"');
+  });
+});
