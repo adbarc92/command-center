@@ -155,6 +155,12 @@ describe('buildTree: what is shown by default', () => {
     expect(opened.projects[1].sessions).toHaveLength(3);
   });
 
+  it('counts all of a folder, also what is listed somewhere else', () => {
+    const [a] = projectTree(sessionsIn('C:/w/a', 12), [], [], { nowMs: T0, listedIds: new Set(['C:/w/a#0', 'C:/w/a#1']) }).projects;
+    expect(a.sessions.map((s) => s.id)).toEqual(['C:/w/a#2', 'C:/w/a#3', 'C:/w/a#4', 'C:/w/a#5', 'C:/w/a#6']);
+    expect(a).toMatchObject({ total: 12, count: 10, moreCount: 5, query: '' });
+  });
+
   it('renders nothing inside a collapsed project but keeps its count', () => {
     const [a] = projectTree(sessionsIn('C:/w/a', 12), [ptyInfo({ cwd: 'C:/w/a' })], [], {
       nowMs: T0,
@@ -239,6 +245,26 @@ describe('buildTree: filtering', () => {
     expect(named.projects.map((p) => [p.path, p.count]).sort()).toEqual([['C:/w/a', 1], ['C:/w/b', 0]]);
   });
 
+  it('finds sessions by every word, in any order, also in the branch, the model or the folder', () => {
+    const list = [
+      summary({ id: 'a', title: 'Retry the import', projectDir: 'C:/w/portal', gitBranch: 'fix/queue', model: 'claude-opus' }),
+      summary({ id: 'b', title: 'Import once', projectDir: 'C:/w/other' }),
+    ];
+    const found = (filter: string, workspaces: Workspace[] = []) =>
+      projectTree(list, [], workspaces, { nowMs: T0, filter }).projects.flatMap((p) => p.sessions.map((s) => s.id));
+    expect(found('import  retry')).toEqual(['a']);
+    expect(found('queue opus')).toEqual(['a']);
+    expect(found('portal import')).toEqual(['a']);
+    expect(found('client once', [ws('C:/w/other', { name: 'Client site' })])).toEqual(['b']);
+    expect(found('client retry', [ws('C:/w/other', { name: 'Client site' })])).toEqual([]);
+  });
+
+  it('says what is left of the filter for the sessions of a folder, and how many of them match in all', () => {
+    const tree = projectTree(sessionsIn('C:/w/alpha', 12, 0, 'alpha'), [], [], { nowMs: T0, filter: 'alpha task 1', listedIds: new Set(['alpha#1']) });
+    // The folder's name has "alpha"; the sessions have the rest: 1, 10 and 11, the first listed elsewhere.
+    expect(tree.projects[0]).toMatchObject({ query: 'task 1', total: 3, count: 2, moreCount: 0 });
+  });
+
   it('returns no projects when nothing matches', () => {
     expect(projectTree(data, [], [], { nowMs: T0, filter: 'zzz' }).projects).toEqual([]);
   });
@@ -252,12 +278,12 @@ describe('buildTree: filtering', () => {
 
   it('caps the rows of a broad filter and says how many it left out', () => {
     const many: SessionSummary[] = [];
-    for (let p = 0; p < 30; p++) many.push(...sessionsIn(`C:/w/p${p}`, 30, p * 1000, `p${p}`));
+    for (let p = 0; p < 310; p++) many.push(...sessionsIn(`C:/w/p${p}`, 6, p * 1000, `p${p}`));
     const tree = buildTree(groupProjects(many, [], []), { nowMs: T0, filter: 'task' });
     const rows = tree.projects.reduce((n, p) => n + p.sessions.length, 0);
     expect(rows).toBe(FILTER_MAX_ROWS);
     const revealable = tree.projects.reduce((n, p) => n + p.moreCount, 0);
-    expect(rows + revealable + tree.truncatedCount).toBe(900);
+    expect(rows + revealable + tree.truncatedCount).toBe(310 * 6);
     expect(tree.truncatedCount).toBeGreaterThan(0);
   });
 

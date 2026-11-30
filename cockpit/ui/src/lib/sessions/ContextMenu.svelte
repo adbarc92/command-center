@@ -1,7 +1,7 @@
 <script lang="ts" module>
   export interface MenuItem {
     label: string;
-    onselect: () => void;
+    onselect: (event: MouseEvent) => void;
     danger?: boolean;
     disabled?: boolean;
   }
@@ -57,6 +57,9 @@
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       list[(at - 1 + list.length) % list.length]?.focus();
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      list.at(event.key === 'Home' ? 0 : -1)?.focus();
     }
   }
 </script>
@@ -78,9 +81,9 @@
       class="ui-row"
       class:danger={item.danger}
       disabled={item.disabled}
-      onclick={() => {
+      onclick={(event) => {
         onclose();
-        item.onselect();
+        item.onselect(event);
       }}
     >
       {item.label}
@@ -91,7 +94,7 @@
 <style>
   .menu {
     position: fixed;
-    z-index: 50;
+    z-index: var(--z-menu);
     min-width: 180px;
     padding: var(--sp-1) 0;
     border: 1px solid var(--border-strong);
