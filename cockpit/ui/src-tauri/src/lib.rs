@@ -45,9 +45,52 @@ fn end_sessions_on_exit(host: &pty::PtyHost, event: &tauri::RunEvent) {
     }
 }
 
+#[cfg(desktop)]
+fn single_instance_can_start() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    session_bus_is_sound(address.as_deref())
+}
+
+/// On Linux the single-instance plugin talks over the session bus, and panics at start where the
+/// bus's address does not parse (some launchers set `disabled:` to turn the bus off). Only the
+/// ordinary form is let through; with any other, the app runs as it did without the plugin. A bus
+/// that merely cannot be reached is no trouble.
+#[cfg(desktop)]
+fn session_bus_is_sound(address: Option<&str>) -> bool {
+    let Some(address) = address else {
+        return true;
+    };
+    let mut options = address.split(',');
+    let socket = options.next().unwrap_or_default();
+    let is_socket = ["unix:path=", "unix:abstract="]
+        .iter()
+        .any(|kind| socket.len() > kind.len() && socket.starts_with(kind));
+    let is_guid = |option: &str| {
+        option
+            .strip_prefix("guid=")
+            .is_some_and(|guid| guid.len() == 32 && guid.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    is_socket && options.all(is_guid)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A second launch shows the window of the running app and exits. Two would overwrite each
+    // other's config and could resume one session twice. Registered first, so that the second
+    // process ends before it has started anything else.
+    #[cfg(desktop)]
+    let builder = if single_instance_can_start() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
+    } else {
+        builder
+    };
+    builder
         // SESSION ORGANIZER: the native folder picker behind `pick_folder`.
         .plugin(tauri_plugin_dialog::init())
         // SESSION ORGANIZER: the session index (with its summary cache), the pty host, the
@@ -101,6 +144,11 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             end_sessions_on_exit(&app_handle.state::<Arc<pty::PtyHost>>(), &event);
+            // The Dock icon of an app whose window is hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app_handle);
+            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 // `app_handle.exit(0)` below re-emits `ExitRequested`. Preventing that
                 // re-entry too would call this handler forever: the process never exits and
@@ -158,5 +206,79 @@ mod shutdown_guard_tests {
             !guard.should_prevent_exit(),
             "every later exit request must also be allowed through"
         );
+    }
+}
+
+#[cfg(test)]
+mod single_instance_tests {
+    use super::session_bus_is_sound;
+
+    /// This file's code, without its tests and its comments.
+    fn code() -> String {
+        let source = include_str!("lib.rs");
+        let end = source.find("#[cfg(test)]").expect("the tests are last");
+        source[..end]
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A second launch must end before it has made, read or overwritten anything, and the plugins
+    /// are started in the order they were registered, ahead of every window.
+    #[test]
+    fn the_single_instance_plugin_is_registered_first() {
+        let code = code();
+        let first = code.find("tauri_plugin_single_instance::init(");
+        let first = first.expect("registered");
+        for later in [
+            ".plugin(tauri_plugin_dialog",
+            ".plugin(tauri_plugin_updater",
+            ".setup(",
+        ] {
+            let later = code.find(later).unwrap_or(usize::MAX);
+            assert!(first < later, "{later}");
+        }
+        let callback = &code[first..];
+        let callback = &callback[..callback.find("}").unwrap()];
+        assert!(callback.contains("tray::show_main_window("), "{callback}");
+    }
+
+    /// Clicking the Dock icon is how macOS asks for the window back. `RunEvent::Reopen` exists on
+    /// no other system, so nothing but macOS can compile the arm, let alone run it.
+    #[test]
+    fn reopening_on_macos_shows_the_window() {
+        let code = code();
+        let reopen = &code[code.find("RunEvent::Reopen").expect("handled")..];
+        let arm: String = reopen.lines().take(2).collect();
+        assert!(arm.contains("tray::show_main_window("), "{arm}");
+    }
+
+    /// The plugin panics at start on an address zbus cannot parse. There the app runs without it.
+    #[test]
+    fn a_session_bus_address_the_plugin_would_panic_on_is_not_used() {
+        assert!(session_bus_is_sound(None), "the default address");
+        for sound in [
+            "unix:path=/run/user/1000/bus",
+            "unix:abstract=/tmp/dbus-Xy12",
+            "unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(session_bus_is_sound(Some(sound)), "{sound}");
+        }
+        for unsound in [
+            "",
+            "disabled:",
+            "nonsense",
+            "unix:",
+            "unix:path=",
+            "unix:path=,",
+            "unix:foo=blah",
+            "unix:path=/tmp/a,abstract=b",
+            "unix:path=/tmp/a,guid=xyz",
+            "unix:abstract=/tmp/a,guid=0123456789abcdef0123456789abcdef;unix:path=/b",
+            "tcp:host=localhost",
+        ] {
+            assert!(!session_bus_is_sound(Some(unsound)), "{unsound}");
+        }
     }
 }
