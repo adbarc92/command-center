@@ -1,5 +1,7 @@
 # What I need from you — human-gated spikes & tasks (2026-06-24)
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 > ⚠️ **SUPERSEDED (2026-06-25)** — status here is stale (it predates the committed P3 fix and the
 > committed P4 harness). Use **[`2026-06-25-spikes-handoff.md`](2026-06-25-spikes-handoff.md)**, the
 > current human-gated master doc (P3/P4 + S3 + Certs). Kept for history.
@@ -31,7 +33,7 @@ you want the signed release sooner).
 ## P3 — App-plugin webview spike  🔴 (fix applied; needs your visual go/no-go)
 
 **What it proves:** that a Rust-positioned **child webview** can render a whole web app
-(Audience) under a Svelte-owned screen rect inside the cockpit window — the riskiest
+(a private announcements app) under a Svelte-owned screen rect inside the cockpit window — the riskiest
 dependency of the app-plugin "overlay B" embedding approach.
 
 **Status:** I fixed the `spike_show` **hang this session** — the three spike commands were
@@ -45,14 +47,14 @@ look at the window and judge whether it renders/resizes/hides correctly.
 ### Runbook
 
 ```bash
-# 1) Audience web on :3000 (dev posture, deterministic fake providers)
-#    If docker infra is down first: cd /d/MajorProjects/CURRENT/audience && docker compose up -d
-cd /d/MajorProjects/CURRENT/audience
-AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @audience/web dev     # http://localhost:3000
+# 1) the announcements app's web on :3000 (dev posture, deterministic fake providers)
+#    If docker infra is down first: cd ~/projects/announce && docker compose up -d
+cd ~/projects/announce
+AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @announce/web dev     # http://localhost:3000
 #    /compose renders 200 (the spike points here). /dashboard, /queue, /calendar need the api service.
 
 # 2) Cockpit harness — the WORKTREE, not the main checkout
-cd "/d/MajorProjects/CURRENT/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
+cd "/d/work/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
 npm run sidecar          # builds the fleetd-serve sidecar (required before tauri)
 npm run tauri dev        # ~1.5 min cached; opens the GUI; fleetd on :8787
 ```
@@ -64,11 +66,11 @@ In the GUI, click **"SPIKE: show webview"** and watch the `tauri dev` **stderr**
 | Gate | What to look for |
 |---|---|
 | **Hang gone** | stderr now prints `[SPIKE] add_child RETURNED ok` (it never did before the fix). |
-| **Gate 2 — renders** | Audience `/compose` paints over the purple placeholder rect. |
+| **Gate 2 — renders** | The announcements app's `/compose` paints over the purple placeholder rect. |
 | **Gate 3 — real origin** | It's the real `localhost:3000` page (forms/scroll interactive), not a stub. |
 | **Gate 4 — resize ≤150ms** | Drag/resize the host window; the child rect tracks the Svelte `<div>` within ~150ms (the `ResizeObserver` streams `spike_set_rect`). |
 | **Hide-on-overlay** | "SPIKE: hide" hides it cleanly, no flash/orphan paint. |
-| **Gate 5 — no orphans** | Quit the app, then `docker ps -a`. Ignore the baseline `audience-*` **Exited** containers (pre-existing from a prior full-stack run) — you're checking the spike left nothing new behind. |
+| **Gate 5 — no orphans** | Quit the app, then `docker ps -a`. Ignore the baseline `announce-*` **Exited** containers (pre-existing from a prior full-stack run) — you're checking the spike left nothing new behind. |
 
 **If `add_child RETURNED ok` prints but nothing renders:** that's the secondary **z-order**
 hypothesis (child webview behind the opaque main webview). Ping me — I'll take that branch
@@ -89,7 +91,7 @@ hypothesis (child webview behind the opaque main webview). Ping me — I'll take
 that an untrusted `<iframe sandbox="allow-scripts">` (opaque `"null"` origin) can complete
 the **`plugin-hello → init` MessagePort handshake** reliably, load its own code under a
 strict CSP, and do so in **both** dev and packaged builds. Full design (read before running):
-[`docs/superpowers/specs/2026-06-07-view-plugins-design.md`](../superpowers/specs/2026-06-07-view-plugins-design.md)
+`docs/superpowers/specs/2026-06-07-view-plugins-design.md`
 §"Sandbox, CSP, loader & the Tauri reality".
 
 **Why only you:** it needs a **watched run across dev and packaged** — the handshake timing
@@ -112,7 +114,7 @@ npm run bundle      # then install the MSI/NSIS from src-tauri/target/release/bu
 
 The harness shows a live gate scoreboard (a/b/c-CORS/c-CSP) and a log. Gate (d) — the
 host-app CSP / HMR check — is a documented manual swap; both the gate criteria and the
-fill-in results table now live in [`spikes/SPIKE-RESULTS.md`](../../spikes/SPIKE-RESULTS.md)
+fill-in results table now live in `spikes/SPIKE-RESULTS.md`
 (the "P4 — View-plugin handshake spike" section).
 
 ### The separated go/no-go gates (record each, dev AND packaged)

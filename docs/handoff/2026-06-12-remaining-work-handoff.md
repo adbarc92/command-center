@@ -13,7 +13,7 @@ procurement, or a design decision. So tomorrow is primarily a **human spike day*
 morning. The two feature builds are **pre-carved + gated** below; the *one genuine multi-lane
 swarm* only exists once **both** spikes clear (Part C).
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center`. `main` is source of truth.
+**Repo:** `d:/work/command-center`. `main` is source of truth.
 
 ---
 
@@ -37,7 +37,7 @@ smaller than the design docs imply, and what's left is sequenced/gated rather th
 
 1. **P3 — app-plugin webview spike (gates 2–5). ▶ NOW RUNNABLE.** Lane A built the throwaway harness.
    - Open the worktree `.claude/worktrees/agent-a709aaf1bcad07d41` (branch `spike/app-plugins-webview-v2`),
-     bring **Audience** up at `:3000`, `npm run sidecar && npm run tauri dev`, click **show/hide**, resize.
+     bring **a private announcements app** up at `:3000`, `npm run sidecar && npm run tauri dev`, click **show/hide**, resize.
    - Walk gates 2–5 per `docs/handoff/2026-06-11-P3-app-plugin-webview-spike-guide.md`; record go/no-go +
      the exact API to `spikes/SPIKE-RESULTS-app-plugins.md`. **GO → unblocks B1.**
    - *Note from Lane A:* the harness drives the webview from **Rust** (not gated by the JS capability
@@ -63,12 +63,12 @@ lanes. Dispatch each as one focused build (worktree, `frontend-design` for shell
 - **Remaining = §6 steps 0, 3, 4:** (0) pin Tauri + add `unstable` + webview capabilities for the
   `app::<id>` dynamic-label scheme in `capabilities/default.json`; (3) the embedding+shell slice —
   `plugin_show/hide/set_rect`, hide-on-overlay via `plugin://overlay-open/close`, topbar switcher entries +
-  state chips + reserved-rect `ResizeObserver`, Fleet-stays-in-DOM; (4) wire Audience end-to-end (manifest +
+  state chips + reserved-rect `ResizeObserver`, Fleet-stays-in-DOM; (4) wire the announcements app end-to-end (manifest +
   devAuth path, launch→use→quit, `docker ps` no-orphans).
 - **Reuse:** Lane A's exact `WebviewBuilder`/`add_child`/`set_position`/`set_size` calls (in SPIKE-RESULTS).
   Carry the spike's throwaway Svelte glue forward — don't re-derive against a mock.
 - **Owns:** `cockpit/ui/src-tauri/src/plugins/*` (embedding cmds), `cockpit/ui/src-tauri/Cargo.toml`,
-  `capabilities/default.json`, the **App.svelte switcher region**. **Done when:** Audience launches in the
+  `capabilities/default.json`, the **App.svelte switcher region**. **Done when:** the announcements app launches in the
   cockpit, hides under an overlay within the §6 budget, quits with no orphaned containers.
 
 ### B2 — View-plugin runtime   ·   blocked on **P4 GO**
@@ -96,7 +96,7 @@ decomposition resolves: two feature lanes + a thin **shell-owner** lane holding 
 - **Scope/Owns/Done:** = **B1** above, MINUS the switcher mount + lib.rs registration (those go to the SHELL lane).
 - **Shared contract:** `App.svelte` switcher + `src-tauri/src/lib.rs` → owned by **Lane S** → request: "add an
   App-plugin switcher entry + register `plugin_show/hide/set_rect`."
-- **Verify:** Audience launches/hides/quits-clean in the cockpit.
+- **Verify:** the announcements app launches/hides/quits-clean in the cockpit.
 
 ### Lane A2 — View-plugin runtime   ·   ready when P4 GO
 - **Scope/Owns/Done:** = **B2** above, MINUS the view-switcher mount + lib.rs scheme registration.
@@ -105,7 +105,7 @@ decomposition resolves: two feature lanes + a thin **shell-owner** lane holding 
 - **Verify:** reference plugin handshakes (100×, no drop), policy rejects forbidden commands, switcher A→B→A no leak.
 
 ### Lane S — SHELL owner (the shared-contract lane)   ·   integrates LAST
-- **Owns (exclusive write):** `cockpit/ui/src/App.svelte` (the `[Fleet][Audience][View…]` switcher + which
+- **Owns (exclusive write):** `cockpit/ui/src/App.svelte` (the `[Fleet][Announce][View…]` switcher + which
   content kind mounts) and `cockpit/ui/src-tauri/src/lib.rs` (the one `invoke_handler` / scheme registry).
 - **Collects:** Lane A1's + Lane A2's registration requests; wires both runtimes into one switcher; keeps the
   Fleet ops-grid the default in-DOM tab (regression canary).

@@ -11,7 +11,7 @@ spikes (P3, P4) gate the big feature builds, and a signed release needs certs yo
 a **small 2-lane parallel swarm** (deferred overlays + packaging hardening) that can run anytime,
 independent of the spikes.
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center` (Windows; PowerShell + Bash). `main` was
+**Repo:** `d:/work/command-center` (Windows; PowerShell + Bash). `main` was
 `affac36` at audit; **this plan assumes PRs #17–#21 have merged** (the launch swarm).
 
 ---
@@ -39,7 +39,7 @@ Worktrees: only `main` + `spike/app-plugins-webview` (kept — holds the Gate-1 
 1. **The two go/no-go spikes are interactive/visual — NOT swarmable.** They each need a *watched*
    session and gate the big feature builds:
    - **P3 (app-plugin embedding):** Gate 1 (build with Tauri `unstable`) PASS on
-     `spike/app-plugins-webview` (`spikes/SPIKE-RESULTS-app-plugins.md`). **Gates 2–5** need Audience
+     `spike/app-plugins-webview` (`spikes/SPIKE-RESULTS-app-plugins.md`). **Gates 2–5** need a private announcements app
      running at `:3000` + visual judgment (renders, resize ≤150ms, hide-on-overlay no-flash, lifecycle
      orphan check). Until this records an explicit **go**, no embedding production code starts.
    - **P4 (view-plugin runtime):** the sandboxed-iframe + **MessagePort** handshake spike — (a) iframe
@@ -84,7 +84,7 @@ Full lane/phase detail already exists — **do not re-derive**:
 | P4 view-plugin handshake spike | interactive go/no-go | **Serial — you** |
 | S3 live paid T1 mission | credential + $ | **Serial — you** |
 | Code-signing certs | procurement | **External — you** |
-| App-plugin embedding (config→manifest→lifecycle→embed→Audience) | code | **Blocked on P3 go** → later swarm |
+| App-plugin embedding (config→manifest→lifecycle→embed→the announcements app) | code | **Blocked on P3 go** → later swarm |
 | View-plugin runtime (Spec-A) + branch de-stale | code | **Blocked on P4 go** → later swarm |
 | Signed cross-platform release run | one-shot | **Blocked on certs** |
 
@@ -161,7 +161,7 @@ overlap); reconcile with `npm run sidecar` → `cargo build`/`clippy` → `npm r
 
 Drive these hands-on, ideally in parallel with the O+P swarm:
 
-- **P3 — app-plugin webview spike, gates 2–5.** Bring Audience up (`D:/MajorProjects/CURRENT/audience`,
+- **P3 — app-plugin webview spike, gates 2–5.** Bring the announcements app up (`~/projects/announce`,
   dev posture, `:3000`), then walk gates 2–5 on `spike/app-plugins-webview` and record the go/no-go +
   the exact webview API into `spikes/SPIKE-RESULTS-app-plugins.md` (§"Exact webview API that worked" —
   Phase 6 copies it verbatim). **Go → unblocks the app-plugin embedding swarm.**
@@ -185,7 +185,7 @@ dispatch-ready detail — reference, don't re-derive.
   pin `unstable`, webview-label scheme + capabilities; (1) manifest/discovery *(already on main from
   S0)*; (2) lifecycle manager; (3) embedding + shell coordination (Rust webview create/position/
   show-hide **and** the Svelte switcher/rect/overlay-signal — one contract, built together, carrying the
-  spike's glue forward); (4) wire Audience end-to-end. Lanes 2 and 3 split cleanly (Rust core vs
+  spike's glue forward); (4) wire the announcements app end-to-end. Lanes 2 and 3 split cleanly (Rust core vs
   embed+shell); the **Lane O overlay** is the human-authority layer they mount under.
 - **View-plugin runtime (after P4 go).** First a **serial de-stale pre-step** (merge `main` into
   `feat/view-plugins`, reconcile the same manifests S0 did — see finding #2), then Spec-A build order in

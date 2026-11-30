@@ -1,0 +1,199 @@
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config}`) and the UI.
+//
+// Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
+// is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
+// Times are Unix epoch milliseconds. Paths use forward slashes, whatever the platform.
+//
+// Commands
+//   sessions_scan      { modifiedSinceMs?: number }                 -> SessionSummary[]
+//   sessions_live      {}                                           -> LiveSession[]
+//   session_transcript { storeKey: string, id: string, maxEntries?: number } -> TranscriptEntry[]
+//   pty_spawn          { req: PtySpawnRequest }                     -> PtyInfo
+//   pty_write          { ptyId: string, data: string }              -> void   (data is UTF-8 text)
+//   pty_resize         { ptyId: string, cols: number, rows: number } -> void
+//   pty_kill           { ptyId: string }                            -> void
+//   pty_forget         { ptyId: string }                            -> void   (drop an exited pty's record)
+//   pty_list           {}                                           -> PtyInfo[]
+//   pty_snapshot       { ptyId: string }                            -> PtySnapshot (the retained output)
+//   config_get         {}                                           -> AppConfig
+//   config_set         { config: AppConfig }                        -> void
+//   pick_folder        {}                                           -> string | null
+//   open_external      { url: string }                              -> void   (http, https, mailto only)
+//
+// Events
+//   pty://data  PtyDataEvent
+//   pty://exit  PtyExitEvent
+
+/** Where a session's history comes from. `claude-code` is the only source today. */
+export type SourceId = string;
+
+/**
+ * The kind of the last conversation entry on the session's main chain (sidechain entries and
+ * bookkeeping lines are ignored). It is what the status rule reads:
+ *   user           a prompt the agent has not answered yet
+ *   tool_use       the agent asked to run a tool and no result is recorded yet
+ *   tool_result    a tool finished and the agent has not replied yet
+ *   assistant_text the agent's turn ended with text
+ */
+export type LastEntryKind = 'user' | 'assistant_text' | 'tool_use' | 'tool_result' | 'other';
+
+/** What is known about the provider's prompt cache for a session. Always an estimate. */
+export interface CacheInfo {
+  /** When the cache was last read or written: the last API request's time if the transcript
+   *  records it, else the last assistant entry's time. */
+  lastTouchMs: number;
+  /** The cache lifetime the session is using: 300 or 3600. */
+  ttlSeconds: number;
+  /** Tokens that were served from or written to the cache on the last request: what a cold
+   *  restart would have to write again. */
+  cachedTokens: number;
+}
+
+/** One session, as cheap to produce as possible: read from the head and tail of its transcript. */
+export interface SessionSummary {
+  id: string;
+  source: SourceId;
+  /** The directory name under the source's store that holds this session's transcript. */
+  storeKey: string;
+  /** The working directory the session ran in, or '' when the transcript does not say. */
+  projectDir: string;
+  /** The source's own title for the session, else the first prompt, cut to 120 characters. */
+  title: string | null;
+  lastPrompt: string | null;
+  gitBranch: string | null;
+  /** The model of the last assistant entry. */
+  model: string | null;
+  permissionMode: string | null;
+  startedAtMs: number | null;
+  /** The time of the last transcript entry, else the file's modification time. */
+  lastActivityMs: number;
+  fileMtimeMs: number;
+  fileSizeBytes: number;
+  lastEntry: LastEntryKind | null;
+  lastStopReason: string | null;
+  cache: CacheInfo | null;
+  /** Input, cache-read and cache-write tokens of the last request: the context size. */
+  contextTokens: number | null;
+  totalCostUsd: number | null;
+}
+
+export type LiveStatus = 'busy' | 'idle' | 'waiting' | 'unknown';
+
+/**
+ * A session some agent process on this machine is running right now, in this app or outside it,
+ * as that process reports it. Undocumented by the agent, so it is extra: without it (the command
+ * fails, or the list is empty) status comes from the transcripts alone.
+ */
+export interface LiveSession {
+  sessionId: string;
+  status: LiveStatus;
+  /** Since when it has had this status. */
+  statusSinceMs: number | null;
+  cwd: string;
+  /** How it was started: `cli`, `claude-vscode` and so on. */
+  entrypoint: string | null;
+  /** The terminal of this app it runs in, whatever session that terminal was started for. */
+  ptyId: string | null;
+}
+
+export type TranscriptBlock =
+  | { kind: 'text'; text: string }
+  | { kind: 'thinking'; text: string }
+  | { kind: 'tool_use'; name: string; inputPreview: string }
+  | { kind: 'tool_result'; preview: string; isError: boolean };
+
+/** One main-chain conversation entry, reduced for read-only display. */
+export interface TranscriptEntry {
+  uuid: string;
+  timestampMs: number | null;
+  role: 'user' | 'assistant' | 'system';
+  model: string | null;
+  blocks: TranscriptBlock[];
+}
+
+export interface PtySpawnRequest {
+  /** Chosen by the UI; any unique string. */
+  ptyId: string;
+  cwd: string;
+  /** '' means the platform's default shell. */
+  program: string;
+  args: string[];
+  env?: Record<string, string>;
+  cols: number;
+  rows: number;
+  /** The session this terminal hosts, when it hosts one. */
+  sessionId?: string | null;
+  profileId?: string | null;
+  title?: string | null;
+}
+
+export interface PtyInfo {
+  ptyId: string;
+  cwd: string;
+  program: string;
+  args: string[];
+  sessionId: string | null;
+  profileId: string | null;
+  title: string | null;
+  startedAtMs: number;
+  alive: boolean;
+  exitCode: number | null;
+}
+
+/** The output the backend retains for a pty, and how far into its stream that reaches. */
+export interface PtySnapshot {
+  /** Base64 of raw terminal bytes. The oldest output may have been dropped. */
+  dataB64: string;
+  /** Raw output bytes emitted as `pty://data` so far, all covered by this snapshot. After
+   *  showing it, drop every live byte whose stream position is below this. */
+  endOffset: number;
+}
+
+export interface PtyDataEvent {
+  ptyId: string;
+  /** The stream position of the chunk's first byte: it covers [offset, offset + byte length). */
+  offset: number;
+  /** Base64 of raw terminal bytes; a chunk may end inside a UTF-8 sequence. */
+  dataB64: string;
+}
+
+export interface PtyExitEvent {
+  ptyId: string;
+  exitCode: number | null;
+}
+
+/**
+ * How to start an agent CLI in a terminal. `{sessionId}` and `{cwd}` in an argument are replaced
+ * by the UI before `pty_spawn`. A profile with `resumeArgs: null` cannot resume.
+ */
+export interface LaunchProfile {
+  id: string;
+  label: string;
+  /** '' means the platform's default shell. */
+  program: string;
+  newArgs: string[];
+  resumeArgs: string[] | null;
+  /** The source whose sessions this profile can resume, or null. */
+  source: SourceId | null;
+  env?: Record<string, string>;
+  /** The operator's mark for its sessions. Read it with `savedBadge`; the backend only keeps it. */
+  badge?: { text: string; shape: string };
+}
+
+/** A project folder the operator has added or pinned. */
+export interface Workspace {
+  path: string;
+  name: string | null;
+  pinned: boolean;
+  hidden: boolean;
+}
+
+/** Persisted in the app's config directory; survives restarts and updates. */
+export interface AppConfig {
+  version: 1;
+  workspaces: Workspace[];
+  profiles: LaunchProfile[];
+  defaultProfileId: string;
+  /** UI state the shell wants back after a restart (selection, pane sizes, open tabs). */
+  ui: Record<string, unknown>;
+}

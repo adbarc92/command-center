@@ -190,13 +190,13 @@ swarm-handoff skill — is handled by the orchestrator this session, not dispatc
 - **Roadmap items:** 4 (Central Project Manager) — **brainstorm → spec only**, no build.
 - **Goal:** produce an approved design spec for the project-tracking dashboard.
 - **Owns (exclusive write):** `docs/superpowers/specs/2026-06-08-project-dashboard-design.md`.
-- **Reads:** the Halyard digest (`docs/digests/halyard-digest.md`), the Audience digest, the
+- **Reads:** the Halyard digest (`docs/digests/halyard-digest.md`), the digest of a private announcements app, the
   app-plugins spec (for the lifecycle-state signals to aggregate), the Halyard-head brief.
 - **Shared contract:** none — pure design lane, touches no code and no shared config.
 - **Depends on / blocks:** **blocks** the dashboard *build* (future) and informs whether to graduate
   Halyard from headless. Independent of A/B/C/E.
 - **Done when:** the spec resolves the open questions (what is a "stage"; inferred vs declared; how
-  Halyard/Audience feed it) and passes the design-critique gate (3 rounds, like the app-plugins spec).
+  Halyard and the announcements app feed it) and passes the design-critique gate (3 rounds, like the app-plugins spec).
 - **Verify:** spec file exists with a Design Critique Log of three rounds; no `TBD`s.
 - **Notes:** use the `brainstorming` skill; expect the design-critique gate hook to fire on creation.
 

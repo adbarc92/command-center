@@ -9,7 +9,7 @@
 remains is **human-gated** (two visual spikes, one paid mission, code-signing certs). This doc hands
 off those gates + a short list of autonomous tidies that were offered but not yet done.
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center` (Windows; PowerShell + Bash). `main` is at
+**Repo:** `d:/work/command-center` (Windows; PowerShell + Bash). `main` is at
 **`185ff20`** after this session.
 
 ---
@@ -56,7 +56,7 @@ remain.
 These are mirrored in [`docs/ROADMAP.md`](../ROADMAP.md) → "⚠️ Requires your attention". An agent
 **cannot** do them: each needs visual judgment, a real credential + spend, or out-of-repo procurement.
 
-- **P3 — app-plugin webview spike, gates 2–5.** Bring Audience up (`D:/MajorProjects/CURRENT/audience`,
+- **P3 — app-plugin webview spike, gates 2–5.** Bring a private announcements app up (`~/projects/announce`,
   dev, `:3000`); walk gates 2–5 on `spike/app-plugins-webview`; record go/no-go + the exact webview API
   to `spikes/SPIKE-RESULTS-app-plugins.md`. **Go → unblocks the app-plugin embedding swarm.**
 - **P4 — view-plugin handshake spike.** Sandboxed-iframe + MessagePort handshake, 100 reloads zero

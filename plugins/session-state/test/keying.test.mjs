@@ -6,8 +6,8 @@ import path from "node:path";
 import * as k from "../src/keying.mjs";
 
 test("pathToSlug replaces separators and drive colon", () => {
-  assert.equal(k.pathToSlug("D:\\MajorProjects\\CURRENT\\command-center"),
-    "D--MajorProjects-CURRENT-command-center");
+  assert.equal(k.pathToSlug("D:\\dev\\work\\command-center"),
+    "D--dev-work-command-center");
 });
 
 test("canonicalProjectRoot collapses .claude/worktrees/<name>", () => {
@@ -66,7 +66,7 @@ test("checkMeta does not flag COLLISION when only the path separator differs (H4
   // forward-slash form. These denote the SAME repository — no collision.
   const d = mkdtempSync(path.join(tmpdir(), "ss-"));
   const meta = path.join(d, "meta.json");
-  writeFileSync(meta, JSON.stringify({ repo: "D:\\MajorProjects\\repo-a" }));
-  assert.equal(k.checkMeta(d, "D:/MajorProjects/repo-a"), true);
+  writeFileSync(meta, JSON.stringify({ repo: "D:\\dev\\repo-a" }));
+  assert.equal(k.checkMeta(d, "D:/dev/repo-a"), true);
   assert.ok(!existsSync(path.join(d, "COLLISION")));
 });

@@ -31,7 +31,7 @@ build` → MSI + NSIS bundles, exit 0. Re-run before the signed release.
 - **Rust engine** — multi-agent mission dispatch, USD budget cap (`--max-budget-usd`), rate-limit
   retry, swarm-decomposition engine, sqlite store.
 - **Tauri cockpit** — fleetd sidecar supervisor, app-plugin lifecycle manager (`stopped→building→…
-  →healthy`, fully tested), project dashboard (stage inference + halyard/Audience adapters), approval
+  →healthy`, fully tested), project dashboard (stage inference + halyard/announcements-app adapters), approval
   overlay, plugin switcher, live updater runtime.
 - **Workflow layer** (North-Star "low cost"/"context hygiene") — cache-timer, rate-limit retry,
   budget-discipline rules, Tier-1 context offload (MEMORY.md + the hardened session-state plugin).
@@ -77,7 +77,7 @@ files* and file contract requests against the shell.
 Everything else each lane writes is exclusively its own.
 
 ### Lane A1 — App-plugin embedding   ·   **blocked on P3 GO**
-- **Scope:** make a running app-plugin (proving app: Audience) render inside the cockpit — backend
+- **Scope:** make a running app-plugin (proving app: a private announcements app) render inside the cockpit — backend
   webview commands + a self-contained Svelte view component. Carry the spike's proven `spike_show/
   hide/set_rect` logic forward as the production implementation.
 - **Owns (exclusive write):**
@@ -87,14 +87,14 @@ Everything else each lane writes is exclusively its own.
     — or a new `cockpit/ui/src-tauri/src/plugins/webview.rs`
   - `cockpit/ui/src/lib/app-plugin/AppPluginView.svelte` (**new** — placeholder rect + `ResizeObserver`
     → `plugin_set_rect`, state chips off `plugin://state`, `overlay-open/close` → `plugin_hide`)
-  - `<config-dir>/app-plugins/audience/app-plugin.json` (Audience manifest: build args, health/ready
+  - `<config-dir>/app-plugins/announce/app-plugin.json` (announcements-app manifest: build args, health/ready
     probes, devAuth path)
 - **Reads (no write):** `cockpit/ui/src-tauri/src/plugins/{manifest,discovery,state}.rs`; the spike's
   `spike_show` impl as the reference for the working webview API.
 - **Shared contract:** files in the table above → owned by **Lane S**; A1 files the two requests.
 - **Depends on / blocks:** depends on **P3 GO** (must know the exact webview API + that the deadlock
   fix holds); blocks nothing (Lane S waits on it).
-- **Done when:** Audience launches→renders inside the rect; resize settles ≤150ms; hide-on-overlay
+- **Done when:** the announcements app launches→renders inside the rect; resize settles ≤150ms; hide-on-overlay
   round-trips ≤150ms with no stale-content flash over ≥10 trials; quitting the cockpit leaves **no
   orphaned containers** (`docker ps`).
 - **Verify:** `cargo test --workspace` green; `cd cockpit/ui && npm run check && npm test` green; then
@@ -103,7 +103,7 @@ Everything else each lane writes is exclusively its own.
   `unstable`?); OAuth-popup session partition; external-nav (Stripe) stays in-app; adopt-check TOCTOU.
   If hide-on-overlay can't meet ≤150ms without flicker, the spec's fallback is a separate
   `WebviewWindow` per app (changes only the embedding surface; everything upstream is reusable).
-- **Effort:** ~14–23h serial (Tauri config + webview commands + Svelte view + Audience E2E). Backend
+- **Effort:** ~14–23h serial (Tauri config + webview commands + Svelte view + announcements-app E2E). Backend
   and Svelte can scaffold in parallel but integrate as one contract — keep them in **one lane**.
 
 ### Lane A2 — View-plugin runtime   ·   **blocked on P4 GO**

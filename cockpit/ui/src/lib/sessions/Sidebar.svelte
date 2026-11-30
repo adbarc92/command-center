@@ -1,0 +1,305 @@
+<script lang="ts">
+  // The explorer: what is running, under Waiting on you, Running and Idle, above the folders with
+  // their past sessions. Each half scrolls by itself, so that what waits stays on screen.
+  import FolderPlus from '@lucide/svelte/icons/folder-plus';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
+  import Plus from '@lucide/svelte/icons/plus';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import { untrack } from 'svelte';
+  import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
+  import { countOf, folderBlocks, folderKeys, liveKeys, liveSections } from './explorer';
+  import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
+  import { ExplorerNav } from './explorer-nav.svelte';
+  import ExplorerFolders from './ExplorerFolders.svelte';
+  import { displayText } from './format';
+  import { isModifier } from './guard';
+  import LiveSections from './LiveSections.svelte';
+  import { queryWords } from './search';
+  import type { SessionsStore, TabView } from './store.svelte';
+  import type { ProjectNode } from './tree';
+
+  interface Props {
+    store: SessionsStore;
+    /** Open the new-session dialog, optionally with a folder already chosen. */
+    onnew: (folder?: string) => void;
+    onaddfolder: () => void;
+    /** Ask to end a running terminal; the view confirms first. */
+    onend: (tab: TabView) => void;
+    onresume: (sessionId: string) => void;
+  }
+  let { store, onnew, onaddfolder, onend, onresume }: Props = $props();
+
+  let body = $state<HTMLElement | null>(null);
+  let filterInput: HTMLInputElement;
+  let menu = $state.raw<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
+  /** Folders folded while filtering. */
+  let folded = $state.raw<ReadonlySet<string>>(new Set());
+
+  const tree = $derived(store.folders);
+  const words = $derived(queryWords(store.filter));
+  const nav: ExplorerNav = new ExplorerNav({ keys: () => keys, front: () => store.inFront, root: () => body });
+
+  const live = $derived(
+    liveSections(store.sections, {
+      matches: (id) => store.matches(id, words),
+      filtering: words.length > 0,
+      collapsed: store.collapsedSections,
+      keep: new Set([store.inFront, nav.at]),
+    }),
+  );
+  const blocks = $derived(
+    folderBlocks(tree, {
+      showOlder: store.showOlder,
+      folded,
+      inUse: (key) => store.folderLive.has(key),
+      history: store.sessions.length > 0,
+    }),
+  );
+  const keys: string[] = $derived([...liveKeys(live), ...folderKeys(blocks)]);
+  const folders = $derived(tree.projects.length + tree.olderCount);
+  const found = $derived(live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0));
+  const nothing = $derived(live.length === 0 && tree.projects.length === 0);
+
+  $effect(() => {
+    void store.filter;
+    folded = new Set();
+  });
+
+  // A row that moves to another place in the page, or leaves it, would take the keyboard with it.
+  let had: { key: string; index: number } | null = null;
+  let before: readonly string[] = [];
+  $effect.pre(() => {
+    const now = keys;
+    const key = untrack(() => nav.focused());
+    const leaving = untrack(() => nav.at) !== key; // for the row that the arrow keys go to
+    had = key === null || leaving ? null : { key, index: Math.max(0, before.indexOf(key)) };
+    before = now;
+  });
+  $effect(() => {
+    void keys;
+    if (had) untrack(() => nav.restore(had!));
+  });
+
+  $effect(() => {
+    const key = store.inFront;
+    if (key !== null) untrack(() => void nav.reveal(key));
+  });
+
+  function toggleFolder(node: ProjectNode, open: boolean) {
+    if (!tree.filtering) return store.toggleCollapsed(node.key, node.collapsed);
+    const next = new Set(folded);
+    if (open) next.add(node.key);
+    else next.delete(node.key);
+    folded = next;
+  }
+
+  // ── menus ──────────────────────────────────────────────────────────────────
+
+  function menuOf(key: string): RowMenu | null {
+    const handlers = { onend, onresume, onnew };
+    const id = key.slice(2);
+    if (key.startsWith('s:')) return sessionMenu(store, id, handlers);
+    if (key.startsWith('t:')) return terminalMenu(store, id, handlers);
+    const node = key.startsWith('f:') ? tree.projects.find((p) => p.key === id) : undefined;
+    return node ? folderMenu(store, node, handlers) : null;
+  }
+  function openMenu(key: string, x: number, y: number): boolean {
+    const made = menuOf(key);
+    if (made) menu = { x, y, label: `Actions for ${made.title}`, items: made.items };
+    return made !== null;
+  }
+  function menuUnder(key: string, el: HTMLElement): boolean {
+    const box = el.getBoundingClientRect();
+    return openMenu(key, box.left, box.bottom);
+  }
+  const rowOf = (event: Event) => (event.target as Element).closest<HTMLElement>('[data-row]');
+
+  function oncontextmenu(event: MouseEvent) {
+    const row = rowOf(event);
+    if (!row) return;
+    // One asked for by key has no place of its own: it hangs under the row.
+    const opened =
+      event.clientX === 0 && event.clientY === 0
+        ? menuUnder(row.dataset.row!, row)
+        : openMenu(row.dataset.row!, event.clientX, event.clientY);
+    if (opened) event.preventDefault();
+  }
+
+  // ── keys ───────────────────────────────────────────────────────────────────
+
+  function onkeydown(event: KeyboardEvent) {
+    if (!event.repeat && !isModifier(event.key)) store.noteBrowsing();
+    const row = rowOf(event);
+    const key = row?.dataset.row;
+    if (row && key && ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu')) {
+      if (menuUnder(key, row)) event.preventDefault();
+    } else if (key && event.key === 'Enter' && event.altKey && /^[st]:/.test(key) && (event.target as HTMLElement).dataset.nav) {
+      event.preventDefault();
+      store.openToSide(key);
+    } else {
+      nav.key(event);
+    }
+  }
+  function onfocusin(event: FocusEvent) {
+    const key = rowOf(event)?.dataset.row;
+    if (key) nav.at = key;
+  }
+  function onfilterkey(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      void nav.focus(keys.find((k) => k.startsWith('s:')) ?? keys[0]);
+    } else if (event.key === 'Escape' && store.filter) {
+      event.preventDefault();
+      store.filter = '';
+    }
+  }
+  function clearFilter() {
+    store.filter = '';
+    filterInput.focus();
+  }
+</script>
+
+<aside class="ui-pane sidebar" aria-label="Sessions" data-testid="explorer">
+  <div class="top">
+    <span class="filter">
+      <ListFilter size={14} aria-hidden="true" />
+      <input
+        class="ui-input"
+        type="search"
+        placeholder="Filter"
+        aria-label="Filter sessions and folders"
+        title={`Filter by title, folder, branch or model (${store.prefs.chord('filter')})`}
+        autocomplete="off"
+        spellcheck="false"
+        bind:this={filterInput}
+        bind:value={store.filter}
+        onkeydown={onfilterkey}
+      />
+    </span>
+    <button
+      type="button"
+      class="ui-btn new"
+      aria-label="New session"
+      title={`New session (${store.prefs.chord('newSession')})`}
+      onclick={() => onnew()}
+    >
+      <Plus size={14} aria-hidden="true" />New
+    </button>
+  </div>
+
+  {#if store.scanError}
+    <p class="scan-error" role="status" title={`${store.scanError}\nShowing the last result. Trying again every few seconds.`}>
+      <TriangleAlert size={12} aria-hidden="true" />
+      <span class="ui-truncate">Can't read sessions, retrying</span>
+    </p>
+  {/if}
+
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
+    <div class="live" data-testid="live">
+      {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
+        <p class="note">Nothing is waiting on you.</p>
+      {/if}
+      <LiveSections {store} {nav} sections={live} onmenu={menuUnder} />
+    </div>
+
+    <ExplorerFolders {store} {nav} {blocks} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
+      {#snippet heading()}
+        <button type="button" class="ui-icon-btn" aria-label="Add folder" title="Add folder" onclick={onaddfolder}>
+          <FolderPlus size={15} aria-hidden="true" />
+        </button>
+      {/snippet}
+      {#if !store.ready}
+        <p class="note">Reading sessions…</p>
+      {:else if nothing && tree.filtering}
+        <p class="note">
+          Nothing matches “{displayText(store.filter.trim())}”. The filter looks at titles, folders, branches and models.
+          <button type="button" class="link" onclick={clearFilter}>Clear filter</button>
+        </p>
+      {:else if nothing && folders === 0}
+        <p class="note">No sessions yet. Start one with New, or add a folder to keep it here.</p>
+      {:else if tree.filtering && tree.projects.length === 0}
+        <p class="note">No past session matches.</p>
+      {/if}
+    </ExplorerFolders>
+  </div>
+
+  <span class="ui-sr" aria-live="polite">{tree.filtering && !nothing ? countOf(found, 'match', 'matches') : ''}</span>
+</aside>
+
+{#if menu}
+  {#key menu}
+    <ContextMenu x={menu.x} y={menu.y} label={menu.label} items={menu.items} onclose={() => (menu = null)} />
+  {/key}
+{/if}
+
+<style>
+  .sidebar {
+    position: relative;
+    height: 100%;
+  }
+  .top {
+    flex: none;
+    display: flex;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+  }
+  .filter {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    color: var(--fg-muted);
+  }
+  .filter > :global(svg) {
+    position: absolute;
+    left: var(--sp-2);
+    pointer-events: none;
+  }
+  .filter .ui-input {
+    flex: 1;
+    padding-left: calc(var(--sp-2) * 2 + var(--glyph));
+  }
+  .new {
+    flex: none;
+  }
+  .scan-error {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0 var(--sp-3) var(--sp-1);
+    font-size: var(--fs-sm);
+    color: var(--st-error);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .live {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: hidden auto;
+    scroll-padding-top: var(--control-h);
+    padding-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--border);
+  }
+  .note {
+    margin: 0;
+    padding: var(--sp-1) var(--sp-3);
+    color: var(--fg-muted);
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+</style>

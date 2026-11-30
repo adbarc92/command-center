@@ -1,96 +1,278 @@
 # Command Center — Roadmap
 
-> Cross-cutting roadmap for the Command Center. App-plugins-specific roadmap items live in
-> [`docs/superpowers/specs/2026-06-07-app-plugins-design.md` §5](superpowers/specs/2026-06-07-app-plugins-design.md);
-> this file holds the broader product + workflow backlog.
-> Last updated: **2026-09-27** (competitive-gap pass against Herdr, Omarchy and Orca: new section
-> **C** and human-gated decision **P5**; Remote Control (R) gains reference designs).
-> 2026-09-11 (work-audit reconcile: **P3 and P4 are resolved and the embedding work
-> shipped in #49**, merged 2026-08-16; the Telltale `feedback` adapter shipped (#65–#67); **D-3 fixed**
-> by #68 so the cockpit can reach fleetd; the CI-billing note below is moot — the repo went public
-> 2026-07-25 and Actions is free for public repos).
-> 2026-07-16 (work-audit reconcile: #36 Local-Tracker Phase 1 shipped; hardening
-> backlog H1–H4 all merged; vision sharpened to "one-stop shop for agentic engineering"; Remote
-> Control added as a future pillar; auth-foundation-first build order locked).
-> 2026-06-25: H1–H3 shipped (PR #31), H4 (PR #34). 2026-06-11: items 1, 4, 5 shipped; 2, 3, 6 partial.
+> The single roadmap for the Command Center: everything planned, deferred or parked.
+> Last updated: **2026-11-30** (item **D**, the UI design pass, is done: the owner chose the Workbench
+> design, and it is built on `feat/session-organizer`. The watched run, **O2**, is next).
+> On 2026-11-29 it was decided that the Command Center is **only** a session organizer: the fleet engine,
+> the Projects board and the plugin runtime were removed from this repository, and the engine's roadmap
+> items moved with it. Earlier that day the direction changed to a session organizer and decision **P5** was resolved.
+> Older revisions of this file are in git history.
 
 ## North Star
 
-> **Leverage Claude Code as intelligently, seamlessly, and autonomously as possible** — keep costs
-> low through intelligent resource use, maintain good context hygiene, and ship useful code
-> autonomously. Build cool, useful things quickly.
+> **One window from which the operator can run, see and resume every coding-agent session across all
+> their projects, cheaply and locally.**
 
-**The synthesis (2026-07-16):** the Command Center is becoming the operator's **one-stop shop for
-agentic engineering** — a single surface to *dispatch* autonomous work, *see* every project's stage
-across sources, *act* on it without alt-tabbing, and (soon) *host the other tools inside it*. The
-sooner it is that single surface, the better. **Feature-complete before launch.**
+**The direction (2026-11-29):** the Command Center is a lightweight, free, single-window desktop app
+that organises coding-agent sessions across many project folders. A *session* is one conversation with
+a coding agent, together with its saved history. Claude Code is the first and primary agent. It is a
+session board, not an IDE, and it does not orchestrate: deciding what work runs, on which agent or
+model, and verifying it belongs to a separate, private orchestration project by the same owner (called
+*the orchestrator* here). The reasoning is in [`command-center-vision.md`](command-center-vision.md).
 
-**Membership test:** a feature belongs in the Command Center **if and only if it serves that
-goal.** Use it to accept or reject roadmap items. Every item below is an expression of one pillar:
+**Membership test:** a feature belongs in the Command Center **if and only if it helps the operator
+run, see and resume agent sessions from one window, cheaply and locally.** Use it to accept or reject
+roadmap items in the `product` lane.
 
 | Pillar | Items |
 |---|---|
-| **Low cost** (intelligent resource use) | 1 Cache timer · 5 Rate-limit retry · 6 Budget discipline |
-| **Context hygiene** | 3 Context offload · 6B ContextCurator |
-| **Ship autonomously & fast** | 2 Swarm Handoff · 4 Project dashboard (+ Local Tracker) · C1–C6 competitive gap |
-| **Low cost** (cont.) | C7 Plan-usage panel |
-| **Remote reach** (future) | **R Remote Control** — drive the fleet from away-from-desk · C8 Notifications · C9 Remote runners |
+| **One window** (run, see, resume) | O1 First build · O2 Hardening and watched smoke · O4 Session daemon |
+| **Cheap** (cache and plan awareness) | 1 Cache timer (now also in the app) · C7 Plan-usage panel |
+| **Attention** (know which session needs you) | session status in O1 · C8 Notifications |
+| **Open to other sources** | O5 External-source contract · O6 More session sources and launch profiles |
+| **Interface quality** | **D UI design pass** (done 2026-11-30, on the branch) |
+| **Remote reach** (last) | **R Remote Control** |
+| **Workflow lane** (how the agent operates; unchanged by the direction change) | 2 Swarm Handoff · 3 Context offload · 5 Rate-limit retry · 6 Budget discipline |
 
-### Build order (locked 2026-07-16) — auth-foundation-first
+> **Superseded 2026-11-29.** The earlier North Star was "Leverage Claude Code as intelligently,
+> seamlessly, and autonomously as possible — keep costs low through intelligent resource use, maintain
+> good context hygiene, and ship useful code autonomously." The workflow-lane items below were written
+> under it and still describe how agents are operated in this repository.
 
-1. **Local-Tracker Phase 2 dispatch** — the keystone that turns the board from a *viewer* into a
-   *command surface*. Its daemon-wide loopback-auth migration (tracker spec §7.4) is **also the exact
-   security foundation Remote Control needs** — build it once, here.
-2. ✅ **SHIPPED — the app-plugin + view-plugin embedding work landed in #49** (merged 2026-08-16,
-   `e2fc3ce`), hosting the other tools inside the shell (the "no alt-tabbing" promise).
-3. **Design overhaul** — make the one-stop shop pleasant to live in (blocked on Claude Design output).
-4. **Remote Control** — its own brainstorm→spec, *after* Phase-2 auth lands (rides on it).
+### Build order (set 2026-11-29)
 
-Legend — **Status:** 💡 idea · 🛠️ in progress · 🔗 blocked on a dependency · ✅ shipped.
+1. **The session organizer's first build** (**O1**) — the new shell, the session index, hosted
+   terminals, and the cache and status indicators. 🛠️ **Built on `feat/session-organizer` (not
+   merged) and reviewed by several independent automated passes. Not operated by a person; no
+   interactive agent session has run inside it; on macOS and Linux it is built by CI, and tested by CI on
+   Linux, but the app has not been run there.**
+2. **UI design pass** (**D**) — ✅ **done on 2026-11-30, on the same branch: the owner chose the
+   Workbench design.**
+3. **Hardening and a watched smoke run** (**O2**) — 💡 **next:** on Windows, then macOS and Linux.
+4. **Notifications when a session needs the operator, and a plan-usage panel** (**O3** = **C8** + **C7**).
+5. **A session daemon** (**O4**) — so sessions survive the app itself exiting or updating.
+6. **The external-source contract** (**O5**) — how a program outside this repository, such as the
+   orchestrator, supplies sessions and work items.
+7. **More session sources and launch profiles for other agent tools** (**O6**) — Antigravity is the
+   first named candidate.
+8. **Remote Control** (**R**).
+
+This supersedes the order locked on 2026-07-16. Of that order, plugin embedding shipped (#49) and was
+removed on 2026-11-29; the design overhaul (#56) became O1's interface and then item D; Remote Control
+is still last.
+
+Legend — **Status:** 💡 idea · 🛠️ in progress · 🔗 blocked on a dependency · ✅ shipped · ⏸️ parked
+(kept with its reason, not scheduled).
 **Lane:** `workflow` (how the agent operates — hooks/skills/harness) · `product` (Command Center app code).
 
-> **✅ SHIPPED (2026-08-16) — app-plugins + view-plugins are in the shell.** #49 unified both into the
-> cockpit plugin runtime. The interactive smoke ran to completion (run 3, packaged) at
-> **9 PASS / 2 BLOCKED / 2 NOT RUN / 0 FAIL**, closing five defects — including **D-8**, where the
-> packaged bundle shipped **no plugin root at all**, so no shipped build could have loaded a
-> view-plugin, and **D-2**, where every plugin was granted every capability (now fails closed).
-> See [the spec](superpowers/specs/2026-06-07-app-plugins-design.md) and
-> [plan](superpowers/plans/2026-06-07-app-plugins.md). Its own roadmap items (third-party isolation,
-> production auth, host↔app bridge, secrets, external-nav hardening) live in the spec's §5, and
-> **#61** tracks the loading model (blank tabs with no loading or failure affordance).
+> **Moved with the engine (2026-11-29).** Sections E (engine maintenance) and P (parked engine work)
+> and every engine-only item — the harness track, the "factory" milestone plans, the engine defects, the
+> live paid mission (S3) and the engine-side competitive-gap items (C1–C3, C5, C6, C9, and the engine
+> halves of C4 and C7) — moved with the fleet engine to its own private repository. If fleet units are
+> ever shown here again, they come through the external-source contract (O5), with the adapter on the
+> other side.
+>
+> **GitHub issues.** #72–#74 and #81–#95 were transferred to the engine's private repository. #55
+> (Local-Tracker Phase 2 dispatch) and #61 (the plugin loading model) belong to removed features and were
+> closed as not planned on 2026-11-30.
 
 ---
 
 ## ⚠️ Requires your attention — human-gated (not swarmable)
 
-These are the only blockers on the road to a **shippable + feature-complete** Command Center that an
-agent **cannot** do autonomously: each needs a watched/visual session, a real credential + spend, or
-out-of-repo procurement. Everything downstream of them is already built or dispatch-ready. Source:
-[`docs/handoff/2026-06-11-post-launch-swarm-handoff.md`](handoff/2026-06-11-post-launch-swarm-handoff.md).
+Items an agent **cannot** do on its own: each needs a watched/visual session, a real credential +
+spend, a product decision, or out-of-repo procurement.
 
 | # | Item | Why only you | Unblocks |
 |---|---|---|---|
-| ~~**P3**~~ | ✅ **RESOLVED — shipped in #49** (merged 2026-08-16). The app-plugin webview spike is closed and the embedding work is on `main`. | — | Done; nothing is gated on it. |
-| ~~**P4**~~ | ✅ **RESOLVED — shipped in #49.** The view-plugin runtime is on `main`, and the packaged smoke (run 3) exercised it end to end. The dropped-handshake hypothesis was superseded by the real defects found and fixed: **D-7** (view-plugins received no state — `DataCloneError` posting Svelte `$state` proxies) and **D-8** (no plugin root in the bundle). | — | Done; nothing is gated on it. |
-| **S3** | **One live paid T1 mission.** Set `ANTHROPIC_API_KEY`; dispatch a real T1 mission oracle→build→review→PR on a throwaway repo, human-watched. | Real credential + real token spend + live observation. The last unproven slice of the SP1 spine. | Confidence in the end-to-end spine on real tokens. |
-| **P5** | **Positioning decision: engine or environment?** Orca (≈79k★, daily releases) already ships most of the "one-stop shop" surface — dispatch, see-every-agent, hosted tools, mobile remote. None of Herdr/Orca/Omarchy ships the verified-autonomy spine (oracle, evidence verifier, enforced caps, default isolation). Decide whether the cockpit competes as the environment, or whether Command Center positions as the *engine* those environments dispatch into (C3). See §C. | Product-direction call, not an engineering one. | Ordering of C4–C6 vs C3; whether the one-stop-shop synthesis above is restated. |
-| **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
+| ~~**P5**~~ | ✅ **RESOLVED 2026-11-29 — environment.** The question was "engine or environment?". The Command Center is the operator's environment, in a narrower form than the question imagined: a session board. The engine is no longer in this repository. | — | Done. |
+| **Smoke** | **Watched smoke run of the session organizer's first build** (O2). A person operates the built app on Windows, then macOS and Linux, and each result is recorded against a criterion written beforehand. **Still to do (2026-11-30); it is the next step.** An automated run of the earlier layout exists: a script drove the packaged app on Windows 11 on 2026-11-29 with no person watching (recorded in [`STATUS.md`](STATUS.md)). The watched run must add what it did not cover: a person seeing and operating the window; an interactive Claude Code session started in the app and a real one resumed, with the status and cache indicators changing while the agent works; Next, Return and held keys with a session that is waiting; the tray icon and its menu; the folder picker returning a chosen path; quitting with live sessions; an installed build; and macOS and Linux, where the app has not been opened. | A watched/visual session on three operating systems. | Any claim that the first build works; every later step in the build order. |
+| **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
+| **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
 
-**Status of the rest:** human-authority overlays (PR #22) + packaging/release hardening (PR #23)
-shipped; **Project Dashboard + Local-Tracker Phase 1 shipped (PR #36, 2026-07-12)**; **both embedding
-swarms shipped (#49, 2026-08-16)** — P3/P4 are closed, so nothing is dispatch-blocked any more. The
-Telltale `feedback` adapter shipped (#65–#67) and **D-3 is fixed** (#68), so the cockpit can reach
-fleetd. Per the locked build order, **Local-Tracker Phase 2 dispatch is the next build** (it also lays
-the Remote-Control auth foundation). Remaining to **shippable** = certs + one signed release run + one
-live paid T1 mission (S3).
+**Status of the rest (2026-11-30):** the session organizer's first build (O1) and its design (D) exist
+on `feat/session-organizer`. The record of the machine checks is in [`STATUS.md`](STATUS.md). No person
+has operated the app, it has not been opened on macOS or Linux, and nothing is merged or
+released; `main` still holds an earlier and different application. Remaining to a
+**first signed release** = O1 and D verified by O2 + certs + one signed release run.
 
-> **Resolved 2026-07-25 — CI billing is moot.** The repo went public, and Actions is free for public
-> repos. CI has run on every PR since; it now runs nine checks, though **only `cargo test (workspace)`
-> is *required***, which is how three PRs merged past a red `fmt + clippy` gate in September.
+> **CI.** Actions is free for this public repository. `cargo test (workspace)` is the only required check
+> on `main`, and its job must keep that exact name: a required check that no longer reports blocks every
+> merge. `harness conformance` tested engine code and is no longer required.
+
+---
+
+## O. Session organizer  ·  🛠️ first build built, watched run still to do  ·  lane: product
+
+The product, as decided on 2026-11-29. The order of these items is the build order above. O1 has been
+built, reviewed by automated passes and checked by machine, and D has been built on it; no person has
+operated the app yet. The status of each later item is on its own heading.
+
+### O1. First build  ·  🛠️ built on `feat/session-organizer` · not yet operated by a person
+
+The new shell, the session index, hosted terminals, and the cache and status indicators. The scope is
+the list of requirements the product is built to:
+
+- **One window** for sessions across all projects: the explorer on the left, with the sessions that are
+  running (those waiting on the operator first) above the project folders, and terminals beside it.
+- **Prompt-cache status per session** in the explorer: the time remaining until the cache expires, read
+  from the session's own transcript. The cache lifetime is 5 minutes or 1 hour depending on the
+  session, and the app reads which.
+- **Session status:** working, waiting on the operator, idle. As built, it comes from Claude Code's own
+  per-process records (`~/.claude/sessions/*.json`), for sessions in the app and outside it. Without a
+  record it is read from the transcript, and "waiting" is then shown only for sessions hosted by the app:
+  for one running elsewhere, waiting cannot be told from ended.
+- **Folders persist:** a project is added once and stays.
+- **Sessions are hosted by the app, in terminals,** so closing the window does not end them (the
+  window hides to the tray while sessions are live; on Linux, and where no tray icon can be shown, the app
+  asks), and any past session can be resumed in one action.
+- **Local and private:** the app reads the agent's existing local data (`~/.claude`), with no cloud
+  service and no account.
+- **Launch profiles and session sources.** Agent CLIs are launched through configurable *launch
+  profiles* (a saved command line for starting or resuming an agent), so another agent CLI can be
+  added without a code change. Reading another tool's session history needs a new *session source*
+  (code that reads one tool's saved sessions). One exists: Claude Code.
+- **An interface in the manner of an IDE,** replacing the earlier "tactical HUD" look. Its layout is now
+  the one of item D. This is what became of the 2026-07-16 "design overhaul" step (#56).
+- **Two views only:** Sessions and Settings.
+
+*Done when:* every requirement above has been exercised in O2's watched run. The interface-to-backend
+contract for this build is `cockpit/ui/src/lib/sessions/types.ts`.
+
+*Where that stands (2026-11-30):* **not met.** The watched run has not happened, so every requirement
+still waits on O2. What exists is machine evidence: CI passed on 2026-11-30 for the commit before the
+design was merged (builds on Windows, macOS and Linux; tests on Linux), several independent automated
+reviews have been made, and on 2026-11-29 a script drove the packaged app on Windows with no person
+watching. The record is in [`STATUS.md`](STATUS.md).
+
+- **Exercised by that automated run on Windows, in the earlier layout, still to be seen by a person:** one
+  window with sessions grouped by project; cache readouts in the list of sessions; a past session's
+  transcript with a Resume action, and its status and cache time; a plain terminal hosted by the app, which
+  kept running when a window close request hid the window; reading the agent's local data; the Sessions
+  and Settings views; the config file reading back as written.
+- **Not exercised in the real app by anything, so resting wholly on O2:** starting a new agent session
+  and resuming a real one (only `claude --version` and plain terminals have run in the terminal
+  host); the status and cache indicators changing while an agent works (covered by unit tests with
+  fakes and by a mock in a browser); the tray icon and its menu; adding a folder through the picker
+  (it opens and returns nothing on cancel; a chosen path is unchecked); quitting with live sessions;
+  and the app itself on macOS and Linux.
+- Session status is a heuristic where the agent keeps no record of it, and the cache time is an estimate.
+
+### D. UI design pass  ·  ✅ done 2026-11-30, on `feat/session-organizer` (not merged)  ·  lane: product
+
+A design pass over the interface of the session organizer, after O1 and before any further feature. On
+2026-11-30 the owner chose the **Workbench** design, plus three behaviours:
+
+- **Next** walks every session that is waiting on the operator, the most urgent first.
+- **Return** goes back, in one press, to where the operator was before the walk.
+- **Held keys:** after a keyboard jump into a session that is waiting, keys are held until a pause and
+  Enter, or a click. As built, the default holds them where the agent itself reports that it waits for an
+  answer; Settings can widen that to any terminal or turn it off.
+
+It is built: a top bar; the explorer ("Waiting on you", "Running" and "Idle" above the folders); tabs in up
+to three groups; one line over each terminal with the session's state and the time its cache has left;
+Next and Return in the status bar; a switcher and History; a light theme; and settings for launch profiles,
+appearance, held keys and the keyboard. What it looks like in use is in [`quickstart.md`](quickstart.md).
+Three independent automated verifiers reported 31 defects. After the
+repairs an independent recheck found 30 of them fixed and one partly (folder names are still cut on some
+rows), and ten new problems, none high; seven of those are fixed in `def858a`.
+
+On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
+session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
+person has operated the new design, and no agent session has run in it.
+
+Whether it works for a person is O2's question, not this item's. Two documents in the repository
+describe the earlier product's interface and are history: [`design/claude-design-brief.md`](design/claude-design-brief.md)
+and [`design/current-state.md`](design/current-state.md). Issue #56 (design overhaul) is the nearest
+existing issue; closing it is the owner's decision.
+
+### O2. Hardening and a watched smoke run  ·  💡 next · human-gated (**Smoke** above)
+
+Fix what the first build's own tests and first use turn up, then run a watched smoke: a person
+operates the app while each result is recorded against a criterion written beforehand. **Windows
+first, then macOS and Linux.**
+
+- **Re-run the automated checks and the scripted run first,** on the build the person will use.
+- **Smoke the packaged build, not only the dev build.** Earlier smoke runs of this shell found five
+  defects of one shape: the dev path was exercised and the path that ships was not (`GAP-132` in
+  [`testing/PLAN.md`](testing/PLAN.md)).
+- A README screenshot of the new interface (#59) can be taken during this run.
+
+### O3. Attention and plan usage  ·  💡 after O2
+
+Two carried-over items, moved up from the competitive-gap list. They are independent of each other.
+
+- **C8. Notifications when a session needs the operator**  ·  lane: product. OS notifications from the
+  Tauri shell when a session moves to "waiting on you". This is the desk-side precursor to R's phone
+  push; both should share one notification event model. *Depends on:* the session status from O1.
+- **C7. Plan-usage panel**  ·  lane: product. Show the operator's subscription plan windows (5-hour /
+  daily / weekly), resets and burn, with a warning at 80%, as Orca and Omarchy both do. Where the
+  figures come from is not designed yet.
+
+### O4. Session daemon  ·  💡 not designed
+
+In the first build the hosted sessions belong to the app's own process, so they end when the app exits
+or updates. Move ownership of the terminals into a small background process that outlives the app, and
+have the app reconnect to it on start. It must work on Windows, macOS and Linux. Needs its own
+brainstorm→spec. Reference designs from the 2026-09-27 research pass: Herdr (a server owns the
+terminals) and Orca's `orca serve` (a headless server owns the agents; other programs are clients).
+
+### O5. External-source contract  ·  💡 not designed
+
+A documented way for a source outside this repository to supply sessions and work items to the app.
+The adapter always lives on the other side, for example in the orchestrator. If fleet units are ever
+shown here again, they come this way too. Needs its own brainstorm→spec. Open questions for that spec:
+
+- What must an external item carry to appear in the sidebar (identity, project, status)?
+- How does the app find an external source, and how does the operator turn one on or off?
+- Can the operator act on an external item from the app, or only see it?
+
+### O6. More session sources and launch profiles  ·  💡 after O5
+
+Support for other agent tools. **Antigravity** is the first named candidate; the aim is to show its
+sessions beside Claude's **without sharing context between them**. A launch profile is configuration
+and can be added at any time. A session source is code, and the first task for any new tool is to find
+out what session history it keeps on disk and whether it can be read. This is the organizer's route to
+agent breadth.
+
+### O7. Turn view  ·  💡 requested by the owner 2026-11-30, design under discussion  ·  lane: product
+
+When a session's turn comes back to the operator, the context for answering it is at hand. Partial
+responses written between tool calls are not buried; commands and their output are folded away and can be
+expanded; the closing summary of the turn stands out most; subagents' reports are visible beside the main
+conversation. Claude Code's transcript holds the turn, and each subagent's transcript is in the session's
+`subagents` folder, which the app does not read today. Open: where the view appears next to a hosted
+session's terminal. Needs a design before any code.
+
+The owner added on 2026-11-30 that the interface reads as too businesslike: it should also be easy to use
+and nice to look at, with Claude Code desktop and Antigravity named as reference points (for feel, not to
+copy). The look and the turn view are designed together.
+
+The owner preferred the mockup in which the conversation is the main surface, and asked that it keep the
+detail of the Workbench design. To keep, by the owner's choice (2026-11-30): the lines and the countdown,
+cost and context, and project information.
+
+### O8. Metrics and benchmarks  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
+
+Performance figures for sessions and models, in a convenient place, and a way to benchmark. Which
+questions it should answer is not settled. Measuring what already ran needs only the saved transcripts;
+a benchmark starts agents and can cost money, so it must ask first.
+
+### O9. Model providers, hosted and local  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
+
+Settings for connecting agents to different model providers, including models that run on this computer or
+the local network. A launch profile already carries environment variables, which is the natural place for
+a provider to take effect. Open: where keys are kept (not in `config.json`), and which agents work with
+which providers. Relates to O6.
 
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
+
+> **2026-11-29:** the cache countdown is now also a feature of the app (O1, 🛠️ built, not yet watched by a person), shown per
+> session in the sidebar and read from the transcript. The hook-based tool described here is
+> unchanged and stays as the alternative for people who work only in a terminal. It assumes the
+> 5-minute cache lifetime; the in-app version reads whether a session uses 5 minutes or 1 hour.
 
 A live countdown of the Anthropic prompt-cache TTL (~5 min / 300s) shown whenever a task is
 **awaiting user approval**, so the user responds before the cache goes cold and a large session
@@ -105,7 +287,10 @@ has to be re-read at full cost.
 - **Serves:** low cost. **Pairs with:** 5 (retry within the cache window), 6E (cache-aware pacing).
 - **Why it's the trigger that matters:** "task awaiting user approval" == the `Stop` hook fires.
 
-## 2. Swarm Handoff — master-agent capability  ·  🛠️ partial (fleetd engine shipped; skill wrapper deferred)  ·  lane: workflow
+## 2. Swarm Handoff — master-agent capability  ·  🛠️ partial (skill form; the engine form moved with the engine)  ·  lane: workflow
+
+> **2026-11-29:** the swarm layer of `fleetd` that shipped under this item moved with the engine. The
+> skill form is a workflow matter and is unaffected.
 
 Turn "Swarm Handoff" from a hand-run process into a **first-class ability the orchestrating agent
 invokes itself**: given a spec/plan with several *independent* features, it automatically
@@ -142,40 +327,19 @@ managed automatically by the agent. **Two complementary tiers (no conflict — d
      can be absent in cron/CI; "behind the scenes" must fall back to Tier 1 + repo, never block.
 - **Serves:** context hygiene + low cost. **Overlaps:** the existing memory system + ContextCurator.
 
-## 4. Central Project Manager — project-tracking dashboard  ·  ✅ board shipped · 🛠️ Local-Tracker Phase 2 = the keystone next build  ·  lane: product
+## 4. Central Project Manager — project-tracking dashboard  ·  removed 2026-11-29  ·  lane: product
 
-**A core piece of this build — and the spine of the "one-stop shop."** Tell at a glance the **stage
-every project is in**, and act on it.
-
-> **Status (2026-07-16):** board built + mounted; **Local Project Tracker Phase 1 shipped (PR #36)** —
-> the board now reads a project's own `docs/STATUS.md` front-matter + `ROADMAP.md` `cc-item`s as a
-> fifth (`local`) source. **Phase 2 (one-click dispatch a roadmap item → real fleet mission →
-> loops back onto the board) is fully specced through 3 critique rounds (Option A) but NOT built —
-> and it is the locked next build.** It converts the board from a viewer into a command surface and
-> lays the daemon-wide loopback-auth foundation Remote Control (pillar R) reuses. Spec:
-> [`2026-07-06-local-project-tracker-design.md`](superpowers/specs/2026-07-06-local-project-tracker-design.md).
-
-- **Data sources / integration:** **Halyard** is the natural backend — per its digest it's already
-  a git-backed JSON store *over project/work state*, so it's the obvious source of "what stage is
-  this project in." **Audience** contributes its own status. The Command Center already emits
-  aggregatable signals: fleet mission phases and the app-plugin lifecycle states
-  (`building→…→healthy`).
-- **Cross-repo changes are in-scope** for Halyard and Audience to feed this.
-- **Big enough to need its own brainstorm → spec cycle.** Open design questions for that spec:
-  - What *is* a "stage" — a fixed pipeline (spec→plan→build→review→ship) or per-project?
-  - Is stage **inferred** (git/commits/CI) or **declared**?
-  - This is exactly what a Halyard *head* could surface — giving Halyard a reason to graduate from
-    "deferred" (see the app-plugins spec's Halyard notes + the Halyard-head brief).
-- **Serves:** ship autonomously & fast (visibility into the autonomous fleet's output).
+The Projects board shipped (PR #36 and later) and was removed from this repository on 2026-11-29: it
+does not serve the session organizer's requirements. Its Phase 2 (dispatching a roadmap item as a fleet
+mission) was never built.
 
 ## 5. API rate-limit auto-retry  ·  ✅ shipped (harness `CLAUDE_CODE_MAX_RETRIES` verified + live)  ·  lane: workflow
 
 Automatic, periodic retries when the **Anthropic API** returns "Server is temporarily limiting
 requests" (429s) — at the **harness/agent level**.
 
-- **Distinct from existing work:** the repo already has *fleetd-level* rate-limit resilience
-  (merged `feat/rate-limit-resilience`; the cockpit rate-limited chip; fleetd backoff tests). This
-  item is a *different layer* — the agent's own API calls, not the fleet's.
+- **Distinct from the engine's work:** `fleetd` had its own rate-limit resilience, which moved with the
+  engine. This item is a *different layer* — the agent's own API calls, not the fleet's.
 - **Coordinate with the cache window (1):** retry/backoff should stay **within** the ~5-min cache
   TTL where possible so a 429 doesn't force a cold, full-cost re-read.
 - **Serves:** low cost + seamless autonomy (don't stall on transient limits).
@@ -201,41 +365,45 @@ practice. Concrete mechanisms:
 - **F. Workflow token-budget directives** as standard practice — explicit per-phase budgets, fan-out
   scaled to budget, `log()` what's dropped.
 - **G. Digest-first reading.** Maintain codebase digests (the `codebase-digest` skill, used for
-  Halyard/Audience) and read those instead of re-reading source.
+  Halyard and the announcements app) and read those instead of re-reading source.
 - **Serves:** low cost + context hygiene. **Cross-links:** B+G+D feed 3; E feeds 1 & 5.
 
 ---
 
-## R. Remote Control  ·  💡 named pillar — spec after Phase-2 auth lands  ·  lane: product
+## R. Remote Control  ·  💡 last in the build order — needs its own spec  ·  lane: product
 
-Drive the fleet **from away-from-desk** — check what needs a human, approve a gate, dispatch a roadmap
-item, watch a mission, without being at the machine running the cockpit. The natural extension of the
-"one-stop shop": the shop should be reachable, not desk-bound.
+See which sessions need the operator, and act on them, **from away-from-desk**, without being at the
+machine running the app.
 
-- **Why it waits on Phase 2, not the reverse:** `fleetd` today is an **unauthenticated** daemon on
-  `127.0.0.1:8787` wielding the operator's ambient `gh`/git credentials (full push). It **cannot** be
-  exposed remotely as-is. Local-Tracker Phase 2 already requires building **router-level loopback auth
-  over every mutating endpoint + a token handshake** (tracker spec §7.4). That is exactly R's security
-  prerequisite — so R is *cheap* once Phase 2 lands and *reckless* before it.
+> **2026-11-29:** R was written as "drive the fleet from away-from-desk" and waited on an
+> authentication change in `fleetd`. The engine is gone from this repository and so is that
+> prerequisite. R is now about sessions, it stays last, and its design starts again from the questions
+> below.
+
+- **What it will probably rest on:** the session daemon (O4). Something has to keep sessions alive and
+  reachable when the app's window is not in front of the operator, and it has to authenticate
+  whoever connects. R's spec should confirm or reject this.
+- **A constraint that still holds:** nothing that can act with the operator's credentials is exposed
+  as a raw forwarded port. That includes a process that can type into agent sessions.
 - **Open design questions (for R's own brainstorm→spec):**
-  - **Transport:** expose the authed daemon over a tunnel/relay, or a thin cloud broker? (Never a raw
-    port-forward of an ambient-credential daemon.)
-  - **UI shell:** the cockpit is a Svelte SPA today wrapped in Tauri — could it *also* be served as a
-    PWA/web client (same UI, two shells) talking to the authed daemon? Reuses the design-system work.
+  - **Transport:** a tunnel or relay to an authenticated local process, or a thin cloud broker? A
+    broker would have to be squared with the "local, no cloud service, no account" constraint.
+  - **UI shell:** the app is a Svelte SPA wrapped in Tauri — could it *also* be served as a PWA/web
+    client (same UI, two shells)?
   - **AuthN/Z for a remote human:** device pairing, short-lived tokens, and which actions a remote
-    session may take (view-only vs approve-gate vs dispatch).
-  - **Push:** "a mission needs you" as an actual push notification to the phone.
+    connection may take (view-only vs reply to a waiting session vs start a new one).
+  - **Push:** "a session needs you" as an actual push notification to the phone (shares C8's event
+    model).
   - **Reference designs (2026-09-27 competitive pass):** Orca's `orca serve --pairing-address` (headless
     server owns agents; desktop, web, mobile and CLI are clients; one-time pairing code; optional relay)
     and Herdr's one-client-many-servers model (each machine runs its own server; reconnects are
-    independent per host, so one dropped machine never drops the rest). Both match fleetd's
-    "authoritative daemon, thin renderers" split — study them before specifying R's transport.
-- **Serves:** ship autonomously & fast (the operator supervises from anywhere). **Membership:** passes
-  the test — it makes the autonomous fleet *more* usable, not a new unrelated surface.
-- **Depends on:** Local-Tracker Phase 2 auth (hard prerequisite); benefits from the design overhaul
-  (a served web shell wants the new design system).
+    independent per host, so one dropped machine never drops the rest). Study them before specifying
+    R's transport.
+- **Membership:** passes the test only if it stays an extension of the one window (see and resume
+  sessions), not a new product surface.
+- **Depends on:** O4 (expected); benefits from C8.
 
-## C. Competitive gap — Herdr, Omarchy, Orca  ·  💡 proposed 2026-09-27  ·  lanes: mixed
+## C. Competitive gap — Herdr, Omarchy, Orca  ·  researched 2026-09-27 · re-filed 2026-11-29  ·  lanes: mixed
 
 A research pass on 2026-09-27 compared the Command Center with three agent-era tools:
 
@@ -246,81 +414,30 @@ A research pass on 2026-09-27 compared the Command Center with three agent-era t
 - **Orca** (stablyai/orca) — an Electron "agent development environment": worktree per task, 30–40+
   agent CLIs, diff review, run/task orchestration with decision gates, `orca serve`, mobile app.
 
-**The gap, in one line:** they are ahead on breadth (agents supported, remote/mobile, interactive
-supervision, adoption); none has the verified-autonomy spine (frozen oracle, fleetd re-reading
-evidence rather than trusting "done", enforced USD/wall-clock caps, credentials kept out of the
-sandbox). Items are ordered **moat first, then parity**. The parity items (C4–C6) are sequenced
-behind decision **P5**.
-
-### Moat — make the differentiator real
-
-- **C1. Close the review-gate fail-open**  ·  lane: product. `parse_blockers` treats a missing
-  `BLOCKERS=` marker as zero blockers, so a crashed reviewer passes `gate_met`. That breaks the one
-  guarantee no competitor offers. Fail closed. Also make `fmt + clippy` a required check (see the CI
-  note above) and fix the flaky cap test (#72). *Done when:* a reviewer that exits without the
-  marker parks the unit at `NeedsHuman`, with a regression test.
-- **C2. Agent breadth through harnesses**  ·  lane: product · 🛠️ SP-2a specced. Herdr and Orca run
-  25–40 agent CLIs; we run one. The SP-2a/b/c → SP-4 track is the path. After `harness-claude-docker`,
-  prioritise **Codex** and **OpenCode** harnesses (the most-supported CLIs across all three tools),
-  each passing `harness-conformance`. Also evaluate a **`harness-herdr`** adapter: Herdr's API maps
-  roughly onto SP-1 (`agent start` ≈ `unit/start`, `blocked` ≈ `gate/request`, `events.subscribe` ≈
-  `unit/event`), which could cover many CLIs at once — but only if it can run inside the container
-  boundary. *Depends on:* SP-2a/b/c.
-- **C3. Engine-as-a-service: dispatch from anywhere**  ·  lanes: product + workflow. Let other tools
-  hand work to fleetd and get back a verified PR: a `fleet` CLI (`fleet dispatch`, `fleet wait`,
-  `fleet status`, JSON output) plus an agent skill that teaches Claude Code — or an agent running
-  inside Orca or Herdr — to dispatch a mission instead of doing risky work inline. The pattern comes
-  from Omarchy's "system skill" and Orca's `orca skills install`. *Depends on:* the Phase-2 auth
-  foundation (C3 is a remote-ish client of a mutating API). **Weight depends on P5.**
-
-### Parity — close the visible gaps (sequenced behind P5)
-
-- **C4. Live unit view + steer**  ·  lane: product. Herdr and Orca let the human watch and type into
-  a running agent; we stream phases but not the agent's own session. Add:
-  - a read-only live transcript of the unit's agent in the detail rail;
-  - a "steer" action that injects a message into a running unit (recorded as an event, capped like
-    everything else);
-  - a "take over" action for `NeedsHuman` units that opens an interactive Claude Code session in
-    the unit's workspace, primed with the failure context. This extends Omarchy's crash→agent
-    handoff idea.
-- **C5. Batched diff review at the ship gate**  ·  lane: product. For T3 (human ship decision) and
-  failed reviews: an in-cockpit diff with line-anchored comments, sent back as **one** revision round
-  that re-enters build → check → review (Orca's "one round of thinking, one revision pass"). This
-  turns a rejection into a loop instead of a dead end.
-- **C6. Best-of-N missions**  ·  lane: product. Fan one mission out to N units (optionally N
-  different harnesses, per C2) against the same frozen oracle. The verifier ranks them on evidence
-  (tests green, blockers, diff size, cost); the human or T1 policy picks the winner, and the losers
-  are torn down. Orca offers "fan to five agents, compare diffs" with human judgement only; ours
-  would be scored by evidence. *Depends on:* C2 for mixed harnesses; plain same-harness N works on
-  today's swarm engine.
-
-### Supporting
-
-- **C7. Plan-usage panel**  ·  lanes: product + workflow. Orca and Omarchy both show subscription
-  windows (5-hour / daily / weekly), resets and burn, with a warning at 80%. Extend `claude_meter.rs`
-  and the cockpit chip from per-unit USD to plan windows, and feed the rolling cap (item 6) so
-  dispatch backs off *before* a plan window runs out. Later: aggregate across machines (C9).
-- **C8. Native "needs you" notifications**  ·  lane: product. OS notifications from the Tauri shell
-  when a unit reaches `NeedsHuman`, an oracle-approval gate, or a T3 ship gate. This is the desk-side
-  precursor to R's phone push; both should share one notification event model.
-- **C9. Remote runners**  ·  lane: product · 🔗 R. Herdr and Orca run agents on SSH hosts while the UI
-  stays local. Add a `Runner` backend that runs units on another machine's Docker (the deferred
-  "remote Linux fleetd", optionally gVisor-hardened), so a laptop cockpit can drive a workstation or
-  VPS fleet. Distinct from R: R moves the *operator*; C9 moves the *compute*. *Depends on:* R's auth
-  and transport.
-- **C10. Refresh the competitor framing**  ·  lane: docs. `docs/command-center-vision.md` names
-  AgentCraft as the main competitor. Add Orca (the primary overlap with the cockpit) and Herdr (the
-  terminal layer) to that section, and restate the moat.
+The items kept here are **C7** (plan-usage panel) and **C8** (notifications), both now in O3. **C4**
+(watch a running agent, type into it, take over a stuck one) is largely answered by hosted sessions in
+O1; a session running somewhere else (another terminal, an editor) is not hosted by the app, so the app
+shows what its transcript records and the operator resumes it here to steer it. **C10** (refresh the
+competitor framing) closed on 2026-11-29 with the new vision document. The engine-side items (C1–C3,
+C5, C6, C9) moved with the engine.
 
 ### Considered, not adopted (membership test)
 
-- **An embedded editor or browser, Design Mode** (Orca): this rebuilds an IDE. Hosted app-plugins
-  (#49) already meet "no alt-tabbing" without it.
-- **Deciding agent state by reading the screen** (Herdr): a guess cannot sit in the ship path;
-  fleetd's evidence rule stands. Herdr's approach is acceptable only as a display hint inside a
-  future `harness-herdr`.
+- **An embedded editor or browser, Design Mode** (Orca): this rebuilds an IDE. The interface is laid out
+  like an IDE, but it is a session board and has no code editor.
+- **Deciding agent state by reading the screen** (Herdr): the organizer's session status is read from
+  the session's transcript, not from the terminal screen, and it is a display estimate that nothing
+  depends on.
 - **OS-level integration** (Omarchy): Command Center stays cross-platform; Windows, macOS and Linux
   remain hard requirements.
+- **A native chat renderer instead of terminals** (added 2026-11-29): not adopted for now. Hosting the
+  agent's own terminal UI gives every agent feature on day one and works for any agent CLI. Revisit
+  if a provider offers no terminal UI.
+
+## E and P. Engine sections — moved
+
+Sections E and P moved with the fleet engine to its own private repository on 2026-11-29. See "Moved
+with the engine" near the top of this file.
 
 ## Hardening backlog (session-state plugin — item 3 Tier 1)
 
@@ -343,26 +460,24 @@ release gate (H1) and the whole hardening backlog are cleared.
 
 ## Dependency notes (for sequencing / Swarm Handoff lane-carving)
 
-- **Independent, parallelizable now:** 1 (cache timer), 5 (rate-limit retry), 6A/C/F/G (discipline
-  rules), and the *design/spec* of 4 (dashboard).
-- **Blocked / sequenced:**
+- **Session organizer (O):**
+  - **D follows O1 and comes before further features.** O2 then watches the result.
+  - **O2 gates everything after it.** Nothing later in the build order should be built on a build that
+    has not been through the watched run.
+  - **C8** needs the session status from O1. **C7** and **C8** are independent of each other.
+  - **O4** is expected to come before **R**: R needs something that keeps sessions alive and reachable
+    away from the app's window. R's spec should confirm this.
+  - **O5** can be specified once O1's session model has settled. Its first user is outside this
+    repository.
+  - **O6:** a launch profile can be added at any time; a new session source should wait until the
+    source interface has been through O2.
+- **Workflow lane (unchanged):**
   - **6B** 🔗 waits on the user's ContextCurator shipping.
   - **3 Tier 2** 🔗 needs the claude.ai connector reliably available; Tier 1 can proceed now.
-  - **4 (build)** is gated on its own spec, and benefits from a **Halyard head** (today Halyard is
-    headless; see the app-plugins spec + Halyard-head brief).
-  - **2 (Swarm Handoff capability)** is best built *after* this session's hand-made Swarm Handoff
-    doc proves the format.
-- **Recurring theme:** 1, 5, and 6D/E all orbit the same 5-minute cache window — treat them as one
-  coherent "cache-economics" cluster when scheduling.
-- **Auth foundation:** **Local-Tracker Phase 2** and **Remote Control (R)** share the daemon-wide
-  loopback-auth migration — build it once in Phase 2 and R inherits it. Do not spec R's transport
-  until Phase 2's auth model is settled in code.
-- **Competitive gap (C):**
-  - **C1** is independent and small; a strong candidate to land before Phase 2.
-  - **C2** follows the SP-2a→2b→2c→SP-4 track.
-  - **C3** and **C9** ride the Phase-2 / R auth foundation.
-  - **C6** with mixed harnesses needs C2.
-  - **C4–C6** ordering waits on **P5**.
-  - **C7**, **C8** and **C10** can be done any time.
+  - **2 (Swarm Handoff capability)** is best built *after* the hand-made Swarm Handoff doc proves the
+    format.
+  - **Recurring theme:** 1, 5, and 6D/E all orbit the prompt-cache window — treat them as one coherent
+    "cache-economics" cluster when scheduling. They were written for the 5-minute lifetime; a session
+    can also use a 1-hour lifetime.
 - **Release gate:** cleared — the entire hardening backlog (H1–H4) is merged (PR #31 + #34); a
   `0.10.x` session-state plugin release is safe whenever convenient.

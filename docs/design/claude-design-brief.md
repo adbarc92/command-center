@@ -1,5 +1,10 @@
 # Command Center — Cockpit Redesign Brief (for Claude Design)
 
+> **Kept as history (note added 2026-11-29).** This brief describes the earlier fleet cockpit, and
+> several files it names no longer exist. Command Center is now only a session organizer. Its
+> current design is Workbench, item D in [`docs/ROADMAP.md`](../ROADMAP.md). Nothing below this note has
+> been changed.
+
 > Paste this into Claude Design as the design brief, and point it at this repo during onboarding
 > (files to read are listed in §8). Goal: a **full redesign** — a distinctive **design system +
 > visual language** for the cockpit, not a reskin of the current one.

@@ -1,0 +1,180 @@
+// What the explorer lists and in what order, as plain data: the three sections of what is running,
+// the folder tree as blocks of equal rows, which of those are in view, and the words on a row. Pure.
+//
+// Everything the arrow keys walk has a key: a section or fold, a session or terminal (its tab key),
+// a folder, or one of the lines under the folders.
+
+import { isColdTurn, stateWords, type SectionId, type Sections, type Standing } from './attention';
+import { relativeTime } from './format';
+import type { FolderLive } from './store.svelte';
+import { RECENT_WINDOW_MS, type ProjectNode, type ProjectTree } from './tree';
+import type { PtyInfo } from './types';
+
+// ── what is running ──────────────────────────────────────────────────────────
+
+/** Finished turns whose cache is gone fold away once there are more than this many. */
+export const COLD_SHOWN = 2;
+/** In `collapsedSections` while the operator has that fold open: unlike a section it starts closed. */
+export const COLD_OPEN = 'cold:open';
+export const COLD_KEY = 'cold';
+
+export const sectionKey = (id: SectionId) => `sec:${id}`;
+export const folderKey = (projectKey: string) => `f:${projectKey}`;
+export const allKey = (projectKey: string) => `all:${projectKey}`;
+export const OLDER_KEY = 'older';
+export const HISTORY_KEY = 'history';
+
+export interface LiveSection {
+  id: SectionId;
+  label: string;
+  open: boolean;
+  count: number;
+  sessions: Standing[];
+  /** Finished turns that have gone cold, when they fold away; those `shown` are listed all the same. */
+  cold: { count: number; open: boolean; shown: Standing[] } | null;
+  terminals: PtyInfo[];
+}
+
+export interface LiveOptions {
+  matches: (id: string) => boolean;
+  filtering: boolean;
+  collapsed: ReadonlySet<string>;
+  /** Keys that stay listed in a closed fold: what is in front, and what has the keyboard. */
+  keep: ReadonlySet<string | null>;
+}
+
+const LABELS: Record<SectionId, string> = { waiting: 'Waiting on you', running: 'Running', idle: 'Idle' };
+
+export function liveSections(sections: Sections, { matches, filtering, collapsed, keep }: LiveOptions): LiveSection[] {
+  const list: LiveSection[] = [];
+  for (const id of ['waiting', 'running', 'idle'] as const) {
+    let sessions = sections[id].filter((s) => matches(s.id));
+    const terminals = id === 'idle' && !filtering ? sections.terminals : [];
+    const count = sessions.length + terminals.length;
+    if (count === 0) continue;
+    const gone = id === 'waiting' && !filtering ? sessions.filter(isColdTurn) : [];
+    let cold: LiveSection['cold'] = null;
+    if (gone.length > COLD_SHOWN) {
+      const open = collapsed.has(COLD_OPEN);
+      sessions = sessions.filter((s) => !isColdTurn(s));
+      cold = { count: gone.length, open, shown: open ? gone : gone.filter((s) => keep.has(`s:${s.id}`)) };
+    }
+    list.push({ id, label: LABELS[id], open: !collapsed.has(id), count, sessions, cold, terminals });
+  }
+  return list;
+}
+
+export function liveKeys(sections: readonly LiveSection[]): string[] {
+  return sections.flatMap((s) =>
+    s.open
+      ? [
+          sectionKey(s.id),
+          ...s.sessions.map((x) => `s:${x.id}`),
+          ...(s.cold ? [COLD_KEY, ...s.cold.shown.map((x) => `s:${x.id}`)] : []),
+          ...s.terminals.map((t) => `t:${t.ptyId}`),
+        ]
+      : [sectionKey(s.id)],
+  );
+}
+
+// ── folders ──────────────────────────────────────────────────────────────────
+
+/** A folder with its past sessions, or a single line. Every row is as high as any other. */
+export type Block = { key: string; rows: number; top: number } & (
+  | { kind: 'folder'; node: ProjectNode; open: boolean; /** It says that there are none. */ note: boolean }
+  | { kind: 'older'; count: number; open: boolean }
+  | { kind: 'history' }
+);
+
+export interface BlockOptions {
+  showOlder: boolean;
+  /** Folded while filtering, when what the operator folded otherwise does not apply. */
+  folded: ReadonlySet<string>;
+  /** Whether something is running in a folder, which is not listed under it. */
+  inUse: (projectKey: string) => boolean;
+  /** There is something to look through in History. */
+  history: boolean;
+}
+
+export function folderBlocks(tree: ProjectTree, { showOlder, folded, inUse, history }: BlockOptions): Block[] {
+  const blocks: Block[] = [];
+  let top = 0;
+  const add = (block: Block) => {
+    blocks.push(block);
+    top += block.rows;
+  };
+  const addFolder = (node: ProjectNode) => {
+    const open = !node.collapsed && !(tree.filtering && folded.has(node.key));
+    const note = open && node.sessions.length === 0 && node.moreCount === 0 && !inUse(node.key);
+    const rows = 1 + (open ? node.sessions.length + Number(node.moreCount > 0) + Number(note) : 0);
+    add({ kind: 'folder', key: folderKey(node.key), node, open, note, rows, top });
+  };
+  const older = tree.projects.filter((p) => p.older);
+  for (const node of tree.projects) if (!node.older) addFolder(node);
+  const count = tree.olderCount + older.length;
+  if (count > 0) add({ kind: 'older', key: OLDER_KEY, count, open: showOlder, rows: 1, top });
+  older.forEach(addFolder);
+  if (history) add({ kind: 'history', key: HISTORY_KEY, rows: 1, top });
+  return blocks;
+}
+
+export function totalRows(blocks: readonly Block[]): number {
+  const last = blocks.at(-1);
+  return last ? last.top + last.rows : 0;
+}
+
+function keysOf(b: Block): string[] {
+  if (b.kind !== 'folder' || !b.open) return [b.key];
+  return [b.key, ...b.node.sessions.map((s) => `s:${s.id}`), ...(b.node.moreCount > 0 ? [allKey(b.node.key)] : [])];
+}
+
+export function folderKeys(blocks: readonly Block[]): string[] {
+  return blocks.flatMap(keysOf);
+}
+
+/** The blocks with a row in `from` up to `to`, and those that a key to keep is in. */
+export function blocksInView(blocks: readonly Block[], from: number, to: number, keep: readonly (string | null)[]): Block[] {
+  const kept = new Set(keep.filter((key) => key !== null));
+  return blocks.filter((b) => (b.top < to && b.top + b.rows > from) || (kept.size > 0 && keysOf(b).some((key) => kept.has(key))));
+}
+
+/** The row that Left goes to from one that is not open itself. */
+export function parentKey(keys: readonly string[], key: string): string | null {
+  if (key.startsWith('sec:') || key === OLDER_KEY || key === HISTORY_KEY) return null;
+  const isParent = (k: string) =>
+    key.startsWith('f:') ? k === OLDER_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY;
+  for (let at = keys.indexOf(key) - 1; at >= 0; at--) if (isParent(keys[at])) return keys[at];
+  return null;
+}
+
+// ── words ────────────────────────────────────────────────────────────────────
+
+export interface RowWords {
+  /** What it wants or does. */
+  state: string;
+  /** It is shown, rather than left to the section and the mark. */
+  said: boolean;
+  /** What else there is to say after the folder. A waiting row has marks for it, to leave room. */
+  extra: string;
+}
+
+export function rowWords(s: Standing, profile: string | null): RowWords {
+  const state = stateWords({ ...s, elsewhere: false });
+  const own = s.section === 'idle' && (s.aside || s.ready) ? `${state.charAt(0).toLowerCase()}${state.slice(1)}` : '';
+  const said = s.section === 'waiting';
+  const extra = said ? '' : [own, s.elsewhere ? 'in another window' : '', profile ?? ''].filter(Boolean).join(', ');
+  return { state, said, extra };
+}
+
+/** What is running in a folder, else when something last happened there. */
+export function folderMeta(live: FolderLive | undefined, lastActivityMs: number, nowMs: number): string {
+  if (live && (live.waiting || live.running)) {
+    return [live.waiting && `${live.waiting} waiting`, live.running && `${live.running} working`].filter(Boolean).join(', ');
+  }
+  if (live?.idle) return `${live.idle} idle`;
+  return lastActivityMs > 0 ? relativeTime(lastActivityMs, nowMs) : '';
+}
+
+export const OLDER_META = `over ${RECENT_WINDOW_MS / 86_400_000} d ago`;
+
+export const countOf = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;

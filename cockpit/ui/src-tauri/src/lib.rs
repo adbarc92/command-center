@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tauri::Manager;
 
 /// Gate-5 shutdown re-entrancy guard (smoke item 1.9b).
@@ -23,51 +24,103 @@ impl ShutdownGuard {
 /// One guard per process; there is exactly one `run()` per process.
 static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 
-mod plugins;
-// LANE-A → SHELL contract: the dashboard's read-seam Tauri commands (§6.1/§6.2).
-mod dashboard;
-// LANE-B → HOST: fleetd-serve sidecar supervisor (health-gate / restart / kill).
-mod sidecar;
-// U4 (spec §4, §6): filesystem discovery + raw reads for the `local` dashboard source.
-mod local_projects;
-// PLUGIN RUNTIME (Lane S integration):
-//  - `view_plugins`: the `ccplugin://` scheme serving sandboxed view-plugin assets (Lane V).
-//  - `embedding`: the app-plugin child-webview show/hide/set_rect commands (Lane A).
-mod embedding;
-mod view_plugins;
+// SESSION ORGANIZER: the contract in `src/lib/sessions/types.ts`.
+//  - `sessions`: every coding-agent session on the machine, read from the agents' transcripts.
+//  - `pty`: the terminals those agents run in.
+//  - `config`: persisted app config (`config_get` / `config_set`) and the folder picker.
+//  - `tray`: closing the window hides it behind a tray icon while sessions are live.
+mod config;
+// Opening web and mail links from transcripts in the operator's own browser.
+mod external;
+// Which sessions are running right now, read from the agents' own per-process records.
+mod live;
+mod pty;
+mod sessions;
+mod tray;
+
+/// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
+/// ending the app does not): end whatever is still running. After the teardown below has run,
+/// that is nothing.
+fn end_sessions_on_exit(host: &pty::PtyHost, event: &tauri::RunEvent) {
+    if matches!(event, tauri::RunEvent::Exit) {
+        host.kill_all();
+    }
+}
+
+#[cfg(desktop)]
+fn single_instance_can_start() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    session_bus_is_sound(address.as_deref())
+}
+
+/// On Linux the single-instance plugin talks over the session bus, and panics at start where the
+/// bus's address does not parse (some launchers set `disabled:` to turn the bus off). Only the
+/// ordinary form is let through; with any other, the app runs as it did without the plugin. A bus
+/// that merely cannot be reached is no trouble.
+#[cfg(desktop)]
+fn session_bus_is_sound(address: Option<&str>) -> bool {
+    let Some(address) = address else {
+        return true;
+    };
+    let mut options = address.split(',');
+    let socket = options.next().unwrap_or_default();
+    let is_socket = ["unix:path=", "unix:abstract="]
+        .iter()
+        .any(|kind| socket.len() > kind.len() && socket.starts_with(kind));
+    let is_guid = |option: &str| {
+        option
+            .strip_prefix("guid=")
+            .is_some_and(|guid| guid.len() == 32 && guid.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    is_socket && options.all(is_guid)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
-        .manage(plugins::manager::PluginManager::default())
-        // LANE-B → HOST: holds the live fleetd-serve child so the shutdown hook
-        // can kill it (no orphaned sidecar) and the supervisor can restart it.
-        .manage(sidecar::SidecarSupervisor::default())
-        // PLUGIN RUNTIME (Lane S): warm-pool bookkeeping for app-plugin child webviews.
-        .manage(embedding::WebviewPool::default())
-        // PLUGIN RUNTIME (Lane S): serve sandboxed view-plugin assets over `ccplugin://`
-        // with the plugin-doc CSP + ACAO headers (P4 spike findings). Registered on the
-        // builder so it works in BOTH `tauri dev` and a packaged build.
-        .register_uri_scheme_protocol(view_plugins::SCHEME, |ctx, req| {
-            view_plugins::respond(ctx.app_handle(), req)
-        })
-        // LANE-A → SHELL contract: register the dashboard read-seam commands so the
-        // frontend's `invoke('halyard_status'|'halyard_queue'|'audience_health'|
-        // 'audience_posts')` resolve. Additive only — remove nothing here.
+    let builder = tauri::Builder::default();
+    // A second launch shows the window of the running app and exits. Two would overwrite each
+    // other's config and could resume one session twice. Registered first, so that the second
+    // process ends before it has started anything else.
+    #[cfg(desktop)]
+    let builder = if single_instance_can_start() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
+    } else {
+        builder
+    };
+    builder
+        // SESSION ORGANIZER: the native folder picker behind `pick_folder`.
+        .plugin(tauri_plugin_dialog::init())
+        // SESSION ORGANIZER: the session index (with its summary cache), the pty host, the
+        // config writer lock and the tray's menu handle. `Arc` where a command hands the state
+        // to the blocking pool.
+        .manage(Arc::new(sessions::SessionIndex::default()))
+        .manage(Arc::new(pty::PtyHost::default()))
+        .manage(config::ConfigStore::default())
+        .manage(tray::TrayState::default())
+        // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
+        // tray icon instead of ending them.
+        .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
-            plugins::manager::plugins_list,
-            plugins::manager::plugin_launch,
-            // PLUGIN RUNTIME (Lane S): app-plugin child-webview embedding (Lane A bundle).
-            embedding::plugin_show,
-            embedding::plugin_hide,
-            embedding::plugin_set_rect,
-            dashboard::halyard_status,
-            dashboard::halyard_queue,
-            dashboard::audience_health,
-            dashboard::audience_posts,
-            dashboard::feedback_issues,
-            local_projects::scan_local_projects,
+            // SESSION ORGANIZER (contract: src/lib/sessions/types.ts).
+            sessions::sessions_scan,
+            sessions::session_transcript,
+            live::sessions_live,
+            pty::pty_spawn,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_kill,
+            pty::pty_forget,
+            pty::pty_list,
+            pty::pty_snapshot,
+            config::config_get,
+            config::config_set,
+            config::pick_folder,
+            external::open_external,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -88,17 +141,17 @@ pub fn run() {
                 )?;
             }
 
-            // Babysit the fleetd daemon as a sidecar: the cockpit talks to it on
-            // 127.0.0.1:8787. Bundled as binaries/fleetd-serve-<target-triple>.
-            // The supervisor (Rust, survives webview reloads) health-gates on
-            // /health, restarts on crash, and is killed on window close.
-            sidecar::spawn_supervisor(app.handle());
-
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            end_sessions_on_exit(&app_handle.state::<Arc<pty::PtyHost>>(), &event);
+            // The Dock icon of an app whose window is hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app_handle);
+            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 // `app_handle.exit(0)` below re-emits `ExitRequested`. Preventing that
                 // re-entry too would call this handler forever: the process never exits and
@@ -108,12 +161,9 @@ pub fn run() {
                     return;
                 }
                 api.prevent_exit();
-                // LANE-B → HOST: stop the fleetd-serve sidecar first so the
-                // supervisor doesn't respawn it as we tear down, and no
-                // orphaned process is left behind.
-                app_handle.state::<sidecar::SidecarSupervisor>().shutdown();
-                let mgr = app_handle.state::<plugins::manager::PluginManager>();
-                mgr.stop_all_owned(30_000); // total budget; kept under the OS force-kill ceiling
+                // End every live terminal's process tree, so no agent CLI outlives the app.
+                // Bounded: about a second.
+                app_handle.state::<Arc<pty::PtyHost>>().kill_all();
                 app_handle.exit(0);
                 // LANE-P note — the cosmetic "failed to send message to the
                 // webview" line on clean exit is upstream/benign, not ours:
@@ -121,8 +171,8 @@ pub fn run() {
                 //     (tauri-runtime/src/lib.rs), logged via `log::error!("{e}")`
                 //     INSIDE wry (tauri-runtime-wry), when a final in-flight
                 //     message reaches a webview whose event loop is already
-                //     closing — i.e. strictly AFTER this handler reaped the
-                //     sidecar above, so the shutdown path is unaffected.
+                //     closing — i.e. strictly AFTER this handler ended the
+                //     terminals above, so the shutdown path is unaffected.
                 //   - it only surfaces in DEV: the log plugin is registered
                 //     under `cfg!(debug_assertions)` only, so release bundles
                 //     have no logger installed and the line never reaches users.
@@ -159,5 +209,79 @@ mod shutdown_guard_tests {
             !guard.should_prevent_exit(),
             "every later exit request must also be allowed through"
         );
+    }
+}
+
+#[cfg(test)]
+mod single_instance_tests {
+    use super::session_bus_is_sound;
+
+    /// This file's code, without its tests and its comments.
+    fn code() -> String {
+        let source = include_str!("lib.rs");
+        let end = source.find("#[cfg(test)]").expect("the tests are last");
+        source[..end]
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A second launch must end before it has made, read or overwritten anything, and the plugins
+    /// are started in the order they were registered, ahead of every window.
+    #[test]
+    fn the_single_instance_plugin_is_registered_first() {
+        let code = code();
+        let first = code.find("tauri_plugin_single_instance::init(");
+        let first = first.expect("registered");
+        for later in [
+            ".plugin(tauri_plugin_dialog",
+            ".plugin(tauri_plugin_updater",
+            ".setup(",
+        ] {
+            let later = code.find(later).unwrap_or(usize::MAX);
+            assert!(first < later, "{later}");
+        }
+        let callback = &code[first..];
+        let callback = &callback[..callback.find("}").unwrap()];
+        assert!(callback.contains("tray::show_main_window("), "{callback}");
+    }
+
+    /// Clicking the Dock icon is how macOS asks for the window back. `RunEvent::Reopen` exists on
+    /// no other system, so nothing but macOS can compile the arm, let alone run it.
+    #[test]
+    fn reopening_on_macos_shows_the_window() {
+        let code = code();
+        let reopen = &code[code.find("RunEvent::Reopen").expect("handled")..];
+        let arm: String = reopen.lines().take(2).collect();
+        assert!(arm.contains("tray::show_main_window("), "{arm}");
+    }
+
+    /// The plugin panics at start on an address zbus cannot parse. There the app runs without it.
+    #[test]
+    fn a_session_bus_address_the_plugin_would_panic_on_is_not_used() {
+        assert!(session_bus_is_sound(None), "the default address");
+        for sound in [
+            "unix:path=/run/user/1000/bus",
+            "unix:abstract=/tmp/dbus-Xy12",
+            "unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(session_bus_is_sound(Some(sound)), "{sound}");
+        }
+        for unsound in [
+            "",
+            "disabled:",
+            "nonsense",
+            "unix:",
+            "unix:path=",
+            "unix:path=,",
+            "unix:foo=blah",
+            "unix:path=/tmp/a,abstract=b",
+            "unix:path=/tmp/a,guid=xyz",
+            "unix:abstract=/tmp/a,guid=0123456789abcdef0123456789abcdef;unix:path=/b",
+            "tcp:host=localhost",
+        ] {
+            assert!(!session_bus_is_sound(Some(unsound)), "{unsound}");
+        }
     }
 }

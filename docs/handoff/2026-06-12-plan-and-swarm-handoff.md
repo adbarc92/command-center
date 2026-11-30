@@ -11,7 +11,7 @@ tomorrow is a **serial human-gated track** (the spikes + a paid mission + certs)
 **small autonomous swarm** of genuinely-independent tidies, with the big feature swarms held until a
 spike says "go."
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center`. `main` is the source of truth.
+**Repo:** `d:/work/command-center`. `main` is the source of truth.
 **Canonical status:** [`docs/ROADMAP.md`](../ROADMAP.md) (flags reconciled 2026-06-11).
 
 ---
@@ -79,7 +79,7 @@ Road below. **This handoff is the deliverable — do not auto-dispatch; the user
   outright with no collision risk.
 - **Depends on / blocks:** **blocks the human's P3 spike** (they run gates 2–5 against this build).
 - **Done when:** `cd cockpit/ui && npm run sidecar` then `cargo build --manifest-path src-tauri/Cargo.toml`
-  exits 0, and `npm run tauri dev` launches a window where "show" renders Audience (`:3000`) inside the
+  exits 0, and `npm run tauri dev` launches a window where "show" renders a private announcements app (`:3000`) inside the
   placeholder rect and "hide"/resize reposition it. (Agent proves it *builds + renders*; the timed/visual
   gates are the human's.)
 - **Verify:** `npm run sidecar && cargo build --manifest-path src-tauri/Cargo.toml; echo "EXIT=$?"`
@@ -120,7 +120,7 @@ Road below. **This handoff is the deliverable — do not auto-dispatch; the user
 - **Done when:** `~/.claude/settings.json` parses as valid JSON, contains the `SessionStart` recall hook
   + the `Stop` checkpoint hook, **preserves** the existing cache-timer + `CLAUDE_CODE_MAX_RETRIES`
   entries, and a fresh `claude` session launches with recalled memory injected and no duplicate hooks.
-- **Verify:** back up first; then `python -c "import json;json.load(open(r'C:/Users/barclay/.claude/settings.json'))"`
+- **Verify:** back up first; then `python -c "import json;json.load(open(r'C:/Users/<user>/.claude/settings.json'))"`
   → no error; start a new session and confirm SessionStart recall fires.
 - **Notes / open questions:** Prefer running `deploy_globals.py` (idempotent, backs up) over hand-editing.
   Run this lane **solo** against settings.json — never concurrently with anything else that writes it.

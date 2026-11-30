@@ -19,7 +19,7 @@ build backlog is cleared; what remains is mostly things an agent *cannot* do alo
   cap (`--max-budget-usd`), rate-limit retry, swarm-decomposition engine (`/swarms`), sqlite store.
   `cargo test --workspace` = **104 green** (3 real-Docker ITs stay `#[ignore]`d — need a dind runner).
 - **Tauri cockpit** — `cockpit/ui` (+ `src-tauri`): fleetd sidecar supervisor (health-gate/restart/
-  clean-shutdown), app-plugin lifecycle manager, project dashboard (stage inference + halyard/Audience
+  clean-shutdown), app-plugin lifecycle manager, project dashboard (stage inference + halyard/announcements-app
   adapters), approval overlay, plugin switcher. Svelte suite green (~72). Builds end-to-end — verified
   this session: `npm ci → npm run sidecar → npm run tauri build` produced MSI + NSIS bundles, exit 0.
 - **Context-hygiene workflow layer** (North Star "low cost" pillar) — shipped: cache-timer, rate-limit

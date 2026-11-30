@@ -1,5 +1,7 @@
 # Handoff — grill the operator, then build the interactive-smoke-testing skill properly
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 **Written:** 2026-08-15  ·  **Branch:** `feat/plugin-runtime` @ `7a05cae`  ·  **Session:** `4503b448-49ac-4b8c-9cd8-495937693183`
 
 ## ⏳ Background operation in flight
@@ -25,7 +27,7 @@ Two phases, in order:
   end of a long session, **never subagent-tested**. Treat it as *input*, not a baseline; expect to
   rewrite it. Its captured failure modes are worth mining; its structure is not sacred.
 - **Where the evidence came from:** a full operator-driven smoke of PR #49
-  ([`spikes/SPIKE-RESULTS.md`](../../spikes/SPIKE-RESULTS.md) → "Smoke run 2"). That run found four
+  (`spikes/SPIKE-RESULTS.md` → "Smoke run 2"). That run found four
   defects every automated gate had passed, using the method this skill is meant to encode.
 - **Prior art to read:** `tests/tauri_command_threading.rs` in this repo is a good example of the
   operator's taste — a *ratchet* that makes a class of defect mechanical rather than a doc asking
@@ -161,5 +163,5 @@ This is the most valuable part of this brief. Every item below actually happened
 2. Record what the RED phase actually found — the rationalisation table should come from observed
    subagent behaviour, not from imagination.
 3. If a memory note is warranted, update
-   `~/.claude/projects/d--MajorProjects-CURRENT-command-center/memory/smoke-testing-via-structured-dialog.md`
+   `~/.claude/projects/d--work-command-center/memory/smoke-testing-via-structured-dialog.md`
    and its `MEMORY.md` index line, which currently point at the draft's name.

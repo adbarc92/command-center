@@ -1,5 +1,7 @@
 # Handoff — 2026-07-06 — P4 view-plugin handshake, watched run pending
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 Branch: `spike/view-plugins-handshake` @ `9fbce0a`. Backup handoff written while
 `tauri dev` is running for the P4 watched run.
 
@@ -9,17 +11,17 @@ The P4 debug is PARKED (user will re-run the spike later; `tauri dev` still runn
 diag instrumentation is in place awaiting log readings — see "ACTIVE DEBUG" section below).
 Current work is a `superpowers:brainstorming` session designing a NEW feature = a **fifth
 source for the existing Project Dashboard** (roadmap item 4, already designed+built in
-[2026-06-09-project-dashboard-design.md](../superpowers/specs/2026-06-09-project-dashboard-design.md)
-and [cockpit/ui/src/lib/dashboard/](../../cockpit/ui/src/lib/dashboard/)).
+2026-06-09-project-dashboard-design.md
+and cockpit/ui/src/lib/dashboard/).
 
 **Resolved decisions (via clarifying Qs) — do NOT relitigate:**
-1. Discovery = **hybrid** (scan a root e.g. d:\MajorProjects + manual pin/exclude).
+1. Discovery = **hybrid** (scan a root e.g. ~/projects + manual pin/exclude).
 2. Stage source = **explicit marker only** in STATUS.md front-matter (`stage:` + `readiness:`
    + `updated:`); un-stamped projects don't appear. Modify the doc-writing skills to stamp it.
 3. Marker home = **STATUS.md** front-matter for stage; **ROADMAP.md items** become structured,
    dispatchable "things to feed agents."
 4. Feed-an-agent = **dispatch a live fleet mission** via `POST /missions {task,tier}`
-   ([api.ts:16](../../cockpit/ui/src/lib/api.ts#L16)); dispatched missions already loop back
+   (api.ts:16); dispatched missions already loop back
    onto the board through the Fleet adapter (`phase_changed` → fleet card). Loop closes on
    existing rails.
 5. Structure = **one spec, phased build** (Phase 1 tracking U1–U4; Phase 2 dispatch U5).
@@ -42,7 +44,7 @@ raw file text; TS half parses front-matter+cc-items → ProjectCard[] (pure/test
 id=`local:<slug>`, source=`'local'` (new union member — resolves open-decision-a), stageSource=
 `'declared'`, staleAfterSec≈2×poll (doc-age≠staleness), poll ~30s. Two additive model changes:
 `Source` gains `'local'`; optional `dispatch?:{items:RoadmapItem[]}` on ProjectCard (Phase-2 UI
-only). Phase-1 does NOT force-merge local vs audience/fleet cards; `family` is the later clustering
+only). Phase-1 does NOT force-merge local vs announce/fleet cards; `family` is the later clustering
 seam. **NEW WORKSTREAM — cockpit design overhaul (2026-07-06):** user wants a full redesign of the cockpit
 via **Claude Design** (Anthropic Labs browser product — NOT a CLI tool; I can't drive it from here).
 Chosen path: user runs Claude Design in-browser, I assist + implement. I wrote the design brief at
@@ -61,7 +63,7 @@ reviews + an opus whole-branch review (one integration bug found & fixed: health
 (base main)**. Worktree KEPT for PR iteration. SDD ledger: `.superpowers/sdd/progress.md` in the
 worktree. CI on #36 will be red due to the GitHub Actions BILLING issue (not code). Phase 2
 (dispatch) is a separate future plan. Deferred minors logged in the ledger (e.g. App.svelte
-hard-codes scanRoots ['D:/MajorProjects']).
+hard-codes scanRoots ['~/projects']).
 
 **SPEC + PHASE-1 PLAN COMMITTED (2026-07-06):** on branch `docs/local-project-tracker-spec`
 — spec `0ccdec3`, Phase-1 plan `48d57c5` (`docs/superpowers/plans/2026-07-06-local-project-tracker-phase1.md`,
@@ -100,13 +102,13 @@ then `superpowers:writing-plans`. (Brainstorming HARD-GATE: no implementation un
 The first watched run showed **every** round dropping (systematic, not a timing race). In
 Phase 1 (root-cause evidence gathering) of `superpowers:systematic-debugging` — instrumenting,
 NOT yet fixing. Added diagnostics (uncommitted, all throwaway spike code):
-- **New** [diag.js](../../cockpit/ui/src-tauri/src/spike-view-plugin/diag.js) — a CLASSIC
+- **New** diag.js — a CLASSIC
   (no-cors, CSP-authorized) probe that runs even when the module entry sdk.js is blocked; it
   reports `securitypolicyviolation` / capturing `error` / `unhandledrejection` / `doc-alive`
   to the host via `parent.postMessage('*')`. Loaded first in
-  [index.html](../../cockpit/ui/src-tauri/src/spike-view-plugin/index.html) `<head>`.
-- Scheme handler serves `/diag.js` ([spike_view_plugins.rs](../../cockpit/ui/src-tauri/src/spike_view_plugins.rs)).
-- Host harness ([SpikeViewPlugins.svelte](../../cockpit/ui/src/lib/spike/SpikeViewPlugins.svelte))
+  index.html `<head>`.
+- Scheme handler serves `/diag.js` (spike_view_plugins.rs).
+- Host harness (SpikeViewPlugins.svelte)
   now logs each handshake stage (first 3 rounds) + all `diag` messages.
 
 **Leading hypothesis (unconfirmed):** module scripts are ALWAYS fetched in CORS mode — the
@@ -139,11 +141,11 @@ Background tasks in flight: `bwilultp3` (`tauri dev`), `bkra826ot` (watcher for 
   [test/keying.test.mjs](../../plugins/session-state/test/keying.test.mjs). Full
   session-state suite **47/47 pass**. **Not committed** (per user convention).
 - **Uncommitted spike findings** in the working tree:
-  - [spike_view_plugins.rs](../../cockpit/ui/src-tauri/src/spike_view_plugins.rs) — CSP fix:
+  - spike_view_plugins.rs — CSP fix:
     `script-src 'self'` does NOT authorize scripts in an opaque-origin (`sandbox=
     allow-scripts`, no `allow-same-origin`) iframe; must name the concrete WebView2 origin
     `http://ccplugin.localhost` (or a per-response nonce). Design-spec correction.
-  - [2026-06-07-app-plugins-design.md](../../docs/superpowers/specs/2026-06-07-app-plugins-design.md)
+  - 2026-06-07-app-plugins-design.md
     — P3 finding: WebView2 `hide()`/`show()` forces a repaint/reload; park inactive webview
     off-screen + warm-pool LRU instead. (P3 spike is effectively done; see below.)
 
@@ -151,7 +153,7 @@ Background tasks in flight: `bwilultp3` (`tauri dev`), `bkra826ot` (watcher for 
 
 The harness is fully built/wired (Rust `ccplugin://` scheme handler in
 [lib.rs](../../cockpit/ui/src-tauri/src/lib.rs), embedded plugin assets, Svelte host
-harness [SpikeViewPlugins.svelte](../../cockpit/ui/src/lib/spike/SpikeViewPlugins.svelte),
+harness SpikeViewPlugins.svelte,
 launch button in [App.svelte:326](../../cockpit/ui/src/App.svelte#L326)).
 
 Human steps in the open window: click **⌬ VP SPIKE** → **▶ RUN 100-RELOAD HANDSHAKE**.
@@ -163,7 +165,7 @@ Go criteria to record:
 - **d · host CSP** = manual/deferred (ignore)
 
 If **c-CORS FAILs**: in-place remedy already documented at
-[spike_view_plugins.rs:48-51](../../cockpit/ui/src-tauri/src/spike_view_plugins.rs#L48) —
+spike_view_plugins.rs:48-51 —
 add `Access-Control-Allow-Origin: *` to `respond()`, rebuild, re-run.
 
 ## After the run

@@ -1,5 +1,7 @@
 # Human-Gated Master Handoff — Spikes P3/P4 + S3 + Certs (2026-06-25)
 
+> **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
+
 > **Purpose.** The **single** doc for everything only *you* can do on the road to a shippable,
 > feature-complete Command Center — two go/no-go spikes that need your eyes, one live paid run, and the
 > code-signing procurement. The engineering backlog is cleared and verified green (see
@@ -45,15 +47,15 @@ runs off the main thread. All that remains is **your eyes on the window.**
 ### Runbook (cold start)
 
 ```bash
-# 1) Audience web on :3000 — dev posture, deterministic fake providers.
+# 1) a private announcements app's web on :3000 — dev posture, deterministic fake providers.
 #    If docker infra (postgres/redis/minio) is down: `docker compose up -d` first.
-cd /d/MajorProjects/CURRENT/audience
-AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @audience/web dev      # -> http://localhost:3000
+cd ~/projects/announce
+AI_PROVIDER=fake MEDIA_PROVIDER=fake pnpm --filter @announce/web dev      # -> http://localhost:3000
 #    Renderable (200): /compose (the harness points here), /onboarding, /settings.
 #    500 without the api service: /dashboard, /queue, /calendar.
 
 # 2) Cockpit harness — the P3 WORKTREE, not the main checkout.
-cd "/d/MajorProjects/CURRENT/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
+cd "/d/work/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
 npm run sidecar          # builds the fleetd-serve sidecar (required before tauri)
 npm run tauri dev        # ~1.5 min cached; opens the GUI; fleetd on :8787
 ```
@@ -65,11 +67,11 @@ In the GUI click **"SPIKE: show webview"** and watch the `tauri dev` **stderr**.
 | Gate | Pass condition |
 |---|---|
 | **Hang gone** | stderr prints `[SPIKE] add_child RETURNED ok` (it never did pre-fix). Confirms the async fix held. |
-| **Gate 2 — renders** | Audience `/compose` paints over the purple placeholder rect. |
-| **Gate 3 — real origin** | It's the real `localhost:3000` page (forms/scroll interactive), not a stub. (Lighter here — Audience has no `/login`.) |
+| **Gate 2 — renders** | The announcements app's `/compose` paints over the purple placeholder rect. |
+| **Gate 3 — real origin** | It's the real `localhost:3000` page (forms/scroll interactive), not a stub. (Lighter here — the announcements app has no `/login`.) |
 | **Gate 4 — resize ≤150ms** | Drag-resize the host window; the child rect tracks the Svelte `<div>` within ~150ms (the `ResizeObserver` streams `spike_set_rect`). |
 | **Hide-on-overlay** | "SPIKE: hide" hides it cleanly — no flash, no orphan paint. |
-| **Gate 5 — no orphans** | Quit the app, then `docker ps -a`. **Baseline (pre-existing, NOT spike leakage):** the `audience-*` **Exited** containers from a prior full-stack run. You're checking the spike left nothing *new*. |
+| **Gate 5 — no orphans** | Quit the app, then `docker ps -a`. **Baseline (pre-existing, NOT spike leakage):** the `announce-*` **Exited** containers from a prior full-stack run. You're checking the spike left nothing *new*. |
 
 **If `add_child RETURNED ok` prints but nothing renders** → the secondary **z-order** hypothesis (child
 webview behind the opaque main webview). Don't redesign; flag it — the remedy is `set_focus`/raise or a
@@ -99,7 +101,7 @@ real `tauri build` artifact — both must pass.
 ### Runbook
 
 ```bash
-cd /d/MajorProjects/CURRENT/command-center/cockpit/ui
+cd /d/work/command-center/cockpit/ui
 # DEV — click "⌬ VP SPIKE" (bottom-right) → "▶ RUN 100-RELOAD HANDSHAKE", watch the scoreboard.
 npm run desktop
 # PACKAGED — same buttons, in an installed bundle (must ALSO pass).
@@ -107,7 +109,7 @@ npm run bundle          # then install the MSI/NSIS from src-tauri/target/releas
 ```
 
 The harness shows a live gate scoreboard (a / b / c-CORS / c-CSP) and a log. The fill-in results table
-already lives in **[`spikes/SPIKE-RESULTS.md`](../../spikes/SPIKE-RESULTS.md)** ("P4 — View-plugin handshake spike").
+already lives in **`spikes/SPIKE-RESULTS.md`** ("P4 — View-plugin handshake spike").
 
 ### Gates (record each — dev AND packaged)
 
