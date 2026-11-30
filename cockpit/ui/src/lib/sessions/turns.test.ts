@@ -249,6 +249,12 @@ describe('a result', () => {
     expect(folds(turn)[0].failed).toBe(0);
   });
 
+  it('changes nothing for a call that already got one by order', () => {
+    const turn = only([operator('Go'), agent(call('a')), results(result(null, 'first'), result('a', 'again', true))]);
+    expect(folds(turn)[0].calls[0].result).toBe('first');
+    expect(folds(turn)[0].failed).toBe(0);
+  });
+
   it('finds its call by id also in an earlier turn, but never by order', () => {
     const turns = groupTurns([
       operator('Go'),
@@ -636,6 +642,27 @@ describe('agentsOf', () => {
     ).toEqual(['a', 'b']);
   });
 
+  it('has one after its parent also when it is newer and the turn’s own call started it', () => {
+    const child = helper('b', { toolUseId: 't2', parentId: 'a', startedMs: 9 });
+    expect(ids([child, helper('a', { toolUseId: 't1', startedMs: 1 })])).toEqual(['a', 'b']);
+  });
+
+  it('takes a time that is none for an unknown one', () => {
+    for (const startedMs of [NaN, Infinity, '99' as unknown as number]) {
+      const odd = helper('odd', { toolUseId: 't1', startedMs });
+      const old = helper('old', { toolUseId: 't1', startedMs: 1 });
+      expect(ids([odd, old, helper('new', { toolUseId: 't2', startedMs: 2 })])).toEqual(['new', 'old', 'odd']);
+    }
+  });
+
+  it('takes no time with many of one id', () => {
+    const many = Array.from({ length: 10_000 }, () => helper('a', { toolUseId: 't1' }));
+    const below = Array.from({ length: 10_000 }, (_, i) => helper(`n${i}`, { parentId: 'a' }));
+    const start = performance.now();
+    expect(ids([...many, ...below])).toHaveLength(20_000);
+    expect(performance.now() - start).toBeLessThan(300);
+  });
+
   it('ends with agents that name each other, or themselves, as their parent', () => {
     expect(ids([helper('a', { toolUseId: 't1', parentId: 'b' }), helper('b', { parentId: 'a' })])).toEqual(['a', 'b']);
     expect(ids([helper('a', { toolUseId: 't1', parentId: 'a' })])).toEqual(['a']);
@@ -648,7 +675,7 @@ describe('agentsOf', () => {
     ).toEqual(['a', 'c', 'a']);
   });
 
-  it('is in no hurry with a very deep nest', () => {
+  it('can be a very deep nest', () => {
     const chain = Array.from(
       { length: 20_000 },
       (_, i) => helper(`n${i}`, i === 0 ? { toolUseId: 't1' } : { parentId: `n${i - 1}` }),
