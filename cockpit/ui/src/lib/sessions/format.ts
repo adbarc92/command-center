@@ -178,7 +178,7 @@ export function relativeTime(ms: number, nowMs: number): string {
   if (diff < 60_000) return `${Math.floor(diff / 1000)} s ago`;
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} min ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} h ago`;
-  if (diff < 30 * 86_400_000) return `${midnights(ms, nowMs)} d ago`;
+  if (diff < 30 * 86_400_000) return `${Math.max(1, midnights(ms, nowMs))} d ago`;
   return new Date(ms).toLocaleDateString();
 }
 

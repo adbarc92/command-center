@@ -479,6 +479,16 @@ describe('groups', () => {
     expect(walk(-1)).toEqual(['1 s:d', '1 s:c', '0 s:a']);
   });
 
+  it('stepping from one that has gone stays in its group', async () => {
+    const { store } = await start(world());
+    store.openSession('a');
+    store.openToSide('s:c');
+    store.openSession('gone');
+    expect([store.selectedTab, store.selected]).toEqual(['s:gone', null]);
+    store.stepTab(1);
+    expect(`${store.layout.focus} ${store.selectedTab}`).toBe('1 s:c');
+  });
+
   it('are saved, and come back with what was in front', async () => {
     const { store, config } = await start(world());
     store.setStage(1600, 900);

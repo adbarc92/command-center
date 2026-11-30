@@ -12,6 +12,7 @@
   import { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerFolders from './ExplorerFolders.svelte';
   import { displayText } from './format';
+  import { isModifier } from './guard';
   import LiveSections from './LiveSections.svelte';
   import { queryWords } from './search';
   import type { SessionsStore, TabView } from './store.svelte';
@@ -127,7 +128,7 @@
   // ── keys ───────────────────────────────────────────────────────────────────
 
   function onkeydown(event: KeyboardEvent) {
-    store.noteBrowsing();
+    if (!event.repeat && !isModifier(event.key)) store.noteBrowsing();
     const row = rowOf(event);
     const key = row?.dataset.row;
     if (row && key && ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu')) {

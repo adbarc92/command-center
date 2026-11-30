@@ -278,7 +278,8 @@ describe('the keyboard and the clipboard', () => {
   it('leaves Shift+Enter to an input method that is composing', async () => {
     const { sent, press } = await onScreen();
     press('Enter', 'Enter', 229, { shiftKey: true, isComposing: true });
-    expect(sent).toEqual([]);
+    press('Enter', 'Enter', 229, { shiftKey: true }); // as WebKit tells the one that ends it
+    expect(sent.join('')).not.toContain('\\');
   });
 
   it('copies with Ctrl+C only when something is selected, else interrupts', async () => {

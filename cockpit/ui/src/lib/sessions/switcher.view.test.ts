@@ -302,10 +302,23 @@ describe('most-recent switching', () => {
     // No key is held, so letting go of one ends nothing.
     for (const key of ['Enter', 'Control']) await fireEvent.keyUp(document.activeElement!, { key });
     expect(screen.getByTestId('cycle')).not.toBeNull();
+    await press('Enter', { repeat: true }); // still the one that opened it
+    expect(screen.getByTestId('cycle')).not.toBeNull();
     await press('ArrowDown');
     await press('ArrowUp');
     await press('Enter');
     await waitFor(() => expect(focusedPane()).toBe('p-ask'));
     expect(api.callsTo('ptyWrite')).toEqual([]);
+  });
+
+  it('letting go ends it as well when only the way back has a key', async () => {
+    await mount({ ui: { workbench: { keys: { recentBack: { chord: 'Ctrl+Shift+O' } } } } });
+    await click(rowButton('ask'));
+    await click(rowButton('turn'));
+    await waitFor(() => expect(focusedPane()).toBe('p-turn'));
+    await chord('O', 'KeyO');
+    await screen.findByTestId('cycle');
+    await fireEvent.keyUp(document.activeElement!, { key: 'Control' });
+    await waitFor(() => expect(focusedPane()).toBe('p-ask'));
   });
 });

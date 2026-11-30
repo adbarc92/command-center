@@ -1501,7 +1501,8 @@ export class SessionsStore {
     const tabs = this.tabGroups.flatMap((g) => g.tabs);
     if (tabs.length === 0) return;
     const at = tabs.findIndex((t) => t.key === this.selectedTab);
-    this.selectTab(tabs[at < 0 ? 0 : (at + by + tabs.length) % tabs.length].key, opts);
+    const to = at < 0 ? (this.tabGroups[this.layout.focus].tabs[0] ?? tabs[0]) : tabs[(at + by + tabs.length) % tabs.length];
+    this.selectTab(to.key, opts);
   }
 
   /** Closes a tab. A running session stays running and listed; an ended terminal is forgotten. */
@@ -1545,7 +1546,7 @@ export class SessionsStore {
     const undisturbed =
       this.selectedTab === at.selectedTab && this.focusTick === at.focusTick && this.#uses === at.uses;
     const browsing = this.#browses.n !== at.browses && this.#browses.focusTick === this.focusTick;
-    const elsewhere = browsing || this.history !== at.history;
+    const elsewhere = browsing || (this.history !== null && this.history !== at.history);
     if (!elsewhere && (undisturbed || this.selectedTab === key)) return this.#openTab(key, { how: 'start' });
     // It is in front all the same if its tab was.
     if (this.selectedTab === key) this.focusWithheld = this.focusTick;
@@ -1574,7 +1575,9 @@ export class SessionsStore {
   #removeTab(key: string, opts: ByPointer = {}): void {
     const before = this.inFront;
     this.#arrange(closeTab(this.layout, key));
-    if (this.inFront !== before) this.#guardArrival(before, opts.pointer ?? false);
+    if (this.inFront === before) return;
+    this.focusWithheld = null;
+    this.#guardArrival(before, opts.pointer ?? false);
   }
 
   /** Goes to what is in front in this layout, and gives it the keyboard. */

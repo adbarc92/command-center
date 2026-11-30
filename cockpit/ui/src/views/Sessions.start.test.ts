@@ -4,10 +4,22 @@ import { cacheWords } from '../lib/sessions/attention';
 import { deferred, settle, summary } from '../lib/sessions/testkit';
 import { statusBar } from '../lib/shell/statusbar.svelte';
 import { workbench } from '../lib/shell/workbench.svelte';
-import { mountView, row, rowButton, setupSessionsTests, tabs } from './testing/sessions-world';
+import { chord, focusedPane, mountView, row, rowButton, setupSessionsTests, tabs, typingTerminals, world } from './testing/sessions-world';
 
 // Starting sessions, and what the status bar is told.
 setupSessionsTests();
+
+/** A session that takes its time to start; `before` is done first. */
+async function startLate(api: Awaited<ReturnType<typeof mountView>>['api'], before: () => unknown) {
+  await before();
+  await settle();
+  const gate = deferred<void>();
+  const spawn = api.spawnImpl;
+  api.spawnImpl = async (req) => (await gate.promise, spawn(req));
+  const started = workbench.store!.startSession({ profileId: 'claude', cwd: 'C:/work/alpha' });
+  await settle();
+  return { gate, started };
+}
 
 describe('Sessions view: starting', () => {
   it('starts a new session in a chosen folder with the default profile and shows a provisional row', async () => {
@@ -72,6 +84,46 @@ describe('Sessions view: starting', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(api.callsTo('ptySpawn')).toHaveLength(1);
   });
+  it('leaves History in front when the operator has moved about in it meanwhile', async () => {
+    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
+    const { gate, started } = await startLate(api, () => chord('Y', 'KeyY'));
+    await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    gate.resolve();
+    await started;
+    await settle();
+    expect(workbench.store!.history).not.toBeNull();
+    expect(focusedPane()).toBeNull();
+  });
+
+  it('comes to the front when History, open at the start, has been closed', async () => {
+    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('past'));
+    const store = workbench.store!;
+    store.openHistory();
+    await settle();
+    const gate = deferred<void>();
+    const spawn = api.spawnImpl;
+    api.spawnImpl = async (req) => (await gate.promise, spawn(req));
+    const resumed = store.resume('past');
+    await settle();
+    store.closeHistory();
+    await settle();
+    gate.resolve();
+    await resumed;
+    await waitFor(() => expect(focusedPane()).not.toBeNull());
+  });
+
+  it('a modifier alone, or a key that repeats, in the explorer is no moving about', async () => {
+    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
+    await fireEvent.click(rowButton('live'));
+    const { gate, started } = await startLate(api, () => rowButton('past').focus());
+    await fireEvent.keyDown(rowButton('past'), { key: 'Alt', altKey: true });
+    await fireEvent.keyDown(rowButton('past'), { key: 'Enter', repeat: true });
+    gate.resolve();
+    await started;
+    await waitFor(() => expect(workbench.store!.selectedTab).toBe('s:new-1'));
+  });
+
   it('keeps the dialog open with the reason when the session cannot start', async () => {
     const { api } = await mountView();
     api.spawnImpl = async () => {

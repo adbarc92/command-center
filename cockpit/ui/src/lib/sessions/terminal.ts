@@ -205,7 +205,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   // Ctrl+Shift+V pastes everywhere. The browser does the pasting: it arrives at `onpaste` below.
   term.attachCustomKeyEventHandler((event) => {
     if (hooks.ownsKey ? hooks.ownsKey(event) : viewShortcut(event)) return false;
-    if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing) {
+    if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.keyCode !== 229) {
       // Its key press as well, and the line end the browser would put into the field.
       if (event.type !== 'keyup') event.preventDefault();
       if (event.type === 'keydown') term.input(NEWLINE);

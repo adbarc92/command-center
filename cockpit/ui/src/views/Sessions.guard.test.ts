@@ -86,6 +86,19 @@ describe('the key that lets held keys through', () => {
     expect(got).toEqual(['Enter', 'Enter']);
   });
 
+  it('is forgotten when the window loses the keyboard, which may never hear it let go', async () => {
+    const { clock, field, reached } = await jump();
+    clock.advance(700);
+    await down(field, 'Enter');
+    await waitFor(() => expect(screen.queryByTestId('guard')).toBeNull());
+    await fireEvent.blur(window);
+    await down(field, 'Enter', { repeat: true }); // held all the while
+    expect(reached).toEqual([]);
+    await fireEvent.blur(window);
+    await down(field, 'Enter');
+    expect(reached).toEqual(['keydown Enter']);
+  });
+
   it('is not one that ends a composition', async () => {
     const { clock, field, reached } = await jump();
     await composition(field, 'compositionstart', '');
