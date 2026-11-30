@@ -1,23 +1,27 @@
 <script lang="ts">
-  // One tab per open session or terminal. Closing a tab never ends a running session.
-  import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
+  // The tabs of one group. Closing a tab never ends a running session.
+  import Columns2 from '@lucide/svelte/icons/columns-2';
+  import Square from '@lucide/svelte/icons/square';
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import X from '@lucide/svelte/icons/x';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
   import { displayText } from './format';
+  import { byPointer } from './guard';
   import { STATUS_WORDS } from './status';
-  import type { SessionsStore, TabView } from './store.svelte';
+  import type { SessionsStore, TabGroupView, TabView } from './store.svelte';
   import { VIEW_SHORTCUTS_HINT } from './terminal';
 
   interface Props {
     store: SessionsStore;
-    inspectorShown: boolean;
-    ontoggleinspector: () => void;
+    group: TabGroupView;
     /** Ask to end a running terminal; the view confirms first. */
     onend: (tab: TabView) => void;
     onresume: (sessionId: string) => void;
   }
-  let { store, inspectorShown, ontoggleinspector, onend, onresume }: Props = $props();
+  let { store, group, onend, onresume }: Props = $props();
+
+  const many = $derived(store.layout.groups.length > 1);
+  const waits = (tab: TabView) => tab.kind === 'session' && store.standing(tab.sessionId).section === 'waiting';
 
   let menu = $state.raw<{ x: number; y: number; tab: TabView } | null>(null);
 
@@ -30,6 +34,8 @@
 
   function menuItems(tab: TabView): MenuItem[] {
     const items: MenuItem[] = [{ label: 'Close tab', onselect: () => store.closeTab(tab.key) }];
+    if (store.previewTab === tab.key) items.push({ label: 'Keep open', onselect: () => store.keepTab(tab.key) });
+    items.push({ label: 'Open to the side', disabled: group.tabs.length < 2, onselect: () => store.openToSide(tab.key) });
     if (tab.kind === 'session' && !tab.pty?.alive && tab.summary && store.resumeProfile(tab.summary)) {
       items.push({ label: 'Resume', onselect: () => onresume(tab.sessionId) });
     }
@@ -51,8 +57,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    const tabs = store.tabViews;
-    const at = tabs.findIndex((t) => t.key === store.selectedTab);
+    const { tabs } = group;
+    const at = tabs.findIndex((t) => t.key === group.selected?.key);
     let next: TabView | undefined;
     if (event.key === 'ArrowRight') next = tabs[(at + 1) % tabs.length];
     else if (event.key === 'ArrowLeft') next = tabs[(at - 1 + tabs.length) % tabs.length];
@@ -68,17 +74,27 @@
 </script>
 
 <div class="strip">
-  <div class="ui-tabs" role="tablist" aria-label="Open sessions" tabindex="-1" {onkeydown}>
-    {#each store.tabViews as tab (tab.key)}
-      {@const selected = tab.key === store.selectedTab}
+  <div
+    class="ui-tabs"
+    role="tablist"
+    aria-label={many ? `Open sessions, group ${group.index + 1}` : 'Open sessions'}
+    tabindex="-1"
+    {onkeydown}
+  >
+    {#each group.tabs as tab (tab.key)}
+      {@const selected = tab.key === group.selected?.key}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="ui-tab"
         class:active={selected}
+        class:focused={group.focused}
+        class:preview={store.previewTab === tab.key}
+        data-preview={store.previewTab === tab.key}
         data-testid="tab"
         data-tab-key={tab.key}
         onmousedown={(e) => e.button === 1 && e.preventDefault()}
-        onauxclick={(e) => e.button === 1 && store.closeTab(tab.key)}
+        onauxclick={(e) => e.button === 1 && store.closeTab(tab.key, { pointer: true })}
+        ondblclick={() => store.keepTab(tab.key)}
         oncontextmenu={(e) => oncontextmenu(e, tab)}
       >
         <button
@@ -89,7 +105,7 @@
           tabindex={selected ? 0 : -1}
           title={`${tooltip(tab)}\n\n${VIEW_SHORTCUTS_HINT}`}
           aria-keyshortcuts="Control+Shift+L Control+Shift+PageDown Control+Shift+PageUp"
-          onclick={() => store.selectTab(tab.key)}
+          onclick={(e) => store.selectTab(tab.key, { pointer: byPointer(e) })}
         >
           {#if tab.kind === 'terminal'}
             <SquareTerminal size={13} aria-hidden="true" />
@@ -97,6 +113,10 @@
             <span class="ui-dot" data-tone={store.statusOf(tab.sessionId).status}></span>
           {/if}
           <span class="ui-truncate">{tab.title}</span>
+          {#if waits(tab) && !selected}
+            <span class="ui-wait-dot" title="Waiting on you" data-testid="tab-waiting"></span>
+            <span class="ui-sr">, waiting on you</span>
+          {/if}
           {#if tab.pty && !tab.pty.alive}
             <span class="ui-badge ui-num" data-tone={tab.pty.exitCode ? 'error' : undefined} data-testid="tab-exit">
               {tab.pty.exitCode === null ? 'ended' : `exit ${tab.pty.exitCode}`}
@@ -109,21 +129,38 @@
           aria-label={`Close ${tab.title}`}
           title={tab.pty?.alive ? 'Close tab (the session keeps running)' : 'Close tab'}
           tabindex={selected ? 0 : -1}
-          onclick={() => store.closeTab(tab.key)}
+          onclick={(e) => store.closeTab(tab.key, { pointer: byPointer(e) })}
         >
           <X size={13} aria-hidden="true" />
         </button>
       </div>
     {/each}
   </div>
-  <!-- While the details pane is open its own header carries the button that hides it. -->
-  {#if !inspectorShown}
-    <div class="strip-actions">
-      <button type="button" class="ui-icon-btn" aria-label="Show details" title="Show details" onclick={ontoggleinspector}>
-        <PanelRightOpen size={15} aria-hidden="true" />
+  <div class="strip-actions">
+    {#if many}
+      <button
+        type="button"
+        class="ui-icon-btn"
+        aria-label="Join this group into its neighbour"
+        title="Join this group into its neighbour"
+        onclick={() => store.join(group.index)}
+      >
+        <Square size={15} aria-hidden="true" />
       </button>
-    </div>
-  {/if}
+    {/if}
+    {#if store.layout.groups.length < store.maxGroups}
+      <button
+        type="button"
+        class="ui-icon-btn"
+        aria-label="Split, show another terminal"
+        title={`Split, show another terminal (${store.prefs.chord('split')})`}
+        disabled={!group.focused || store.selectedTab === null || store.splitCandidate === null}
+        onclick={() => store.split()}
+      >
+        <Columns2 size={15} aria-hidden="true" />
+      </button>
+    {/if}
+  </div>
 </div>
 
 {#if menu}

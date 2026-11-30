@@ -1174,7 +1174,8 @@ describe('remembered layout', () => {
     store.openSession('b');
     store.selectTab(sessionTab('a'));
     store.setSidebarWidth(333);
-    store.setInspectorOpen(false);
+    store.setExplorerOpen(false);
+    store.toggleSection('idle');
     store.toggleCollapsed('c:/work/alpha', false);
     await settle();
 
@@ -1182,8 +1183,11 @@ describe('remembered layout', () => {
       other: { keep: true },
       sessions: {
         sidebarWidth: 333,
-        inspectorOpen: false,
+        explorerOpen: false,
         collapsed: ['c:/work/alpha'],
+        collapsedSections: ['idle'],
+        aside: {},
+        layout: { groups: [{ id: 'g1', tabs: ['s:a', 's:b'], selected: 's:a', size: 1 }], focus: 0, preview: null, split: 'auto' },
         openTabs: ['s:a', 's:b'],
         selectedTab: 's:a',
       },
@@ -1207,7 +1211,7 @@ describe('remembered layout', () => {
     expect(store.tabs).toEqual(['s:a', 't:p9']);
     expect(store.selectedTab).toBe('s:a');
     expect(store.sidebarWidth).toBe(520);
-    expect(store.inspectorOpen).toBe(false);
+    expect(store.explorerOpen).toBe(true); // what was open on the right says nothing of the left
     expect(store.tree.projects[0].collapsed).toBe(true);
   });
 
@@ -1809,7 +1813,7 @@ describe('a config that could not be read at first', () => {
     const saved: AppConfig = {
       ...defaultConfig(),
       workspaces: [{ path: 'C:/work/alpha', name: null, pinned: true, hidden: false }],
-      ui: { sessions: { sidebarWidth: 333, inspectorOpen: false, collapsed: ['c:/x'], openTabs: ['s:a'], selectedTab: 's:a' } },
+      ui: { sessions: { sidebarWidth: 333, explorerOpen: false, collapsed: ['c:/x'], openTabs: ['s:a'], selectedTab: 's:a' } },
     };
     let fail = true;
     const sets: AppConfig[] = [];
@@ -1839,7 +1843,7 @@ describe('a config that could not be read at first', () => {
     expect(store.tabs).toEqual(['s:a', 's:b']);
     expect(store.selectedTab).toBe('s:b'); // what the operator has in front stays there
     expect(store.sidebarWidth).toBe(333);
-    expect(store.inspectorOpen).toBe(false);
+    expect(store.explorerOpen).toBe(false);
     expect(store.workspaces).toEqual(saved.workspaces);
     store.selectTab('s:a');
     await settle();

@@ -53,7 +53,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
   });
 });
 

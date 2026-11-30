@@ -1,15 +1,22 @@
 <script lang="ts">
-  // The Sessions view: every coding-agent session grouped by project on the left, the
-  // selected session's terminal (or its transcript) in the middle, its details on the right.
+  // The Sessions view: the explorer on the left, and the groups with their tabs, terminals and
+  // transcripts beside it.
   //
   // The shell keeps this view mounted while another one is in front (`active` false), so the
   // terminals keep running; while inactive it neither takes focus nor measures anything.
+  //
+  // Every terminal and transcript is mounted here, in one place in the page, and put by CSS where
+  // its group is. Moving one between groups never takes it out of the page, where it would lose its
+  // scrollback. A group's head has a fixed height, so nothing has to be measured for that.
   import { onMount, tick, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
-  import { displayHost, displayText, errorText, sessionTitle, truncate } from '../lib/sessions/format';
-  import Inspector from '../lib/sessions/Inspector.svelte';
+  import CycleList from '../lib/sessions/CycleList.svelte';
+  import { displayHost, displayText, errorText } from '../lib/sessions/format';
+  import GroupFrame from '../lib/sessions/GroupFrame.svelte';
+  import History from '../lib/sessions/History.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
+  import SessionsStatus from '../lib/sessions/SessionsStatus.svelte';
   import Sidebar from '../lib/sessions/Sidebar.svelte';
   import {
     SessionsStore,
@@ -18,15 +25,16 @@
     SIDEBAR_MIN,
     type Clock,
     type ConfigPort,
+    type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
-  import TabStrip from '../lib/sessions/TabStrip.svelte';
-  import { viewShortcut, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
+  import Switcher from '../lib/sessions/Switcher.svelte';
+  import { xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import Transcript from '../lib/sessions/Transcript.svelte';
   import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
   import type { SessionSummary } from '../lib/sessions/types';
-  import { statusBar, type StatusItem } from '../lib/shell/statusbar.svelte';
+  import { workbench } from '../lib/shell/workbench.svelte';
 
   interface Props {
     /** False while another view is in front. The view stays mounted so its terminals keep
@@ -42,9 +50,6 @@
   }
   let { active = true, api, terminalFactory = xtermFactory, config, clock, newId }: Props = $props();
 
-  /** Below this width the inspector floats over the main area instead of taking a column. */
-  const NARROW_BELOW = 1080;
-
   const makeStore = (resolved: SessionsApi) => new SessionsStore({ api: resolved, clock, config, newId });
 
   // svelte-ignore state_referenced_locally
@@ -52,10 +57,10 @@
   let startError = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let root: HTMLDivElement;
-  let width = $state(0);
-  let floatingInspector = $state(false);
-  let newSession = $state.raw<{ folder?: string } | null>(null);
+  let stage = $state<HTMLDivElement | null>(null);
   let confirmEnd = $state.raw<TabView | null>(null);
+  /** The terminal the switcher was opened from. */
+  let switcherFrom = $state<string | null>(null);
 
   onMount(() => {
     let cancelled = false;
@@ -65,34 +70,84 @@
         if (cancelled) return;
         s.setActive(untrack(() => active));
         store = s;
+        workbench.store = s;
         await s.start();
       } catch (err) {
         startError = errorText(err);
       }
     })();
-
-    const observer =
-      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => (width = root.clientWidth));
-    observer?.observe(root);
+    const unregister = workbench.register(handlers);
 
     return () => {
       cancelled = true;
-      observer?.disconnect();
+      unregister();
       store?.stop();
-      statusBar.clear('sessions');
+      workbench.store = null;
+      workbench.newSession = null;
+      workbench.switcher = null;
+      workbench.asking = false;
     };
   });
 
   $effect(() => {
-    store?.setActive(active);
+    const s = store;
+    const front = active;
+    untrack(() => s?.setActive(front));
   });
 
-  const narrow = $derived(width > 0 && width < NARROW_BELOW);
-  const inspectorShown = $derived(store ? (narrow ? floatingInspector : store.inspectorOpen) : false);
-  const selected = $derived(store?.selected ?? null);
-  const shownPtyId = $derived(selected?.pty?.ptyId ?? null);
+  // The groups are laid out on the space there is. Hidden, it has no size, and nothing changes.
+  $effect(() => {
+    const s = store;
+    const el = stage;
+    if (!s || !el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => s.setStage(el.clientWidth, el.clientHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
+  $effect(() => {
+    workbench.asking = asking;
+  });
   /** A dialog is open, and keeps the keyboard. */
-  const blocked = $derived(!!newSession || !!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
+  const blocked = $derived(asking || workbench.blocked);
+
+  // ── what is shown where ────────────────────────────────────────────────────
+  const groups = $derived(store?.tabGroups ?? []);
+  const covered = $derived(!!store?.history);
+  const byPty = $derived(new Map(groups.flatMap((g) => (g.selected?.pty ? [[g.selected.pty.ptyId, g] as const] : []))));
+  const byTab = $derived(new Map(groups.flatMap((g) => (g.selected ? [[g.selected.key, g] as const] : []))));
+
+  /** Where a group's terminal or transcript goes: its rectangle, less a head of fixed height. */
+  function slotStyle(group: TabGroupView | undefined): string | undefined {
+    if (!group || !store) return undefined;
+    const { left, top, width, height } = group.rect;
+    const seam = group.index > 0 ? 1 : 0;
+    const [x, y] = store.direction === 'row' ? [seam, 0] : [0, seam];
+    return `left: calc(${left}% + ${x}px); top: calc(${top}% + var(--head-h) + ${y}px); width: calc(${width}% - ${x}px); height: calc(${height}% - var(--head-h) - ${y}px)`;
+  }
+
+  /** The group that is clicked gets the keyboard. */
+  function onslotpointer(event: Event, group: TabGroupView | undefined) {
+    if (!group || group.focused) return;
+    // A click on held keys releases them itself, without it reaching the program.
+    const held = (event.target as Element).closest('[data-testid="guard"]');
+    store?.focusGroup(group.index, { pointer: !held });
+  }
+
+  /**
+   * The group follows the keyboard when that goes into one some other way. Not at once: a menu or
+   * dialog that closes gives the focus back first, and what it was for may then take it elsewhere.
+   */
+  function onslotfocus(event: Event, group: TabGroupView | undefined) {
+    const slot = event.currentTarget as Element;
+    const id = group?.id;
+    if (!group || group.focused) return;
+    setTimeout(() => {
+      const now = store?.tabGroups.find((g) => g.id === id);
+      if (now && !now.focused && slot.contains(document.activeElement)) store?.focusGroup(now.index);
+    });
+  }
 
   // ── transcripts ────────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
@@ -113,51 +168,117 @@
     for (const t of store?.tabViews ?? []) {
       if (t.kind === 'session' && !t.pty && t.summary) open.set(t.key, t.summary);
     }
-    const front = selected && open.has(selected.key) ? selected.key : null;
-    recent = recent.filter((key) => key !== front && open.has(key));
-    if (front) recent = [...recent, front].slice(-TRANSCRIPTS_KEPT);
+    const fronts = [...byTab.keys()].filter((key) => open.has(key));
+    recent = recent.filter((key) => !fronts.includes(key) && open.has(key));
+    recent = [...recent, ...fronts].slice(-TRANSCRIPTS_KEPT);
     for (const key of [...seenSummary.keys()]) if (!recent.includes(key)) seenSummary.delete(key);
-    if (front) seenSummary.set(front, open.get(front)!);
+    for (const key of fronts) seenSummary.set(key, open.get(key)!);
     // In an order of their own: moving an element in the page would lose its scroll position.
     return recent
-      .map((key) => ({ key, shown: key === front, summary: seenSummary.get(key) ?? open.get(key)! }))
+      .map((key) => ({ key, group: byTab.get(key), summary: seenSummary.get(key) ?? open.get(key)! }))
       .sort((a, b) => (a.key < b.key ? -1 : 1));
   });
 
-  // ── keys ───────────────────────────────────────────────────────────────────
-  // Taken before the focused element gets them: a terminal keeps every key it is given.
-  function onshortcut(event: KeyboardEvent) {
-    if (!active || !store || blocked) return;
-    const shortcut = viewShortcut(event);
-    if (!shortcut) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (shortcut === 'leave') focusTabs();
-    else void step(store, shortcut === 'next' ? 1 : -1);
-  }
+  // ── commands ───────────────────────────────────────────────────────────────
 
   function focusTabs() {
-    const tab = root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    const tab = root.querySelector<HTMLElement>('[data-testid="group"][data-focused="true"] [role="tab"][aria-selected="true"]');
     (tab ?? root.querySelector<HTMLElement>('input[type="search"]'))?.focus();
   }
 
-  async function step(s: SessionsStore, by: 1 | -1) {
-    const keys = s.tabViews.map((t) => t.key);
-    if (keys.length === 0) return;
-    const at = keys.indexOf(s.selectedTab ?? '');
-    const next = at < 0 ? 0 : (at + by + keys.length) % keys.length;
+  /** Goes somewhere. A terminal there takes the keyboard itself; anything else has it on its tab. */
+  async function go(move: (s: SessionsStore) => unknown) {
+    if (!store) return;
+    workbench.show('sessions');
     (document.activeElement as HTMLElement | null)?.blur?.();
-    s.selectTab(keys[next]);
+    move(store);
     await tick();
-    // A terminal takes the keyboard itself.
-    if (!s.selected?.pty) focusTabs();
+    if (!store.selected?.pty && !store.history) focusTabs();
   }
 
-  function toggleInspector() {
-    if (!store) return;
-    if (narrow) floatingInspector = !floatingInspector;
-    else store.setInspectorOpen(!store.inspectorOpen);
+  const sessionInFront = () => (store?.inFront && store.selected?.kind === 'session' ? store.selected : null);
+  function canResume(): boolean {
+    const tab = sessionInFront();
+    return !!tab?.summary && !tab.pty?.alive && store!.resumeProfile(tab.summary) !== null;
   }
+  function canSetAside(): boolean {
+    const tab = sessionInFront();
+    return !!tab && store!.standing(tab.sessionId).need !== null;
+  }
+  function openSwitcher(query: string, event?: KeyboardEvent) {
+    const pane = (event?.target as Element | null | undefined)?.closest<HTMLElement>('[data-testid="terminal-pane"]');
+    switcherFrom = pane?.dataset.ptyId ?? null;
+    workbench.switcher = { query };
+  }
+  const ready = () => !!store;
+
+  const handlers: Parameters<typeof workbench.register>[0] = {
+    switcher: { can: ready, run: ({ event }) => openSwitcher('', event) },
+    commands: { can: ready, run: ({ event }) => openSwitcher('>', event) },
+    next: { can: () => !!store?.next, run: ({ pointer }) => void go((s) => s.goNext({ pointer })) },
+    return: { can: () => !!store?.returnPlace, run: ({ pointer }) => void go((s) => s.goReturn({ pointer })) },
+    back: { can: () => !!store?.canGoBack, run: ({ pointer }) => void go((s) => s.goAlong(-1, { pointer })) },
+    forward: { can: () => !!store?.canGoForward, run: ({ pointer }) => void go((s) => s.goAlong(1, { pointer })) },
+    recent: { can: ready, run: () => store?.cycle(1) },
+    recentBack: { can: ready, run: () => store?.cycle(-1) },
+    newSession: {
+      can: ready,
+      run: () => {
+        workbench.show('sessions');
+        workbench.newSession = {};
+      },
+    },
+    resume: { can: canResume, run: () => void store?.resume(sessionInFront()!.sessionId) },
+    setAside: {
+      can: canSetAside,
+      run: () => {
+        const { sessionId } = sessionInFront()!;
+        store!.setAside(sessionId, !store!.standing(sessionId).aside);
+      },
+    },
+    details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },
+    history: {
+      can: ready,
+      run: () => {
+        workbench.show('sessions');
+        store?.openHistory();
+      },
+    },
+    split: { can: () => !!store && (store.layout.groups.length > 1 || store.splitCandidate !== null), run: () => store?.splitOrJoin() },
+    otherGroup: {
+      can: () => (store?.layout.groups.length ?? 1) > 1,
+      run: ({ pointer }) => void go((s) => s.stepGroup(1, { pointer })),
+    },
+    nextTab: { can: ready, run: ({ pointer }) => void go((s) => s.stepTab(1, { pointer })) },
+    previousTab: { can: ready, run: ({ pointer }) => void go((s) => s.stepTab(-1, { pointer })) },
+    closeTab: {
+      can: () => !!store?.inFront,
+      run: ({ pointer }) => void go((s) => s.inFront && s.closeTab(s.inFront, { pointer })),
+    },
+    leave: { can: ready, run: focusTabs },
+    explorer: {
+      can: ready,
+      run: async () => {
+        if (!store?.explorerOpen) store?.setExplorerOpen(true);
+        await tick();
+        const nav = root.querySelector<HTMLElement>('[data-testid="explorer"] [data-nav][aria-current="true"]');
+        (nav ?? root.querySelector<HTMLElement>('[data-testid="explorer"] [data-nav]'))?.focus();
+      },
+    },
+    toggleExplorer: { can: ready, run: () => store?.setExplorerOpen(!store.explorerOpen) },
+    filter: {
+      can: ready,
+      run: async () => {
+        if (!store?.explorerOpen) store?.setExplorerOpen(true);
+        await tick();
+        root.querySelector<HTMLInputElement>('[data-testid="explorer"] input[type="search"]')?.select();
+        root.querySelector<HTMLInputElement>('[data-testid="explorer"] input[type="search"]')?.focus();
+      },
+    },
+  };
+
+  const resume = (id: string) => void store?.resume(id);
+  const askToEnd = (tab: TabView) => (confirmEnd = tab);
 
   async function addFolder() {
     actionError = null;
@@ -179,54 +300,6 @@
       actionError = `Could not end “${tab.title}”: ${errorText(err)}. It is still running.`;
     }
   }
-
-  /** Opens the session after the open one in `list`, so repeated clicks walk through them all. */
-  function openNext(list: SessionSummary[]) {
-    const at = list.findIndex((s) => `s:${s.id}` === store?.selectedTab);
-    const next = list[(at + 1) % list.length];
-    if (next) store?.openSession(next.id);
-  }
-
-  // The status bar keeps these while another view is in front.
-  let lastSignature = '';
-  $effect(() => {
-    if (!store) return;
-    const s = store;
-    const { working, waiting, soonest } = s.attention;
-    const items: StatusItem[] = [];
-    if (working.length) {
-      items.push({
-        id: 'working',
-        text: `${working.length} working`,
-        title: 'Sessions where the agent is busy. Click to open one.',
-        tone: 'working',
-        onclick: () => openNext(s.attention.working),
-      });
-    }
-    if (waiting.length) {
-      items.push({
-        id: 'waiting',
-        text: `${waiting.length} waiting on you`,
-        title: 'Sessions waiting for a reply or an approval. Click to open one.',
-        tone: 'waiting',
-        onclick: () => openNext(s.attention.waiting),
-      });
-    }
-    if (soonest) {
-      const { summary, label } = soonest;
-      items.push({
-        id: 'cache',
-        text: `Cache: ${truncate(sessionTitle(summary), 28)} ${label}`,
-        title: 'The session open here whose prompt cache goes cold soonest (estimate). Click to open it.',
-        onclick: () => s.openSession(summary.id),
-      });
-    }
-    // The cache item ticks every second; the others only matter when they actually change.
-    const signature = items.map((i) => `${i.id}=${i.text}`).join('|');
-    if (signature === lastSignature) return;
-    lastSignature = signature;
-    untrack(() => statusBar.set('sessions', items));
-  });
 
   // ── sidebar resizing ───────────────────────────────────────────────────────
   let drag: { startX: number; startWidth: number } | null = null;
@@ -257,64 +330,89 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={onshortcut} />
+<svelte:window onkeydowncapture={(event) => void workbench.key(event, active)} />
 
 <div class="sessions" data-testid="sessions-view" data-active={active} bind:this={root}>
   {#if store}
-    <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
-      <Sidebar {store} onnew={(folder) => (newSession = { folder })} onaddfolder={addFolder} />
-    </div>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-    <div
-      class="resizer"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize the session list"
-      aria-valuenow={store.sidebarWidth}
-      aria-valuemin={SIDEBAR_MIN}
-      aria-valuemax={SIDEBAR_MAX}
-      tabindex="0"
-      title="Drag to resize. Double-click to reset."
-      onpointerdown={onresizestart}
-      onpointermove={onresizemove}
-      onpointerup={onresizeend}
-      onpointercancel={onresizeend}
-      ondblclick={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
-      onkeydown={onresizekey}
-    ></div>
+    <SessionsStatus {store} />
+    {#if store.explorerOpen}
+      <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
+        <Sidebar
+          {store}
+          onnew={(folder) => (workbench.newSession = { folder })}
+          onaddfolder={addFolder}
+          onend={askToEnd}
+          onresume={resume}
+        />
+      </div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the session list"
+        aria-valuenow={store.sidebarWidth}
+        aria-valuemin={SIDEBAR_MIN}
+        aria-valuemax={SIDEBAR_MAX}
+        tabindex="0"
+        title="Drag to resize. Double-click to reset."
+        onpointerdown={onresizestart}
+        onpointermove={onresizemove}
+        onpointerup={onresizeend}
+        onpointercancel={onresizeend}
+        ondblclick={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
+        onkeydown={onresizekey}
+      ></div>
+    {/if}
 
-    <section class="main" aria-label="Open session">
-      <TabStrip
-        {store}
-        {inspectorShown}
-        ontoggleinspector={toggleInspector}
-        onend={(tab) => (confirmEnd = tab)}
-        onresume={(id) => void store?.resume(id)}
-      />
+    <section class="main" aria-label="Open sessions">
       {#if actionError}
         <p class="problem" role="alert">
           <span class="grow">{actionError}</span>
           <button type="button" class="ui-btn ghost" onclick={() => (actionError = null)}>Dismiss</button>
         </p>
       {/if}
-      <div class="stage">
+      <div class="stage" bind:this={stage}>
+        {#each groups as group (group.id)}
+          <GroupFrame {store} {group} onend={askToEnd} onresume={resume} />
+        {/each}
+
         {#each store.ptys as pty (pty.ptyId)}
           {@const summary = pty.sessionId ? store.byId.get(pty.sessionId) : undefined}
-          <TerminalPane
-            {store}
-            {pty}
-            factory={terminalFactory}
-            visible={active && shownPtyId === pty.ptyId}
-            {blocked}
-            error={pty.sessionId ? (store.tabErrors[`s:${pty.sessionId}`] ?? null) : null}
-            onresume={summary && store.resumeProfile(summary) ? () => void store?.resume(summary.id) : undefined}
-            onclose={() => store?.closeTab(pty.sessionId ? `s:${pty.sessionId}` : `t:${pty.ptyId}`)}
-          />
+          {@const group = byPty.get(pty.ptyId)}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="slot"
+            class:away={!group}
+            style={slotStyle(group)}
+            onpointerdowncapture={(e) => onslotpointer(e, group)}
+            onfocusin={(e) => onslotfocus(e, group)}
+          >
+            <TerminalPane
+              {store}
+              {pty}
+              factory={terminalFactory}
+              visible={active && !covered && !!group}
+              focused={group?.focused ?? false}
+              {blocked}
+              error={pty.sessionId ? (store.tabErrors[`s:${pty.sessionId}`] ?? null) : null}
+              onresume={summary && store.resumeProfile(summary) ? () => void store?.resume(summary.id) : undefined}
+              onclose={() => store?.closeTab(pty.sessionId ? `s:${pty.sessionId}` : `t:${pty.ptyId}`)}
+            />
+          </div>
         {/each}
 
         {#each transcripts as t (t.key)}
           {@const sessionId = t.summary.id}
-          <div class="layer" class:away={!t.shown} data-shown={t.shown}>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="slot"
+            class:away={!t.group}
+            style={slotStyle(t.group)}
+            data-shown={!!t.group}
+            onpointerdowncapture={(e) => onslotpointer(e, t.group)}
+            onfocusin={(e) => onslotfocus(e, t.group)}
+          >
             <Transcript
               {store}
               summary={t.summary}
@@ -325,39 +423,44 @@
           </div>
         {/each}
 
-        {#if !selected}
-          <div class="ui-empty" data-testid="sessions-empty">
-            <h2>No session open</h2>
-            <p>
-              Every coding-agent session on this machine is listed on the left by project folder, with the
-              time left before its prompt cache goes cold. Open one to read it or resume it here, or start a
-              new one.
-            </p>
-            <div class="row">
-              <button type="button" class="ui-btn primary" onclick={() => (newSession = {})}>New session</button>
-              <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
+        {#each groups as group (group.id)}
+          {@const tab = group.selected}
+          {#if !tab}
+            <div class="slot ui-empty" style={slotStyle(group)} data-testid="sessions-empty">
+              <h2>No session open</h2>
+              <p>
+                Every coding-agent session on this machine is listed on the left, those waiting on you first. Open one
+                to read it or resume it here, or start a new one.
+              </p>
+              <div class="row">
+                <button type="button" class="ui-btn primary" onclick={() => (workbench.newSession = {})}>New session</button>
+                <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
+              </div>
             </div>
-          </div>
-        {:else if selected.kind === 'session' && !selected.pty && !selected.summary}
-          <p class="loading ui-subtle">Reading sessions…</p>
-        {/if}
+          {:else if tab.kind === 'session' && !tab.pty && !tab.summary}
+            <p class="slot loading ui-subtle" style={slotStyle(group)}>Reading sessions…</p>
+          {/if}
+        {/each}
+
+        <History {store} />
       </div>
     </section>
 
-    {#if inspectorShown}
-      <div class="inspector-col" class:floating={narrow}>
-        <Inspector
-          {store}
-          tab={selected}
-          onhide={toggleInspector}
-          onend={(tab) => (confirmEnd = tab)}
-          onresume={(id) => void store?.resume(id)}
-        />
-      </div>
+    {#if store.cycling}
+      <CycleList {store} />
     {/if}
 
-    {#if newSession}
-      <NewSessionDialog {store} folder={newSession.folder} onclose={() => (newSession = null)} onlatefailure={(message) => (actionError = message)} />
+    {#if workbench.switcher}
+      <Switcher {store} query={workbench.switcher.query} terminal={switcherFrom} onclose={() => (workbench.switcher = null)} />
+    {/if}
+
+    {#if workbench.newSession}
+      <NewSessionDialog
+        {store}
+        folder={workbench.newSession.folder}
+        onclose={() => (workbench.newSession = null)}
+        onlatefailure={(message) => (actionError = message)}
+      />
     {/if}
 
     {#if confirmEnd}
@@ -457,26 +560,12 @@
     flex: 1;
     min-height: 0;
   }
-  .layer {
+  .slot {
     position: absolute;
+  }
+  .slot.away {
     inset: 0;
-  }
-  .layer.away {
     visibility: hidden;
-  }
-  .inspector-col {
-    flex: none;
-    width: 300px;
-    max-width: 80%;
-    border-left: 1px solid var(--border);
-  }
-  .inspector-col.floating {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 5;
-    box-shadow: var(--shadow-pop);
   }
   .problem {
     flex: none;

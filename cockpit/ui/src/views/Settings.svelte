@@ -10,6 +10,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import { appConfig } from '../lib/config.svelte';
+  import { Preferences } from '../lib/preferences.svelte';
   import {
     addProfile,
     applyDraft,
@@ -19,8 +20,12 @@
     removeProfile,
     type ProfileDraft,
   } from '../lib/shell/settings';
+  import AppearanceSettings from './settings/AppearanceSettings.svelte';
+  import GuardSettings from './settings/GuardSettings.svelte';
+  import KeyboardSettings from './settings/KeyboardSettings.svelte';
 
   const config = $derived(appConfig.value);
+  const prefs = new Preferences(appConfig);
 
   // ── launch profiles ──────────────────────────────────────────────────────
   // One form is open at a time: the profile being edited, or the one being added.
@@ -266,6 +271,10 @@
             </button>
           {/if}
         </section>
+
+        <div class="group"><AppearanceSettings {prefs} /></div>
+        <div class="group"><GuardSettings {prefs} /></div>
+        <div class="group"><KeyboardSettings {prefs} /></div>
       {/if}
     </div>
   </div>
@@ -313,7 +322,8 @@
     padding-top: var(--sp-4);
     border-top: 1px solid var(--border);
   }
-  h2 {
+  h2,
+  .group :global(h2) {
     margin: 0;
     font-size: var(--fs-lg);
     font-weight: 600;

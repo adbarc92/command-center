@@ -1,0 +1,99 @@
+// What the parts of the app share: which destination is in front, the sessions store once there is
+// one, what is open over everything, and the commands.
+//
+// A command has one id (keys.ts) and one handler, registered by the component that can do it. Keys,
+// the switcher and buttons all run commands by id, so they agree on what is possible.
+
+import { commandFor, type CommandId } from '../sessions/keys';
+import type { SessionsStore } from '../sessions/store.svelte';
+
+export type Destination = 'sessions' | 'settings';
+
+export interface CommandContext {
+  /** Run by mouse: going somewhere then is not a keyboard jump. */
+  pointer?: boolean;
+  /** The key press that ran it. */
+  event?: KeyboardEvent;
+}
+
+export interface CommandHandler {
+  run: (context: CommandContext) => void;
+  /** Whether there is anything to do now. Without it there always is. */
+  can?: () => boolean;
+}
+
+class Workbench {
+  view = $state<Destination>('sessions');
+  /** Set by the Sessions view while it is mounted and its backend is there. */
+  store = $state.raw<SessionsStore | null>(null);
+  /** The switcher is open, with this typed into it ('>' for commands). */
+  switcher = $state.raw<{ query: string } | null>(null);
+  /** The New session dialog is open, with this folder chosen. */
+  newSession = $state.raw<{ folder?: string } | null>(null);
+  /** A question is on screen that a key must not go past. */
+  asking = $state(false);
+
+  #handlers = $state.raw<ReadonlyMap<CommandId, CommandHandler>>(new Map());
+
+  /** A dialog is open, and keeps the keyboard. */
+  readonly blocked: boolean = $derived.by(
+    () => this.asking || this.switcher !== null || this.newSession !== null || !!this.store?.cycling,
+  );
+
+  show(view: Destination): void {
+    this.view = view;
+  }
+
+  /** Returns the way to take them back. */
+  register(handlers: Partial<Record<CommandId, CommandHandler>>): () => void {
+    const own = Object.entries(handlers) as [CommandId, CommandHandler][];
+    this.#handlers = new Map([...this.#handlers, ...own]);
+    return () => {
+      const left = new Map(this.#handlers);
+      for (const [id, handler] of own) if (left.get(id) === handler) left.delete(id);
+      this.#handlers = left;
+    };
+  }
+
+  can(id: CommandId): boolean {
+    const handler = this.#handlers.get(id);
+    return !!handler && (handler.can?.() ?? true);
+  }
+
+  run(id: CommandId, context: CommandContext = {}): boolean {
+    if (!this.can(id)) return false;
+    this.#handlers.get(id)!.run(context);
+    return true;
+  }
+
+  /**
+   * A key press, before the focused element gets it: a terminal keeps every key it is given. True
+   * when it was the app's, also when there was nothing to do: then it must not go to a program.
+   * `sessionsInFront`: the Sessions view is, and not another one.
+   */
+  key(event: KeyboardEvent, sessionsInFront: boolean): boolean {
+    const { store } = this;
+    if (!store || this.blocked) return false;
+    const target = event.target instanceof Element ? event.target : null;
+    const inTerminal = !!target?.closest('[data-testid="terminal-pane"]');
+    const id = commandFor(store.prefs.keys, event, inTerminal);
+    if (!id) return false;
+    if (!sessionsInFront && store.prefs.binding(id).command.scope !== 'app') return false;
+    event.preventDefault();
+    event.stopPropagation();
+    this.run(id, { event });
+    return true;
+  }
+
+  /** For tests, and for a window that starts over. */
+  reset(): void {
+    this.view = 'sessions';
+    this.store = null;
+    this.switcher = null;
+    this.newSession = null;
+    this.asking = false;
+    this.#handlers = new Map();
+  }
+}
+
+export const workbench = new Workbench();

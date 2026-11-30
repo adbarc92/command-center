@@ -1,62 +1,105 @@
 /* Command Center: design tokens and shared primitives.
 
-   The interface is an IDE-style workbench: activity bar, sidebar, tabbed main area, inspector,
-   status bar. Three rules hold everywhere:
-     1. Colour means state. Surfaces and text are neutral graphite; hue appears only for a
-        session's status, the cache's heat, the focus ring and errors.
-     2. The cache fuse is the one loud element. Nothing else glows, pulses for decoration or
-        animates on load.
-     3. Sentence case, tabular numerals for anything that counts or ticks, monospace only for
-        terminals, paths and code.
+   The interface is a workbench whose unit is the session: one explorer, tabs in up to three groups,
+   a context strip over each terminal, a status bar. These rules hold everywhere:
+     1. Chrome is mid graphite above a darker terminal, so the terminal is the well. Hue appears only
+        for a session's state, its cache, the focus ring and errors, and never alone: every state
+        also has a shape (StateGlyph) and words.
+     2. Amber is "waiting on you" and nothing else. --urgent is the last stretch of a cache. --cold
+        goes with a dashed line or a flake.
+     3. One solid fill on the whole screen, `.ui-solid`, on the session that goes cold next
+        (`store.solid` says where). The seam over a terminal is the only prominent fuse.
+     4. Time left reads "17m left", time since "3 h ago". Never a bare number.
+     5. Sentence case, tabular numerals for anything that counts, monospace only for terminals,
+        paths, code and badges. Panes, rows and tabs are square, because they tile; what floats or
+        takes input is rounded.
+
+   Dark is the default. Light follows the system, or `data-theme` on the root: the two light blocks
+   must stay the same (app.css.test.ts checks that, and the contrast of both themes).
 
    Components style themselves with these tokens and the `ui-` classes below. A component that
    needs a colour or size not listed here adds a token here; it does not hard-code one. */
 
 :root {
-  /* Surfaces, from the window floor up. */
-  --surface-0: #131416; /* main area, terminal */
-  --surface-1: #18191c; /* sidebar, inspector, status bar */
-  --surface-2: #1e2024; /* pane headers, inputs, tab strip */
-  --surface-3: #25272c; /* hover */
-  --surface-4: #2d3036; /* selected, pressed */
-  --border: #26282d;
-  --border-strong: #383b42;
+  /* Surfaces. */
+  --surface-0: #1a1e22; /* the well: terminal, transcript, inputs */
+  --surface-1: #262b30; /* chrome: explorer, status bar */
+  --surface-2: #2d3339; /* top bar, tab strip, popovers */
+  --surface-3: #343b42; /* hover */
+  --surface-4: #3b444c; /* selected, pressed */
+  --border: #3c444c;
+  --border-strong: #66717b; /* the edge of a control */
 
   /* Text. */
-  --fg: #e6e4df;
-  --fg-muted: #a9a69f;
-  --fg-subtle: #76746f;
-  --fg-faint: #504f4c;
+  --fg: #e2e6e9;
+  --fg-muted: #bac3cb;
+  --fg-subtle: #b0b9c1;
+  --fg-faint: #7b868f; /* disabled, and nothing else */
 
   /* Focus, selection and links. */
-  --accent: #86b0e8;
+  --accent: #86b6f6;
   --accent-contrast: #0e1826; /* text on an accent fill */
-  --accent-wash: rgba(134, 176, 232, 0.14);
+  --accent-wash: rgba(134, 182, 246, 0.2);
+  --btn: #dfe4e8; /* the one primary action */
+  --btn-ink: #1a1e22;
+  --btn-hover: #f3f6f8;
 
-  /* Session status. */
-  --st-working: #3fc6a8;
-  --st-waiting: #c9a2ff; /* waiting on the operator */
-  --st-idle: #76746f;
-  --st-ok: #6fcf8e;
-  --st-error: #f2646e;
-  --st-working-wash: rgba(63, 198, 168, 0.14);
-  --st-waiting-wash: rgba(201, 162, 255, 0.16);
-  --st-error-wash: rgba(242, 100, 110, 0.14);
-  --st-ok-wash: rgba(111, 207, 142, 0.14);
+  /* Session state. */
+  --st-working: #86c9ac;
+  --st-waiting: #e9b350; /* waiting on the operator: text */
+  --st-idle: #b0b9c1;
+  --st-ok: #86c9ac;
+  --st-error: #ffa8a2;
+  --st-working-wash: #2a3d37;
+  --st-waiting-wash: #37342c;
+  --st-error-wash: #42292b;
+  --st-ok-wash: #2a3d37;
+  --wait-mark: #e9b350; /* the same, for shapes: glyphs, dots, the fuse */
+  --urgent: #ff9878; /* the last stretch */
+  --urgent-ink: #24100a; /* text on an urgent fill */
+  --urgent-wash: #452f2b;
+  --cold: #a9bdd3;
+  --fuse-track: #3c444c;
 
-  /* Cache heat: the fuse burns from hot to cold as the prompt cache's time runs out. */
-  --heat-hot: #ff8a3d;
-  --heat-warm: #f2c14e;
-  --heat-cooling: #9fb3c8;
-  --heat-cold: #5f7896;
+  /* Profile badges. */
+  --badge-fill: #acb6be;
+  --badge-fill-ink: #262b30;
+  --badge-notch: #56616b;
+  --badge-notch-ink: #ffffff;
 
-  /* Type. */
+  /* Cache heat, for rows and readouts that show a lifetime as it runs out. */
+  --heat-hot: var(--wait-mark);
+  --heat-warm: var(--wait-mark);
+  --heat-cooling: var(--urgent);
+  --heat-cold: var(--cold);
+
+  /* What programs call the sixteen colours. `--terminal-min-contrast` lifts whatever else they use. */
+  --ansi-black: #3c444c;
+  --ansi-red: #ff8d86;
+  --ansi-green: #86c9ac;
+  --ansi-yellow: #e9b350;
+  --ansi-blue: #8fc0e8;
+  --ansi-magenta: #cfa8e8;
+  --ansi-cyan: #7fcfd6;
+  --ansi-white: #c9d1d7;
+  --ansi-bright-black: #8a959e;
+  --ansi-bright-red: #ffaaa4;
+  --ansi-bright-green: #a4dcc2;
+  --ansi-bright-yellow: #f4c876;
+  --ansi-bright-blue: #aed3f3;
+  --ansi-bright-magenta: #dfc2f2;
+  --ansi-bright-cyan: #a2e0e5;
+  --ansi-bright-white: #f3f6f8;
+  --terminal-min-contrast: 1;
+
+  /* Type. 13 for everything you act on, 12 for what qualifies it, 14 for a live countdown. */
   --font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', 'Cascadia Code', ui-monospace, Consolas, 'Liberation Mono', monospace;
   --font-terminal: 'Cascadia Code', 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Consolas, monospace;
-  --fs-xs: 11px;
+  --fs-xs: 11px; /* badges and key names only */
   --fs-sm: 12px;
   --fs-md: 13px;
+  --fs-count: 14px;
   --fs-lg: 15px;
   --fs-xl: 18px;
 
@@ -66,22 +109,175 @@
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --row-h: 28px;
-  --tab-h: 34px;
-  --activitybar-w: 44px;
-  --statusbar-h: 24px;
+  --topbar-h: 36px;
+  --tab-h: 32px;
+  --strip-h: 32px;
+  --seam-h: 4px;
+  /* What is above the terminal in a group: always this, so nothing a session does resizes one. */
+  --head-h: calc(var(--tab-h) + var(--strip-h) + var(--seam-h));
+  --statusbar-h: 26px;
+  --row-h: 28px; /* menus and lists */
+  --row-wait-h: 48px; /* the explorer: waiting, other running, folder and past rows */
+  --row-live-h: 40px;
+  --row-tree-h: 24px;
+  --control-h: 28px;
+  --control-sm-h: 24px;
+  --glyph: 14px; /* the state mark, and its smaller form on tabs */
+  --glyph-sm: 8px;
   --radius: 4px;
   --radius-sm: 3px;
-  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.45);
-  --scrim: rgba(0, 0, 0, 0.55); /* dims the workbench behind a modal */
+  --radius-pop: 6px;
+
+  /* Layers within the window. */
+  --z-head: 4;
+  --z-pop: 12;
+  --z-dialog: 40;
+  --z-menu: 50;
+
+  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(8, 10, 12, 0.55); /* dims the workbench behind a modal */
 
   color-scheme: dark;
   font-family: var(--font-ui);
   font-size: var(--fs-md);
-  line-height: 1.45;
+  line-height: 1.4;
   color: var(--fg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+
+      --surface-0: #fbfcfc;
+      --surface-1: #e8ebed;
+      --surface-2: #dfe3e6;
+      --surface-3: #d8dde1;
+      --surface-4: #c9d1d7;
+      --border: #c3cad0;
+      --border-strong: #7f8a93;
+
+      --fg: #1b2126;
+      --fg-muted: #434e57;
+      --fg-subtle: #4a555e;
+      --fg-faint: #7c8790;
+
+      --accent: #1858b8;
+      --accent-contrast: #ffffff;
+      --accent-wash: rgba(24, 88, 184, 0.16);
+      --btn: #27313a;
+      --btn-ink: #ffffff;
+      --btn-hover: #36424d;
+
+      --st-working: #1e6549;
+      --st-waiting: #724600;
+      --st-idle: #4f5a63;
+      --st-ok: #1e6549;
+      --st-error: #a01d15;
+      --st-working-wash: #d3e6dd;
+      --st-waiting-wash: #f5e9cf;
+      --st-error-wash: #fadfdc;
+      --st-ok-wash: #d3e6dd;
+      --wait-mark: #a86400;
+      --urgent: #a32c0b;
+      --urgent-ink: #ffffff;
+      --urgent-wash: #f7d9cf;
+      --cold: #35506f;
+      --fuse-track: #c3cad0;
+
+      --badge-fill: #47525b;
+      --badge-fill-ink: #ffffff;
+      --badge-notch: #5b6771;
+      --badge-notch-ink: #ffffff;
+
+      --ansi-black: #1b2126;
+      --ansi-red: #a82018;
+      --ansi-green: #1e6549;
+      --ansi-yellow: #7a4b00;
+      --ansi-blue: #1a5a91;
+      --ansi-magenta: #7a2f92;
+      --ansi-cyan: #0d6470;
+      --ansi-white: #c9d1d7;
+      --ansi-bright-black: #5b6771;
+      --ansi-bright-red: #b5330f;
+      --ansi-bright-green: #14543a;
+      --ansi-bright-yellow: #85540a;
+      --ansi-bright-blue: #1858b8;
+      --ansi-bright-magenta: #8a3ba3;
+      --ansi-bright-cyan: #12707c;
+      --ansi-bright-white: #e8ebed;
+      --terminal-min-contrast: 4.5;
+
+      --shadow-pop: 0 10px 30px rgba(30, 40, 50, 0.22);
+      --scrim: rgba(30, 38, 45, 0.35);
+  }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+    --surface-0: #fbfcfc;
+    --surface-1: #e8ebed;
+    --surface-2: #dfe3e6;
+    --surface-3: #d8dde1;
+    --surface-4: #c9d1d7;
+    --border: #c3cad0;
+    --border-strong: #7f8a93;
+
+    --fg: #1b2126;
+    --fg-muted: #434e57;
+    --fg-subtle: #4a555e;
+    --fg-faint: #7c8790;
+
+    --accent: #1858b8;
+    --accent-contrast: #ffffff;
+    --accent-wash: rgba(24, 88, 184, 0.16);
+    --btn: #27313a;
+    --btn-ink: #ffffff;
+    --btn-hover: #36424d;
+
+    --st-working: #1e6549;
+    --st-waiting: #724600;
+    --st-idle: #4f5a63;
+    --st-ok: #1e6549;
+    --st-error: #a01d15;
+    --st-working-wash: #d3e6dd;
+    --st-waiting-wash: #f5e9cf;
+    --st-error-wash: #fadfdc;
+    --st-ok-wash: #d3e6dd;
+    --wait-mark: #a86400;
+    --urgent: #a32c0b;
+    --urgent-ink: #ffffff;
+    --urgent-wash: #f7d9cf;
+    --cold: #35506f;
+    --fuse-track: #c3cad0;
+
+    --badge-fill: #47525b;
+    --badge-fill-ink: #ffffff;
+    --badge-notch: #5b6771;
+    --badge-notch-ink: #ffffff;
+
+    --ansi-black: #1b2126;
+    --ansi-red: #a82018;
+    --ansi-green: #1e6549;
+    --ansi-yellow: #7a4b00;
+    --ansi-blue: #1a5a91;
+    --ansi-magenta: #7a2f92;
+    --ansi-cyan: #0d6470;
+    --ansi-white: #c9d1d7;
+    --ansi-bright-black: #5b6771;
+    --ansi-bright-red: #b5330f;
+    --ansi-bright-green: #14543a;
+    --ansi-bright-yellow: #85540a;
+    --ansi-bright-blue: #1858b8;
+    --ansi-bright-magenta: #8a3ba3;
+    --ansi-bright-cyan: #12707c;
+    --ansi-bright-white: #e8ebed;
+    --terminal-min-contrast: 4.5;
+
+    --shadow-pop: 0 10px 30px rgba(30, 40, 50, 0.22);
+    --scrim: rgba(30, 38, 45, 0.35);
 }
 
 * {
@@ -118,8 +314,8 @@ textarea {
 }
 
 :focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 ::-webkit-scrollbar {
@@ -162,6 +358,23 @@ textarea {
   min-width: 0;
 }
 
+.ui-kbd {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+/* For screen readers only. */
+.ui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* ── panes ──────────────────────────────────────────────────────────────── */
 /* A pane is a column: a header row, then a scrolling body. */
 .ui-pane {
@@ -198,7 +411,7 @@ textarea {
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-3) var(--sp-1);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--fg-subtle);
 }
@@ -235,8 +448,8 @@ textarea {
   left: 0;
   top: 0;
   bottom: 0;
-  width: 2px;
-  background: var(--accent);
+  width: 3px;
+  background: var(--fg);
 }
 
 /* ── tabs ───────────────────────────────────────────────────────────────── */
@@ -272,7 +485,15 @@ textarea {
 .ui-tab[aria-selected='true'] {
   color: var(--fg);
   background: var(--surface-0);
-  box-shadow: inset 0 1px 0 var(--accent);
+  box-shadow: inset 0 2px 0 var(--border-strong);
+}
+/* In the group that has the keyboard. */
+.ui-tab.active.focused {
+  box-shadow: inset 0 2px 0 var(--fg);
+}
+/* The tab that the next past session replaces. */
+.ui-tab.preview .ui-truncate {
+  font-style: italic;
 }
 
 /* ── controls ───────────────────────────────────────────────────────────── */
@@ -281,7 +502,7 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 26px;
+  height: var(--control-h);
   padding: 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -303,18 +524,22 @@ textarea {
   cursor: default;
 }
 .ui-btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--btn);
+  border-color: var(--btn);
+  color: var(--btn-ink);
   font-weight: 600;
 }
 .ui-btn.primary:hover:not(:disabled) {
-  background: #9cc0ee;
+  background: var(--btn-hover);
 }
 .ui-btn.primary:disabled {
   background: var(--surface-3);
   border-color: var(--border);
   color: var(--fg-faint);
+}
+.ui-btn.small {
+  height: var(--control-sm-h);
+  padding: 0 9px;
 }
 .ui-btn.danger {
   border-color: var(--st-error);
@@ -337,13 +562,13 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: var(--control-sm-h);
+  height: var(--control-sm-h);
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   cursor: pointer;
 }
 .ui-icon-btn:hover:not(:disabled) {
@@ -357,7 +582,7 @@ textarea {
 
 .ui-input,
 .ui-select {
-  height: 26px;
+  height: var(--control-h);
   padding: 0 8px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -371,7 +596,8 @@ textarea {
 }
 .ui-input:focus-visible,
 .ui-select:focus-visible {
-  outline: none;
+  outline: 1px solid var(--accent);
+  outline-offset: 0;
   border-color: var(--accent);
 }
 .ui-label {
@@ -382,6 +608,88 @@ textarea {
 }
 
 /* ── state marks ────────────────────────────────────────────────────────── */
+/* The colour of a state mark or its words. Set data-state to a `Glyph`; add data-urgent in the
+   last stretch. The shape is StateGlyph's. */
+.ui-state {
+  color: var(--fg-muted);
+}
+.ui-state[data-state='approval'],
+.ui-state[data-state='turn'] {
+  color: var(--wait-mark);
+}
+.ui-state[data-state='working'] {
+  color: var(--st-working);
+}
+.ui-state[data-urgent] {
+  color: var(--urgent);
+}
+/* A countdown. Set data-phase to a `CachePhase`. */
+.ui-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.ui-count[data-phase='warm'] {
+  color: var(--st-waiting);
+  font-weight: 600;
+}
+.ui-count[data-phase='last'] {
+  color: var(--urgent);
+  font-weight: 600;
+}
+.ui-count[data-phase='cold'] {
+  color: var(--cold);
+}
+/* The one solid fill on screen. */
+.ui-solid,
+.ui-count.ui-solid {
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--urgent);
+  color: var(--urgent-ink);
+  font-weight: 600;
+}
+/* The waiting dot of a tab. */
+.ui-wait-dot {
+  flex: none;
+  width: var(--glyph-sm);
+  height: var(--glyph-sm);
+  border-radius: 50%;
+  background: var(--wait-mark);
+}
+/* A profile's mark. Set data-shape to a `BadgeShape`. */
+.ui-profile {
+  flex: none;
+  min-width: 20px;
+  padding: 0 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--surface-1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 14px;
+  text-align: center;
+  color: var(--fg);
+}
+.ui-profile[data-shape='filled'] {
+  border-color: var(--badge-fill);
+  background: var(--badge-fill);
+  color: var(--badge-fill-ink);
+}
+.ui-profile[data-shape='notched'] {
+  padding: 1px 5px;
+  border: 0;
+  background: var(--badge-notch);
+  color: var(--badge-notch-ink);
+  clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 5px 100%, 0 calc(100% - 5px));
+}
+.ui-profile[data-shape='rounded'] {
+  padding: 0 5px;
+  border-color: var(--fg-muted);
+  border-radius: 8px;
+}
 /* A status dot. Set data-tone to working | waiting | idle | ok | error. */
 .ui-dot {
   flex: none;
@@ -408,6 +716,14 @@ textarea {
   background: var(--st-error);
 }
 
+/* Floats over the workbench: a popover, a menu, a switcher. */
+.ui-pop {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pop);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-pop);
+}
+
 /* A small labelled state. Same data-tone values as the dot, plus info. */
 .ui-badge {
   display: inline-flex;
@@ -417,7 +733,7 @@ textarea {
   padding: 0 6px;
   border-radius: 9px;
   background: var(--surface-3);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--fg-muted);
   white-space: nowrap;
@@ -449,7 +765,7 @@ textarea {
 .ui-fuse {
   height: 2px;
   border-radius: 1px;
-  background: var(--surface-4);
+  background: var(--fuse-track);
   overflow: hidden;
 }
 .ui-fuse::after {

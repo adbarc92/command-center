@@ -28,6 +28,8 @@ export interface TerminalAdapter {
    */
   fit(): TerminalSize | null;
   focus(): void;
+  /** The look has changed while it runs. */
+  setTheme?(theme: TerminalTheme): void;
   dispose(): void;
 }
 
@@ -38,6 +40,10 @@ export interface TerminalTheme {
   selection: string;
   fontFamily: string;
   fontSize: number;
+  /** The sixteen colours, by xterm's names. */
+  ansi?: Readonly<Record<string, string>>;
+  /** Text is lifted to at least this contrast; 1 leaves it as it is. */
+  minContrast?: number;
 }
 
 export interface TerminalHooks {
@@ -45,6 +51,8 @@ export interface TerminalHooks {
   openLink(url: string): void;
   /** The pointer is over a link in the output (its real target), or has left it (null). */
   hoverLink?(url: string | null): void;
+  /** Whether a key is the app's, and so not for the process. Without it, those of `viewShortcut` are. */
+  ownsKey?(event: KeyboardEvent): boolean;
 }
 
 /** `size` is the pty's size, when known: output that arrives before `open` is laid out at it. */
@@ -97,6 +105,27 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
     selection: token('--accent-wash', 'gray'),
     fontFamily: token('--font-terminal', 'monospace'),
     fontSize: parseFloat(token('--fs-md', '13')) || 13,
+    ansi: Object.fromEntries(
+      ANSI.flatMap((name) => {
+        const value = token(`--ansi-${name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, '');
+        return value ? [[name, value]] : [];
+      }),
+    ),
+    minContrast: parseFloat(token('--terminal-min-contrast', '1')) || 1,
+  };
+}
+
+const COLOURS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+const ANSI = [...COLOURS, ...COLOURS.map((c) => `bright${c[0].toUpperCase()}${c.slice(1)}`)];
+
+function xtermTheme(theme: TerminalTheme): Record<string, string> {
+  return {
+    ...theme.ansi,
+    background: theme.background,
+    foreground: theme.foreground,
+    cursor: theme.cursor,
+    cursorAccent: theme.background,
+    selectionBackground: theme.selection,
   };
 }
 
@@ -124,13 +153,8 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
       hover: (_event, uri) => hooks.hoverLink?.(uri),
       leave: () => hooks.hoverLink?.(null),
     },
-    theme: {
-      background: theme.background,
-      foreground: theme.foreground,
-      cursor: theme.cursor,
-      cursorAccent: theme.background,
-      selectionBackground: theme.selection,
-    },
+    minimumContrastRatio: theme.minContrast ?? 1,
+    theme: xtermTheme(theme),
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
@@ -145,7 +169,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   // Ctrl+V pastes on Windows, where no program expects it; elsewhere agents take images with it.
   // Ctrl+Shift+V pastes everywhere. The browser does the pasting: it arrives at `onpaste` below.
   term.attachCustomKeyEventHandler((event) => {
-    if (viewShortcut(event)) return false;
+    if (hooks.ownsKey ? hooks.ownsKey(event) : viewShortcut(event)) return false;
     const control = event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey;
     if (control && isLetter(event, 'v') && (event.shiftKey || platformShell() === 'powershell')) return false;
     if (control && isLetter(event, 'c') && term.hasSelection()) {
@@ -191,6 +215,10 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
     },
     focus() {
       term.focus();
+    },
+    setTheme(next) {
+      term.options.theme = xtermTheme(next);
+      term.options.minimumContrastRatio = next.minContrast ?? 1;
     },
     dispose() {
       container?.removeEventListener('paste', onpaste, true);

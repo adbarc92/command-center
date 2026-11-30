@@ -2,6 +2,8 @@
   // The shell's bottom bar. Views contribute items through the `statusBar` store; the shell
   // adds the app version on the right.
   import { version } from '../../../package.json';
+  import NextReturn from '../sessions/NextReturn.svelte';
+  import { workbench } from './workbench.svelte';
   import { statusBar, type StatusItem } from './statusbar.svelte';
 
   interface Props {
@@ -38,6 +40,7 @@
 
 <footer class="statusbar ui-num" aria-label="Status bar" data-testid="status-bar">
   <div class="group left" data-testid="status-left">
+    {#if workbench.store}<NextReturn store={workbench.store} />{/if}
     {#each left as i (i.key)}{@render item(i)}{/each}
   </div>
   <div class="group right" data-testid="status-right">
@@ -54,9 +57,9 @@
     justify-content: space-between;
     gap: var(--sp-3);
     height: var(--statusbar-h);
-    background: var(--surface-1);
+    background: var(--surface-2);
     border-top: 1px solid var(--border);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     color: var(--fg-muted);
     overflow: hidden;
   }

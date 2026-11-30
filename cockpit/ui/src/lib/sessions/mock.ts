@@ -3,9 +3,10 @@
 // `inTauri()` is false. Delete the file and that import when the mock is no longer wanted.
 //
 // It invents a dozen projects and about sixty sessions that cover every status and every
-// stage of the cache fuse, three terminals that are "already running" (to exercise
-// re-attaching), and a fake pty that prints a banner, echoes what is typed and exits on
-// `exit`. A fake agent session also writes a "transcript" a moment after it starts, so the
+// stage of the cache fuse, terminals that are "already running" (to exercise re-attaching), and
+// a fake pty that prints a banner, echoes what is typed and exits on `exit`. One session asks
+// for an approval, which 1, 2 or 3 answers. With `big` (`?mock=big` in the address) there are
+// 250 folders and 5,000 sessions. A fake agent session also writes a "transcript" a moment after it starts, so the
 // provisional row can be watched turning into a real one, and starts over as another session
 // on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`.
 
@@ -34,7 +35,7 @@ const PROJECTS: { name: string; ageMs: number; count: number }[] = [
   { name: 'billing-service', ageMs: 0, count: 7 },
   { name: 'docs-site', ageMs: 0, count: 6 },
   { name: 'mobile-app', ageMs: 0, count: 8 },
-  { name: 'design-tokens', ageMs: 2 * HOUR, count: 4 },
+  { name: 'ml-pipeline', ageMs: 0, count: 4 },
   { name: 'infra-terraform', ageMs: 9 * HOUR, count: 6 },
   { name: 'data-pipeline', ageMs: 2 * DAY, count: 5 },
   { name: 'search-indexer', ageMs: 5 * DAY, count: 4 },
@@ -102,6 +103,12 @@ interface Scripted {
   touchedMs: number;
   /** Has a running terminal in the mock backend from the start. */
   hosted?: 'alive' | 'exited';
+  /** What the agent in that terminal says it is doing. Without it, it says nothing. */
+  here?: LiveSession['status'];
+  /** It waits for an approval, which is on its screen. */
+  asks?: boolean;
+  /** The launch profile it was started with, which is also the source of its history. */
+  tool?: 'codex' | 'local';
   /** The transcript keeps being written, as if a session were running in another window. */
   external?: boolean;
   /** It is open in another window, whose agent says it is doing this. */
@@ -110,14 +117,17 @@ interface Scripted {
 
 // One of everything the view has to show. The rest of the sessions are generated.
 const SCRIPTED: Scripted[] = [
-  { project: 'atlas-api', title: TITLES[0], lastEntry: 'tool_result', quietMs: 4_000, ttlSeconds: 3600, touchedMs: 4 * MIN, hosted: 'alive' },
-  { project: 'atlas-api', title: TITLES[1], lastEntry: 'assistant_text', quietMs: 4 * MIN + 10_000, ttlSeconds: 300, touchedMs: 4 * MIN + 10_000, hosted: 'alive' },
-  { project: 'billing-service', title: TITLES[2], lastEntry: 'tool_use', quietMs: 2 * MIN, ttlSeconds: 3600, touchedMs: 42 * MIN, hosted: 'alive' },
-  { project: 'docs-site', title: TITLES[3], lastEntry: 'assistant_text', quietMs: 53 * MIN, ttlSeconds: 3600, touchedMs: 53 * MIN, hosted: 'alive' },
-  { project: 'billing-service', title: TITLES[5], lastEntry: 'assistant_text', quietMs: 22 * MIN, ttlSeconds: 300, touchedMs: 22 * MIN, hosted: 'exited' },
+  { project: 'atlas-api', title: TITLES[1], lastEntry: 'tool_use', quietMs: 4 * MIN + 13_000, ttlSeconds: 300, touchedMs: 4 * MIN + 13_000, hosted: 'alive', here: 'waiting', asks: true },
+  { project: 'billing-service', title: 'Migrate invoices table', lastEntry: 'assistant_text', quietMs: 42 * MIN + 36_000, ttlSeconds: 3600, touchedMs: 42 * MIN + 36_000, hosted: 'alive', here: 'idle' },
+  { project: 'atlas-api', title: 'Add rate limiting to public endpoints', lastEntry: 'tool_result', quietMs: 4_000, ttlSeconds: 3600, touchedMs: 4 * MIN + 40_000, hosted: 'alive', here: 'busy' },
+  { project: 'docs-site', title: 'Rewrite getting started', lastEntry: 'user', quietMs: 41_000, ttlSeconds: 0, touchedMs: 0, hosted: 'alive', tool: 'codex' },
+  { project: 'ml-pipeline', title: 'Tune the dedupe threshold', lastEntry: 'user', quietMs: 78_000, ttlSeconds: 0, touchedMs: 0, hosted: 'alive', tool: 'local' },
   { project: 'mobile-app', title: TITLES[4], lastEntry: 'tool_use', quietMs: 1_000, ttlSeconds: 300, touchedMs: 1_000, external: true, live: 'busy' },
+  { project: 'infra-terraform', title: 'Split state by environment', lastEntry: 'tool_use', quietMs: 2 * MIN, ttlSeconds: 3600, touchedMs: 10 * MIN, hosted: 'alive' },
+  { project: 'ml-pipeline', title: 'Write tests for the dedupe step', lastEntry: 'assistant_text', quietMs: 31 * MIN, ttlSeconds: 300, touchedMs: 31 * MIN, hosted: 'alive', here: 'idle' },
   { project: 'mobile-app', title: TITLES[6], lastEntry: 'assistant_text', quietMs: 3 * MIN, ttlSeconds: 300, touchedMs: 3 * MIN, live: 'idle' },
-  { project: 'docs-site', title: TITLES[7], lastEntry: 'assistant_text', quietMs: 25 * MIN, ttlSeconds: 3600, touchedMs: 25 * MIN, live: 'waiting' },
+  { project: 'docs-site', title: TITLES[7], lastEntry: 'assistant_text', quietMs: 53 * MIN, ttlSeconds: 3600, touchedMs: 53 * MIN, live: 'waiting' },
+  { project: 'billing-service', title: 'Bump dependencies', lastEntry: 'assistant_text', quietMs: 82 * MIN, ttlSeconds: 3600, touchedMs: 82 * MIN, hosted: 'exited' },
   { project: 'atlas-api', title: TITLES[8], lastEntry: 'assistant_text', quietMs: 35 * MIN, ttlSeconds: 300, touchedMs: 35 * MIN },
 ];
 
@@ -127,11 +137,27 @@ interface MockPty {
   line: string;
   /** The session running in it since `/clear`, or since an agent was started in it by hand. */
   running?: string;
+  /** What the agent in it says it is doing, if it says anything. */
+  status?: LiveSession['status'];
+  statusSinceMs?: number;
+  /** An approval is on its screen. */
+  asks?: boolean;
 }
+
+/** An approval prompt, as agents draw them. */
+const APPROVAL =
+  '\x1b[33mBash command\x1b[0m\r\n\r\n  npm test -- ws-reconnect --repeat 100 --bail\r\n' +
+  '  \x1b[2mRun the reconnect test 100 times to confirm it is stable\x1b[0m\r\n\r\nDo you want to proceed?\r\n' +
+  "\x1b[36m❯ 1. Yes\x1b[0m\r\n  2. Yes, and don't ask again for npm test in this project\r\n  3. No, and say what to do differently\r\n";
 
 export interface MockOptions {
   now?: () => number;
+  /** 250 folders and 5,000 sessions. */
+  big?: boolean;
 }
+
+export const BIG_FOLDERS = 250;
+export const BIG_SESSIONS = 5000;
 
 export function createMockApi(options: MockOptions = {}): SessionsApi {
   const now = options.now ?? (() => Date.now());
@@ -182,11 +208,18 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       lastEntry: s.lastEntry,
       lastStopReason: s.lastEntry === 'assistant_text' ? 'end_turn' : 'tool_use',
     });
-    summary.cache = {
-      lastTouchMs: t0 - s.touchedMs,
-      ttlSeconds: s.ttlSeconds,
-      cachedTokens: Math.round((summary.contextTokens ?? 0) * 0.95),
-    };
+    if (s.ttlSeconds) {
+      summary.cache = {
+        lastTouchMs: t0 - s.touchedMs,
+        ttlSeconds: s.ttlSeconds,
+        cachedTokens: Math.round((summary.contextTokens ?? 0) * 0.95),
+      };
+    }
+    if (s.tool) {
+      summary.source = s.tool === 'codex' ? 'codex' : 'local-agent';
+      summary.model = s.tool === 'codex' ? null : 'local-coder';
+      summary.totalCostUsd = null;
+    }
     if (s.external) external.add(summary.id);
     if (s.live) {
       live.set(summary.id, {
@@ -205,10 +238,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
         info: {
           ptyId,
           cwd: summary.projectDir,
-          program: 'claude',
+          program: s.tool ?? 'claude',
           args: ['--resume', summary.id],
           sessionId: summary.id,
-          profileId: 'claude',
+          profileId: s.tool ?? 'claude',
           title: s.title,
           startedAtMs: summary.startedAtMs ?? t0,
           alive,
@@ -218,10 +251,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
           encoder.encode(
             `\x1b[2mMock terminal: this session was already running when the window opened.\x1b[0m\r\n` +
               `${s.title}\r\n\r\n` +
-              (alive ? '> ' : 'Session ended.\r\n'),
+              (s.asks ? APPROVAL : alive ? '> ' : 'Session ended.\r\n'),
           ),
         ],
         line: '',
+        status: s.here,
+        statusSinceMs: t0 - s.quietMs,
+        asks: s.asks,
       });
     }
   }
@@ -230,7 +266,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
   ptys.set('mock-pty-shell', {
     info: {
       ptyId: 'mock-pty-shell',
-      cwd: `${ROOT}/atlas-api`,
+      cwd: `${ROOT}/infra-terraform`,
       program: '',
       args: [],
       sessionId: null,
@@ -240,7 +276,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       alive: true,
       exitCode: null,
     },
-    output: [encoder.encode(`Mock terminal in ${ROOT}/atlas-api\r\n$ `)],
+    output: [encoder.encode(`Mock terminal in ${ROOT}/infra-terraform\r\n$ `)],
     line: '',
   });
 
@@ -258,6 +294,18 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
         lastActivityMs,
         cache: { lastTouchMs: lastActivityMs, ttlSeconds: rand() < 0.5 ? 300 : 3600, cachedTokens: 30_000 + Math.floor(rand() * 120_000) },
       });
+    }
+  }
+
+  if (options.big) {
+    const folders = BIG_FOLDERS - PROJECTS.length;
+    const left = BIG_SESSIONS - sessions.size;
+    for (let i = 0; i < left; i++) {
+      const folder = i % folders;
+      // A few are recent; most go back over two years.
+      const lastActivityMs = t0 - (folder + 1) * 2.4 * DAY - Math.floor(i / folders) * 9 * DAY - Math.floor(rand() * DAY);
+      const title = `${TITLES[Math.floor(rand() * TITLES.length)]} (${i + 1})`;
+      addSession(`folder-${String(folder + 1).padStart(3, '0')}`, { title, lastPrompt: title, lastActivityMs });
     }
   }
 
@@ -314,9 +362,31 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     sessions.set(id, next);
   }
 
+  function say(pty: MockPty, status: LiveSession['status']): void {
+    if (pty.status) Object.assign(pty, { status, statusSinceMs: now() });
+  }
+
+  /** The agent goes on for a while, and then it is the operator's turn. */
+  function goOn(pty: MockPty, ms: number, reply: string): void {
+    say(pty, 'busy');
+    setTimeout(() => {
+      if (!pty.info.alive) return;
+      emit(pty, reply);
+      say(pty, 'idle');
+      touchSession(pty, (s) => {
+        s.lastEntry = 'assistant_text';
+        s.lastStopReason = 'end_turn';
+        s.contextTokens = (s.contextTokens ?? 18_000) + 1200;
+        s.cache = { lastTouchMs: now(), ttlSeconds: s.cache?.ttlSeconds ?? 300, cachedTokens: s.contextTokens };
+        s.totalCostUsd = Math.round(((s.totalCostUsd ?? 0) + 0.04) * 100) / 100;
+      });
+    }, ms);
+  }
+
   function runLine(pty: MockPty, line: string): void {
     if (line.trim() === '/clear' && sessionIn(pty)) {
       pty.running = uuidFrom(rand);
+      say(pty, 'idle');
       emit(pty, '(no content)\r\n> ');
       return;
     }
@@ -349,17 +419,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       s.lastPrompt = line;
       s.lastEntry = 'user';
     });
-    setTimeout(() => {
-      if (!pty.info.alive) return;
-      emit(pty, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`);
-      touchSession(pty, (s) => {
-        s.lastEntry = 'assistant_text';
-        s.lastStopReason = 'end_turn';
-        s.contextTokens = (s.contextTokens ?? 18_000) + 1200;
-        s.cache = { lastTouchMs: now(), ttlSeconds: 300, cachedTokens: s.contextTokens };
-        s.totalCostUsd = Math.round(((s.totalCostUsd ?? 0) + 0.04) * 100) / 100;
-      });
-    }, 2500);
+    goOn(pty, 2500, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`);
   }
 
   return {
@@ -382,12 +442,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       );
     },
 
-    // The terminals here say nothing of what they are doing, so the transcript rules still show.
+    // Some terminals here say nothing of what they are doing, so the transcript rules still show.
     async sessionsLive() {
       const inside = [...ptys.values()].flatMap((pty): LiveSession[] => {
         const sessionId = sessionIn(pty);
         if (!pty.info.alive || !sessionId) return [];
-        return [{ sessionId, status: 'unknown', statusSinceMs: null, cwd: pty.info.cwd, entrypoint: 'cli', ptyId: pty.info.ptyId }];
+        const { status = 'unknown', statusSinceMs = null } = pty;
+        return [{ sessionId, status, statusSinceMs, cwd: pty.info.cwd, entrypoint: 'cli', ptyId: pty.info.ptyId }];
       });
       return structuredClone([...inside, ...live.values()]);
     },
@@ -436,7 +497,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       const pty = ptys.get(ptyId);
       if (!pty?.info.alive) return;
       for (const ch of data) {
-        if (ch === '\r' || ch === '\n') {
+        if (pty.asks && /[123]/.test(ch)) {
+          pty.asks = false;
+          emit(pty, ch === '3' ? '\r\nWhat should it do instead?\r\n> ' : '\r\nRunning...\r\n');
+          touchSession(pty, (s) => (s.lastEntry = 'tool_result'));
+          if (ch === '3') say(pty, 'idle');
+          else goOn(pty, 7000, '  100 passed\r\n\r\nStable across 100 runs. Commit it?\r\n> ');
+        } else if (ch === '\r' || ch === '\n') {
           emit(pty, '\r\n');
           const line = pty.line;
           pty.line = '';

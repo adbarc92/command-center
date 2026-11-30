@@ -4,8 +4,11 @@
   // and its scrollback survive. A hidden pane has no size, so it is never fitted: fitting
   // happens when the pane becomes visible and when its container changes size.
   import { onMount, untrack } from 'svelte';
+  import { theme } from '../shell/theme.svelte';
   import { openExternal } from './api';
   import { displayLink, errorText } from './format';
+  import GuardOverlay from './GuardOverlay.svelte';
+  import { commandFor } from './keys';
   import type { SessionsStore } from './store.svelte';
   import { readTerminalTheme, type TerminalAdapter, type TerminalFactory } from './terminal';
   import type { PtyInfo } from './types';
@@ -13,8 +16,10 @@
   interface Props {
     store: SessionsStore;
     pty: PtyInfo;
-    /** Its tab is selected and the view is in front. */
+    /** Its tab is in front in a group, and the view is in front. */
     visible: boolean;
+    /** Its group has the operator's attention: the keyboard goes to this terminal. */
+    focused?: boolean;
     /** A dialog is open over the view. The terminal takes the keyboard once it has closed. */
     blocked?: boolean;
     factory: TerminalFactory;
@@ -24,7 +29,7 @@
     /** Why the last resume failed, if it did. */
     error?: string | null;
   }
-  let { store, pty, visible, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
+  let { store, pty, visible, focused = true, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
 
   const RESIZE_DEBOUNCE_MS = 80;
 
@@ -38,6 +43,8 @@
   // A plain boolean of its own, so the effect below re-runs when visibility flips and not
   // whenever the expression the parent computes it from is re-evaluated.
   const shown = $derived(visible);
+  const wanted = $derived(visible && focused);
+  const guard = $derived(store.guardOf(pty.ptyId));
 
   function fit() {
     if (!term || !opened || !shown) return;
@@ -58,6 +65,7 @@
     const hooks = {
       openLink: (url: string) => void openExternal(url),
       hoverLink: (url: string | null) => (link = url === null ? null : displayLink(url)),
+      ownsKey: (event: KeyboardEvent) => commandFor(store.prefs.keys, event, true) !== null,
     };
     // Laid out at its process's own size from the start: output that arrives while it is out of
     // sight is full of positions on that screen.
@@ -95,6 +103,8 @@
     // Something started earlier must not come to the front over a terminal that is in use.
     const onuse = () => store.noteUse(ptyId);
     for (const type of ['focusin', 'keydown', 'pointerdown', 'paste']) host.addEventListener(type, onuse, true);
+    // Held keys never get as far as the widget. (What comes in some other way, the store drops.)
+    host.addEventListener('keydown', onheldkey, true);
 
     return () => {
       disposed = true;
@@ -104,6 +114,21 @@
       offInput();
       created?.dispose();
     };
+  });
+
+  function onheldkey(event: KeyboardEvent) {
+    if (!store.guardOf(pty.ptyId)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    store.guardKey(pty.ptyId, event);
+  }
+
+  // A theme chosen while it runs. The tokens are read once they are in effect.
+  let themed = theme.resolved;
+  $effect(() => {
+    if (!term || theme.resolved === themed) return;
+    themed = theme.resolved;
+    term.setTheme?.(readTerminalTheme(host));
   });
 
   /** Not while the operator is typing into something else, which a terminal must not cut short. */
@@ -131,12 +156,15 @@
         opened = true;
       }
       fit();
-      focusWanted = true;
     });
   });
   $effect(() => {
     void store.focusTick;
-    if (!term || !shown || blocked || !focusWanted) return;
+    if (term && wanted) focusWanted = true;
+  });
+  $effect(() => {
+    void store.focusTick;
+    if (!term || !wanted || blocked || !focusWanted) return;
     focusWanted = false;
     if (mayTakeFocus()) term.focus();
   });
@@ -175,6 +203,9 @@
   {/if}
   <div class="wrap">
     <div class="host" bind:this={host}></div>
+    {#if guard}
+      <GuardOverlay {store} ptyId={pty.ptyId} {guard} />
+    {/if}
     {#if link}
       <p class="link" data-testid="link-target">
         Opens

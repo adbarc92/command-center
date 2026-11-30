@@ -1,180 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import Sessions from './Sessions.svelte';
 import Transcript from '../lib/sessions/Transcript.svelte';
-import { renderMarkdown } from '../lib/sessions/markdown';
-import { setMarkdownRenderer } from '../lib/sessions/markdown-renderer';
 import { SessionsStore } from '../lib/sessions/store.svelte';
-import { statusBar } from '../lib/shell/statusbar.svelte';
-import {
-  deferred,
-  FakeClock,
-  fakeApi,
-  fakeTerminals,
-  FakeTerminal,
-  liveSession,
-  memoryConfig,
-  ptyInfo,
-  settle,
-  summary,
-  T0,
-} from '../lib/sessions/testkit';
-import type { AppConfig, LiveSession, PtyInfo, SessionSummary, TranscriptEntry } from '../lib/sessions/types';
+import { FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
+import type { TranscriptEntry } from '../lib/sessions/types';
+import { chord, mountView, openKept, pane, row, rowButton, setupSessionsTests, strip, tabs, typingTerminals, world } from './testing/sessions-world';
 
-// There are no workers here, so Markdown is rendered in place, at once.
-beforeEach(() => sessionStorage.clear());
-beforeEach(() => setMarkdownRenderer({ cached: renderMarkdown, render: async (text) => renderMarkdown(text) }));
-
-afterEach(() => {
-  cleanup();
-  setMarkdownRenderer(null);
-  statusBar.clear('sessions');
-});
-
-const MIN = 60_000;
-const hourCache = (touchedAgoMs: number) => ({ lastTouchMs: T0 - touchedAgoMs, ttlSeconds: 3600, cachedTokens: 80_000 });
-
-/** A small world: one session running here, one past session, one busy in another window. */
-function world() {
-  return {
-    sessions: [
-      summary({ id: 'live', title: 'Add rate limiting', projectDir: 'C:/work/alpha', lastEntry: 'assistant_text', lastActivityMs: T0 - 18 * MIN, cache: hourCache(18 * MIN) }),
-      summary({ id: 'past', title: 'Fix the login bug', projectDir: 'C:/work/alpha', lastActivityMs: T0 - 5 * 3_600_000, cache: hourCache(5 * 3_600_000) }),
-      summary({ id: 'other', title: 'Port the importer', projectDir: 'C:/work/beta', lastEntry: 'tool_use', lastActivityMs: T0 - 4000, fileMtimeMs: T0 - 4000, cache: { lastTouchMs: T0 - 60_000, ttlSeconds: 300, cachedTokens: 20_000 } }),
-    ],
-    ptys: [ptyInfo({ ptyId: 'p-live', sessionId: 'live', cwd: 'C:/work/alpha', title: 'Add rate limiting' })],
-  };
-}
-
-async function mountView(
-  init: {
-    sessions?: SessionSummary[];
-    ptys?: PtyInfo[];
-    config?: Partial<AppConfig>;
-    active?: boolean;
-    /** What `pty_snapshot` holds for terminals that are already running. */
-    snapshots?: Record<string, string>;
-    live?: LiveSession[];
-    terminals?: ReturnType<typeof fakeTerminals>;
-  } = world(),
-) {
-  const clock = new FakeClock();
-  const api = fakeApi({ sessions: init.sessions, ptys: init.ptys, now: () => clock.now() });
-  Object.assign(api.snapshots, init.snapshots);
-  api.live = init.live ?? [];
-  const config = memoryConfig(init.config);
-  const terminals = init.terminals ?? fakeTerminals();
-  let n = 0;
-  const view = render(Sessions, {
-    props: { active: init.active ?? true, api, config: config.store, clock, terminalFactory: terminals.factory, newId: () => `new-${++n}` },
-  });
-  await screen.findByTestId('sessions-view');
-  await waitFor(() => expect(api.callsTo('sessionsScan').length).toBeGreaterThan(0));
-  await settle();
-  return { api, clock, config, terminals, view };
-}
-
-const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="session-row"][data-session-id="${id}"]`)!;
-const rowButton = (id: string) => row(id).querySelector('button')!;
-const tabs = () => screen.queryAllByTestId('tab');
-const pane = (ptyId: string) => document.querySelector<HTMLElement>(`[data-testid="terminal-pane"][data-pty-id="${ptyId}"]`);
-
-describe('Sessions view: the sidebar', () => {
-  it('lists sessions under their project with a status dot and the cache readout', async () => {
-    await mountView();
-    const projects = screen.getAllByTestId('project');
-    expect(projects.map((p) => within(p).getAllByRole('button')[0].textContent?.trim())).toEqual(['beta', 'alpha']);
-
-    // Running here, agent finished its turn: waiting on you, 42 of 60 minutes left.
-    expect(row('live').dataset.status).toBe('waiting');
-    expect(row('live').querySelector('.ui-dot')?.getAttribute('data-tone')).toBe('waiting');
-    expect(within(row('live')).getByTestId('cache-readout').textContent).toBe('42m');
-    expect(within(row('live')).getByTestId('cache-readout').getAttribute('data-heat-text')).toBe('hot');
-    expect(within(row('live')).getByTestId('live-mark')).toBeTruthy();
-    const fuse = row('live').querySelector<HTMLElement>('.ui-fuse')!;
-    expect(fuse.dataset.heat).toBe('hot');
-    expect(Number(fuse.style.getPropertyValue('--fuse'))).toBeCloseTo(0.7);
-
-    // Written a few seconds ago by something else: working, with a 5 minute cache.
-    expect(row('other').dataset.status).toBe('working');
-    expect(within(row('other')).getByTestId('cache-readout').textContent).toBe('4:00');
-    expect(within(row('other')).queryByTestId('live-mark')).toBeNull();
-
-    // Long cold: plain idle, no readout, an empty fuse track.
-    expect(row('past').dataset.status).toBe('idle');
-    expect(within(row('past')).queryByTestId('cache-readout')).toBeNull();
-    expect(row('past').querySelector<HTMLElement>('.ui-fuse')!.style.getPropertyValue('--fuse')).toBe('0');
-    expect(rowButton('past').title).toContain('Idle');
-    expect(rowButton('past').title).toContain('Folder: C:/work/alpha');
-    expect(rowButton('past').title).toContain('Branch: main');
-  });
-
-  it('counts the readout down as the clock ticks', async () => {
-    const { clock } = await mountView();
-    clock.advance(30_000);
-    await waitFor(() => expect(within(row('other')).getByTestId('cache-readout').textContent).toBe('3:30'));
-  });
-
-  it('filters by session title and by folder name', async () => {
-    await mountView();
-    const filter = screen.getByLabelText('Filter sessions and folders');
-    await fireEvent.input(filter, { target: { value: 'login' } });
-    expect(screen.getAllByTestId('session-row').map((r) => r.dataset.sessionId)).toEqual(['past']);
-    await fireEvent.input(filter, { target: { value: 'beta' } });
-    expect(screen.getAllByTestId('session-row').map((r) => r.dataset.sessionId)).toEqual(['other']);
-    await fireEvent.input(filter, { target: { value: 'no such thing' } });
-    expect(screen.queryAllByTestId('session-row')).toEqual([]);
-    expect(screen.getByText(/Nothing matches/)).toBeTruthy();
-  });
-
-  it('shows 5 sessions per project with a row that reveals more, and tucks old projects away', async () => {
-    const sessions = [
-      ...Array.from({ length: 8 }, (_, i) => summary({ id: `a${i}`, title: `Task ${i}`, lastActivityMs: T0 - i * MIN })),
-      summary({ id: 'ancient', projectDir: 'C:/work/attic', lastActivityMs: T0 - 90 * 86_400_000 }),
-    ];
-    await mountView({ sessions });
-    expect(screen.getAllByTestId('session-row')).toHaveLength(5);
-    expect(screen.getAllByTestId('project')).toHaveLength(1);
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Show 3 more' }));
-    expect(screen.getAllByTestId('session-row')).toHaveLength(8);
-
-    await fireEvent.click(screen.getByRole('button', { name: /Older projects/ }));
-    expect(screen.getAllByTestId('project')).toHaveLength(2);
-  });
-
-  it('collapses a project from the keyboard-reachable toggle and remembers it', async () => {
-    const { config } = await mountView();
-    const toggle = screen.getByRole('button', { name: /^alpha/ });
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    await fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(row('live')).toBeNull();
-    await settle();
-    expect((config.saved().ui.sessions as { collapsed: string[] }).collapsed).toEqual(['c:/work/alpha']);
-  });
-
-  it('shows a quiet error in the header when a scan fails, and keeps the rows', async () => {
-    const { api, clock } = await mountView();
-    api.scanImpl = async () => {
-      throw 'disk unplugged';
-    };
-    clock.advance(3000);
-    const status = await screen.findByRole('status');
-    expect(status.textContent).toContain("Can't read sessions");
-    expect(status.title).toContain('disk unplugged');
-    expect(screen.getAllByTestId('session-row')).toHaveLength(3);
-  });
-
-  it('labels every icon-only button', async () => {
-    await mountView();
-    await fireEvent.click(rowButton('live'));
-    for (const button of Array.from(document.querySelectorAll('button.ui-icon-btn'))) {
-      expect(button.getAttribute('aria-label'), button.outerHTML).toBeTruthy();
-      expect(button.getAttribute('title'), button.outerHTML).toBeTruthy();
-    }
-  });
-});
+// The groups, in the view: tabs, terminals, transcripts, the strip and its details, ending.
+setupSessionsTests();
 
 describe('Sessions view: tabs and the main area', () => {
   it('explains itself and offers the next action when nothing is open', async () => {
@@ -413,46 +246,7 @@ describe('Sessions view: tabs and the main area', () => {
   });
 });
 
-describe('Sessions view: starting and ending', () => {
-  it('starts a new session in a chosen folder with the default profile and shows a provisional row', async () => {
-    const { api } = await mountView();
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    const dialog = screen.getByRole('dialog', { name: 'New session' });
-    const folder = within(dialog).getByLabelText('Folder') as HTMLSelectElement;
-    expect(Array.from(folder.options).map((o) => o.value)).toEqual(['C:/work/beta', 'C:/work/alpha']);
-    expect((within(dialog).getByLabelText('Start with') as HTMLSelectElement).value).toBe('claude');
-
-    await fireEvent.change(folder, { target: { value: 'C:/work/alpha' } });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
-    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
-
-    const [req] = api.callsTo('ptySpawn')[0] as [Record<string, unknown>];
-    expect(req).toMatchObject({ cwd: 'C:/work/alpha', program: 'claude', args: ['--session-id', 'new-1'], sessionId: 'new-1' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    // Not in any scan yet: the row comes from the terminal.
-    expect(row('new-1')).not.toBeNull();
-    expect(row('new-1').dataset.status).toBe('waiting');
-    expect(rowButton('new-1').title).toContain('Started');
-    expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:new-1']);
-  });
-
-  it('can browse for a folder, and starts a plain terminal without a session id', async () => {
-    const { api } = await mountView();
-    api.pickImpl = async () => 'D:\\scratch\\new thing';
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    const dialog = screen.getByRole('dialog');
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Browse…' }));
-    await waitFor(() => expect((within(dialog).getByLabelText('Folder') as HTMLSelectElement).value).toBe('D:/scratch/new thing'));
-    await fireEvent.change(within(dialog).getByLabelText('Start with'), { target: { value: 'shell' } });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Start' }));
-    await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
-
-    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'D:/scratch/new thing', program: '', sessionId: null });
-    const terminalRow = await screen.findByTestId('terminal-row');
-    expect(terminalRow.textContent).toContain('Terminal');
-    expect(terminalRow.querySelector('.ui-dot, .ui-fuse')).toBeNull();
-  });
-
+describe('Sessions view: consent and ending', () => {
   it('asks before resuming in a folder on another machine, naming it, and asks once per host', async () => {
     const { api } = await mountView({
       sessions: [
@@ -461,7 +255,7 @@ describe('Sessions view: starting and ending', () => {
       ],
     });
     await fireEvent.click(rowButton('remote'));
-    const resume = () => within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' });
+    const resume = () => strip().getByRole('button', { name: 'Resume' });
     await fireEvent.click(resume());
     let dialog = await screen.findByRole('dialog', { name: 'Connect to another computer?' });
     expect(dialog.textContent).toContain('files');
@@ -491,49 +285,10 @@ describe('Sessions view: starting and ending', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('starts one session however often the New session form is submitted', async () => {
-    const { api } = await mountView();
-    const gate = deferred<void>();
-    const spawn = api.spawnImpl;
-    api.spawnImpl = async (req) => {
-      await gate.promise;
-      return spawn(req);
-    };
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    const form = screen.getByTestId('new-session-form');
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    // Closed while it is starting, and opened and submitted again.
-    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    await fireEvent.submit(screen.getByTestId('new-session-form'));
-    gate.resolve();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(api.callsTo('ptySpawn')).toHaveLength(1);
-  });
-  it('keeps the dialog open with the reason when the session cannot start', async () => {
-    const { api } = await mountView();
-    api.spawnImpl = async () => {
-      throw 'claude was not found on PATH';
-    };
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start' }));
-    const alert = await within(screen.getByRole('dialog')).findByRole('alert');
-    expect(alert.textContent).toContain('claude was not found on PATH');
-  });
-
-  it('adds a folder as a pinned project', async () => {
-    const { api } = await mountView();
-    api.pickImpl = async () => 'C:/work/gamma';
-    await fireEvent.click(screen.getAllByRole('button', { name: 'Add folder' })[0]);
-    await waitFor(() => expect(screen.getAllByTestId('project')[0].dataset.projectKey).toBe('c:/work/gamma'));
-    expect(within(screen.getAllByTestId('project')[0]).getByText('No sessions here yet.')).toBeTruthy();
-  });
-
   it('ends a session only after a confirmation that names it', async () => {
     const { api } = await mountView();
     await fireEvent.click(rowButton('live'));
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'End session' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'End session' }));
 
     const dialog = screen.getByRole('dialog', { name: 'End this session?' });
     expect(dialog.textContent).toContain('Add rate limiting');
@@ -543,7 +298,7 @@ describe('Sessions view: starting and ending', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.callsTo('ptyKill')).toEqual([]);
 
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'End session' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'End session' }));
     await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'End session' }));
     await waitFor(() => expect(api.callsTo('ptyKill')).toEqual([['p-live']]));
   });
@@ -558,10 +313,11 @@ describe('Sessions view: starting and ending', () => {
   });
 });
 
-describe('Sessions view: the inspector', () => {
+describe('Sessions view: details', () => {
   it('shows status with its reason, the cache block and the session details', async () => {
     await mountView();
     await fireEvent.click(rowButton('live'));
+    await fireEvent.click(strip().getByRole('button', { name: 'Details' }));
     const inspector = within(screen.getByTestId('inspector'));
 
     expect(inspector.getByTestId('inspector-status').textContent).toMatch(/Waiting on you\s*Your turn/);
@@ -581,6 +337,7 @@ describe('Sessions view: the inspector', () => {
   it('offers Resume for a past session and pins its folder', async () => {
     const { api, config } = await mountView();
     await fireEvent.click(rowButton('past'));
+    await fireEvent.click(strip().getByRole('button', { name: 'Details' }));
     const inspector = within(screen.getByTestId('inspector'));
     expect(inspector.getByText('Cold')).toBeTruthy();
 
@@ -593,265 +350,33 @@ describe('Sessions view: the inspector', () => {
     await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
   });
 
-  it('collapses, and remembers that', async () => {
-    const { config } = await mountView();
+  it('open and close over the terminal, which keeps its size, and are closed at the next start', async () => {
+    const { config, terminals } = await mountView();
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(terminals.made[0]?.container).not.toBeNull());
+    const details = strip().getByRole('button', { name: 'Details' });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('inspector')).toBeNull();
+    const { fits } = terminals.made[0];
+    await fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('inspector')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Hide details' }));
     expect(screen.queryByTestId('inspector')).toBeNull();
+    expect(terminals.made[0].fits).toBe(fits);
     await settle();
-    expect((config.saved().ui.sessions as { inspectorOpen: boolean }).inspectorOpen).toBe(false);
-    await fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
-    expect(screen.getByTestId('inspector')).toBeTruthy();
-  });
-});
-
-describe('Sessions view: the status bar', () => {
-  it('reports working, waiting and the soonest cache among sessions hosted here', async () => {
-    await mountView();
-    const items = () => statusBar.items.filter((i) => i.key.startsWith('sessions:'));
-    await waitFor(() => expect(items()).toHaveLength(3));
-    expect(items().map((i) => [i.id, i.text, i.tone])).toEqual([
-      ['working', '1 working', 'working'],
-      ['waiting', '1 waiting on you', 'waiting'],
-      ['cache', 'Cache: Add rate limiting 42m', undefined],
-    ]);
-
-    // Clicking "waiting on you" opens the first such session.
-    items()[1].onclick?.();
-    await waitFor(() => expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:live']));
+    expect(JSON.stringify(config.saved().ui)).not.toContain('etails');
   });
 
-  it('leaves out what would be zero', async () => {
-    await mountView({ sessions: [summary({ id: 'idle' })], ptys: [] });
+  it('the explorer can be hidden, and stays so', async () => {
+    const { config } = await mountView();
+    expect(screen.getByTestId('explorer')).toBeTruthy();
+    await chord('B', 'KeyB');
+    expect(screen.queryByTestId('explorer')).toBeNull();
     await settle();
-    expect(statusBar.items.filter((i) => i.key.startsWith('sessions:'))).toEqual([]);
-  });
-});
-
-/** Terminals that take the keyboard like the real one: through a textarea of their own. */
-function typingTerminals(): ReturnType<typeof fakeTerminals> {
-  const made: FakeTerminal[] = [];
-  class Typing extends FakeTerminal {
-    textarea = document.createElement('textarea');
-    open(container: HTMLElement) {
-      super.open(container);
-      container.append(this.textarea);
-    }
-    focus() {
-      super.focus();
-      this.textarea.focus();
-    }
-  }
-  return {
-    made,
-    factory: async (_theme, hooks, size) => {
-      const term = new Typing();
-      term.hooks = hooks;
-      term.initialSize = size;
-      made.push(term);
-      return term;
-    },
-  };
-}
-
-describe('Sessions view: where the keyboard goes', () => {
-  const slow = (api: ReturnType<typeof fakeApi>) => {
-    const gate = deferred<void>();
-    const spawn = api.spawnImpl;
-    api.spawnImpl = async (req) => {
-      await gate.promise;
-      return spawn(req);
-    };
-    return gate;
-  };
-  const focusedPane = () => document.activeElement?.closest<HTMLElement>('[data-testid="terminal-pane"]')?.dataset.ptyId ?? null;
-
-  it('stays in a dialog when a resume finishes, and goes to the terminal once the dialog is closed', async () => {
-    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('past'));
-    const gate = slow(api);
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    const dialog = screen.getByRole('dialog');
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    gate.resolve();
-    await waitFor(() => expect(within(row('past')).getByTestId('live-mark')).toBeTruthy());
-    await settle();
-    expect(dialog.contains(document.activeElement)).toBe(true);
-
-    await fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(focusedPane()).toBe('new-1'));
-  });
-
-  it('stays with the session being typed into', async () => {
-    const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('past'));
-    const gate = slow(api);
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    gate.resolve();
-    await waitFor(() => expect(within(row('past')).getByTestId('live-mark')).toBeTruthy());
-    await waitFor(() => expect(terminals.made).toHaveLength(2));
-    await settle();
-    expect(focusedPane()).toBe('p-live');
-  });
-
-  /** Types into the terminal that has the keyboard, as the browser would. */
-  const typeKey = async (terminals: ReturnType<typeof fakeTerminals>, key: string) => {
-    const el = document.activeElement!;
-    await fireEvent.keyDown(el, { key });
-    terminals.made.find((t) => (t as unknown as { textarea: Element }).textarea === el)?.type(key);
-  };
-  const resumeFromMenu = async (id: string) => {
-    await fireEvent.contextMenu(tabs().find((t) => t.dataset.tabKey === `s:${id}`)!);
-    await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Resume' }));
-  };
-
-  it('stays with the session in front when that is typed into, or just gone into, before a resume finishes', async () => {
-    for (const type of [true, false]) {
-      const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
-      await fireEvent.click(rowButton('past'));
-      await fireEvent.click(rowButton('live'));
-      await waitFor(() => expect(focusedPane()).toBe('p-live'));
-      const gate = slow(api);
-      within(tabs()[0]).getByRole('tab').focus(); // as the right click does
-      await resumeFromMenu('past');
-      await settle();
-      (terminals.made[0] as unknown as { textarea: HTMLElement }).textarea.focus();
-      if (type) await typeKey(terminals, 'a');
-      gate.resolve();
-      await waitFor(() => expect(within(row('past')).getByTestId('live-mark')).toBeTruthy());
-      await waitFor(() => expect(terminals.made).toHaveLength(2));
-      await settle();
-      expect(focusedPane()).toBe('p-live');
-      await typeKey(terminals, 'Enter');
-      expect(api.callsTo('ptyWrite')).toEqual([...(type ? [['p-live', 'a']] : []), ['p-live', 'Enter']]);
-      cleanup();
-    }
-  });
-
-  it('and when typing goes on there after leaving the New session dialog early', async () => {
-    const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    const gate = slow(api);
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    await fireEvent.submit(screen.getByTestId('new-session-form'));
-    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    await typeKey(terminals, 'a');
-    gate.resolve();
-    await waitFor(() => expect(tabs()).toHaveLength(2));
-    await settle();
-    await typeKey(terminals, 'Enter');
-    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'a'], ['p-live', 'Enter']]);
-  });
-
-  it('and when the keyboard never left it, once a key is pressed there', async () => {
-    const { api, terminals } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('past'));
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    const gate = slow(api);
-    await resumeFromMenu('past');
-    await settle();
-    await typeKey(terminals, 'a');
-    gate.resolve();
-    await waitFor(() => expect(terminals.made).toHaveLength(2));
-    await settle();
-    await typeKey(terminals, 'Enter');
-    expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'a'], ['p-live', 'Enter']]);
-  });
-
-  it('goes to what was started when only a menu or a question gave the keyboard back to a terminal', async () => {
-    const sessions = [...world().sessions, summary({ id: 'remote', title: 'Remote one', projectDir: '//files/team' })];
-    const { api } = await mountView({ ...world(), sessions, terminals: typingTerminals() });
-    await fireEvent.click(rowButton('remote'));
-    await fireEvent.click(rowButton('past'));
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    let gate = slow(api);
-    await resumeFromMenu('past');
-    await settle();
-    expect(focusedPane()).toBe('p-live');
-    gate.resolve();
-    await waitFor(() => expect(focusedPane()).toBe('new-1'));
-
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    gate = slow(api);
-    await resumeFromMenu('remote');
-    await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Connect' }));
-    await settle();
-    gate.resolve();
-    await waitFor(() => expect(focusedPane()).toBe('new-2'));
-  });
-
-  it('stays in the filter, and goes to the terminal when a session is chosen', async () => {
-    const { api } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('past'));
-    const gate = slow(api);
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
-    const filter = screen.getByLabelText('Filter sessions and folders');
-    filter.focus();
-    gate.resolve();
-    await waitFor(() => expect(pane('new-1')?.dataset.visible).toBe('true'));
-    await settle();
-    expect(document.activeElement).toBe(filter);
-    rowButton('live').focus();
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-  });
-
-  const chord = (key: string, code = key) =>
-    fireEvent.keyDown(document.activeElement ?? document.body, { key, code, ctrlKey: true, shiftKey: true });
-
-  it('leaves a terminal with Ctrl+Shift+L, to the tabs, and Enter goes back in', async () => {
-    const { terminals } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('live'));
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    const seen: string[] = [];
-    (terminals.made[0] as unknown as { textarea: HTMLElement }).textarea.addEventListener('keydown', (e) => seen.push(e.key));
-    await chord('L', 'KeyL');
-    const tab = within(tabs()[0]).getByRole('tab');
-    expect(document.activeElement).toBe(tab);
-    expect(seen).toEqual([]); // it never reached the terminal
-    await fireEvent.click(tab);
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    // Other keys are the terminal's.
-    await fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
-    await fireEvent.keyDown(document.activeElement!, { key: 'l', code: 'KeyL', ctrlKey: true });
-    expect(seen).toEqual(['Tab', 'l']);
-  });
-
-  it('switches sessions with Ctrl+Shift+PageDown and Ctrl+Shift+PageUp, round and round', async () => {
-    await mountView({ ...world(), terminals: typingTerminals() });
-    for (const id of ['past', 'other', 'live']) await fireEvent.click(rowButton(id));
-    const selected = () => tabs().findIndex((t) => within(t).getByRole('tab').getAttribute('aria-selected') === 'true');
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    await chord('PageDown');
-    await waitFor(() => expect(selected()).toBe(0));
-    // Nothing to type into there: the keyboard is on its tab, not lost with the hidden terminal.
-    await waitFor(() => expect(document.activeElement).toBe(within(tabs()[0]).getByRole('tab')));
-    await chord('PageUp');
-    await waitFor(() => expect(focusedPane()).toBe('p-live'));
-    await chord('PageUp');
-    await waitFor(() => expect(selected()).toBe(1));
-  });
-
-  it('leaves those keys alone while another view is in front or a dialog is open, and names them', async () => {
-    const { view } = await mountView({ ...world(), terminals: typingTerminals() });
-    await fireEvent.click(rowButton('past'));
-    await fireEvent.click(rowButton('live'));
-    const tab = within(tabs()[1]).getByRole('tab');
-    for (const name of ['Ctrl+Shift+L', 'Ctrl+Shift+PageDown', 'Ctrl+Shift+PageUp']) expect(tab.title).toContain(name);
-    await fireEvent.click(screen.getAllByRole('button', { name: 'New session' })[0]);
-    await chord('PageDown');
-    expect(tab.getAttribute('aria-selected')).toBe('true');
-    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    await view.rerender({ active: false });
-    await chord('PageDown');
-    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect((config.saved().ui.sessions as { explorerOpen: boolean }).explorerOpen).toBe(false);
+    await chord('B', 'KeyB');
+    expect(screen.getByTestId('explorer')).toBeTruthy();
   });
 });
 
@@ -882,7 +407,7 @@ describe('Sessions view: after the window is reloaded', () => {
     const first = await mountView({ sessions, ptys: [x], live, terminals: typingTerminals() });
     first.api.spawnImpl = async () => y;
     await fireEvent.click(rowButton('A'));
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     await waitFor(() => expect(pane('Y')).toBeTruthy());
     await settle();
     cleanup();
@@ -920,7 +445,7 @@ describe('Sessions view: sessions running elsewhere', () => {
     expect(row('past').dataset.status).toBe('waiting');
     expect(rowButton('past').title).toContain('Your turn, in another window');
     await fireEvent.click(rowButton('past'));
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     let dialog = await screen.findByRole('dialog', { name: 'Already running in another window' });
     expect(dialog.textContent).toContain('Fix the login bug');
     expect((document.activeElement as HTMLElement).textContent).toContain('Cancel');
@@ -928,7 +453,7 @@ describe('Sessions view: sessions running elsewhere', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(api.callsTo('ptySpawn')).toEqual([]);
 
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     dialog = await screen.findByRole('dialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Resume anyway' }));
     await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
@@ -991,7 +516,7 @@ describe('Sessions view: hostile names', () => {
   it('names a host in ASCII when asking for consent', async () => {
     await mountView({ sessions: [summary({ id: 'r', projectDir: '//bac\u212aup/share' })] });
     await fireEvent.click(rowButton('r'));
-    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     const dialog = await screen.findByRole('dialog', { name: 'Connect to another computer?' });
     expect(dialog.querySelector('strong')!.textContent).toMatch(/^xn--/);
   });
@@ -1006,7 +531,7 @@ describe('Sessions view: coming back to a transcript', () => {
     api.transcripts.past = [
       { uuid: 'u1', timestampMs: T0, role: 'assistant', model: null, blocks: [{ kind: 'thinking', text: 'hm' }, { kind: 'text', text: 'done' }] },
     ];
-    await fireEvent.click(rowButton('past'));
+    await openKept('past');
     await waitFor(() => expect(within(shown()!).getAllByTestId('entry')).toHaveLength(1));
     const first = shown()!;
     const scroller = first.querySelector<HTMLElement>('.entries')!;
@@ -1025,8 +550,8 @@ describe('Sessions view: coming back to a transcript', () => {
 
   it('is gone when its tab is closed, and reads nothing while it is out of sight', async () => {
     const { api, clock } = await mountView();
-    await fireEvent.click(rowButton('past'));
-    await fireEvent.click(rowButton('other'));
+    await openKept('past');
+    await openKept('other');
     await settle();
     const reads = () => api.callsTo('sessionTranscript').filter(([, id]) => id === 'past').length;
     expect(reads()).toBe(1);

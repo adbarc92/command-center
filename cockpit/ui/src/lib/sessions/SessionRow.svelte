@@ -11,9 +11,11 @@
     store: SessionsStore;
     summary: SessionSummary;
     selected: boolean;
-    onopen: () => void;
+    onopen: (event: MouseEvent) => void;
+    /** A double click. */
+    onkeep?: () => void;
   }
-  let { store, summary, selected, onopen }: Props = $props();
+  let { store, summary, selected, onopen, onkeep }: Props = $props();
 
   const title = $derived(sessionTitle(summary));
   const status = $derived(store.statusOf(summary.id));
@@ -43,6 +45,7 @@
     aria-current={selected ? 'true' : undefined}
     title={tooltip}
     onclick={onopen}
+    ondblclick={onkeep}
   >
     <span class="ui-dot" data-tone={status.status}></span>
     <span class="sr-only">{STATUS_WORDS[status.status]}.</span>

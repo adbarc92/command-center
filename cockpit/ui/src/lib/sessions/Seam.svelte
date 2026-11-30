@@ -1,0 +1,65 @@
+<script lang="ts">
+  // The line between the context strip and the terminal: the only prominent fuse. It burns while a
+  // session has stopped with its cache warm, is dashed once the cache is cold, and else is plain.
+  import { seamTicks, type Standing } from './attention';
+
+  interface Props {
+    /** Null for a plain terminal, and before anything is known. */
+    standing: Standing | null;
+  }
+  let { standing }: Props = $props();
+
+  const kind = $derived(
+    standing?.burning ? 'burn' : standing?.phase === 'cold' && standing.section !== null ? 'cold' : 'none',
+  );
+  const ticks = $derived(standing?.ttlSeconds ? seamTicks(standing.ttlSeconds) : 0);
+</script>
+
+<div
+  class="seam"
+  data-testid="seam"
+  data-kind={kind}
+  data-phase={standing?.phase ?? 'none'}
+  style:--fuse={standing?.fraction.toFixed(4) ?? '0'}
+  aria-hidden="true"
+>
+  {#if kind === 'burn'}
+    <i></i>
+    {#each { length: ticks - 1 }, n}<u style:left={`${((n + 1) / ticks) * 100}%`}></u>{/each}
+  {/if}
+</div>
+
+<style>
+  .seam {
+    flex: none;
+    position: relative;
+    height: var(--seam-h);
+    background: var(--surface-0);
+    border-bottom: 1px solid var(--border);
+  }
+  .seam[data-kind='burn'] {
+    border-bottom: 0;
+    background: var(--fuse-track);
+  }
+  .seam[data-kind='cold'] {
+    border-bottom: 2px dashed var(--cold);
+  }
+  i {
+    position: absolute;
+    inset: 0;
+    background: var(--wait-mark);
+    transform: scaleX(var(--fuse));
+    transform-origin: left;
+    transition: transform 1s linear;
+  }
+  .seam[data-phase='last'] i {
+    background: var(--urgent);
+  }
+  u {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--surface-0);
+  }
+</style>

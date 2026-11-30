@@ -1,31 +1,39 @@
 <script lang="ts">
-  // The shell: an activity bar on the left, the view in front beside it, a status bar
-  // underneath.
+  // The shell: the top bar, the view in front, a status bar underneath.
   //
   // It owns which view is in front. The views own their own layout and state:
   //   Sessions  (views/Sessions.svelte)   the default; always mounted, because it hosts
   //                                        live terminals, and merely hidden when not in front
   //   Settings  (views/Settings.svelte)   mounted while in front
   import { onMount } from 'svelte';
-  import SettingsIcon from '@lucide/svelte/icons/settings';
-  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import { appConfig } from './lib/config.svelte';
-  import ActivityBar, { type ActivityEntry } from './lib/shell/ActivityBar.svelte';
+  import { Preferences } from './lib/preferences.svelte';
   import StatusBar from './lib/shell/StatusBarView.svelte';
+  import { theme } from './lib/shell/theme.svelte';
+  import TopBar, { type NavEntry } from './lib/shell/TopBar.svelte';
+  import { workbench, type Destination } from './lib/shell/workbench.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
-  type ViewId = 'sessions' | 'settings';
-  let view = $state<ViewId>('sessions');
+  const prefs = new Preferences(appConfig);
+  workbench.show('sessions');
+  const view = $derived(workbench.view);
 
-  const entries: ActivityEntry[] = [{ id: 'sessions', label: 'Sessions', icon: SquareTerminal }];
-  const pinned: ActivityEntry[] = [{ id: 'settings', label: 'Settings', icon: SettingsIcon }];
+  const entries: NavEntry[] = $derived([
+    { id: 'sessions', label: 'Sessions' },
+    { id: 'settings', label: 'Settings', chord: prefs.chord('settings') },
+  ]);
 
-  function onSelect(id: string) {
-    view = id as ViewId;
-  }
-
-  onMount(() => void appConfig.load());
+  onMount(() => {
+    void appConfig.load();
+    const unwatch = theme.watch();
+    const unregister = workbench.register({ settings: { run: () => workbench.show('settings') } });
+    return () => {
+      unwatch();
+      unregister();
+    };
+  });
+  $effect(() => theme.apply(prefs.theme));
 
   let retrying = $state(false);
   async function retryConfig() {
@@ -36,6 +44,7 @@
 </script>
 
 <div class="workbench">
+  <TopBar {entries} active={view} onselect={(id) => workbench.show(id as Destination)} />
   {#if appConfig.error}
     <!-- Above every view: while it shows, what the operator changes is not being kept. -->
     <div class="config-error" role="alert" data-testid="config-error">
@@ -46,28 +55,25 @@
       <button type="button" class="ui-btn" data-testid="config-retry" disabled={retrying} onclick={retryConfig}>Retry</button>
     </div>
   {/if}
-  <div class="body">
-    <ActivityBar {entries} {pinned} active={view} onselect={onSelect} />
 
-    <div class="views">
-      <!-- Sessions is always mounted: it hosts live terminals. It is told when it is not in
-           front so it can stop taking focus and doing layout work. -->
-      <div class="view" hidden={view !== 'sessions'} data-testid="view-sessions">
-        <Sessions active={view === 'sessions'} />
-      </div>
-
-      {#if view === 'settings'}
-        <div class="view" data-testid="view-settings">
-          <Settings />
-        </div>
-      {/if}
+  <div class="views">
+    <!-- Sessions is always mounted: it hosts live terminals. It is told when it is not in
+         front so it can stop taking focus and doing layout work. -->
+    <div class="view" hidden={view !== 'sessions'} data-testid="view-sessions">
+      <Sessions active={view === 'sessions'} />
     </div>
+
+    {#if view === 'settings'}
+      <div class="view" data-testid="view-settings">
+        <Settings />
+      </div>
+    {/if}
   </div>
 
   <StatusBar
     onactivate={(owner) => {
       // A click on a session count opens that session; put its view in front too.
-      if (owner === 'sessions') onSelect('sessions');
+      if (owner === 'sessions') workbench.show('sessions');
     }}
   />
 </div>
@@ -97,11 +103,6 @@
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-  .body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
   }
   /* One cell. Every mounted view sits in it; the ones not in front are `hidden`. A view's
      root fills the cell without having to size itself. */

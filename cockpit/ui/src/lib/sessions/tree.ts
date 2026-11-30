@@ -81,6 +81,8 @@ export interface TreeOptions {
   hostedIds?: ReadonlySet<string>;
   /** Those whose terminal is still running: shown even in a hidden folder. */
   runningIds?: ReadonlySet<string>;
+  /** Sessions listed somewhere else, under Waiting, Running or Idle. Terminals then are too. */
+  listedIds?: ReadonlySet<string>;
 }
 
 export function groupProjects(
@@ -141,10 +143,16 @@ export function groupProjects(
   return list;
 }
 
-function hasHosted(g: ProjectGroup, hostedIds: ReadonlySet<string> | undefined): boolean {
-  if (g.terminals.length > 0) return true;
+function hasHosted(g: ProjectGroup & { inUse?: boolean }, hostedIds: ReadonlySet<string> | undefined): boolean {
+  if (g.inUse || g.terminals.length > 0) return true;
   if (!hostedIds || hostedIds.size === 0) return false;
   return g.sessions.some((s) => hostedIds.has(s.id));
+}
+
+/** Without what is listed somewhere else, which still makes the folder one that is in use. */
+function unlisted(g: ProjectGroup, listedIds: ReadonlySet<string>): ProjectGroup & { inUse: boolean } {
+  const inUse = g.terminals.length > 0 || g.sessions.some((s) => listedIds.has(s.id));
+  return { ...g, sessions: inUse ? g.sessions.filter((s) => !listedIds.has(s.id)) : g.sessions, terminals: [], inUse };
 }
 
 function runningOnly(g: ProjectGroup, runningIds: ReadonlySet<string> | undefined): ProjectGroup {
@@ -173,8 +181,10 @@ function sliceSessions(
 
 export function buildTree(groups: readonly ProjectGroup[], options: TreeOptions): ProjectTree {
   const needle = (options.filter ?? '').trim().toLowerCase();
+  const { listedIds } = options;
   const visible = groups
     .map((g) => (g.hidden ? runningOnly(g, options.runningIds) : g))
+    .map((g) => (listedIds ? unlisted(g, listedIds) : g))
     .filter((g) => !g.hidden || g.sessions.length + g.terminals.length > 0);
   return needle ? filteredTree(visible, needle, options) : defaultTree(visible, options);
 }

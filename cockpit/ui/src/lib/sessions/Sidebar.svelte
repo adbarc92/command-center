@@ -8,11 +8,12 @@
   import Pin from '@lucide/svelte/icons/pin';
   import PinOff from '@lucide/svelte/icons/pin-off';
   import Plus from '@lucide/svelte/icons/plus';
-  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-  import { displayText, relativeTime, terminalTitle } from './format';
+  import { displayText } from './format';
+  import { byPointer } from './guard';
+  import LiveSections from './LiveSections.svelte';
   import SessionRow from './SessionRow.svelte';
-  import { sessionTab, terminalTab, type SessionsStore } from './store.svelte';
+  import { sessionTab, type SessionsStore, type TabView } from './store.svelte';
   import { SHOW_MORE_STEP } from './tree';
 
   interface Props {
@@ -20,10 +21,13 @@
     /** Open the new-session dialog, optionally with a folder already chosen. */
     onnew: (folder?: string) => void;
     onaddfolder: () => void;
+    /** Ask to end a running terminal; the view confirms first. */
+    onend: (tab: TabView) => void;
+    onresume: (sessionId: string) => void;
   }
-  let { store, onnew, onaddfolder }: Props = $props();
+  let { store, onnew, onaddfolder, onend, onresume }: Props = $props();
 
-  const tree = $derived(store.tree);
+  const tree = $derived(store.folders);
 
   /** Arrow keys walk the rows; Left and Right fold and unfold a project. */
   function onkeydown(event: KeyboardEvent) {
@@ -49,7 +53,7 @@
   }
 </script>
 
-<aside class="ui-pane sidebar" aria-label="Sessions">
+<aside class="ui-pane sidebar" aria-label="Sessions" data-testid="explorer">
   <div class="ui-pane-header">
     <span>Sessions</span>
     {#if store.scanError}
@@ -86,6 +90,8 @@
     {:else if tree.projects.length === 0 && tree.olderCount === 0}
       <p class="note">No sessions yet. Start one with New session, or add a folder to keep it here.</p>
     {/if}
+
+    <LiveSections {store} {onend} {onresume} />
 
     <ul class="tree">
       {#each tree.projects as project (project.key)}
@@ -154,29 +160,13 @@
 
           {#if !project.collapsed}
             <ul>
-              {#each project.terminals as pty (pty.ptyId)}
-                <li class="terminal" data-testid="terminal-row">
-                  <button
-                    type="button"
-                    class="ui-row"
-                    class:selected={store.selectedTab === terminalTab(pty.ptyId)}
-                    data-nav
-                    aria-current={store.selectedTab === terminalTab(pty.ptyId) ? 'true' : undefined}
-                    title={`${terminalTitle(pty)}\n${pty.alive ? 'Running in this window' : 'Ended'}\nFolder: ${displayText(pty.cwd)}\nStarted: ${relativeTime(pty.startedAtMs, store.now)}`}
-                    onclick={() => store.openTerminal(pty.ptyId)}
-                  >
-                    <SquareTerminal size={13} aria-hidden="true" />
-                    <span class="ui-truncate grow">{terminalTitle(pty)}</span>
-                    {#if !pty.alive}<span class="ui-subtle ended">ended</span>{/if}
-                  </button>
-                </li>
-              {/each}
               {#each project.sessions as summary (summary.id)}
                 <SessionRow
                   {store}
                   {summary}
-                  selected={store.selectedTab === sessionTab(summary.id)}
-                  onopen={() => store.openSession(summary.id)}
+                  selected={store.inFront === sessionTab(summary.id)}
+                  onopen={(e) => store.openSession(summary.id, { preview: true, pointer: byPointer(e) })}
+                  onkeep={() => store.keepTab(sessionTab(summary.id))}
                 />
               {/each}
               {#if project.moreCount > 0}
@@ -189,7 +179,7 @@
                     </span>
                   </button>
                 </li>
-              {:else if project.sessions.length === 0 && project.terminals.length === 0}
+              {:else if project.sessions.length === 0 && !store.folderLive.has(project.key)}
                 <li class="none">No sessions here yet.</li>
               {/if}
             </ul>
@@ -292,7 +282,6 @@
   .project:focus-within .count {
     display: none;
   }
-  .terminal .ui-row,
   .more {
     padding-left: var(--sp-5);
   }
