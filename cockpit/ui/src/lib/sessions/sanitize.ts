@@ -1,7 +1,7 @@
 // The allowlist pass every piece of rendered Markdown goes through on the page, over a tree
 // that is not attached to the document. See markdown.ts for the layer before it.
 
-export const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
+import { labelLinks, linkTarget } from './markdown-links';
 
 // Bounds on the work done on the page for one text.
 export const MAX_HTML = 300_000;
@@ -13,7 +13,7 @@ const ALLOWED_TAGS = new Set([
 ]);
 const DROPPED_WITH_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'NOSCRIPT']);
 const ALLOWED_ATTRS: Record<string, readonly string[]> = {
-  A: ['href', 'title', 'target', 'rel'],
+  A: ['href', 'target', 'rel'],
   TH: ['align'],
   TD: ['align'],
   OL: ['start'],
@@ -73,11 +73,12 @@ export function sanitize(html: string): string | null {
       if (!allowed.includes(attr.name)) el.removeAttribute(attr.name);
     }
     if (tag === 'A') {
-      const href = el.getAttribute('href') ?? '';
-      if (!SAFE_HREF.test(href)) {
+      const target = linkTarget(el.getAttribute('href') ?? '');
+      if (!target) {
         el.replaceWith(document.createTextNode(el.textContent ?? ''));
         continue;
       }
+      el.setAttribute('href', target);
       el.setAttribute('target', '_blank');
       el.setAttribute('rel', 'noopener noreferrer');
     }
@@ -85,5 +86,7 @@ export function sanitize(html: string): string | null {
       el.removeAttribute('class');
     }
   }
+  // Once the text is what it will be.
+  labelLinks(template.content);
   return template.innerHTML;
 }

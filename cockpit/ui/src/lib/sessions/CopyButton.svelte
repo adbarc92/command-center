@@ -1,7 +1,9 @@
 <script lang="ts">
-  // Copies a value and confirms it for a moment.
+  // Copies a value and confirms it for a moment. Values come from transcripts: one with a line
+  // break or a control character in it is never copied, because pasting it could run part of it.
   import Check from '@lucide/svelte/icons/check';
   import Copy from '@lucide/svelte/icons/copy';
+  import { hasControl } from './args';
 
   interface Props {
     value: string;
@@ -13,7 +15,10 @@
   let phase = $state<'idle' | 'copied' | 'failed'>('idle');
   let timer: ReturnType<typeof setTimeout> | null = null;
 
+  const refused = $derived(hasControl(value));
+
   async function copy() {
+    if (refused) return;
     try {
       await navigator.clipboard.writeText(value);
       phase = 'copied';
@@ -25,11 +30,13 @@
   }
 
   const label = $derived(
-    phase === 'copied' ? 'Copied' : phase === 'failed' ? 'Could not copy; select the text instead' : `Copy ${what}`,
+    refused
+      ? `The ${what} cannot be copied: it contains control characters`
+      : phase === 'copied' ? 'Copied' : phase === 'failed' ? 'Could not copy; select the text instead' : `Copy ${what}`,
   );
 </script>
 
-<button type="button" class="ui-icon-btn" aria-label={label} title={label} onclick={copy}>
+<button type="button" class="ui-icon-btn" aria-label={label} title={label} disabled={refused} onclick={copy}>
   {#if phase === 'copied'}
     <Check size={13} aria-hidden="true" />
   {:else}
