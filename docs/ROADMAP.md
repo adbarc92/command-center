@@ -175,7 +175,9 @@ Next and Return in the status bar; a switcher and History; a light theme; and se
 appearance, held keys and the keyboard. What it looks like in use is in [`quickstart.md`](quickstart.md).
 Three independent automated verifiers reviewed it, and their 31 findings have been addressed.
 
-The new design has not yet been exercised in the packaged app by any person or any script.
+On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
+session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
+person has operated the new design, and no agent session has run in it.
 
 Whether it works for a person is O2's question, not this item's. Two documents in the repository
 describe the earlier product's interface and are history: [`design/claude-design-brief.md`](design/claude-design-brief.md)

@@ -36,7 +36,9 @@ branch (`4e7883e`). Three independent automated verifiers reviewed the design, a
 been addressed. CI passed on 2026-11-30 for `9d768a9`, the commit before the design was merged: it builds
 the app on Windows, macOS and Linux and runs the lint, type and test jobs on Linux.
 
-The new design has not yet been exercised in the packaged app by any person or any script.
+On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
+session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
+person has operated the new design, and no agent session has run in it.
 
 **No person has operated the app. No interactive agent session has run inside it. The app has not been run
 on macOS or Linux** (there CI builds it, and on Linux runs the tests). Nothing is merged to `main` or

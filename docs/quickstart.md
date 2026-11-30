@@ -10,7 +10,9 @@
 > tests on Linux, but the app has not been run on macOS or Linux. Sections 3 to 7 describe the
 > interface design called Workbench, which was merged on 2026-11-30.
 >
-> The new design has not yet been exercised in the packaged app by any person or any script.
+> On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
+> session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
+> person has operated the new design, and no agent session has run in it.
 >
 > Read every step as what is *expected* to happen, not as something confirmed. Commands, labels
 > and paths come from the code.
