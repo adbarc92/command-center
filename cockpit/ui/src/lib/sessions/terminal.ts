@@ -71,6 +71,9 @@ export type TerminalFactory = (
   size?: TerminalSize,
 ) => Promise<TerminalAdapter>;
 
+/** What Shift+Enter sends: a line end that Claude Code takes for a new line of the prompt. */
+const NEWLINE = '\\\r\n';
+
 /** The key for this letter: by what it types, or by its place where it types no Latin letter. */
 function isLetter(event: KeyboardEvent, letter: string): boolean {
   const key = event.key.toLowerCase();
@@ -202,6 +205,12 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   // Ctrl+Shift+V pastes everywhere. The browser does the pasting: it arrives at `onpaste` below.
   term.attachCustomKeyEventHandler((event) => {
     if (hooks.ownsKey ? hooks.ownsKey(event) : viewShortcut(event)) return false;
+    if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing) {
+      // Its key press as well, and the line end the browser would put into the field.
+      if (event.type !== 'keyup') event.preventDefault();
+      if (event.type === 'keydown') term.input(NEWLINE);
+      return false;
+    }
     const control = event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey;
     if (control && isLetter(event, 'v') && (event.shiftKey || platformShell() === 'powershell')) return false;
     if (control && isLetter(event, 'c') && term.hasSelection()) {

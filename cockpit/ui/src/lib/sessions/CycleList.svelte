@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Most-recent switching: hold Ctrl, press Tab to move, let go to switch. Mounted while a round is
-  // under way (`store.cycling`). The keys that move it are the app's (recent, recentBack). It takes
-  // the keyboard meanwhile, so nothing reaches the terminal it was opened from.
+  // Most-recent switching: the arrow keys move, Enter switches. With a key of its own (recent,
+  // recentBack), that key moves as well, and letting go of what is held with it switches. Mounted
+  // while a round is under way (`store.cycling`). It takes the keyboard meanwhile, so nothing reaches
+  // the terminal it was opened from.
   import { onMount, tick } from 'svelte';
   import { byPointer } from './guard';
   import { commandFor } from './keys';

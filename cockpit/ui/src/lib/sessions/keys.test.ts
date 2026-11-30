@@ -17,21 +17,29 @@ describe('the default keys', () => {
   it.each(PLATFORMS)('are chords, no two alike, and none reserved, on %s', (platform) => {
     const map = keyMap({}, platform);
     expect(map.map((b) => b.command.id)).toEqual(COMMANDS.map((c) => c.id));
-    for (const b of map) expect(b.parsed, b.command.id).not.toBeNull();
+    for (const b of map) expect(b.parsed === null, b.command.id).toBe(b.command.id === 'recent' || b.command.id === 'recentBack');
     expect(clashes(map, platform)).toEqual([]);
   });
 
   // What shells and agents use: see the note at the top of keys.ts.
   it.each(PLATFORMS)('take nothing a program in a terminal could be sent, but for the two exceptions, on %s', (platform) => {
     for (const { command, parsed } of keyMap({}, platform)) {
-      const { ctrl, shift, alt, meta, key } = parsed!;
-      if (command.id === 'switcher' || command.id === 'recent' || command.id === 'recentBack') continue;
+      if (!parsed || command.id === 'switcher' || command.id === 'nextTab' || command.id === 'previousTab') continue;
+      const { ctrl, shift, alt, meta, key } = parsed;
       expect(alt, command.id).toBe(false);
       expect(key, command.id).not.toMatch(/^F\d/);
       const safe = (platform === 'mac' && meta) || (ctrl && shift && key.length > 0) || (ctrl && key === 'Comma');
       expect(safe, command.id).toBe(true);
       if (ctrl && shift) expect(['C', 'V', 'U', 'Digit2', 'Minus'], command.id).not.toContain(key);
     }
+  });
+
+  it.each(PLATFORMS)('step through the tabs in their order with Ctrl+Tab, and have none for the recent sessions, on %s', (platform) => {
+    const chords = Object.fromEntries(keyMap({}, platform).map((b) => [b.command.id, b.chord]));
+    expect([chords.nextTab, chords.previousTab]).toEqual(['Ctrl+Tab', 'Ctrl+Shift+Tab']);
+    expect([chords.recent, chords.recentBack]).toEqual(['', '']);
+    expect(commandFor(keyMap({}, platform), press({ key: 'Tab', code: 'Tab', mods: 'c' }), true)).toBe('nextTab');
+    expect(commandFor(keyMap({}, platform), press({ key: 'Tab', code: 'Tab', mods: 'cs' }), true)).toBe('previousTab');
   });
 
   it('leave the system its own on macOS', () => {

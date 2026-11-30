@@ -1496,11 +1496,11 @@ export class SessionsStore {
     this.#arrange(keepTab(this.layout, key));
   }
 
-  /** The next or previous tab of the group in focus, round and round. */
+  /** The next or previous tab in order, on into the next group at the end of one, round and round. */
   stepTab(by: 1 | -1, opts: ByPointer = {}): void {
-    const { tabs, selected } = this.tabGroups[this.layout.focus];
+    const tabs = this.tabGroups.flatMap((g) => g.tabs);
     if (tabs.length === 0) return;
-    const at = tabs.findIndex((t) => t.key === selected?.key);
+    const at = tabs.findIndex((t) => t.key === this.selectedTab);
     this.selectTab(tabs[at < 0 ? 0 : (at + by + tabs.length) % tabs.length].key, opts);
   }
 

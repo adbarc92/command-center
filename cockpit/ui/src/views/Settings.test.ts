@@ -387,7 +387,9 @@ describe('Settings: keyboard', () => {
     expect(listed.sort()).toEqual(COMMANDS.map((c) => c.id).sort());
     for (const { id, label } of COMMANDS) {
       expect(keyRow(id).querySelector('th')!.textContent).toContain(label);
-      expect(keyRow(id).querySelector('kbd')!.textContent).not.toBe('');
+      const none = id === 'recent' || id === 'recentBack';
+      expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);
+      expect(keyRow(id).textContent!.includes('None'), id).toBe(none);
     }
   });
 
@@ -426,6 +428,22 @@ describe('Settings: keyboard', () => {
     bind({ next: { chord: 'Ctrl+C' } });
     const { getByTestId } = render(Settings);
     expect(getByTestId('key-clash').textContent).toContain('Ctrl+C belongs to the terminal or the system');
+  });
+
+  it('takes a key back from a command that usually has none', async () => {
+    bind({ recent: { chord: 'Ctrl+Shift+O' } });
+    const { queryByTestId } = render(Settings);
+    const back = within(keyRow('recent')).getByTestId('key-default');
+    expect(back.textContent!.trim()).toBe('Use no key again');
+    expect(back.getAttribute('aria-label')).toBe('Use no key again: Recent sessions');
+    await fireEvent.click(back);
+    expect(keyRow('recent').textContent).toContain('None');
+    expect(queryByTestId('key-default')).toBeNull();
+  });
+
+  it('says what Shift+Enter sends a terminal', () => {
+    const { getByTestId } = render(Settings);
+    expect(getByTestId('settings-keyboard').textContent!.replace(/\s+/g, ' ')).toContain('Shift+Enter sends a backslash and a line end');
   });
 
   it('shows a command without a key as that', () => {

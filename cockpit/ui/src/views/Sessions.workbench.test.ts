@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { liveSession, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
 import { workbench } from '../lib/shell/workbench.svelte';
-import { chord, focusedPane, mountView, pane, rowButton, setupSessionsTests, strip, tabs, typingTerminals } from './testing/sessions-world';
+import { chord, CYCLING, focusedPane, mountView, pane, rowButton, setupSessionsTests, strip, tabs, typingTerminals } from './testing/sessions-world';
 
 // The parts of the workbench together, in the view: groups, Next and Return, the approval guard,
 // the switcher, most-recent switching, History.
@@ -257,8 +257,8 @@ describe('the switcher', () => {
 });
 
 describe('most-recent switching and History', () => {
-  it('Ctrl+Tab moves through, and letting go of Ctrl goes there', async () => {
-    await mount();
+  it('a key with Ctrl moves through, and letting go of Ctrl goes there', async () => {
+    await mountView({ ...two(), terminals: typingTerminals(), config: CYCLING });
     await click(rowButton('ask'));
     await click(rowButton('turn'));
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
