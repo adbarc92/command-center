@@ -31,6 +31,8 @@ pub struct SearchEnv<'a> {
     pub pathext: Option<&'a str>,
     /// The user's home directory, for the well-known install directories on Unix.
     pub home: Option<&'a str>,
+    /// The Windows system directory, where the interpreters that are not on `PATH` are.
+    pub system_dir: Option<&'a Path>,
     /// The directory a relative `program` path is relative to.
     pub cwd: &'a Path,
     /// Whether a path is a file that can be started.
@@ -43,6 +45,8 @@ pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Directories to add to the end of `PATH`; Unix only.
+    pub path_dirs: Vec<String>,
 }
 
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
@@ -52,11 +56,14 @@ const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 /// fallback after `PATH` itself.
 const UNIX_HOME_BIN_DIRS: &[&str] = &[".local/bin", ".claude/local", ".bun/bin", ".npm-global/bin"];
 const UNIX_SYSTEM_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+/// Where programs are looked for when there is no `PATH`.
+const UNIX_DEFAULT_PATH: &str = "/usr/bin:/bin";
 
 /// Find `name` the way a shell would: as a path if it looks like one, else on `PATH`.
 ///
 /// The current directory is deliberately **not** searched for a bare name (as `cmd.exe` would):
-/// a repository must not be able to shadow `claude` by containing a file of that name.
+/// a repository must not be able to shadow `claude` by containing a file of that name. Relative
+/// directories on `PATH` are not either: `.` is the repository again.
 pub fn find_program(name: &str, env: &SearchEnv) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
@@ -83,12 +90,17 @@ pub fn find_program(name: &str, env: &SearchEnv) -> Option<PathBuf> {
                 dir
             }
         })
-        .filter(|dir| !dir.is_empty())
+        .filter(|dir| is_absolute(dir, env.windows))
         .find_map(|dir| candidate_in(&Path::new(dir).join(name), env));
     if on_path.is_some() || env.windows {
         return on_path;
     }
 
+    fallback_dirs(env).find_map(|dir| candidate_in(&dir.join(name), env))
+}
+
+/// The Unix install directories searched after `PATH`, in that order.
+fn fallback_dirs<'a>(env: &SearchEnv<'a>) -> impl Iterator<Item = PathBuf> + 'a {
     let home_dirs = env
         .home
         .filter(|h| !h.is_empty())
@@ -98,10 +110,33 @@ pub fn find_program(name: &str, env: &SearchEnv) -> Option<PathBuf> {
                 .iter()
                 .map(move |dir| Path::new(home).join(dir))
         });
-    let system_dirs = UNIX_SYSTEM_BIN_DIRS.iter().map(PathBuf::from);
-    home_dirs
-        .chain(system_dirs)
-        .find_map(|dir| candidate_in(&dir.join(name), env))
+    home_dirs.chain(UNIX_SYSTEM_BIN_DIRS.iter().map(PathBuf::from))
+}
+
+/// What `PATH` lacks for a `program` that was found in a fallback directory and not on it: an npm
+/// install is a `#!/usr/bin/env node` script, and its `node` is beside it or in another of those
+/// directories. The program's own comes first. Empty when `PATH` will do. They are to be added to
+/// it, rather than a new one made here: what is read of it here need not be all that is in it.
+fn missing_path_dirs(program: &Path, env: &SearchEnv) -> Vec<String> {
+    let path = env.path.unwrap_or_default();
+    let on_path: Vec<&str> = path.split(':').collect();
+    let Some(own) = program.parent().filter(|own| {
+        !on_path.iter().any(|dir| Path::new(dir) == *own) && fallback_dirs(env).any(|d| d == **own)
+    }) else {
+        return Vec::new();
+    };
+    let mut missing: Vec<String> = Vec::new();
+    if path.is_empty() {
+        missing.extend(UNIX_DEFAULT_PATH.split(':').map(str::to_owned));
+    }
+    for dir in std::iter::once(own.to_path_buf()).chain(fallback_dirs(env)) {
+        let Some(dir) = dir.to_str() else { continue };
+        // A `:` cannot be written in `PATH`.
+        if !on_path.contains(&dir) && !missing.iter().any(|d| d == dir) && !dir.contains(':') {
+            missing.push(dir.to_owned());
+        }
+    }
+    missing
 }
 
 /// `base` itself, or on Windows `base` plus the first `PATHEXT` extension that exists.
@@ -171,8 +206,57 @@ pub fn default_shell(env: &SearchEnv, shell_var: Option<&str>) -> PathBuf {
 fn powershell(env: &SearchEnv) -> PathBuf {
     find_program("pwsh.exe", env)
         .or_else(|| find_program("powershell.exe", env))
-        // Not on PATH (a stripped environment): let CreateProcess look in the system directory.
-        .unwrap_or_else(|| PathBuf::from("powershell.exe"))
+        // Not on PATH (a stripped environment).
+        .unwrap_or_else(|| system_program(r"WindowsPowerShell\v1.0\powershell.exe", env))
+}
+
+/// `cmd.exe`: what `ComSpec` says, if that says where.
+fn command_interpreter(comspec: Option<&str>, env: &SearchEnv) -> PathBuf {
+    comspec
+        .map(str::trim)
+        .filter(|c| is_absolute(c, env.windows))
+        .map_or_else(|| system_program("cmd.exe", env), PathBuf::from)
+}
+
+/// Part of Windows, by its full path: `CreateProcess` takes a bare name for a file in this
+/// process's current directory, which may be a repository it was started from.
+fn system_program(name: &str, env: &SearchEnv) -> PathBuf {
+    env.system_dir
+        .unwrap_or(Path::new(r"C:\Windows\System32"))
+        .join(name)
+}
+
+/// Whether `launch` is a Windows shell that has been given nothing to run, only how to be a
+/// terminal: one that is told to run something, in whatever way, is not.
+pub fn is_plain_terminal(launch: &Launch) -> bool {
+    let name = launch.program.file_name().and_then(|name| name.to_str());
+    let only = |allowed: &dyn Fn(&str) -> bool| {
+        launch
+            .args
+            .iter()
+            .all(|arg| allowed(&arg.to_ascii_lowercase()))
+    };
+    match name.map(str::to_ascii_lowercase).as_deref() {
+        Some("cmd.exe") => only(&|arg| {
+            let colour = arg.strip_prefix("/t:").unwrap_or_default();
+            matches!(
+                arg,
+                "/d" | "/q"
+                    | "/a"
+                    | "/u"
+                    | "/e:on"
+                    | "/e:off"
+                    | "/f:on"
+                    | "/f:off"
+                    | "/v:on"
+                    | "/v:off"
+            ) || (colour.len() == 2 && colour.bytes().all(|b| b.is_ascii_hexdigit()))
+        }),
+        Some("powershell.exe" | "pwsh.exe") => {
+            only(&|arg| matches!(arg, "-nologo" | "-noprofile" | "-nop" | "-noexit"))
+        }
+        _ => false,
+    }
 }
 
 /// Resolve `program` and wrap it in an interpreter if it is a script shim.
@@ -186,7 +270,8 @@ fn powershell(env: &SearchEnv) -> PathBuf {
 ///   decided how to treat quotes, and never re-scans the expansion for `%VAR%`.
 ///   In a UNC working directory, which `cmd.exe` cannot have, it is an error.
 /// - `x.ps1` → `pwsh -NoLogo -File x.ps1 …`. The user's execution policy is left alone.
-/// - anything else is started directly.
+/// - anything else is started directly. On Unix, one from a fallback directory gets a `PATH` that
+///   has those directories.
 pub fn plan_launch(
     program: &str,
     args: &[String],
@@ -199,6 +284,7 @@ pub fn plan_launch(
             program: default_shell(env, shell_var),
             args: args.to_vec(),
             env: Vec::new(),
+            path_dirs: Vec::new(),
         });
     }
 
@@ -218,12 +304,7 @@ pub fn plan_launch(
             env.cwd.display()
         )),
         Some("cmd" | "bat") if env.windows => Ok(Launch {
-            program: PathBuf::from(
-                comspec
-                    .map(str::trim)
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or("cmd.exe"),
-            ),
+            program: command_interpreter(comspec, env),
             args: ["/d", "/e:ON", "/v:OFF", "/c"]
                 .into_iter()
                 .map(str::to_owned)
@@ -233,6 +314,7 @@ pub fn plan_launch(
                 BAT_COMMAND_LINE_VAR.to_owned(),
                 bat_command_line(&resolved, args)?,
             )],
+            path_dirs: Vec::new(),
         }),
         Some("ps1") if env.windows => Ok(Launch {
             program: powershell(env),
@@ -243,8 +325,14 @@ pub fn plan_launch(
                 .chain(args.iter().cloned())
                 .collect(),
             env: Vec::new(),
+            path_dirs: Vec::new(),
         }),
         _ => Ok(Launch {
+            path_dirs: if env.windows {
+                Vec::new()
+            } else {
+                missing_path_dirs(&resolved, env)
+            },
             program: resolved,
             args: args.to_vec(),
             env: Vec::new(),
@@ -358,6 +446,7 @@ mod tests {
             path: Some(path),
             pathext,
             home: None,
+            system_dir: Some(Path::new(SYSTEM)),
             cwd: Path::new("proj"),
             is_file,
         }
@@ -373,6 +462,7 @@ mod tests {
             path: Some(path),
             pathext: None,
             home,
+            system_dir: None,
             cwd: Path::new("/work/proj"),
             is_file,
         }
@@ -380,6 +470,7 @@ mod tests {
 
     const NPM: &str = r"C:\Users\me\AppData\Roaming\npm";
     const BIN: &str = r"C:\tools\bin";
+    const SYSTEM: &str = r"C:\Windows\System32";
     const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.JS";
 
     #[test]
@@ -481,6 +572,102 @@ mod tests {
         assert_eq!(find_program("claude", &win(BIN, Some(PATHEXT), &has)), None);
     }
 
+    /// A name without a directory is one that a repository can have a file of.
+    #[test]
+    fn windows_starts_nothing_by_a_bare_or_relative_name() {
+        let here = |path: &Path| !is_absolute(&path.to_string_lossy(), true);
+        for path in [".", "", r".\bin;..", "bin", "C:", r"C:bin", r#"".""#] {
+            let env = win(path, Some(PATHEXT), &here);
+            assert_eq!(find_program("claude", &env), None, "{path}");
+            assert_eq!(
+                default_shell(&env, None),
+                file(SYSTEM, r"WindowsPowerShell\v1.0\powershell.exe"),
+            );
+        }
+
+        let files = Files::new(&[file(NPM, "claude.cmd"), file(NPM, "run.ps1")]);
+        let has = files.has();
+        for system_dir in [Some(Path::new(SYSTEM)), None] {
+            let env = SearchEnv {
+                system_dir,
+                ..win(NPM, Some(PATHEXT), &has)
+            };
+            for comspec in [
+                None,
+                Some(""),
+                Some("cmd.exe"),
+                Some(r".\cmd.exe"),
+                Some("C:cmd.exe"),
+            ] {
+                let launch = plan_launch("claude", &[], &env, None, comspec).unwrap();
+                assert_eq!(launch.program, file(SYSTEM, "cmd.exe"), "{comspec:?}");
+                let launch = plan_launch("run.ps1", &[], &env, None, comspec).unwrap();
+                assert_eq!(
+                    launch.program,
+                    file(SYSTEM, r"WindowsPowerShell\v1.0\powershell.exe"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unix_does_not_search_relative_directories_on_path() {
+        let files = Files::new(&[
+            PathBuf::from("./claude"),
+            PathBuf::from("node_modules/.bin/claude"),
+            PathBuf::from("claude"),
+        ]);
+        let has = files.has();
+        let env = unix(".:node_modules/.bin::", None, &has);
+        assert_eq!(find_program("claude", &env), None);
+    }
+
+    #[test]
+    fn unix_puts_the_fallback_directories_on_the_path_of_a_program_found_in_one() {
+        let files = Files::new(&[
+            file("/home/me/.npm-global/bin", "claude"),
+            file("/opt/homebrew/bin", "codex"),
+            file("/usr/bin", "git"),
+            PathBuf::from("/work/proj/./tools/agent"),
+        ]);
+        let has = files.has();
+        let path_for = |program: &str, path: &str| {
+            let env = unix(path, Some("/home/me"), &has);
+            let launch = plan_launch(program, &[], &env, None, None).unwrap();
+            assert_eq!(launch.env, []);
+            let on_path = Some(path).filter(|path| !path.is_empty());
+            let dirs: Vec<&str> = on_path
+                .into_iter()
+                .chain(launch.path_dirs.iter().map(String::as_str))
+                .collect();
+            // Windows joins with a backslash.
+            (!launch.path_dirs.is_empty()).then(|| dirs.join(":").replace('\\', "/"))
+        };
+        // Its own directory first, and what was there before all of them.
+        assert_eq!(
+            path_for("claude", "/usr/bin:/bin").unwrap(),
+            "/usr/bin:/bin:/home/me/.npm-global/bin:/home/me/.local/bin:/home/me/.claude/local:\
+             /home/me/.bun/bin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        // Nothing twice, and the same whether it was found there or said to be there.
+        for program in ["codex", "/opt/homebrew/bin/codex"] {
+            let path = path_for(program, "/usr/local/bin:/usr/bin").unwrap();
+            assert!(
+                path.starts_with("/usr/local/bin:/usr/bin:/opt/homebrew/bin:/home/me/"),
+                "{path}"
+            );
+            assert_eq!(path.matches("/usr/local/bin").count(), 1, "{path}");
+            assert_eq!(path.matches("/opt/homebrew/bin").count(), 1, "{path}");
+        }
+        assert!(path_for("codex", "")
+            .unwrap()
+            .starts_with("/usr/bin:/bin:/opt/"));
+        // It is on PATH already, or comes from somewhere that has no business there.
+        assert_eq!(path_for("codex", "/opt/homebrew/bin:/usr/bin"), None);
+        assert_eq!(path_for("git", "/usr/bin"), None);
+        assert_eq!(path_for("./tools/agent", "/usr/bin"), None);
+    }
+
     #[test]
     fn windows_paths_are_used_as_given_or_relative_to_the_working_directory() {
         let abs = r"C:\tools\bin\tool.exe";
@@ -552,7 +739,7 @@ mod tests {
 
     #[test]
     fn the_default_shell_follows_the_platform() {
-        // Windows: PowerShell 7 when installed, else Windows PowerShell, else by bare name.
+        // Windows: PowerShell 7 when installed, else Windows PowerShell, else where Windows has it.
         let files = Files::new(&[file(BIN, "pwsh.exe"), file(BIN, "powershell.exe")]);
         let has = files.has();
         assert_eq!(
@@ -568,7 +755,7 @@ mod tests {
         let none = |_: &Path| false;
         assert_eq!(
             default_shell(&win(BIN, Some(PATHEXT), &none), None),
-            PathBuf::from("powershell.exe")
+            file(SYSTEM, r"WindowsPowerShell\v1.0\powershell.exe")
         );
 
         // Unix: $SHELL, else /bin/sh.
@@ -608,8 +795,53 @@ mod tests {
                 program: file(BIN, "pwsh.exe"),
                 args: strings(&["-NoProfile"]),
                 env: vec![],
+                path_dirs: vec![],
             }
         );
+    }
+
+    #[test]
+    fn a_shell_that_is_given_nothing_to_run_is_a_plain_terminal() {
+        let files = Files::new(&[
+            file(SYSTEM, "cmd.exe"),
+            file(BIN, "pwsh.exe"),
+            file(BIN, "powershell.exe"),
+            file(BIN, "claude.exe"),
+            file(BIN, "shim.cmd"),
+            file(BIN, "cmd.bat"),
+            file(BIN, "run.ps1"),
+        ]);
+        let has = files.has();
+        let path = format!("{BIN};{SYSTEM}");
+        let plain = |program: &str, args: &[&str]| {
+            let env = win(&path, Some(".EXE;.CMD"), &has);
+            is_plain_terminal(&plan_launch(program, &strings(args), &env, None, None).unwrap())
+        };
+        assert!(plain("cmd.exe", &[]));
+        assert!(plain("cmd", &["/D", "/q", "/V:ON", "/t:0a"]));
+        assert!(plain("pwsh", &["-NoLogo", "-NoProfile"]));
+        assert!(plain("powershell.exe", &[]));
+
+        for args in [
+            &["/c", "node x"][..],
+            &["/K", "x"],
+            &["/r", "x"],
+            &["/d/c", "x"],
+            &["/dcx"],
+            &["/t:0a/cx"],
+            &["/s"],
+            &["x"],
+            &[""],
+        ] {
+            assert!(!plain("cmd.exe", args), "{args:?}");
+        }
+        for args in [&["-c", "x"][..], &["x.ps1"], &["-NoProfile", "-File", "x"]] {
+            assert!(!plain("pwsh", args), "{args:?}");
+        }
+        // What runs in one of them is not one.
+        for program in ["claude", "shim", "cmd.bat", "run.ps1"] {
+            assert!(!plain(program, &[]), "{program}");
+        }
     }
 
     #[test]
@@ -644,11 +876,11 @@ mod tests {
             )]
         );
 
-        // No ComSpec: by name. And `.bat` is treated the same.
+        // No ComSpec: the one in the system directory. And `.bat` is treated the same.
         let files = Files::new(&[file(NPM, "old.bat")]);
         let has = files.has();
         let launch = plan_launch("old", &[], &win(NPM, Some(PATHEXT), &has), None, None).unwrap();
-        assert_eq!(launch.program, PathBuf::from("cmd.exe"));
+        assert_eq!(launch.program, file(SYSTEM, "cmd.exe"));
         assert_eq!(
             launch.env[0].1,
             format!("\"{}\"", file(NPM, "old.bat").display())
@@ -757,6 +989,7 @@ mod tests {
                 program: file(BIN, "claude.exe"),
                 args: strings(&["--resume", "x"]),
                 env: vec![],
+                path_dirs: vec![],
             }
         );
 
