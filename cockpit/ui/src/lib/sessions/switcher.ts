@@ -3,8 +3,8 @@
 // shown may tick, but nothing moves under the operator's Enter.
 
 import { COMMANDS, type CommandId } from './keys';
-import { displayText, folderName } from './format';
-import { matchesWords, queryWords, sessionMatches } from './search';
+import { displayText } from './format';
+import { matchesWords, queryWords } from './search';
 import { sessionTab, terminalTab, type SessionsStore } from './store.svelte';
 
 export type SwitcherItem =
@@ -60,14 +60,8 @@ export function buildSwitcher(query: string, store: SessionsStore, context: Swit
     }
     return items;
   };
-  const matches = (id: string): boolean => {
-    const summary = store.byId.get(id);
-    return summary
-      ? sessionMatches(summary, words)
-      : matchesWords(`${store.titleOf(id)}\n${displayText(store.folderOf(id))}`.toLowerCase(), words);
-  };
   const { waiting, running, idle } = store.sections;
-  const sessions = (list: readonly { id: string }[]) => list.filter((s) => matches(s.id)).map((s) => sessionTab(s.id));
+  const sessions = (list: readonly { id: string }[]) => list.filter((s) => store.matches(s.id, words)).map((s) => sessionTab(s.id));
   const terminals = store.sections.terminals
     .filter((t) => matchesWords(`${store.viewOf(terminalTab(t.ptyId))?.title ?? ''}\n${displayText(t.cwd)}`.toLowerCase(), words))
     .map((t) => terminalTab(t.ptyId));
@@ -114,5 +108,5 @@ export function placeFolder(store: SessionsStore, key: string): string {
   const view = store.viewOf(key);
   if (!view) return '';
   const path = view.kind === 'session' ? store.folderOf(view.sessionId) : view.pty.cwd;
-  return path ? folderName(path) : '';
+  return path ? store.nameOfFolder(path) : '';
 }

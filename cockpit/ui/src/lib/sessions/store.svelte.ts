@@ -33,12 +33,12 @@ import { resumeProfileFor, substituteArgs } from './args';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
-import { cacheState } from './cache';
 import {
   decodeBase64,
   displayHost,
   displayText,
   errorText,
+  folderName,
   networkHost,
   normalizePath,
   projectKey,
@@ -80,15 +80,7 @@ import { anyHistory, buildSearch, matchesWords, queryWords, sessionMatches, type
 import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, writtenElsewhere, type HostState, type StatusInfo } from './status';
 import type { TerminalSize } from './terminal';
 import { emptyTrail, peek, renameRecent, renameTrail, startCycle, stepCycle, touchRecent, visit, type Cycle, type Trail } from './trail';
-import {
-  buildTree,
-  FILTER_PROJECT_LIMIT,
-  groupProjects,
-  PER_PROJECT_LIMIT,
-  SHOW_MORE_STEP,
-  type ProjectGroup,
-  type ProjectTree,
-} from './tree';
+import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
   LaunchProfile,
@@ -312,13 +304,6 @@ export type TabView =
     }
   | { kind: 'terminal'; key: string; title: string; pty: PtyInfo };
 
-export interface Attention {
-  working: SessionSummary[];
-  waiting: SessionSummary[];
-  /** Among sessions hosted here with a live cache, the one that goes cold soonest. */
-  soonest: { summary: SessionSummary; label: string; remainingMs: number } | null;
-}
-
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
 
@@ -439,7 +424,6 @@ export class SessionsStore {
   collapsedSections = $state.raw<ReadonlySet<string>>(new Set());
   collapsed = $state.raw<ReadonlySet<string>>(new Set());
   opened = $state.raw<ReadonlySet<string>>(new Set());
-  limits = $state.raw<Readonly<Record<string, number>>>({});
 
   #walk = $state.raw<Walk<HistoryFilter> | null>(null);
   #trail = $state.raw<Trail>(emptyTrail);
@@ -563,19 +547,6 @@ export class SessionsStore {
     ),
   );
 
-  readonly tree: ProjectTree = $derived.by(() =>
-    buildTree(this.groups, {
-      nowMs: this.dataNow,
-      filter: this.filter,
-      limits: this.limits,
-      showOlder: this.showOlder,
-      collapsed: this.collapsed,
-      opened: this.opened,
-      hostedIds: this.hostedIds,
-      runningIds: this.runningIds,
-    }),
-  );
-
   readonly tabViews: TabView[] = $derived.by(() => this.#resolveTabs(this.tabs));
 
   readonly selected: TabView | null = $derived.by(
@@ -631,7 +602,6 @@ export class SessionsStore {
     buildTree(this.groups, {
       nowMs: this.dataNow,
       filter: this.filter,
-      limits: this.limits,
       showOlder: this.showOlder,
       collapsed: this.collapsed,
       opened: this.opened,
@@ -695,35 +665,11 @@ export class SessionsStore {
   /** Finds sessions and folders. Built when first used after the data changes. */
   readonly search: SearchIndex = $derived.by(() => buildSearch(this.sessions, this.groups));
 
-  /** What the status bar reports. Only hosted, live or recently written sessions can be non-idle. */
-  readonly attention: Attention = $derived.by(() => {
-    const now = this.now;
-    const working: SessionSummary[] = [];
-    const waiting: SessionSummary[] = [];
-    let soonest: Attention['soonest'] = null;
-    const consider = (s: SessionSummary, provisional: boolean) => {
-      const pty = this.hostBySession.get(s.id);
-      const live = this.#liveOf(s.id, pty);
-      if (!pty && !live && quietMs(s, now) >= EXTERNAL_ACTIVE_MS) return;
-      const { status } = deriveStatus(provisional ? null : s, this.#host(s.id, pty), now, live);
-      if (status === 'working') working.push(s);
-      else if (status === 'waiting') waiting.push(s);
-      if (pty?.alive) {
-        const cache = cacheState(s.cache, now);
-        if (cache && cache.remainingMs > 0 && (!soonest || cache.remainingMs < soonest.remainingMs)) {
-          soonest = { summary: s, label: cache.label, remainingMs: cache.remainingMs };
-        }
-      }
-    };
-    for (const s of this.sessions) consider(s, false);
-    for (const s of this.provisional) consider(s, true);
-    return { working, waiting, soonest };
-  });
-
   // ── lookups ────────────────────────────────────────────────────────────────
 
+  /** The session in front; none while another view is. */
   get #currentSession(): string | null {
-    return this.inFront?.startsWith('s:') ? this.inFront.slice(2) : null;
+    return this.#active && this.inFront?.startsWith('s:') ? this.inFront.slice(2) : null;
   }
 
   #standing(sessionId: string): Standing {
@@ -760,13 +706,26 @@ export class SessionsStore {
     return recorded || (this.hostBySession.get(sessionId)?.cwd ?? '');
   }
 
-  /** Whether the explorer's filter lets a session through. Every word must be found. */
+  readonly #folderNames = $derived.by(() => new Map(this.groups.map((g) => [g.key, g.name])));
+
+  /** A folder as the operator knows it: by the name given to it, or its own. */
+  nameOfFolder(path: string): string {
+    return this.#folderNames.get(projectKey(path)) ?? folderName(path);
+  }
+
+  /** Whether the explorer's filter lets a session through. */
   matchesFilter(sessionId: string): boolean {
     const words = queryWords(this.filter);
-    if (words.length === 0) return true;
+    return words.length === 0 || this.matches(sessionId, words);
+  }
+
+  /** Whether every word is found in a session or, as in the folder tree, in the name of its folder. */
+  matches(sessionId: string, words: readonly string[]): boolean {
     const summary = this.byId.get(sessionId);
-    if (summary) return sessionMatches(summary, words);
-    return matchesWords(`${this.titleOf(sessionId)}\n${displayText(this.folderOf(sessionId))}`.toLowerCase(), words);
+    if (summary && sessionMatches(summary, words)) return true;
+    const folder = this.folderOf(sessionId);
+    const also = [this.titleOf(sessionId), this.nameOfFolder(folder), ...[folder, summary?.gitBranch, summary?.model].map((t) => displayText(t ?? ''))];
+    return matchesWords(also.join('\n').toLowerCase(), words);
   }
 
   /** The launch profile a session runs with, or would be resumed with. */
@@ -905,10 +864,15 @@ export class SessionsStore {
     for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts]) prompt.answer(false);
   }
 
-  /** The shell says whether this view is in front. Countdowns stop ticking while it is not. */
-  setActive(active: boolean): void {
+  /**
+   * The shell says whether this view is in front. Countdowns stop ticking while it is not. Coming
+   * back to it by key is a jump into what is in front there, like any other.
+   */
+  setActive(active: boolean, opts: ByPointer = {}): void {
+    const back = active && !this.#active;
     this.#active = active;
     this.#syncTick();
+    if (back) this.#guardArrival(null, opts.pointer ?? false);
   }
 
   #syncTick(): void {
@@ -1868,11 +1832,6 @@ export class SessionsStore {
     this.collapsed = collapsed;
     this.opened = opened;
     this.#persist();
-  }
-
-  showMore(key: string): void {
-    const current = this.limits[key] ?? (this.filter.trim() ? FILTER_PROJECT_LIMIT : PER_PROJECT_LIMIT);
-    this.limits = { ...this.limits, [key]: current + SHOW_MORE_STEP };
   }
 
   setSidebarWidth(px: number, persist = true): void {

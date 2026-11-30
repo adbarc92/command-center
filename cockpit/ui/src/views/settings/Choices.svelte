@@ -48,8 +48,12 @@
   }
   .option {
     display: flex;
-    align-items: baseline;
+    align-items: flex-start;
     gap: var(--sp-2);
+  }
+  /* Centred on the first line. */
+  input {
+    margin-top: calc((1.4em - 13px) / 2);
   }
   .note {
     margin: 0;

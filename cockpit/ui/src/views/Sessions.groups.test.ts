@@ -159,7 +159,7 @@ describe('Sessions view: tabs and the main area', () => {
     expect(within(transcript).getByText('Read only')).toBeTruthy();
     expect(transcript.querySelector('strong')?.textContent).toBe('cookie');
 
-    await fireEvent.click(within(transcript).getByRole('button', { name: 'Resume' }));
+    await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     await waitFor(() => expect(api.callsTo('ptySpawn')).toHaveLength(1));
     const [req] = api.callsTo('ptySpawn')[0] as [Record<string, unknown>];
     expect(req).toMatchObject({
@@ -183,7 +183,8 @@ describe('Sessions view: tabs and the main area', () => {
     api.spawnImpl = async () => {
       throw 'The folder does not exist';
     };
-    await fireEvent.click(within(await screen.findByTestId('transcript')).getByRole('button', { name: 'Resume' }));
+    await screen.findByTestId('transcript');
+    await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     const error = await screen.findByTestId('resume-error');
     expect(error.textContent).toContain('The folder does not exist');
     expect(error.textContent).toContain('C:/work/alpha');
@@ -256,6 +257,7 @@ describe('Sessions view: consent and ending', () => {
     });
     await fireEvent.click(rowButton('remote'));
     const resume = () => strip().getByRole('button', { name: 'Resume' });
+    expect(resume().title).toContain('Resume in //files/team\\u{202e}/<b>app</b> (');
     await fireEvent.click(resume());
     let dialog = await screen.findByRole('dialog', { name: 'Connect to another computer?' });
     expect(dialog.textContent).toContain('files');
@@ -327,7 +329,7 @@ describe('Sessions view: details', () => {
     expect(strip().getByTestId('strip-cache').dataset.phase).toBe('warm');
     expect(screen.getByTestId('seam').dataset.kind).toBe('burn');
     expect(screen.getByTestId('seam').style.getPropertyValue('--fuse')).toBe('0.7000');
-    expect(screen.getByTestId('inspector').querySelector('.ui-fuse')).toBeNull();
+    expect(screen.getByTestId('inspector').querySelector('[data-testid="seam"], [data-testid="row-fuse"]')).toBeNull();
 
     const text = screen.getByTestId('inspector').textContent ?? '';
     for (const expected of ['1 hour', '18 min ago', '80k', '50k', 'claude-test', '$1.25', 'main', 'C:/work/alpha', 'default', 'live']) {
@@ -609,7 +611,7 @@ describe('Transcript: untrusted content', () => {
     const api = fakeApi({ sessions: [summary({ id: 'past' })] });
     api.transcripts.past = hostile;
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
     await waitFor(() => expect(screen.getAllByTestId('entry')).toHaveLength(3));
     return view.container;
   }

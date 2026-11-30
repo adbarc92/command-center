@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A past session's conversation, read only, with Resume at the top.
+  // A past session's conversation, read only. The strip over it has Resume.
   //
   // Everything shown here is untrusted text. Prose goes through `markdownRenderer`, which
   // parses off the page's thread, escapes raw HTML and strips anything outside a short
@@ -22,11 +22,10 @@
     summary: SessionSummary;
     /** Why the last resume failed, if it did. */
     error?: string | null;
-    onresume: () => void | Promise<void>;
     /** Where to open, and where the place is recorded. See transcript-place.ts. */
     place?: TranscriptPlace;
   }
-  let { store, summary, error = null, onresume, place }: Props = $props();
+  let { store, summary, error = null, place }: Props = $props();
 
   const MAX_ENTRIES = 400;
   // A transcript can hold any number of blocks, and showing one takes time. How many are added at
@@ -47,7 +46,6 @@
   /** How many blocks of each entry are shown. */
   let shown = $state.raw<Record<string, number>>({});
   let notice = $state<string | null>(null);
-  let resuming = $state(false);
   let scroller: HTMLDivElement;
   let request = 0;
 
@@ -287,15 +285,6 @@
     return text.split(/\r\n|\r|\n/).map(displayText).join('\n');
   }
 
-  async function resume() {
-    resuming = true;
-    try {
-      await onresume();
-    } finally {
-      resuming = false;
-    }
-  }
-
   // Where the link under the pointer goes, or the one that has the focus: the one come to last.
   let hovered = $state.raw<{ link: Element; url: string } | null>(null);
   let focused = $state.raw<{ link: Element; url: string } | null>(null);
@@ -356,10 +345,11 @@
       {#if elsewhere}
         This session looks active in another window. Resuming it here would run it twice.
       {:else}
-        Last active {relativeTime(summary.lastActivityMs, store.now)}. Resume to continue it in a terminal
-        here{#if standing.phase === 'cold'}; its cache is cold, so your first message re-sends
+        Last active {relativeTime(summary.lastActivityMs, store.now)}.
+        {#if !canResume}No launch profile can resume it. Add one with resume arguments in Settings.{:else}Resume to
+          continue it in a terminal here{#if standing.phase === 'cold'}; its cache is cold, so your first message re-sends
           {standing.atStake === null ? 'the whole context' : `${formatTokens(standing.atStake)} tokens`} at full price
-          (estimate){/if}.
+          (estimate){/if}.{/if}
       {/if}
     </span>
     {#if elsewhere}
@@ -374,15 +364,6 @@
         <ArrowDownToLine size={13} aria-hidden="true" /> Follow
       </button>
     {/if}
-    <button
-      type="button"
-      class="ui-btn small"
-      disabled={!canResume || resuming}
-      title={canResume ? `Resume in ${displayText(summary.projectDir) || 'its folder'}` : 'No launch profile can resume this session'}
-      onclick={resume}
-    >
-      Resume
-    </button>
   </div>
 
   {#if error}

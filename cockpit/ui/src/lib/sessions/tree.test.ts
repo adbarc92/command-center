@@ -132,13 +132,10 @@ describe('buildTree: what is shown by default', () => {
     expect(a.moreCount).toBe(0);
   });
 
-  it('raises one project limit without touching the others', () => {
-    const tree = projectTree([...sessionsIn('C:/w/a', 12), ...sessionsIn('C:/w/b', 12, 1000)], [], [], {
-      nowMs: T0,
-      limits: { 'c:/w/a': 10 },
-    });
+  it('caps each project by itself', () => {
+    const tree = projectTree([...sessionsIn('C:/w/a', 3), ...sessionsIn('C:/w/b', 12, 1000)], [], [], { nowMs: T0 });
     expect(tree.projects.map((p) => [p.name, p.sessions.length, p.moreCount])).toEqual([
-      ['a', 10, 2],
+      ['a', 3, 0],
       ['b', 5, 7],
     ]);
   });

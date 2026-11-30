@@ -56,6 +56,7 @@
   class="frame"
   class:row
   class:first={group.index === 0}
+  inert={store.history !== null}
   aria-label={many ? `Group ${group.index + 1}` : 'Open session'}
   data-testid="group"
   data-group={group.index}

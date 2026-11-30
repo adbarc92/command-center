@@ -4,21 +4,23 @@
   import { version } from '../../../package.json';
   import { byPointer } from '../sessions/guard';
   import NextReturn from '../sessions/NextReturn.svelte';
+  import StateGlyph from '../sessions/StateGlyph.svelte';
   import { workbench } from './workbench.svelte';
   import { statusBar, type StatusItem } from './statusbar.svelte';
 
   interface Props {
     /** Called with a contributed item's owner just before its own click handler runs, so
      *  the shell can bring that owner's view to the front. */
-    onactivate?: (owner: string) => void;
+    onactivate?: (owner: string, by: { pointer: boolean }) => void;
   }
 
   let { onactivate }: Props = $props();
 
   /** The owner is the part of the key before the first colon (see `statusBar.items`). */
   function activate(event: MouseEvent, i: StatusItem & { key: string }) {
-    onactivate?.(i.key.slice(0, i.key.indexOf(':')));
-    i.onclick?.({ pointer: byPointer(event) });
+    const by = { pointer: byPointer(event) };
+    onactivate?.(i.key.slice(0, i.key.indexOf(':')), by);
+    i.onclick?.(by);
   }
 
   const left = $derived(statusBar.items.filter((i) => i.side !== 'right'));
@@ -28,12 +30,12 @@
 {#snippet item(i: StatusItem & { key: string })}
   {#if i.onclick}
     <button type="button" class="item" title={i.title} data-testid="status-item" data-key={i.key} onclick={(e) => activate(e, i)}>
-      {#if i.tone}<span class="ui-dot" data-tone={i.tone}></span>{/if}
+      {#if i.glyph}<StateGlyph glyph={i.glyph} size={12} />{/if}
       <span class="ui-truncate">{i.text}</span>
     </button>
   {:else}
     <span class="item" class:mono={i.mono} title={i.title} data-testid="status-item" data-key={i.key}>
-      {#if i.tone}<span class="ui-dot" data-tone={i.tone}></span>{/if}
+      {#if i.glyph}<StateGlyph glyph={i.glyph} size={12} />{/if}
       <span class="ui-truncate">{i.text}</span>
     </span>
   {/if}
@@ -90,10 +92,6 @@
   }
   .left .item {
     flex: none;
-  }
-  .item .ui-dot {
-    width: 6px;
-    height: 6px;
   }
   button.item {
     cursor: pointer;

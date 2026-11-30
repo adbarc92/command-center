@@ -2,11 +2,11 @@
 
 import { tick } from 'svelte';
 import { workbench } from '../shell/workbench.svelte';
-import type { SessionsStore } from './store.svelte';
+import type { ByPointer, SessionsStore } from './store.svelte';
 
 /** A terminal there takes the keyboard itself; anything else has it on its tab. */
-export async function goTo(store: SessionsStore, move: () => void): Promise<void> {
-  workbench.show('sessions');
+export async function goTo(store: SessionsStore, by: ByPointer, move: () => void): Promise<void> {
+  workbench.show('sessions', by);
   (document.activeElement as HTMLElement | null)?.blur?.();
   move();
   await tick();

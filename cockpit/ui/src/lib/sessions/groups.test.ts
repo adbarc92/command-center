@@ -5,6 +5,7 @@ import {
   closeTab,
   directionOf,
   emptyLayout,
+  fitsRow,
   fitLayout,
   focusGroup,
   joinGroup,
@@ -155,6 +156,9 @@ describe('room', () => {
     expect([directionOf(l, stage(1200)), directionOf(l, stage(900))]).toEqual(['row', 'column']);
     expect(directionOf({ ...l, split: 'column' }, stage(3000))).toBe('column');
     expect(directionOf({ ...l, split: 'row' }, stage(900))).toBe('row');
+    // Not where half of it is no terminal any more.
+    expect([fitsRow(stage(700)), fitsRow(stage(600)), fitsRow(stage(0))]).toEqual([true, false, true]);
+    expect(directionOf({ ...l, split: 'row' }, stage(600))).toBe('column');
     expect(directionOf({ ...splitWith(l, 'new', 3), split: 'column' }, stage(3000))).toBe('row');
   });
 

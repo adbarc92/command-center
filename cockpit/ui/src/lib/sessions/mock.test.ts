@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { rowReadout } from './cache';
 import { decodeBase64 } from './format';
 import { BIG_FOLDERS, BIG_SESSIONS, createMockApi } from './mock';
 import { mockConfig } from './mock-config';
@@ -35,7 +34,7 @@ describe('the mock backend', () => {
     expect(store.groups).toHaveLength(12);
     const old = store.groups.filter((g) => g.lastActivityMs < T0 - RECENT_WINDOW_MS);
     expect(old.length).toBeGreaterThanOrEqual(3);
-    expect(store.tree.olderCount).toBe(old.length);
+    expect(store.folders.olderCount).toBe(old.length);
     expect(store.sessions.some((s) => s.title === null && s.lastPrompt !== null)).toBe(true);
     expect(store.sessions.some((s) => s.title === null && s.lastPrompt === null)).toBe(true);
   });
@@ -58,21 +57,15 @@ describe('the mock backend', () => {
     expect(store.terminals).toHaveLength(1);
   });
 
-  it('covers every heat stage on both lifetimes, with one cache about to go cold', async () => {
+  it('covers every stage of a cache on both lifetimes, with one about to go cold', async () => {
     const { store } = await startOnMock();
-    const shown = store.sessions
-      .map((s) => ({ s, readout: rowReadout(s.cache, T0) }))
-      .filter((x) => x.readout !== null);
-    const heats = new Set(shown.map((x) => `${x.readout!.heat}/${x.s.cache!.ttlSeconds}`));
-    for (const heat of ['hot', 'warm', 'cooling', 'cold']) {
-      expect([...heats].some((h) => h.startsWith(heat)), heat).toBe(true);
-    }
-    expect([...heats].some((h) => h.endsWith('/300') && !h.startsWith('cold'))).toBe(true);
-    expect([...heats].some((h) => h.endsWith('/3600') && !h.startsWith('cold'))).toBe(true);
-    const soon = shown.filter((x) => x.readout!.remainingMs > 0 && x.readout!.remainingMs <= 60_000);
-    expect(soon).toHaveLength(1);
+    const all = store.sessions.map((s) => store.standing(s.id));
+    const shown = all.filter((s) => s.phase !== 'none');
+    expect(new Set(shown.map((s) => s.phase))).toEqual(new Set(['hold', 'warm', 'last', 'cold']));
+    expect(new Set(shown.filter((s) => s.phase !== 'cold').map((s) => s.ttlSeconds))).toEqual(new Set([300, 3600]));
+    expect(shown.filter((s) => s.remainingMs !== null && s.remainingMs <= 60_000)).toHaveLength(1);
     // Most sessions are long cold and say nothing.
-    expect(shown.length).toBeLessThan(store.sessions.length / 2);
+    expect(shown.length).toBeLessThan(all.length / 2);
   });
 
   it('keeps the session in another window looking active from scan to scan', async () => {

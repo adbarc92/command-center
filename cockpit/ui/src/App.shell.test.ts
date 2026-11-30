@@ -12,6 +12,7 @@ import App from './App.svelte';
 import { appConfig } from './lib/config.svelte';
 import { statusBar } from './lib/shell/statusbar.svelte';
 import { theme } from './lib/shell/theme.svelte';
+import { workbench } from './lib/shell/workbench.svelte';
 
 // The frame: top bar, the view in front, status bar. Pins which destinations exist,
 // that exactly one is in front, and that Sessions is never unmounted.
@@ -51,9 +52,17 @@ describe('App shell: frame', () => {
     expect(container.textContent).not.toMatch(/FLEET\s*COMMAND|NEEDS YOU|BURN|LAUNCH/);
   });
 
+  it('tells whether a mouse or a key brought a view to the front', async () => {
+    const { getByTestId } = render(App);
+    await fireEvent.click(getByTestId('nav-settings'), { detail: 1 });
+    expect([workbench.view, workbench.byPointer]).toEqual(['settings', true]);
+    await fireEvent.click(getByTestId('nav-sessions')); // as Enter does
+    expect([workbench.view, workbench.byPointer]).toEqual(['sessions', false]);
+  });
+
   it('renders status items a view contributes, and they outlive a view switch', async () => {
     const { getByTestId } = render(App);
-    statusBar.set('test', [{ id: 'a', text: '2 sessions waiting', tone: 'waiting' }]);
+    statusBar.set('test', [{ id: 'a', text: '2 sessions waiting', glyph: 'turn' }]);
     await waitFor(() => expect(getByTestId('status-left').textContent).toContain('2 sessions waiting'));
     await fireEvent.click(getByTestId('nav-settings'));
     await waitFor(() => expect(getByTestId('view-settings')).not.toBeNull());

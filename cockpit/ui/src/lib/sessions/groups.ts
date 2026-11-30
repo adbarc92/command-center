@@ -70,6 +70,14 @@ export function shownTabs(layout: Layout): string[] {
 
 const groupPx = (columns: number, stage: Stage) => columns * stage.columnPx + PANE_CHROME_PX;
 
+/** Side by side needs room for this many columns in each of two, whatever the operator chose. */
+const MIN_COLUMNS_ROW = 40;
+
+/** Whether two groups can be side by side at all. A stage not measured yet has room. */
+export function fitsRow(stage: Stage): boolean {
+  return stage.widthPx === 0 || stage.widthPx >= 2 * groupPx(MIN_COLUMNS_ROW, stage);
+}
+
 /** Two always fit; three only when each keeps 80 columns. A stage not measured yet has room for two. */
 export function maxGroups(stage: Stage): number {
   return stage.widthPx >= 3 * groupPx(MIN_COLUMNS_TRIPLE, stage) ? MAX_GROUPS : 2;
@@ -77,6 +85,7 @@ export function maxGroups(stage: Stage): number {
 
 export function directionOf(layout: Layout, stage: Stage): Direction {
   if (layout.groups.length > 2) return 'row';
+  if (!fitsRow(stage)) return 'column';
   if (layout.split !== 'auto') return layout.split;
   return stage.widthPx >= 2 * groupPx(MIN_COLUMNS_PAIR, stage) ? 'row' : 'column';
 }

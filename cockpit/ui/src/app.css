@@ -67,12 +67,6 @@
   --badge-notch: #56616b;
   --badge-notch-ink: #ffffff;
 
-  /* Cache heat, for rows and readouts that show a lifetime as it runs out. */
-  --heat-hot: var(--wait-mark);
-  --heat-warm: var(--wait-mark);
-  --heat-cooling: var(--urgent);
-  --heat-cold: var(--cold);
-
   /* What programs call the sixteen colours. `--terminal-min-contrast` lifts whatever else they use. */
   --ansi-black: #3c444c;
   --ansi-red: #ff8d86;
@@ -101,7 +95,6 @@
   --fs-md: 13px;
   --fs-count: 14px;
   --fs-lg: 15px;
-  --fs-xl: 18px;
 
   /* Metrics. */
   --sp-1: 4px;
@@ -399,7 +392,7 @@ input[type='radio']:focus-visible {
 }
 
 /* ── panes ──────────────────────────────────────────────────────────────── */
-/* A pane is a column: a header row, then a scrolling body. */
+/* A pane is a column, with a header row. */
 .ui-pane {
   display: flex;
   flex-direction: column;
@@ -419,15 +412,9 @@ input[type='radio']:focus-visible {
   color: var(--fg-muted);
   border-bottom: 1px solid var(--border);
 }
-.ui-pane-header > .ui-spacer,
 .ui-spacer {
   flex: 1;
   min-width: 0;
-}
-.ui-pane-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
 }
 .ui-section-title {
   display: flex;
@@ -676,6 +663,9 @@ input[type='radio']:focus-visible {
 .ui-solid :is(.ui-state, .ui-count, .ui-kbd) {
   color: inherit;
 }
+.ui-solid .ui-kbd {
+  font-weight: 400;
+}
 /* The waiting dot of a tab. */
 .ui-wait-dot {
   flex: none;
@@ -716,31 +706,6 @@ input[type='radio']:focus-visible {
   border-color: var(--fg-muted);
   border-radius: 8px;
 }
-/* A status dot. Set data-tone to working | waiting | idle | ok | error. */
-.ui-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--st-idle);
-}
-.ui-dot[data-tone='working'] {
-  background: var(--st-working);
-  animation: ui-breathe 1.6s ease-in-out infinite;
-}
-.ui-dot[data-tone='waiting'] {
-  background: var(--wait-mark);
-}
-.ui-dot[data-tone='idle'] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--st-idle);
-}
-.ui-dot[data-tone='ok'] {
-  background: var(--st-ok);
-}
-.ui-dot[data-tone='error'] {
-  background: var(--st-error);
-}
 
 /* Floats over the workbench: a popover, a menu, a switcher. */
 .ui-pop {
@@ -750,7 +715,7 @@ input[type='radio']:focus-visible {
   box-shadow: var(--shadow-pop);
 }
 
-/* A small labelled state. Same data-tone values as the dot, plus info. */
+/* A small labelled state. Set data-tone to working | waiting | ok | error | info. */
 .ui-badge {
   display: inline-flex;
   align-items: center;
@@ -783,47 +748,6 @@ input[type='radio']:focus-visible {
 .ui-badge[data-tone='info'] {
   background: var(--accent-wash);
   color: var(--fg);
-}
-
-/* The cache fuse: a 2px track whose fill shrinks as the cache's time runs out.
-   Set --fuse (0 to 1, the fraction of the lifetime left) and data-heat to
-   hot | warm | cooling | cold on the element. */
-.ui-fuse {
-  height: 2px;
-  border-radius: 1px;
-  background: var(--fuse-track);
-  overflow: hidden;
-}
-.ui-fuse::after {
-  content: '';
-  display: block;
-  height: 100%;
-  width: calc(var(--fuse, 0) * 100%);
-  background: var(--heat-cold);
-  transition: width 1s linear;
-}
-.ui-fuse[data-heat='hot']::after {
-  background: var(--heat-hot);
-}
-.ui-fuse[data-heat='warm']::after {
-  background: var(--heat-warm);
-}
-.ui-fuse[data-heat='cooling']::after {
-  background: var(--heat-cooling);
-}
-.ui-fuse[data-heat='cold']::after {
-  width: 0;
-}
-/* The time left, in words: the colours above, in the shades that text can be read in. */
-[data-heat-text='hot'],
-[data-heat-text='warm'] {
-  color: var(--st-waiting);
-}
-[data-heat-text='cooling'] {
-  color: var(--urgent);
-}
-[data-heat-text='cold'] {
-  color: var(--cold);
 }
 
 /* ── small pieces ───────────────────────────────────────────────────────── */
@@ -863,12 +787,6 @@ input[type='radio']:focus-visible {
 .ui-empty p {
   margin: 0;
 }
-.ui-divider {
-  height: 1px;
-  margin: var(--sp-2) 0;
-  background: var(--border);
-  border: 0;
-}
 /* An inline message: what happened and what to do about it. Neutral by default; set
    data-tone to error | waiting | info when the message reports that state. */
 .ui-notice {
@@ -899,27 +817,14 @@ input[type='radio']:focus-visible {
   color: var(--fg);
 }
 
-@keyframes ui-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
-}
-
 /* Where the system picks the colours, backgrounds go: what is a mark by its fill keeps it. */
 @media (forced-colors: active) {
   .ui-wait-dot,
-  .ui-dot,
-  .ui-fuse,
-  .ui-fuse::after,
   .ui-solid,
   .ui-profile {
     forced-color-adjust: none;
   }
-  :is(.ui-row.selected, .ui-row[aria-selected='true'], .ui-tab.active, .ui-tab[aria-selected='true']):not(:focus-visible) {
+  :is(.ui-row.selected, .ui-row[aria-selected='true'], .ui-tab.active, [data-nav][aria-current='true']):not(:focus-visible) {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }

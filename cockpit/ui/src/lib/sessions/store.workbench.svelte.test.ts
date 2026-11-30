@@ -65,8 +65,8 @@ describe('the explorer’s sections', () => {
     expect(store.folders.projects[0]).toMatchObject({ key: 'c:/work/alpha', count: 1, terminals: [] });
     expect(store.folders.projects[0].sessions.map((s) => s.id)).toEqual(['past']);
     expect(store.folderLive.get('c:/work/alpha')).toEqual({ waiting: 3, approvals: 1, running: 1, idle: 1 });
-    // The whole tree is still there for what wants it.
-    expect(store.tree.projects[0].count).toBe(6);
+    // What the sections list counts for the folder all the same.
+    expect(store.folders.projects[0].total).toBe(5);
   });
 
   it('do not make the folder tree be worked out again every second', async () => {
@@ -126,6 +126,19 @@ describe('the explorer’s sections', () => {
     store.setActive(false);
     expect(store.solid!.where).toBe('status');
   });
+
+  it('a folder goes by the name it was given: on rows, in the filter, and for the solid fill', async () => {
+    const { store } = await start({
+      ...hosted({ a: { leftMs: 2 * MIN, folder: 'C:/work/x1' }, b: { leftMs: 40 * MIN } }),
+      config: { workspaces: [{ path: 'C:/work/x1', name: 'Ledger', pinned: false, hidden: false }] },
+    });
+    expect([store.nameOfFolder('c:\\WORK\\x1\\'), store.nameOfFolder('C:/work/never-seen')]).toEqual(['Ledger', 'never-seen']);
+    store.filter = 'ledger a';
+    expect([store.matchesFilter('a'), store.matchesFilter('b')]).toEqual([true, false]);
+    expect(store.solid).toEqual({ id: 'a', where: 'row' });
+    store.filter = 'ledger';
+    expect(store.folders.projects.map((p) => p.name)).toEqual(['Ledger']);
+  });
 });
 
 describe('Next and Return', () => {
@@ -174,6 +187,18 @@ describe('Next and Return', () => {
     store.openSession('past', { preview: true });
     expect(store.returnPlace).toBeNull();
     expect(store.next!.key).toBe('s:a');
+  });
+
+  it('behind another view, offer also what was in front there', async () => {
+    const { store } = await start(hosted({ only: { leftMs: 40 * MIN } }));
+    store.openSession('only', { pointer: true });
+    expect(store.next).toBeNull();
+    store.setActive(false);
+    expect(store.next).toMatchObject({ key: 's:only', place: 1, total: 1 });
+    expect(store.goNext()).toBe(true);
+    expect([store.selectedTab, store.returnPlace]).toEqual(['s:only', null]);
+    store.setActive(true);
+    expect(store.next).toBeNull();
   });
 
   it('say nothing when nothing else waits', async () => {
@@ -469,6 +494,26 @@ describe('the approval guard', () => {
     store.openToSide('s:turn', { pointer: true });
     store.stepGroup();
     expect([store.selectedTab, store.guardOf('p-ask') !== null]).toEqual(['s:ask', true]);
+  });
+
+  it('does when the keyboard comes back from another view, and not when the mouse does', async () => {
+    const { store } = await start(world());
+    store.openSession('ask', { pointer: true });
+    store.setActive(true); // it was already
+    expect(store.guards.size).toBe(0);
+    store.setActive(false);
+    expect(store.guards.size).toBe(0);
+    store.setActive(true, { pointer: true });
+    expect(store.guards.size).toBe(0);
+    store.setActive(false);
+    store.setActive(true);
+    expect(store.guardOf('p-ask')).toMatchObject({ dropped: 0 });
+    // Nothing there under History, which keeps the keyboard.
+    store.releaseGuard('p-ask');
+    store.openHistory();
+    store.setActive(false);
+    store.setActive(true);
+    expect(store.guards.size).toBe(0);
   });
 
   it('is released by a click, and by going there with the mouse', async () => {

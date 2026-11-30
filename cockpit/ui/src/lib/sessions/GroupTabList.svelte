@@ -3,7 +3,6 @@
   // move, Enter chooses, Escape or a click elsewhere closes it. It floats over the terminal.
   import { onMount } from 'svelte';
   import { cacheWords, glyphOf, type Glyph } from './attention';
-  import { folderName } from './format';
   import { byPointer } from './guard';
   import StateGlyph from './StateGlyph.svelte';
   import type { SessionsStore, TabGroupView, TabView } from './store.svelte';
@@ -20,7 +19,7 @@
 
   const glyph = (tab: TabView): Glyph => (tab.kind === 'terminal' ? 'terminal' : glyphOf(store.standing(tab.sessionId)));
   const folder = (tab: TabView) =>
-    folderName(tab.kind === 'terminal' ? tab.pty.cwd : store.folderOf(tab.sessionId));
+    store.nameOfFolder(tab.kind === 'terminal' ? tab.pty.cwd : store.folderOf(tab.sessionId));
 
   const buttons = () => Array.from(menu.querySelectorAll<HTMLButtonElement>('button'));
 

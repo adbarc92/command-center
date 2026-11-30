@@ -46,6 +46,12 @@
   .seam[data-kind='cold'] {
     border-bottom: 2px dashed var(--cold);
   }
+  /* It is drawn with fills, which the system's own colours would leave out. */
+  @media (forced-colors: active) {
+    .seam {
+      forced-color-adjust: none;
+    }
+  }
   i {
     position: absolute;
     inset: 0;

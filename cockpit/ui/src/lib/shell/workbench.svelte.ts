@@ -24,6 +24,8 @@ export interface CommandHandler {
 
 class Workbench {
   view = $state<Destination>('sessions');
+  /** Whether a mouse brought the view to the front. A key that did is a keyboard jump. */
+  byPointer = false;
   /** Set by the Sessions view while it is mounted and its backend is there. */
   store = $state.raw<SessionsStore | null>(null);
   /** The switcher is open, with this typed into it ('>' for commands). */
@@ -40,7 +42,8 @@ class Workbench {
     () => this.asking || this.switcher !== null || this.newSession !== null || !!this.store?.cycling,
   );
 
-  show(view: Destination): void {
+  show(view: Destination, { pointer = false }: { pointer?: boolean } = {}): void {
+    this.byPointer = pointer;
     this.view = view;
   }
 
@@ -88,6 +91,7 @@ class Workbench {
   /** For tests, and for a window that starts over. */
   reset(): void {
     this.view = 'sessions';
+    this.byPointer = false;
     this.store = null;
     this.switcher = null;
     this.newSession = null;

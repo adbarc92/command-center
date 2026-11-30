@@ -12,7 +12,7 @@
   import Snowflake from '@lucide/svelte/icons/snowflake';
   import { cacheWords, glyphOf, stateWords } from './attention';
   import { lifetimeLabel } from './cache';
-  import { displayText, folderName, formatCost, formatTokens, projectKey } from './format';
+  import { displayText, formatCost, formatTokens } from './format';
   import ProfileBadge from './ProfileBadge.svelte';
   import StateGlyph from './StateGlyph.svelte';
   import type { SessionsStore, TabView } from './store.svelte';
@@ -29,7 +29,7 @@
   const standing = $derived(tab.kind === 'session' ? store.standing(tab.sessionId) : null);
   const summary = $derived(tab.kind === 'session' ? tab.summary : null);
   const folder = $derived(tab.kind === 'session' ? store.folderOf(tab.sessionId) : tab.pty.cwd);
-  const name = $derived(store.groups.find((g) => g.key === projectKey(folder))?.name ?? folderName(folder));
+  const name = $derived(store.nameOfFolder(folder));
   const profile = $derived(tab.kind === 'session' ? store.profileOf(tab.sessionId) : null);
   const badge = $derived(tab.kind === 'session' ? store.badgeOf(tab.sessionId) : null);
   const canResume = $derived(!tab.pty?.alive && summary !== null && store.resumeProfile(summary) !== null);
@@ -130,7 +130,7 @@
           type="button"
           class="ui-btn small"
           class:primary={!standing?.elsewhere}
-          title={`Resume in a terminal here (${store.prefs.chord('resume')})`}
+          title={`Resume in ${displayText(folder) || 'its folder'} (${store.prefs.chord('resume')})`}
           onclick={() => onresume(tab.sessionId)}
         >
           <span class="icon"><Play size={15} aria-hidden="true" /></span>

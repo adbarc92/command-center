@@ -187,8 +187,9 @@ describe('the explorer: what is listed', () => {
 
   it('a row starts with the title, for those who hear it', async () => {
     await mountView();
-    expect(screen.getByRole('button', { name: /^Add rate limiting.*Your turn/ })).toBe(rowButton('live'));
-    expect(screen.getByRole('button', { name: /^Port the importer.*Working/ })).toBe(rowButton('other'));
+    const rows = within(screen.getByTestId('explorer'));
+    expect(rows.getByRole('button', { name: /^Add rate limiting.*Your turn/ })).toBe(rowButton('live'));
+    expect(rows.getByRole('button', { name: /^Port the importer.*Working/ })).toBe(rowButton('other'));
   });
 });
 

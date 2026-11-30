@@ -27,7 +27,7 @@
     entries: NavEntry[];
     /** The id of the destination in front. */
     active: string;
-    onselect: (id: string) => void;
+    onselect: (id: string, by: { pointer: boolean }) => void;
   }
   let { entries, active, onselect }: Props = $props();
 
@@ -78,7 +78,7 @@
           aria-label={describe(e)}
           aria-current={active === e.id ? 'page' : undefined}
           title={e.chord ? `${describe(e)} (${e.chord})` : describe(e)}
-          onclick={() => onselect(e.id)}
+          onclick={(event) => onselect(e.id, { pointer: byPointer(event) })}
           {onkeydown}
         >
           <span class="label" data-label={e.label}>{e.label}</span>

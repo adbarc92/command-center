@@ -49,7 +49,7 @@ describe('Sessions view: starting', () => {
     expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'D:/scratch/new thing', program: '', sessionId: null });
     const terminalRow = await screen.findByTestId('terminal-row');
     expect(terminalRow.textContent).toContain('Terminal');
-    expect(terminalRow.querySelector('.ui-dot, .ui-fuse')).toBeNull();
+    expect(terminalRow.querySelector('.ui-count, [data-testid="row-fuse"]')).toBeNull();
   });
 
   it('starts one session however often the New session form is submitted', async () => {
@@ -89,16 +89,16 @@ describe('Sessions view: the status bar', () => {
     await mountView();
     const items = () => statusBar.items.filter((i) => i.key.startsWith('sessions:'));
     await waitFor(() => expect(items()).toHaveLength(2));
-    expect(items().map((i) => [i.id, i.text, i.tone])).toEqual([
+    expect(items().map((i) => [i.id, i.text, i.glyph])).toEqual([
+      ['waiting', '1 waiting on you', 'turn'],
       ['working', '1 working', 'working'],
-      ['waiting', '1 waiting on you', 'waiting'],
     ]);
     const { next, sections, now } = workbench.store!;
     expect(next).toMatchObject({ key: 's:live', title: 'Add rate limiting', place: 1, total: 1 });
     expect(sections.waiting.map((s) => cacheWords(s, now))).toEqual(['42m left']);
 
     // Clicking "waiting on you" opens the first such session.
-    items()[1].onclick?.();
+    items()[0].onclick?.();
     await waitFor(() => expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:live']));
     expect(workbench.store!.next).toBeNull(); // it is the one in front
   });

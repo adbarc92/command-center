@@ -239,7 +239,7 @@ describe('tabs', () => {
     expect(within(tab('ask')).getByTestId('tab-waiting')).toBeTruthy();
     expect(within(tab('busy')).queryByTestId('tab-waiting')).toBeNull();
     expect(within(tab('turn')).queryByTestId('tab-waiting')).toBeNull();
-    expect(screen.getByRole('tablist').querySelector('.ui-dot')).toBeNull();
+    expect(screen.getByRole('tablist').querySelector('.ui-state:not([data-state="terminal"])')).toBeNull();
   });
 
   it('move from their menu: along, into another group, and to the side', async () => {
@@ -568,6 +568,51 @@ describe('what is said over a terminal', () => {
   });
 });
 
+describe('where the keyboard goes', () => {
+  it('is the tab, when what ends takes the End button that had it', async () => {
+    const { api } = await mount();
+    await open('turn');
+    const end = strip().getByRole('button', { name: 'End session' });
+    end.focus();
+    api.emitExit('p-turn', 0);
+    await waitFor(() => expect(document.activeElement).toBe(tab('turn').querySelector('[role="tab"]')));
+  });
+
+  it('is the tab, when the explorer that had it is hidden', async () => {
+    await mount();
+    await open('turn');
+    rowButton('turn').focus();
+    await chord('B', 'KeyB');
+    await waitFor(() => expect(document.activeElement).toBe(tab('turn').querySelector('[role="tab"]')));
+  });
+
+  it('is not anything that History covers', async () => {
+    await mount();
+    await open('turn');
+    const under = () => [screen.getByTestId('group'), pane('p-turn')!.closest('.slot')!].map((el) => (el as HTMLElement).inert);
+    expect(under()).toEqual([false, false]);
+    store().openHistory();
+    await settle();
+    expect(under()).toEqual([true, true]);
+    store().closeHistory();
+    await settle();
+    expect(under()).toEqual([false, false]);
+  });
+
+  it('is held when a key brings the view back to where an answer is awaited', async () => {
+    const { view } = await mount();
+    await open('ask');
+    await view.rerender({ active: false });
+    workbench.show('sessions');
+    await view.rerender({ active: true });
+    expect(await screen.findByTestId('guard')).toBeTruthy();
+    await view.rerender({ active: false });
+    workbench.show('sessions', { pointer: true });
+    await view.rerender({ active: true });
+    await waitFor(() => expect(screen.queryByTestId('guard')).toBeNull());
+  });
+});
+
 describe('a session in another window', () => {
   it('is read only, is followed at its end, and Resume is not the first thing offered', async () => {
     const { api, clock } = await mount();
@@ -578,7 +623,8 @@ describe('a session in another window', () => {
     expect(within(transcript).getByText('Read only')).toBeTruthy();
     const follow = within(transcript).getByRole('button', { name: 'Follow' });
     expect(follow.getAttribute('aria-pressed')).toBe('true');
-    expect(within(transcript).getByRole('button', { name: 'Resume' }).className).not.toContain('primary');
+    // The strip over it is the one place that offers to resume.
+    expect(within(transcript).queryByRole('button', { name: 'Resume' })).toBeNull();
     expect(strip().getByRole('button', { name: 'Resume' }).className).not.toContain('primary');
 
     const list = transcript.querySelector<HTMLElement>('.entries')!;

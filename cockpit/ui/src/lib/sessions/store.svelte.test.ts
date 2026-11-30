@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cacheWords } from './attention';
 import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
@@ -20,6 +21,7 @@ function setup(init: { sessions?: SessionSummary[]; ptys?: ReturnType<typeof pty
   return { store, api, clock, config };
 }
 
+const waitingIds = (store: SessionsStore) => [...store.standings.values()].filter((s) => s.status === 'waiting').map((s) => s.id);
 const text = (chunks: Uint8Array[]) => chunks.map((c) => new TextDecoder().decode(c));
 const scans = (api: FakeApi) => api.callsTo('sessionsScan').map((args) => args[0]);
 
@@ -314,7 +316,9 @@ describe('starting sessions', () => {
     expect(store.sessions).toEqual([]);
     expect(store.provisional).toHaveLength(1);
     expect(store.provisional[0]).toMatchObject({ id: 'id-1', projectDir: 'C:/work/alpha', source: 'claude-code', cache: null });
-    expect(store.tree.projects[0].sessions.map((s) => s.id)).toEqual(['id-1']);
+    // Nothing asked of it yet: under Idle, and so not under its folder as well.
+    expect(store.sections.idle.map((s) => s.id)).toEqual(['id-1']);
+    expect(store.folders.projects[0]).toMatchObject({ name: 'alpha', sessions: [], total: 1 });
     expect(store.statusOf('id-1')).toEqual({ status: 'waiting', reason: 'Started' });
     expect(store.selected).toMatchObject({ kind: 'session', sessionId: 'id-1', summary: null });
 
@@ -323,15 +327,15 @@ describe('starting sessions', () => {
     await settle();
 
     expect(store.provisional).toEqual([]);
-    expect(store.tree.projects[0].sessions).toHaveLength(1);
-    expect(store.tree.projects[0].sessions[0].title).toBe('Add a health check');
+    expect(store.sections.running.map((s) => store.titleOf(s.id))).toEqual(['Add a health check']);
+    expect(store.folders.projects[0].total).toBe(1);
     expect(store.selected).toMatchObject({ kind: 'session', sessionId: 'id-1', title: 'Add a health check' });
     expect(store.selected?.pty?.ptyId).toBe('id-2');
     expect(store.statusOf('id-1').status).toBe('working');
     expect(store.tabs).toEqual([sessionTab('id-1')]);
   });
 
-  it('lists a plain terminal under its folder, with no session id', async () => {
+  it('lists a plain terminal, with no session id', async () => {
     const { store, api } = setup();
     await store.start();
     await store.startSession({ cwd: 'C:/work/alpha', profileId: 'shell' });
@@ -340,8 +344,8 @@ describe('starting sessions', () => {
     expect(req).toMatchObject({ sessionId: null, program: '', args: [] });
     expect(store.provisional).toEqual([]);
     expect(store.terminals.map((t) => t.ptyId)).toEqual(['id-1']);
-    expect(store.tree.projects[0]).toMatchObject({ name: 'alpha', sessions: [] });
-    expect(store.tree.projects[0].terminals).toHaveLength(1);
+    expect(store.sections.terminals.map((t) => t.ptyId)).toEqual(['id-1']);
+    expect(store.folderLive.get('c:/work/alpha')).toMatchObject({ idle: 1 });
     expect(store.selected).toMatchObject({ kind: 'terminal', key: terminalTab('id-1') });
   });
 
@@ -1058,7 +1062,7 @@ describe('exit, end and close', () => {
     expect(api.callsTo('ptyForget')).toEqual([]);
     expect(store.ptys[0].alive).toBe(true);
     expect(store.statusOf('s1').status).toBe('working');
-    expect(store.tree.projects[0].sessions.map((s) => s.id)).toEqual(['s1']);
+    expect(store.sections.running.map((s) => s.id)).toEqual(['s1']);
   });
 
   it('closing the tab of an ended terminal forgets it; the session goes back to its transcript', async () => {
@@ -1083,7 +1087,7 @@ describe('exit, end and close', () => {
     await store.forget('id-1');
     expect(store.tabs).toEqual([]);
     expect(store.selectedTab).toBeNull();
-    expect(store.tree.projects).toEqual([]);
+    expect(store.folders.projects).toEqual([]);
   });
 
   it('selects a neighbouring tab when the selected one closes', async () => {
@@ -1099,7 +1103,7 @@ describe('exit, end and close', () => {
 });
 
 describe('what the status bar is told', () => {
-  it('counts working and waiting sessions and finds the cache that goes cold soonest', async () => {
+  it('counts working and waiting sessions, and no ended or past ones', async () => {
     const hour = (touchedAgoMs: number) => ({ lastTouchMs: T0 - touchedAgoMs, ttlSeconds: 3600, cachedTokens: 1 });
     const { store } = setup({
       sessions: [
@@ -1111,22 +1115,23 @@ describe('what the status bar is told', () => {
       ],
       ptys: [
         ptyInfo({ ptyId: 'p1', sessionId: 'working-here' }),
-        ptyInfo({ ptyId: 'p2', sessionId: 'waiting-here' }),
+        ptyInfo({ ptyId: 'p2', sessionId: 'waiting-here', startedAtMs: T0 - 2 * 3_600_000 }),
         ptyInfo({ ptyId: 'p3', sessionId: 'ended-here', alive: false, exitCode: 0 }),
       ],
     });
     await store.start();
-    const { working, waiting, soonest } = store.attention;
-    expect(working.map((s) => s.id).sort()).toEqual(['elsewhere', 'working-here']);
+    const { running, waiting } = store.sections;
+    expect(running.map((s) => s.id).sort()).toEqual(['elsewhere', 'working-here']);
     expect(waiting.map((s) => s.id)).toEqual(['waiting-here']);
-    // Only sessions running here count, however close to cold the others are.
-    expect(soonest).toMatchObject({ summary: { id: 'waiting-here' }, label: '10m' });
+    // Only a session that waits burns, however close to cold the others are.
+    expect([...store.standings.values()].filter((s) => s.burning).map((s) => s.id)).toEqual(['waiting-here']);
+    expect(cacheWords(waiting[0], store.now)).toBe('10m left');
   });
 
   it('has nothing to say when nothing is running', async () => {
     const { store } = setup({ sessions: [summary({ id: 'idle' })] });
     await store.start();
-    expect(store.attention).toEqual({ working: [], waiting: [], soonest: null });
+    expect(store.sections).toEqual({ waiting: [], running: [], idle: [], terminals: [] });
   });
 });
 
@@ -1143,7 +1148,7 @@ describe('workspaces', () => {
       { path: 'C:/work/old', name: null, pinned: true, hidden: false },
       { path: 'C:/work/picked', name: null, pinned: true, hidden: false },
     ]);
-    expect(store.tree.projects.map((p) => p.name)).toEqual(['old', 'picked']);
+    expect(store.folders.projects.map((p) => p.name)).toEqual(['old', 'picked']);
   });
 
   it('changes nothing when the picker is cancelled', async () => {
@@ -1158,11 +1163,11 @@ describe('workspaces', () => {
     const { store } = setup({ sessions: [summary({ id: 'a', projectDir: 'C:/work/alpha' })] });
     await store.start();
     store.setPinned('C:/work/alpha', true);
-    expect(store.tree.projects[0]).toMatchObject({ name: 'alpha', pinned: true });
+    expect(store.folders.projects[0]).toMatchObject({ name: 'alpha', pinned: true });
     store.setPinned('C:/work/alpha', false);
-    expect(store.tree.projects[0].pinned).toBe(false);
+    expect(store.folders.projects[0].pinned).toBe(false);
     store.hideFolder('C:/work/alpha');
-    expect(store.tree.projects).toEqual([]);
+    expect(store.folders.projects).toEqual([]);
   });
 });
 
@@ -1212,7 +1217,7 @@ describe('remembered layout', () => {
     expect(store.selectedTab).toBe('s:a');
     expect(store.sidebarWidth).toBe(520);
     expect(store.explorerOpen).toBe(true); // what was open on the right says nothing of the left
-    expect(store.tree.projects[0].collapsed).toBe(true);
+    expect(store.folders.projects[0].collapsed).toBe(true);
   });
 
   it('keeps restored tabs when the first scan failed, rather than forgetting them', async () => {
@@ -1238,23 +1243,19 @@ describe('remembered layout', () => {
 });
 
 describe('sidebar options', () => {
-  it('raises a project limit by a step each time "Show more" is used', async () => {
-    const sessions = Array.from({ length: 70 }, (_, i) => summary({ id: `s${i}`, lastActivityMs: T0 - i * 1000 }));
+  it('caps a folder, and says how many it has in all', async () => {
+    const sessions = Array.from({ length: 70 }, (_, i) => summary({ id: `s${i}`, lastActivityMs: T0 - 3_600_000 - i * 1000 }));
     const { store } = setup({ sessions });
     await store.start();
-    expect(store.tree.projects[0].sessions).toHaveLength(5);
-    store.showMore('c:/work/alpha');
-    expect(store.tree.projects[0].sessions).toHaveLength(55);
-    store.showMore('c:/work/alpha');
-    expect(store.tree.projects[0]).toMatchObject({ moreCount: 0 });
-    expect(store.tree.projects[0].sessions).toHaveLength(70);
+    expect(store.folders.projects[0].sessions).toHaveLength(5);
+    expect(store.folders.projects[0]).toMatchObject({ moreCount: 65, total: 70 });
   });
 
   it('filters the tree', async () => {
     const { store } = setup({ sessions: [summary({ id: 'a', title: 'Fix login' }), summary({ id: 'b', title: 'Write docs' })] });
     await store.start();
     store.filter = 'docs';
-    expect(store.tree.projects[0].sessions.map((s) => s.id)).toEqual(['b']);
+    expect(store.folders.projects[0].sessions.map((s) => s.id)).toEqual(['b']);
   });
 });
 
@@ -1380,7 +1381,7 @@ describe('live sessions', () => {
     expect(store.statusOf('here')).toEqual({ status: 'waiting', reason: 'Your turn' });
     expect(store.statusOf('there')).toEqual({ status: 'waiting', reason: 'Needs your answer, in another window' });
     expect(store.statusOf('past').reason).toBe('Not running here');
-    expect(store.attention.waiting.map((s) => s.id).sort()).toEqual(['here', 'there']);
+    expect(waitingIds(store).sort()).toEqual(['here', 'there']);
 
     api.live = [liveSession({ sessionId: 'there', status: 'busy' })];
     await tick(clock);
@@ -1434,7 +1435,7 @@ describe('live sessions', () => {
     expect(store.hostBySession.has('old')).toBe(false);
     // The old one is past at once, although its transcript was written seconds ago.
     expect(store.statusOf('old')).toEqual({ status: 'idle', reason: 'Not running here' });
-    expect(store.attention.waiting.map((s) => s.id)).toEqual(['fresh']);
+    expect(waitingIds(store)).toEqual(['fresh']);
 
     // The one running here is not started a second time; the old one can be resumed.
     await store.resume('fresh');
@@ -1688,7 +1689,7 @@ describe('live sessions', () => {
     api.sessions = [summary({ id: 'a', lastEntry: 'tool_use', fileMtimeMs: clock.now() - 100, lastActivityMs: clock.now() - 100 })];
     await tick(clock);
     expect(store.statusOf('a')).toEqual({ status: 'working', reason: 'Active in another window' });
-    expect(store.attention.working.map((s) => s.id)).toEqual(['a']);
+    expect(store.sections.running.map((s) => s.id)).toEqual(['a']);
     expect(store.runningElsewhere('a')).toBe(true);
   });
 
@@ -1760,7 +1761,8 @@ describe('resuming a session that was cut off', () => {
     await store.resume('a');
     expect(store.statusOf('a')).toEqual({ status: 'waiting', reason: 'Resumed' });
     clock.advance(3_600_000);
-    expect(store.attention).toMatchObject({ working: [], waiting: [{ id: 'a' }] });
+    expect(store.sections.running).toEqual([]);
+    expect(waitingIds(store)).toEqual(['a']);
   });
 });
 
@@ -1896,7 +1898,7 @@ describe('hidden folders', () => {
     await store.start();
     await store.resume('a');
     store.closeTab(sessionTab('a'));
-    expect(store.tree.projects.flatMap((p) => p.sessions.map((s) => s.id))).toEqual(['a']);
+    expect(store.folders.projects).toMatchObject([{ name: 'alpha', hidden: false, total: 1 }]);
     expect(store.workspaceFor('C:/work/alpha')?.hidden).toBe(false);
   });
 
@@ -1906,9 +1908,10 @@ describe('hidden folders', () => {
     store.openTerminal('p1');
     store.hideFolder('C:/work/alpha');
     store.closeTab(terminalTab('p1'));
-    expect(store.tree.projects).toMatchObject([{ hidden: true, sessions: [], terminals: [{ ptyId: 'p1' }] }]);
+    expect(store.sections.terminals.map((t) => t.ptyId)).toEqual(['p1']);
+    expect(store.folders.projects).toEqual([]);
     api.emitExit('p1', 0);
-    expect(store.tree.projects).toEqual([]);
+    expect(store.folders.projects).toEqual([]);
   });
 });
 
@@ -1919,7 +1922,7 @@ describe('pinning a hidden folder', () => {
     store.hideFolder('C:/work/alpha');
     store.setPinned('C:/work/alpha', true);
     api.emitExit('p1', 0);
-    expect(store.tree.projects).toMatchObject([{ pinned: true, hidden: false, sessions: [{ id: 'a' }] }]);
+    expect(store.folders.projects).toMatchObject([{ pinned: true, hidden: false, sessions: [{ id: 'a' }] }]);
     store.hideFolder('C:/work/alpha');
     store.setPinned('C:/work/alpha', false);
     expect(store.workspaceFor('C:/work/alpha')).toMatchObject({ pinned: false, hidden: true });

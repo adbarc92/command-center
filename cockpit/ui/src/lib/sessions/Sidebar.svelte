@@ -11,9 +11,9 @@
   import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
   import { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerFolders from './ExplorerFolders.svelte';
-  import { displayText, folderName, projectKey } from './format';
+  import { displayText } from './format';
   import LiveSections from './LiveSections.svelte';
-  import { matchesWords, queryWords } from './search';
+  import { queryWords } from './search';
   import type { SessionsStore, TabView } from './store.svelte';
   import type { ProjectNode } from './tree';
 
@@ -36,21 +36,11 @@
 
   const tree = $derived(store.folders);
   const words = $derived(queryWords(store.filter));
-  const names = $derived(new Map(store.groups.map((g) => [g.key, g.name])));
-  const placeOf = (path: string) => names.get(projectKey(path)) ?? folderName(path);
-
-  /** As in the tree, the folder's own name counts as well. */
-  function matches(id: string): boolean {
-    if (store.matchesFilter(id)) return true;
-    const folder = store.folderOf(id);
-    return matchesWords(`${store.titleOf(id)}\n${placeOf(folder)}\n${displayText(folder)}`.toLowerCase(), words);
-  }
-
   const nav: ExplorerNav = new ExplorerNav({ keys: () => keys, front: () => store.inFront, root: () => body });
 
   const live = $derived(
     liveSections(store.sections, {
-      matches,
+      matches: (id) => store.matches(id, words),
       filtering: words.length > 0,
       collapsed: store.collapsedSections,
       keep: new Set([store.inFront, nav.at]),
@@ -208,7 +198,7 @@
       {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
         <p class="note">Nothing is waiting on you.</p>
       {/if}
-      <LiveSections {store} {nav} sections={live} {placeOf} onmenu={menuUnder} />
+      <LiveSections {store} {nav} sections={live} onmenu={menuUnder} />
     </div>
 
     <ExplorerFolders {store} {nav} {blocks} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>

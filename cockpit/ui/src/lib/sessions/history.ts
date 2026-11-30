@@ -1,7 +1,8 @@
 // What the History view draws: past sessions under the dates they were last used, as rows of one
 // height, so that only those in sight have to be in the page. Pure.
 
-import { displayText, folderName, normalizePath } from './format';
+import { displayText, normalizePath } from './format';
+import type { SessionsStore } from './store.svelte';
 import type { ProjectGroup } from './tree';
 import type { LaunchProfile, SessionSummary } from './types';
 
@@ -96,6 +97,6 @@ export function sourceLabel(source: string, profiles: readonly LaunchProfile[]):
 }
 
 /** A folder for a row: its name, or words when it is not recorded. */
-export function rowFolder(session: SessionSummary): string {
-  return session.projectDir ? folderName(session.projectDir) : 'No folder';
+export function rowFolder(store: Pick<SessionsStore, 'nameOfFolder'>, session: SessionSummary): string {
+  return session.projectDir ? store.nameOfFolder(session.projectDir) : 'No folder';
 }

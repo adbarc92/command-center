@@ -53,7 +53,7 @@
 </script>
 
 <div class="workbench">
-  <TopBar {entries} active={view} onselect={(id) => workbench.show(id as Destination)} />
+  <TopBar {entries} active={view} onselect={(id, by) => workbench.show(id as Destination, by)} />
   {#if appConfig.error}
     <!-- Above every view: while it shows, what the operator changes is not being kept. -->
     <div class="config-error" role="alert" data-testid="config-error">
@@ -94,9 +94,9 @@
   </main>
 
   <StatusBar
-    onactivate={(owner) => {
+    onactivate={(owner, by) => {
       // A click on a session count opens that session; put its view in front too.
-      if (owner === 'sessions') workbench.show('sessions');
+      if (owner === 'sessions') workbench.show('sessions', by);
     }}
   />
 </div>

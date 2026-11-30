@@ -45,7 +45,7 @@
     const at = store.cycling;
     if (at?.keys[at.at] === store.inFront) return store.endCycle(false);
     // Gone from the screen first: then what it gives the keyboard back to is not what it goes to.
-    await goTo(store, () => store.endCycle(true, { pointer }));
+    await goTo(store, { pointer }, () => store.endCycle(true, { pointer }));
   }
 
   function onkeydown(event: KeyboardEvent) {

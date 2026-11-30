@@ -1,11 +1,11 @@
 <script lang="ts">
   // A session that is running: its title; then what it wants, where it is, and the time its cache
   // has left. It burns only once it has stopped with its cache warm.
+  import Archive from '@lucide/svelte/icons/archive';
+  import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
-  import Inbox from '@lucide/svelte/icons/inbox';
   import Snowflake from '@lucide/svelte/icons/snowflake';
-  import Undo2 from '@lucide/svelte/icons/undo-2';
   import { cacheWords, glyphOf, type Standing } from './attention';
   import { rowWords } from './explorer';
   import { sessionTooltip } from './explorer-menu';
@@ -21,15 +21,14 @@
     store: SessionsStore;
     nav: ExplorerNav;
     standing: Standing;
-    /** Its folder, as shown. */
-    place: string;
     /** Open the row's menu under one of its buttons. */
     onmenu: (key: string, under: HTMLElement) => void;
   }
-  let { store, nav, standing: s, place, onmenu }: Props = $props();
+  let { store, nav, standing: s, onmenu }: Props = $props();
 
   const key = $derived(sessionTab(s.id));
   const title = $derived(store.titleOf(s.id));
+  const place = $derived(store.nameOfFolder(store.folderOf(s.id)));
   const badge = $derived(store.badgeOf(s.id));
   const profile = $derived(badge && displayText(store.profileOf(s.id)?.label ?? ''));
   const words = $derived(rowWords(s, profile));
@@ -49,10 +48,10 @@
   const actions = $derived.by((): RowAction[] => {
     const list: RowAction[] = [];
     if (s.aside) {
-      list.push({ label: `Bring back ${title}`, title: 'Bring back to Waiting', icon: Undo2, onclick: () => store.setAside(s.id, false) });
+      list.push({ label: `Bring back ${title}`, title: 'Bring back to Waiting', icon: ArchiveRestore, onclick: () => store.setAside(s.id, false) });
     } else if (waiting) {
       const hint = 'Set aside: it is under Idle until it goes on';
-      list.push({ label: `Set aside ${title}`, title: hint, icon: Inbox, onclick: () => store.setAside(s.id, true) });
+      list.push({ label: `Set aside ${title}`, title: hint, icon: Archive, onclick: () => store.setAside(s.id, true) });
     }
     if (!selected) {
       list.push({
@@ -244,6 +243,11 @@
   }
   .selected .fuse {
     background: var(--border-strong);
+  }
+  @media (forced-colors: active) {
+    .fuse {
+      forced-color-adjust: none;
+    }
   }
   .fuse::after {
     content: '';

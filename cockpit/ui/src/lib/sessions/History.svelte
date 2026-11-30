@@ -74,7 +74,8 @@
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();  });
+    return () => observer.disconnect();
+  });
 
   function toTop() {
     chosenId = null;
@@ -93,10 +94,10 @@
     input?.focus();
   }
 
-  const close = (pointer: boolean) => void goTo(store, () => store.closeHistory({ pointer }));
+  const close = (pointer: boolean) => void goTo(store, { pointer }, () => store.closeHistory({ pointer }));
 
   function open(id: string, { pointer, side }: { pointer: boolean; side: boolean }) {
-    void goTo(store, () => {
+    void goTo(store, { pointer }, () => {
       if (side) store.openToSide(`s:${id}`, { pointer });
       else store.openSession(id, { preview: true, pointer });
     });
@@ -216,7 +217,7 @@
                 <StateGlyph glyph={glyphOf(standing)} urgent={standing.phase === 'last'} />
                 <span class="ui-truncate name">{sessionTitle(s)}</span>
                 {#if standing.section}<span class="words">{stateWords(standing)}</span>{/if}
-                <span class="ui-truncate folder">{rowFolder(s)}</span>
+                <span class="ui-truncate folder">{rowFolder(store, s)}</span>
                 <span class="tool">
                   {#if badge}<ProfileBadge {badge} name={store.profileOf(s.id)?.label ?? ''} />{/if}
                   <span class="ui-truncate" aria-hidden={badge ? 'true' : undefined}>{sourceLabel(s.source, store.profiles)}</span>

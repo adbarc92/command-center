@@ -12,8 +12,7 @@
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import CycleList from '../lib/sessions/CycleList.svelte';
   import Divider from '../lib/sessions/Divider.svelte';
-  import { cacheWords, glyphOf } from '../lib/sessions/attention';
-  import { displayHost, displayText, errorText, folderName, relativeTime } from '../lib/sessions/format';
+  import { displayHost, displayText, errorText } from '../lib/sessions/format';
   import GroupFrame from '../lib/sessions/GroupFrame.svelte';
   import { byPointer } from '../lib/sessions/guard';
   import History from '../lib/sessions/History.svelte';
@@ -26,13 +25,16 @@
     SIDEBAR_DEFAULT,
     SIDEBAR_MAX,
     SIDEBAR_MIN,
+    sessionTab,
+    type ByPointer,
     type Clock,
     type ConfigPort,
     type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
-  import StateGlyph from '../lib/sessions/StateGlyph.svelte';
+  import { goTo } from '../lib/sessions/switcher-go';
   import Switcher from '../lib/sessions/Switcher.svelte';
+  import SwitcherPlace from '../lib/sessions/SwitcherPlace.svelte';
   import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import Transcript from '../lib/sessions/Transcript.svelte';
@@ -96,7 +98,7 @@
   $effect(() => {
     const s = store;
     const front = active;
-    untrack(() => s?.setActive(front));
+    untrack(() => s?.setActive(front, { pointer: workbench.byPointer }));
   });
 
   // The groups are laid out on the space there is. Hidden, it has no size, and nothing changes.
@@ -179,6 +181,15 @@
     });
   });
 
+  // What ends in front takes its End button with it. If that had the keyboard, its tab has it next.
+  const ended = $derived(active && !covered && groups.find((g) => g.focused)?.selected?.pty?.alive === false);
+  $effect(() => {
+    if (!ended) return;
+    void tick().then(() => {
+      if (document.activeElement === document.body && !untrack(() => blocked)) focusTabs();
+    });
+  });
+
   // ── transcripts ────────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
   // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
@@ -217,13 +228,9 @@
   }
 
   /** Goes somewhere. A terminal there takes the keyboard itself; anything else has it on its tab. */
-  async function go(move: (s: SessionsStore) => unknown) {
-    if (!store) return;
-    workbench.show('sessions');
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    move(store);
-    await tick();
-    if (!store.selected?.pty && !store.history) focusTabs();
+  async function go(by: ByPointer, move: (s: SessionsStore) => unknown) {
+    const s = store;
+    if (s) await goTo(s, by, () => move(s));
   }
 
   const sessionInFront = () => (store?.inFront && store.selected?.kind === 'session' ? store.selected : null);
@@ -245,16 +252,16 @@
   const handlers: Parameters<typeof workbench.register>[0] = {
     switcher: { can: ready, run: ({ event }) => openSwitcher('', event) },
     commands: { can: ready, run: ({ event }) => openSwitcher('>', event) },
-    next: { can: () => !!store?.next, run: ({ pointer }) => void go((s) => s.goNext({ pointer })) },
-    return: { can: () => !!store?.returnPlace, run: ({ pointer }) => void go((s) => s.goReturn({ pointer })) },
-    back: { can: () => !!store?.canGoBack, run: ({ pointer }) => void go((s) => s.goAlong(-1, { pointer })) },
-    forward: { can: () => !!store?.canGoForward, run: ({ pointer }) => void go((s) => s.goAlong(1, { pointer })) },
+    next: { can: () => !!store?.next, run: ({ pointer }) => void go({ pointer }, (s) => s.goNext({ pointer })) },
+    return: { can: () => !!store?.returnPlace, run: ({ pointer }) => void go({ pointer }, (s) => s.goReturn({ pointer })) },
+    back: { can: () => !!store?.canGoBack, run: ({ pointer }) => void go({ pointer }, (s) => s.goAlong(-1, { pointer })) },
+    forward: { can: () => !!store?.canGoForward, run: ({ pointer }) => void go({ pointer }, (s) => s.goAlong(1, { pointer })) },
     recent: { can: ready, run: () => store?.cycle(1) },
     recentBack: { can: ready, run: () => store?.cycle(-1) },
     newSession: {
       can: ready,
-      run: () => {
-        workbench.show('sessions');
+      run: ({ pointer }) => {
+        workbench.show('sessions', { pointer });
         workbench.newSession = {};
       },
     },
@@ -269,21 +276,21 @@
     details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },
     history: {
       can: ready,
-      run: () => {
-        workbench.show('sessions');
+      run: ({ pointer }) => {
+        workbench.show('sessions', { pointer });
         store?.openHistory();
       },
     },
     split: { can: () => !!store && (store.layout.groups.length > 1 || store.splitCandidate !== null), run: () => store?.splitOrJoin() },
     otherGroup: {
       can: () => (store?.layout.groups.length ?? 1) > 1,
-      run: ({ pointer }) => void go((s) => s.stepGroup(1, { pointer })),
+      run: ({ pointer }) => void go({ pointer }, (s) => s.stepGroup(1, { pointer })),
     },
-    nextTab: { can: ready, run: ({ pointer }) => void go((s) => s.stepTab(1, { pointer })) },
-    previousTab: { can: ready, run: ({ pointer }) => void go((s) => s.stepTab(-1, { pointer })) },
+    nextTab: { can: ready, run: ({ pointer }) => void go({ pointer }, (s) => s.stepTab(1, { pointer })) },
+    previousTab: { can: ready, run: ({ pointer }) => void go({ pointer }, (s) => s.stepTab(-1, { pointer })) },
     closeTab: {
       can: () => !!store?.inFront,
-      run: ({ pointer }) => void go((s) => s.inFront && s.closeTab(s.inFront, { pointer })),
+      run: ({ pointer }) => void go({ pointer }, (s) => s.inFront && s.closeTab(s.inFront, { pointer })),
     },
     leave: { can: ready, run: focusTabs },
     explorer: {
@@ -295,7 +302,15 @@
         (nav ?? root.querySelector<HTMLElement>('[data-testid="explorer"] [data-nav]'))?.focus();
       },
     },
-    toggleExplorer: { can: ready, run: () => store?.setExplorerOpen(!store.explorerOpen) },
+    toggleExplorer: {
+      can: ready,
+      run: async () => {
+        const had = root.querySelector('[data-testid="explorer"]')?.contains(document.activeElement);
+        store?.setExplorerOpen(!store.explorerOpen);
+        await tick();
+        if (had) focusTabs();
+      },
+    },
     filter: {
       can: ready,
       run: async () => {
@@ -407,6 +422,7 @@
           <div
             class="slot"
             class:away={!group}
+            inert={covered}
             style={slotStyle(group)}
             role={group ? 'tabpanel' : undefined}
             aria-label={group?.selected?.title}
@@ -428,11 +444,11 @@
         {/each}
 
         {#each transcripts as t (t.key)}
-          {@const sessionId = t.summary.id}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="slot"
             class:away={!t.group}
+            inert={covered}
             style={slotStyle(t.group)}
             role={t.group ? 'tabpanel' : undefined}
             aria-label={t.group?.selected?.title}
@@ -444,8 +460,7 @@
               {store}
               summary={t.summary}
               error={store.tabErrors[t.key] ?? null}
-              onresume={() => store?.resume(sessionId)}
-              place={placeOf(sessionId)}
+              place={placeOf(t.summary.id)}
             />
           </div>
         {/each}
@@ -454,7 +469,7 @@
           {@const tab = group.selected}
           {#if !tab}
             {@const waiting = store.sections.waiting.slice(0, EMPTY_WAITING)}
-            <div class="slot empty" data-testid="sessions-empty">
+            <div class="slot empty" inert={covered} data-testid="sessions-empty">
               <div class="ui-empty">
                 <h2>No session open</h2>
                 <p>
@@ -474,12 +489,7 @@
                     {#each waiting as s (s.id)}
                       <li>
                         <button type="button" class="ui-row" onclick={(e) => store?.openSession(s.id, { preview: true, pointer: byPointer(e) })}>
-                          <StateGlyph glyph={glyphOf(s)} urgent={s.phase === 'last' && s.burning} />
-                          <span class="ui-truncate name">{store.titleOf(s.id)}</span>
-                          <span class="ui-truncate ui-muted">{folderName(store.folderOf(s.id))}</span>
-                          {#if s.phase !== 'none'}
-                            <span class="ui-count" data-phase={s.phase}>{cacheWords(s, store.now)}</span>
-                          {/if}
+                          <SwitcherPlace {store} tab={sessionTab(s.id)} />
                         </button>
                       </li>
                     {/each}
@@ -491,10 +501,7 @@
                     {#each lately as s (s.id)}
                       <li>
                         <button type="button" class="ui-row" onclick={(e) => store?.openSession(s.id, { preview: true, pointer: byPointer(e) })}>
-                          <StateGlyph glyph="past" />
-                          <span class="ui-truncate name">{store.titleOf(s.id)}</span>
-                          <span class="ui-truncate ui-muted">{folderName(s.projectDir)}</span>
-                          <span class="ui-muted ui-num when">{relativeTime(s.lastActivityMs, store.now)}</span>
+                          <SwitcherPlace {store} tab={sessionTab(s.id)} />
                         </button>
                       </li>
                     {/each}
@@ -579,7 +586,8 @@
     <div class="ui-empty" role="alert">
       <h2>The Sessions view could not start</h2>
       <p>{startError}</p>
-      <p>Reload the window to try again.</p>
+      <p>What runs in this window keeps running.</p>
+      <button type="button" class="ui-btn" onclick={() => location.reload()}>Reload the window</button>
     </div>
   {/if}
 </div>
@@ -673,12 +681,8 @@
     padding: 0;
     list-style: none;
   }
-  .empty .name {
-    flex: 1;
-    color: var(--fg);
-  }
-  .empty .when {
-    flex: none;
+  .empty .ui-row {
+    font-size: var(--fs-sm);
   }
   .loading {
     margin: 0;

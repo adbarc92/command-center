@@ -110,14 +110,13 @@ describe('a colour that is only for shapes', () => {
       .filter(([, , body]) => new RegExp(`(?:^|[\\s;])${property}:\\s*var\\(--${token}\\)`).test(body))
       .map(([, selector]) => selector.replace(/\/\*[^]*?\*\//g, '').trim().replace(/\s+/g, ' '));
 
-  it('is never the colour of words: --wait-mark colours state marks, --heat the fuse', () => {
+  it('is never the colour of words: --wait-mark colours state marks', () => {
     expect(rules('color', 'wait-mark')).toEqual([".ui-state[data-state='approval'], .ui-state[data-state='turn']"]);
-    expect(rules('color', 'heat-(?:hot|warm|cooling|cold)')).toEqual([]);
   });
 
   it('and words’ colour is not that of a dot: in the light theme it looks brown', () => {
     expect(rules('background', 'st-waiting')).toEqual([]);
-    expect(rules('background', 'wait-mark')).toEqual(['.ui-wait-dot', ".ui-dot[data-tone='waiting']"]);
+    expect(rules('background', 'wait-mark')).toEqual(['.ui-wait-dot']);
   });
 
   it('nor is the accent the colour of words on its own wash', () => {

@@ -221,7 +221,7 @@
             {/if}
           </span>
           {#if onresume}
-            <button type="button" class="ui-btn small" class:primary={!elsewhere} onclick={onresume}>Resume</button>
+            <button type="button" class="ui-btn small" onclick={onresume}>Resume</button>
           {/if}
           <button type="button" class="ui-btn small" onclick={onclose}>Close</button>
         </div>

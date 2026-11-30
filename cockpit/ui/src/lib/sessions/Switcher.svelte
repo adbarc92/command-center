@@ -103,7 +103,7 @@
         const { key } = chosen;
         if (!store.viewOf(key)) return; // gone meanwhile
         const id = key.slice(2);
-        return goTo(store, () => {
+        return goTo(store, { pointer }, () => {
           if (beside) store.openToSide(key, { pointer });
           else if (key.startsWith('s:')) store.openSession(id, { preview: true, pointer });
           else store.openTerminal(id, { pointer });
@@ -113,11 +113,11 @@
         workbench.run(chosen.command, { pointer });
         return;
       case 'history':
-        workbench.show('sessions');
+        workbench.show('sessions', { pointer });
         store.openHistory({ query: chosen.query });
         return;
       default:
-        workbench.show('sessions');
+        workbench.show('sessions', { pointer });
         workbench.newSession = chosen.kind === 'folder' ? { folder: chosen.path } : {};
     }
   }

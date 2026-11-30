@@ -25,6 +25,14 @@ describe('finding sessions', () => {
     expect(findSessions('MAIN claude-test', 9).total).toBe(5);
   });
 
+  it('finds the sessions of a folder by the name it was given, in History as well', () => {
+    const list = [summary({ id: 'a', title: 'Fix rounding', projectDir: 'C:/work/x1' }), summary({ id: 'b', projectDir: 'C:/work/x2' })];
+    const found = buildSearch(list, groupProjects(list, [], [{ path: 'C:/work/x1', name: 'Ledger', pinned: false, hidden: false }]));
+    expect(ids(found.findSessions('ledger round', 9).sessions)).toEqual(['a']);
+    expect(ids(found.filterSessions({ ...anyHistory, query: 'LEDGER' }))).toEqual(['a']);
+    expect(found.findSessions('ledger zzz', 9).total).toBe(0);
+  });
+
   it('puts the best title first, and the newest among equals', () => {
     expect(ids(index(sessions).findSessions('connect', 9).sessions)).toEqual(['start', 'word', 'inside', 'folder']);
   });

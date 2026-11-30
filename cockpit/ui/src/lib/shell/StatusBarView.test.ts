@@ -28,17 +28,17 @@ describe('StatusBarView.svelte', () => {
     expect(right.map((el) => el.textContent?.trim())).toEqual(['Cache 4:10']);
   });
 
-  it('gives an item with a tone a leading dot in that tone, and a plain item none', () => {
+  it('gives an item with a state a leading mark of that state, and a plain item none', () => {
     statusBar.set('sessions', [
-      { id: 'a', text: 'Working', tone: 'working' },
+      { id: 'a', text: 'Working', glyph: 'working' },
       { id: 'b', text: 'Plain' },
     ]);
     const { getByTestId } = render(StatusBarView);
     const [toned, plain] = getByTestId('status-left').querySelectorAll('[data-testid="status-item"]');
-    const dot = toned.querySelector('.ui-dot');
-    expect(dot?.getAttribute('data-tone')).toBe('working');
-    expect(toned.firstElementChild).toBe(dot); // the dot leads
-    expect(plain.querySelector('.ui-dot')).toBeNull();
+    const mark = toned.querySelector('.ui-state');
+    expect(mark?.getAttribute('data-state')).toBe('working');
+    expect(toned.firstElementChild).toBe(mark); // the mark leads
+    expect(plain.querySelector('.ui-state')).toBeNull();
   });
 
   it('tells the shell whose item was clicked before running the item’s own handler', async () => {

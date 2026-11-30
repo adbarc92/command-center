@@ -18,12 +18,10 @@
     store: SessionsStore;
     nav: ExplorerNav;
     sections: LiveSection[];
-    /** A folder's name, as shown. */
-    placeOf: (path: string) => string;
     /** Open a row's menu under one of its buttons. */
     onmenu: (key: string, under: HTMLElement) => void;
   }
-  let { store, nav, sections, placeOf, onmenu }: Props = $props();
+  let { store, nav, sections, onmenu }: Props = $props();
 
   function openTerminal(event: MouseEvent, pty: PtyInfo) {
     const pointer = byPointer(event);
@@ -43,7 +41,7 @@
 
 {#snippet rows(list: LiveSection['sessions'])}
   {#each list as standing (standing.id)}
-    <ExplorerLiveRow {store} {nav} {standing} place={placeOf(store.folderOf(standing.id))} {onmenu} />
+    <ExplorerLiveRow {store} {nav} {standing} {onmenu} />
   {/each}
 {/snippet}
 
@@ -79,7 +77,7 @@
               <span class="lines">
                 <span class="ui-truncate title">{title}</span>
                 <span class="second">
-                  <span class="ui-truncate">{placeOf(pty.cwd)}</span>
+                  <span class="ui-truncate">{store.nameOfFolder(pty.cwd)}</span>
                   {#if !pty.alive}<span class="end">ended</span>{/if}
                 </span>
               </span>

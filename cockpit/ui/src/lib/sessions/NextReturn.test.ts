@@ -84,6 +84,7 @@ describe('Next', () => {
     workbench.store!.setAside('turn', false);
     // Behind Settings, it is not where the operator is.
     workbench.show('settings');
+    workbench.store!.setActive(false);
     await settle();
     expect(next().textContent).toContain('Next: Has finished');
     await click(next());

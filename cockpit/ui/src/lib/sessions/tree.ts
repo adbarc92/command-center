@@ -14,8 +14,6 @@ import type { PtyInfo, SessionSummary, Workspace } from './types';
 
 export const RECENT_WINDOW_MS = 14 * 86_400_000;
 export const PER_PROJECT_LIMIT = 5;
-/** How many more sessions one "Show more" click reveals. */
-export const SHOW_MORE_STEP = 50;
 /** Per-project limit while a filter is active. */
 export const FILTER_PROJECT_LIMIT = 5;
 /** Most session rows a filtered tree returns in total; the rest are counted only. */
@@ -44,7 +42,7 @@ export interface ProjectNode {
   /** The operator hid the folder; it is here only for what is still running in it. */
   hidden: boolean;
   isWorkspace: boolean;
-  /** Outside the recency window and not pinned: shown only under "Older projects". */
+  /** Outside the recency window and not pinned: shown only under "older folders". */
   older: boolean;
   collapsed: boolean;
   lastActivityMs: number;
@@ -63,7 +61,7 @@ export interface ProjectNode {
 
 export interface ProjectTree {
   projects: ProjectNode[];
-  /** Projects held back behind "Older projects". 0 while they are shown or a filter is on. */
+  /** Projects held back behind "older folders". 0 while they are shown or a filter is on. */
   olderCount: number;
   filtering: boolean;
   /** While filtering: matching sessions left out because the tree hit its row cap. */
@@ -75,8 +73,6 @@ export interface TreeOptions {
   filter?: string;
   recentWindowMs?: number;
   perProjectLimit?: number;
-  /** Per-project limits raised by "Show more", keyed by project key. */
-  limits?: Readonly<Record<string, number>>;
   showOlder?: boolean;
   /** Projects the operator collapsed. */
   collapsed?: ReadonlySet<string>;
@@ -200,7 +196,7 @@ export function buildTree(groups: readonly ProjectGroup[], options: TreeOptions)
 
 function defaultTree(groups: readonly Shown[], options: TreeOptions): ProjectTree {
   const windowMs = options.recentWindowMs ?? RECENT_WINDOW_MS;
-  const baseLimit = options.perProjectLimit ?? PER_PROJECT_LIMIT;
+  const limit = options.perProjectLimit ?? PER_PROJECT_LIMIT;
   const cutoff = options.nowMs - windowMs;
   const projects: ProjectNode[] = [];
   let olderCount = 0;
@@ -214,7 +210,6 @@ function defaultTree(groups: readonly Shown[], options: TreeOptions): ProjectTre
     const collapsed = older
       ? !(options.opened?.has(g.key) ?? false)
       : (options.collapsed?.has(g.key) ?? false);
-    const limit = options.limits?.[g.key] ?? baseLimit;
     const sessions = collapsed ? [] : sliceSessions(g.sessions, limit, options.hostedIds);
     projects.push({
       key: g.key,
@@ -260,7 +255,7 @@ ${displayText(g.path)}`.toLowerCase();
       : g.terminals.filter((t) => matchesWords(terminalTitle(t).toLowerCase(), rest));
     if (!folderMatches && sessions.length === 0 && terminals.length === 0) continue;
 
-    const limit = Math.min(options.limits?.[g.key] ?? FILTER_PROJECT_LIMIT, rowsLeft);
+    const limit = Math.min(FILTER_PROJECT_LIMIT, rowsLeft);
     const shown = sessions.slice(0, limit);
     // Past the row cap a project would be a bare heading; count its matches instead.
     if (shown.length === 0 && sessions.length > 0 && terminals.length === 0) {
@@ -269,7 +264,7 @@ ${displayText(g.path)}`.toLowerCase();
     }
     rowsLeft -= shown.length;
     const beyondLimit = sessions.length - shown.length;
-    // What the per-project limit holds back can be revealed; what the row cap holds back cannot.
+    // History shows what the per-project limit holds back; what the row cap holds back is only counted.
     const revealable = rowsLeft > 0 ? beyondLimit : 0;
     truncatedCount += beyondLimit - revealable;
 

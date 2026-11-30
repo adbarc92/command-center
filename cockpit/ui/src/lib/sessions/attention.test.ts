@@ -91,6 +91,24 @@ describe('where a session stands', () => {
     const past = { pty: null, live: null, status: { status: 'idle' as const, reason: 'Not running here' } };
     expect(standing({ ...past, summary: cold }).phase).toBe('none');
     expect(standing({ ...past, summary: summary({ cache: cache(-20 * MIN) }) }).phase).toBe('cold');
+    // For an hour after it expired, to the millisecond.
+    const expired = (agoMs: number) => standing({ ...past, summary: summary({ cache: cache(-agoMs, 300) }) });
+    expect([expired(0), expired(3_600_000), expired(3_600_001)].map((s) => s.phase)).toEqual(['cold', 'cold', 'none']);
+    expect([expired(0), expired(3_600_001)].map((s) => cacheWords(s, T0))).toEqual(['cold just now', '']);
+  });
+
+  it('counts down from the last touch plus the lifetime, the same for 5 minutes and an hour', () => {
+    const touched = (agoMs: number, ttlSeconds: number) =>
+      standing({ summary: summary({ cache: { lastTouchMs: T0 - agoMs, ttlSeconds, cachedTokens: 1 } }) });
+    expect(touched(MIN, 300)).toMatchObject({ remainingMs: 4 * MIN, fraction: 0.8 });
+    expect(cacheWords(touched(MIN, 300), T0)).toBe('4:00 left');
+    expect([touched(150_000, 300), touched(1_800_000, 3600)].map((s) => s.fraction)).toEqual([0.5, 0.5]);
+    expect(touched(10 * 3_600_000, 3600)).toMatchObject({ remainingMs: null, fraction: 0, phase: 'cold' });
+  });
+
+  it('follows the countdown through a whole 5 minute lifetime', () => {
+    const at = (leftMs: number) => waiting('a', leftMs, {}, 300).phase;
+    expect([300_000, 60_001, 60_000, 1, 0].map(at)).toEqual(['warm', 'warm', 'last', 'last', 'cold']);
   });
 
   it('counts a cache touched in the future as full, and ignores one without a lifetime', () => {

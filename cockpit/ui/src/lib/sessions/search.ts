@@ -2,7 +2,7 @@
 // them. Every word must be somewhere in the text. Pure; the lower-cased text of each session is
 // kept with the session object, so a poll that changes one of them costs one.
 
-import { displayText, projectKey, sessionTitle } from './format';
+import { displayText, folderName, projectKey, sessionTitle } from './format';
 import type { ProjectGroup } from './tree';
 import type { SessionSummary } from './types';
 
@@ -87,10 +87,18 @@ export function buildSearch(sessions: readonly SessionSummary[], groups: readonl
     .filter((g) => g.path && !g.hidden)
     .map(({ key, path, name }) => ({ key, path, name, title: name.toLowerCase(), text: `${name}\n${displayText(path)}`.toLowerCase() }));
 
+  // The names that operators gave to folders. A folder's own name is in its path already.
+  const given = new Map(groups.filter((g) => g.name !== folderName(g.path)).map((g) => [g.key, g.name.toLowerCase()]));
+  const matches = (s: SessionSummary, words: readonly string[]): boolean => {
+    if (sessionMatches(s, words)) return true;
+    const name = given.get(entryOf(s).folderKey);
+    return name !== undefined && sessionMatches(s, words.filter((w) => !name.includes(w)));
+  };
+
   return {
     findSessions(query, limit) {
       const words = queryWords(query);
-      const found = newest.filter((s) => sessionMatches(s, words));
+      const found = newest.filter((s) => matches(s, words));
       const ordered = words.length ? best(found, (s) => entryOf(s).title, words) : found;
       return { sessions: ordered.slice(0, limit), total: found.length };
     },
@@ -104,7 +112,7 @@ export function buildSearch(sessions: readonly SessionSummary[], groups: readonl
     filterSessions({ query, folder, source }) {
       const words = queryWords(query);
       return newest.filter(
-        (s) => (!folder || entryOf(s).folderKey === folder) && (!source || s.source === source) && sessionMatches(s, words),
+        (s) => (!folder || entryOf(s).folderKey === folder) && (!source || s.source === source) && matches(s, words),
       );
     },
   };

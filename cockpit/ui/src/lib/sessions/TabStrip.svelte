@@ -4,13 +4,15 @@
   import { tick, untrack } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Columns2 from '@lucide/svelte/icons/columns-2';
-  import Rows2 from '@lucide/svelte/icons/rows-2';
   import Square from '@lucide/svelte/icons/square';
+  import SquareSplitHorizontal from '@lucide/svelte/icons/square-split-horizontal';
+  import SquareSplitVertical from '@lucide/svelte/icons/square-split-vertical';
   import X from '@lucide/svelte/icons/x';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
   import { displayText } from './format';
   import { tabDrag } from './group-drag.svelte';
   import { DRAG_FROM_PX, dropAt, type GroupBox } from './group-drop';
+  import { fitsRow } from './groups';
   import GroupTabList from './GroupTabList.svelte';
   import { byPointer } from './guard';
   import StateGlyph from './StateGlyph.svelte';
@@ -117,24 +119,23 @@
 
   function menuItems(tab: TabView): MenuItem[] {
     const at = group.tabs.findIndex((t) => t.key === tab.key);
-    const by = () => ({ pointer: byMouse });
-    const items: MenuItem[] = [{ label: 'Close tab', onselect: () => void close(tab, byMouse) }];
+    const items: MenuItem[] = [{ label: 'Close tab', onselect: (e) => void close(tab, byPointer(e)) }];
     if (store.previewTab === tab.key) items.push({ label: 'Keep open', onselect: () => store.keepTab(tab.key) });
-    items.push({ label: 'Open to the side', disabled: !canSplit(tab), onselect: () => toSide(tab, byMouse) });
+    items.push({ label: 'Open to the side', disabled: !canSplit(tab), onselect: (e) => toSide(tab, byPointer(e)) });
     for (const other of store.tabGroups) {
       if (other.index === group.index) continue;
       items.push({
         label: `Move to group ${other.index + 1}`,
-        onselect: () => store.moveTab(tab.key, other.index, undefined, by()),
+        onselect: (e) => store.moveTab(tab.key, other.index, undefined, { pointer: byPointer(e) }),
       });
     }
     if (group.tabs.length > 1) {
       items.push(
-        { label: 'Move left', disabled: at <= 0, onselect: () => store.moveTab(tab.key, group.index, at - 1, by()) },
+        { label: 'Move left', disabled: at <= 0, onselect: (e) => store.moveTab(tab.key, group.index, at - 1, { pointer: byPointer(e) }) },
         {
           label: 'Move right',
           disabled: at === group.tabs.length - 1,
-          onselect: () => store.moveTab(tab.key, group.index, at + 1, by()),
+          onselect: (e) => store.moveTab(tab.key, group.index, at + 1, { pointer: byPointer(e) }),
         },
       );
     }
@@ -149,8 +150,6 @@
     });
     return items;
   }
-  /** Whether the menu's last choice was made with the mouse. */
-  let byMouse = false;
 
   function oncontextmenu(event: MouseEvent, tab: TabView) {
     event.preventDefault();
@@ -354,7 +353,7 @@
         <span class="ui-num">{group.tabs.length}</span><ChevronDown size={13} aria-hidden="true" />
       </button>
     {/if}
-    {#if group.index === 0 && store.layout.groups.length === 2}
+    {#if group.index === 0 && store.layout.groups.length === 2 && fitsRow(store.stage)}
       {@const stack = store.direction === 'row'}
       <button
         type="button"
@@ -363,7 +362,7 @@
         title={stack ? 'Put the groups one above the other' : 'Put the groups side by side'}
         onclick={() => store.setSplitChoice(stack ? 'column' : 'row')}
       >
-        {#if stack}<Rows2 size={15} aria-hidden="true" />{:else}<Columns2 size={15} aria-hidden="true" />{/if}
+        {#if stack}<SquareSplitVertical size={15} aria-hidden="true" />{:else}<SquareSplitHorizontal size={15} aria-hidden="true" />{/if}
       </button>
     {/if}
     {#if many}
@@ -401,16 +400,13 @@
 {/if}
 
 {#if menu}
-  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-  <div class="menu" onclickcapture={(e) => (byMouse = byPointer(e))}>
-    <ContextMenu
-      x={menu.x}
-      y={menu.y}
-      label={`Actions for ${menu.tab.title}`}
-      items={menuItems(menu.tab)}
-      onclose={() => (menu = null)}
-    />
-  </div>
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    label={`Actions for ${menu.tab.title}`}
+    items={menuItems(menu.tab)}
+    onclose={() => (menu = null)}
+  />
 {/if}
 
 {#if label}
@@ -513,9 +509,6 @@
     margin-left: -1px;
     background: var(--accent);
     pointer-events: none;
-  }
-  .menu {
-    display: contents;
   }
   .carried {
     position: fixed;

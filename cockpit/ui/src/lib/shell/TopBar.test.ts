@@ -71,9 +71,9 @@ describe('TopBar.svelte', () => {
     const onselect = vi.fn();
     const { getByTestId } = mount('sessions', onselect);
     await fireEvent.click(getByTestId('nav-archive'));
-    expect(onselect).toHaveBeenCalledWith('archive');
+    expect(onselect).toHaveBeenCalledWith('archive', { pointer: false });
     await fireEvent.click(getByTestId('nav-settings'));
-    expect(onselect).toHaveBeenLastCalledWith('settings');
+    expect(onselect).toHaveBeenLastCalledWith('settings', { pointer: false });
   });
 
   it('moves focus along the bar with the arrow keys, Home and End, wrapping at the ends', async () => {
