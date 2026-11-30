@@ -7,6 +7,8 @@ const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const TURNS = /[\u202a-\u202e\u2066-\u2069]/g;
 /** What leaves no mark: the same characters as in format.ts, but for those that break a line. */
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+/** Of those, the ones that take up room: an address can seem to end at one. */
+const BLANK = /[\u115f\u1160\u2800\u3164\uffa0]/;
 const MAX_LABEL = 500;
 const MAX_PATH = 60;
 const MAX_ADDRESS = 300;
@@ -126,8 +128,10 @@ function misleads(label: string, before: string, after: string, url: URL): boole
   const mail = url.protocol === 'mailto:';
   const isMail = (text: string) => mail && `mailto:${text}`.toLowerCase() === url.href.toLowerCase();
   const text = plain(label);
-  // The address parser drops tabs and line breaks, which a reader does not.
-  const isAddress = !/[\s\p{Cc}]/u.test(trimmed) && SAFE_HREF.test(trimmed) && parse(trimmed)?.href === url.href;
+  if (BLANK.test(label)) return true;
+  // Only where the parser and a reader cannot differ: it drops tabs and line breaks, and keeps
+  // look-alikes of the slash.
+  const isAddress = PLAIN.test(trimmed) && SAFE_HREF.test(trimmed) && parse(trimmed)?.href === url.href;
   if (!isAddress && !isMail(trimmed)) {
     if (label.length > MAX_LABEL || /:\/\/\[/.test(text)) return true; // an IPv6 address
     if (namesAnother(text, text.length, url)) return true;
