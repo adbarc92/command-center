@@ -1,6 +1,6 @@
 ---
 stage: Build
-readiness: "session organizer only; first build and the Workbench design are on a branch, reviewed by automated passes; CI passed on Linux, macOS and Windows for the commit before the design; not operated by a person, not merged"
+readiness: "session organizer only; first build and the Workbench design merged to main (#100), reviewed by automated passes; CI passed; a trial by the owner on Windows is next; not released"
 updated: "2026-11-30"
 name: "Command Center"
 base_branch: "main"
@@ -29,22 +29,23 @@ through the external-source contract (roadmap O5), with the adapter on the other
 `plugins/session-state/` (a Claude Code plugin) and `tools/` stay. The vision is in
 [`command-center-vision.md`](command-center-vision.md) and the plan in [`ROADMAP.md`](ROADMAP.md).
 
-**The first build, with its new interface design, is on `feat/session-organizer`.** It is built, and the
-removal is complete on the same branch. The design pass (roadmap D) is done: on 2026-11-30 the owner
-chose the design called *Workbench*, with three behaviours (listed below), and it is merged into the
-branch (`4e7883e`). Three independent automated verifiers reported 31 defects. After the
+**The first build, with its new interface design, is merged to `main`** (#100, `e921450`, on the owner's
+instruction), and the removal with it. The design pass (roadmap D) is done: on 2026-11-30 the owner
+chose the design called *Workbench*, with three behaviours (listed below). Three independent automated verifiers reported 31 defects. After the
 repairs an independent recheck found 30 of them fixed and one partly (folder names are still cut on some
-rows), and ten new problems, none high; seven of those are fixed in `def858a`. CI passed on 2026-11-30 for `9d768a9`, the commit before the design was merged: it builds
+rows), and ten new problems, none high; seven of those are fixed in `def858a`. CI passed on 2026-11-30 for `ecf56b5`, the commit that was merged: it builds
 the app on Windows, macOS and Linux and runs the lint, type and test jobs on Linux.
 
 On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
 session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
-person has operated the new design, and no agent session has run in it.
+person has operated it. A second script ran one real Claude Code session in it, in which no
+approval was asked.
 
-**No person has operated the app. No interactive agent session has run inside it. The app has not been run
-on macOS or Linux** (there CI builds it, and on Linux runs the tests). Nothing is merged to `main` or
-released; `main` still holds an earlier and different application. A draft pull request (#100) is open.
-**The next step is the watched run on Windows (O2).**
+**No person has operated the app. It has not been run on macOS or Linux** (there CI builds it, and on Linux
+runs the tests). Nothing is released. **The next step is the owner's trial on Windows (O2):** they use it in
+place of their editor windows for a while, and what breaks is fixed before any new feature. Wanted after
+that, and not built: the conversation view and a softer look (O7, design drafted, not approved), metrics and
+benchmarks (O8), model providers (O9), the session hooks built in (O10), and a new name for the project.
 
 **What the first build (roadmap O1), with the Workbench design (D), contains:**
 
@@ -84,8 +85,8 @@ appear twice when a reloaded window re-attached. That is fixed: the contract now
 `offset` and `endOffset` in `types.ts`.)
 
 **Build order (set 2026-11-29; supersedes the 2026-07-16 order).**
-1. The first build (O1) — built; not yet operated by a person.
-2. A UI design pass (D) — done on 2026-11-30 on the branch; the owner chose Workbench.
+1. The first build (O1) — built and merged; not yet operated by a person.
+2. A UI design pass (D) — done and merged on 2026-11-30; the owner chose Workbench.
 3. Hardening and a watched smoke run (O2) — next: Windows, then macOS and Linux.
 4. Notifications when a session needs the operator (C8) and a plan-usage panel (C7).
 5. A session daemon (O4), so sessions survive the app exiting or updating.
@@ -98,11 +99,14 @@ Roadmap decision **P5** ("engine or environment?") is **resolved: environment**.
 sections, including the work parked earlier on 2026-11-29, moved with the engine.
 
 **Checked on 2026-11-30.** Nothing in it was watched by a person.
-- CI passed for `9d768a9` (the push and the pull request run), the commit before the design was merged.
+- CI passed for `ecf56b5` (the push and the pull request run; one Windows build was rerun after a packaging
+  tool's download failed its hash check).
   Its jobs: `fmt + clippy`, `svelte-check + tsc`, `vitest (cockpit/ui)` and `cargo test (workspace)` on
   Linux, and a Tauri build on Windows, macOS and Linux. CI runs no tests on Windows or macOS.
-- The Workbench design was reviewed by three independent automated verifiers; their 31 findings have been
-  addressed (`70e3caf`). This records the review; it is not a run of the app.
+- The Workbench design was reviewed by three independent automated verifiers, and the repairs rechecked (see
+  above). This records the review; it is not a run of the app.
+- On Windows 1,222 frontend tests and the type checks pass at `def858a`; format, clippy and the Rust tests
+  (155 passed, 2 ignored) at `df50fcb`, after which no Rust changed.
 
 **Checked on 2026-11-29, after the removal and the first round of review fixes, so before the later fixes
 and the design.** Nothing in it was watched by a person.
@@ -227,6 +231,19 @@ _Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56
 item D in the roadmap, done on the branch, may answer it), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-11-30 (later) — #100 merged; the owner's trial begins
+
+Ctrl+Tab and Ctrl+Shift+Tab now step through tabs in order and Shift+Enter sends a new line, after the
+owner's VS Code keys (`85db316`). An independent recheck of the Workbench repairs found one partly fixed and
+ten new problems; seven were fixed (`def858a`). A script ran the packaged app, and a second one a real Claude
+Code session in it: start, a turn, a new line, a reload, exit. Auto mode ran its command without asking, so
+no approval has been seen with a real agent. #100 was merged on the owner's instruction (`e921450`), which
+differs from the tested commit in nothing. Open pull requests then: none.
+
+Left open: shown folder names are cut on some rows; a saved split is lost if settings cannot be read at start
+and a tab is opened before; some custom key settings lose to the new defaults; the page's content policy
+blocks Tauri's faster channel, so the app uses the slower one; four layout fixes have no test.
 
 ### 2026-11-30 — The design pass: the owner chose Workbench, and it is built
 
