@@ -320,7 +320,7 @@ fn scan(dir: &Path, hosted: &[(u32, String)]) -> Vec<LiveSession> {
 /// `sessions_live {} -> LiveSession[]`
 ///
 /// It reads files and asks about processes, so it runs on the blocking pool. No live information
-/// is never an error.
+/// is never an error; only a read that did not finish is.
 #[tauri::command]
 pub async fn sessions_live(
     host: tauri::State<'_, Arc<PtyHost>>,
@@ -331,7 +331,8 @@ pub async fn sessions_live(
         scan(&dir, &host.live_pids())
     })
     .await;
-    Ok(sessions.unwrap_or_default())
+    // An empty answer would mean no agent is running, so a failed read must not look like one.
+    sessions.map_err(|e| format!("could not read the running sessions: {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------

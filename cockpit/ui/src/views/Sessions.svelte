@@ -24,6 +24,7 @@
   import { viewShortcut, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import Transcript from '../lib/sessions/Transcript.svelte';
+  import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
   import type { SessionSummary } from '../lib/sessions/types';
   import { statusBar, type StatusItem } from '../lib/shell/statusbar.svelte';
 
@@ -98,6 +99,13 @@
   // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
   // each stays with the summary it was last seen with, so it reads nothing while out of sight.
   const TRANSCRIPTS_KEPT = 8;
+  // Those that are dropped open again where they were left.
+  const transcriptPlaces = new Map<string, TranscriptPlace>();
+  function placeOf(sessionId: string): TranscriptPlace {
+    let place = transcriptPlaces.get(sessionId);
+    if (!place) transcriptPlaces.set(sessionId, (place = newTranscriptPlace()));
+    return place;
+  }
   let recent: string[] = [];
   const seenSummary = new Map<string, SessionSummary>();
   const transcripts = $derived.by(() => {
@@ -312,6 +320,7 @@
               summary={t.summary}
               error={store.tabErrors[t.key] ?? null}
               onresume={() => store?.resume(sessionId)}
+              place={placeOf(sessionId)}
             />
           </div>
         {/each}
@@ -348,7 +357,7 @@
     {/if}
 
     {#if newSession}
-      <NewSessionDialog {store} folder={newSession.folder} onclose={() => (newSession = null)} />
+      <NewSessionDialog {store} folder={newSession.folder} onclose={() => (newSession = null)} onlatefailure={(message) => (actionError = message)} />
     {/if}
 
     {#if confirmEnd}
