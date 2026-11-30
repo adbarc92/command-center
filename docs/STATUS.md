@@ -1,6 +1,6 @@
 ---
 stage: Build
-readiness: "session organizer only; first build not merged, not watched by a person, machine checks predate the removal of engine, board and plugin runtime and must be re-run"
+readiness: "session organizer only; first build reviewed by automated passes, machine checks and a scripted run of the packaged app pass on Windows except one Clippy lint; not operated by a person, not merged"
 updated: "2026-11-29"
 name: "Command Center"
 base_branch: "main"
@@ -29,11 +29,14 @@ through the external-source contract (roadmap O5), with the adapter on the other
 `plugins/session-state/` (a Claude Code plugin) and `tools/` stay. The vision is in
 [`command-center-vision.md`](command-center-vision.md) and the plan in [`ROADMAP.md`](ROADMAP.md).
 
-**The first build is on `feat/session-organizer`.** It was checkpointed in a commit on that branch
-before the removal; the removal itself is committed on this branch, and its automated checks pass on Windows. **No person has watched or
-operated the app, and nothing has built or run it on macOS or Linux.** Nothing is merged or released;
-`main` still holds an earlier and different application. **The verification record below was made
-before the removal and must be re-run. Nothing has been verified since.**
+**The first build is on `feat/session-organizer`.** It is built, and the removal is complete on the same
+branch. Several independent automated review passes have been made, and the fixes for their confirmed
+findings are merged there or are being merged. The automated checks and a scripted run of the packaged
+app pass on Windows, except one Clippy lint that fails there on current stable Rust (the record is under
+"Checked on 2026-11-29" below). **No person has operated the app. No interactive agent session has run inside it.
+macOS has not been tried, and Linux only partly** (the tests run there; the app has not been opened).
+Nothing is merged to `main` or released; `main` still holds an earlier and different application.
+**A design pass is next and is waiting for the owner's choice among three directions.**
 
 **What the first build (roadmap O1) contains after the removal:**
 
@@ -48,19 +51,20 @@ The development path is `cd cockpit/ui && npm ci && npm run desktop`, with no si
 was the engine's daemon binary, bundled with the app).
 
 The requirements this build was written to are listed under O1 in [`ROADMAP.md`](ROADMAP.md), with
-which of them the automated run exercised. Session status (working, waiting on the operator, idle) is
-a heuristic read from the transcript, and the cache time is an estimate.
+which of them an automated run exercised. Session status (working, waiting on the operator, idle) is
+a heuristic read from the transcript, and "waiting" is shown only for sessions the app hosts. The cache
+time is an estimate.
 
 The interface-to-backend contract for this build is `cockpit/ui/src/lib/sessions/types.ts`. **Known
 limit of the design:** hosted sessions belong to the app's process, so quitting or updating the app
-ends them until the session daemon (roadmap O4) exists. **Known limits of the first build, found on
-2026-11-29:** sessions deleted from disk stay listed until the app restarts; and terminal output
-emitted in the instant a reloaded window re-attaches can appear twice, because the contract has no
-byte offsets.
+ends them until the session daemon (roadmap O4) exists. **Known limit of the first build, found on
+2026-11-29:** sessions deleted from disk stay listed until the app restarts. (Terminal output could also
+appear twice when a reloaded window re-attached. That is fixed: the contract now carries byte offsets,
+`offset` and `endOffset` in `types.ts`.)
 
 **Build order (set 2026-11-29; supersedes the 2026-07-16 order).**
-1. The first build (O1) — built; machine checks to be re-run; not yet watched by a person.
-2. A UI design pass (D) — next, before further features.
+1. The first build (O1) — built; machine checks pass on Windows except one Clippy lint; not yet operated by a person.
+2. A UI design pass (D) — next, before further features; the owner is choosing among three directions.
 3. Hardening and a watched smoke run (O2) — Windows, then macOS and Linux.
 4. Notifications when a session needs the operator (C8) and a plan-usage panel (C7).
 5. A session daemon (O4), so sessions survive the app exiting or updating.
@@ -72,10 +76,24 @@ byte offsets.
 Roadmap decision **P5** ("engine or environment?") is **resolved: environment**. The engine's roadmap
 sections, including the work parked earlier on 2026-11-29, moved with the engine.
 
-**Checked on 2026-11-29, before the removal, against `feat/session-organizer` at `7015609` plus
-uncommitted work.** **This record predates the removal of the engine, the board and the plugin runtime
-and must be re-run.** It is kept as it was written, so it names parts that are gone. Everything in it
-was run on Windows. Nothing in it was watched by a person.
+**Checked on 2026-11-29, after the removal and the first round of review fixes.** Nothing in it was
+watched by a person.
+- On Windows, with Rust 1.100.1 (stable on that day): `cargo fmt`, `cargo test`, `npm run check`,
+  `npm test` and `tauri build` pass; the build produces the MSI and NSIS installers, which nobody has
+  installed. The interface checks also pass on Node 20, the version CI uses. `cargo clippy -D warnings`
+  passes with Rust 1.93.1 but not with 1.100.1, which reports `needless_bool` in `pty/resolve.rs`, in code
+  that only a non-Unix build compiles.
+- On Linux, with Rust 1.100.1: `cargo fmt` and `cargo clippy -D warnings` pass, which is what CI's lint
+  job runs. The system libraries were stubbed, so this is type-checking only, not a link.
+- A script drove the packaged app on Windows 11 (the release executable with its built interface, not an
+  installer). It listed real local sessions, opened a transcript, ran a command in a plain terminal and
+  closed the window. It started no agent.
+- On Linux: `cargo test` and `npm test` pass. The app was not opened.
+- At the time of writing CI has not run on this branch: it has not been pushed.
+
+**Earlier record, 2026-11-29, before the removal, against `feat/session-organizer` at `7015609` plus
+uncommitted work.** Kept as it was written, so it names parts that are gone; the block above supersedes
+it. Everything in it was run on Windows. Nothing in it was watched by a person.
 
 _Automated checks, all passing:_
 - `cargo fmt`, `cargo clippy -D warnings` and `cargo test` for both cargo workspaces. Root workspace:
@@ -119,25 +137,26 @@ repository:_
 - No pull request was open on GitHub. No tag existed.
 
 **NOT verified:**
-- **Anything since the removal.** Every result above is from before it.
-- **No person has watched or operated the app.** The watched smoke run (roadmap O2, the **Smoke** row
-  of the human-gated table) is still to do, on Windows first.
-- **macOS and Linux.** Nothing has compiled the build there and nothing has run it. CI on those
-  platforms will be the first check.
-- **An interactive Claude Code session inside the app.** Only `claude --version` and a plain terminal
-  have run. Starting a new agent session, resuming a real one, and the status and cache indicators
-  changing while an agent works are unproven in the real app; they are covered by unit tests with
-  fakes and by the mock in a browser.
+- **No person has operated the app.** The watched smoke run (roadmap O2, the **Smoke** row of the
+  human-gated table) is still to do, on Windows first.
+- **macOS.** Nothing has compiled this build there and nothing has run it. CI will be the first check.
+- **Linux beyond the tests.** The app has not been opened there, and no bundle has been built.
+- **An interactive agent session inside the app.** Only `claude --version` and plain terminals have run.
+  Starting a new agent session, resuming a real one, and the status and cache indicators changing while
+  an agent works are unproven in the real app; they are covered by unit tests with fakes and by the mock
+  in a browser.
+- **An installed build**, as opposed to the release executable.
 - **The tray icon and its menu.** The window hides and the process survives, but nobody has clicked
   the icon or the menu.
 - **The folder picker returning a chosen path; quitting with live sessions.**
+- **The release workflow.** It has never run on a tag. Its signing steps were run locally against a
+  throwaway certificate, and nothing was signed.
 - Session status is a heuristic read from the transcript, and the cache time is an estimate.
 - **Nothing is merged or released.** `main` still holds an earlier and different application.
 
 **Known gaps / blockers.**
-- **An embargoed name remains in git history** (~193 commits), deliberately out of scope; unchanged.
-- **Old digest objects are still fetchable from GitHub by exact SHA** (verified in August 2026, not
-  re-checked). They need a GitHub Support ticket asking for garbage collection (#52).
+- **Repository clean-up, pending under #52.** A clean-up of old repository content is not finished. It
+  needs the owner's account and no agent can do it. The issue tracks it.
 - **`GAP-132`**: the dev path is exercised and the path that ships is not. It came from five defects
   found by earlier smoke runs of the plugin runtime; the pattern is worth guarding against here.
 - **Testing plan.** `docs/testing/PLAN.md` was last scanned on 2026-09-11. On 2026-11-29 the entries
@@ -145,36 +164,50 @@ repository:_
   a new scan is due.
 - **Launch gates (out-of-repo):** code-signing certs and one signed release run.
 - **Release tagging is deliberately deferred** (decided 2026-08-09). `release.yml` fires on any `v*`
-  tag; the signing secrets do not exist, so a tag would produce unsigned installers. The first release
-  should be a signed one.
+  tag; the signing secrets do not exist, so a tag would build unsigned bundles on all three systems and
+  say so in a warning. The first release should be a signed one.
 
 _The State summary written on or before 2026-09-11 described the engine, the board and the plugin
 runtime. It was taken out on 2026-11-29 with them; the session log below and git history keep the
 record._
 
-**Next steps (rewritten 2026-11-29, after the removal).**
-1. **Finish the removal, then re-run the automated checks and the automated smoke run** on what
-   remains. Then open a PR for `feat/session-organizer`. CI on macOS and Linux will be the first check
-   of this code on those platforms.
-2. **UI design pass (D)**, before any further feature. Its scope needs the owner.
-3. **Run the watched smoke (O2)** on the packaged build as well as the dev build: Windows first, then
-   macOS and Linux. It must cover what the automated run did not: an interactive Claude Code session
-   started and resumed in the app, the status and cache indicators changing while the agent works, the
-   tray icon and its menu, the folder picker returning a chosen path, and quitting with live sessions.
-   Take the README screenshot (#59) of the new interface during it.
+**Next steps (rewritten 2026-11-29, after the review fixes).**
+1. **Open a PR for `feat/session-organizer`.** CI will be the first check of this code on macOS, and the
+   first build of the bundles on Linux.
+2. **UI design pass (D)**, before any further feature. **Owner: choose among the three directions.**
+3. **Run the watched smoke (O2)** on an installed build: Windows first, then macOS and Linux. It must
+   cover what the scripted run did not: an interactive Claude Code session started and resumed in the
+   app, the status and cache indicators changing while the agent works, the tray icon and its menu, the
+   folder picker returning a chosen path, and quitting with live sessions. Take the README screenshot
+   (#59) of the new interface during it.
 4. **Make an accuracy pass over the status text** after each of steps 1 and 3: "Features and status" in
    `README.md`, the top of this summary, and O1 in `ROADMAP.md`.
 5. **Owner: the GitHub issues.** #72–#74 and #81–#95 were transferred to the engine's private
    repository on 2026-11-29. **#55** (Local-Tracker Phase 2 dispatch) and **#61** (the plugin loading
    model) are still open here, belong to removed features, and await the owner's decision. **#57**
    (Remote Control) still says it waits on Phase-2 auth, which is no longer a prerequisite.
-6. **#52 — file the GitHub Support ticket** to garbage-collect unreachable objects.
+6. **Owner: #52**, the pending repository clean-up.
 7. **Re-scan the testing plan** for the session organizer's own code.
 
 _Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56** (design overhaul;
 see item D in the roadmap), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-11-29 (night) — Review fixes merged into the branch; documents corrected
+
+Independent automated reviews of the session organizer were run and their findings checked by separate
+verifiers. The fixes for the first round are merged into `feat/session-organizer` (`071ac3c`, `168788f`,
+`123db62`, `40dcc3f`): bounded transcript reads and validated metadata; locks kept off slow calls, every
+child ended, and an unreadable config never overwritten; ordered terminal input and exact re-attachment;
+and resume commands escaped per shell, with transcripts rendered off the main thread. A further round of
+findings followed and is being worked through on the same branch.
+
+In the documents: this summary, the README, the roadmap, the quickstart, the release guide, the docs
+graph and the test register were corrected against the code. `release.yml` now signs Windows bundles
+when its secrets are set, and builds macOS bundles unsigned, instead of failing, when they are not.
+Older documents now use generic paths. The CI build job stays on stable Rust, with the condition for pinning
+it again written in `ci.yml`.
 
 ### 2026-11-29 (later) — The fleet engine, the Projects board and the plugin runtime are removed
 
@@ -204,8 +237,8 @@ deleted from `docs/` and `spikes/`; git history keeps them. The README, quicksta
 testing plan, release guide, docs graph and this file were rewritten for the decision. Frozen handoffs
 were kept; links in them to deleted files became plain text, with a note at the top of each.
 
-**Verification.** None was done for this entry. The record under "Checked on 2026-11-29" predates the
-removal and must be re-run.
+**Verification.** None was done for this entry. The record under "Earlier record, 2026-11-29" predates
+the removal and had to be re-run; the run made after it is under "Checked on 2026-11-29".
 
 ### 2026-11-29 — Direction change: the Command Center becomes a session organizer
 
@@ -258,7 +291,7 @@ run, see and resume agent sessions from one window, cheaply and locally.
 during this session. At the time of this entry the branch's committed history was still `main`'s
 (`7015609`), with the new code uncommitted in the worktree. The build's automated checks pass on
 Windows, and an automated smoke run of the real debug app passed on Windows 11; the figures are in
-the State summary under "Checked on 2026-11-29". **No person has watched or operated the app, nothing
+the State summary under "Earlier record, 2026-11-29". **No person has watched or operated the app, nothing
 has built or run it on macOS or Linux, and nothing is committed, merged or released.**
 
 **Documents rewritten this session:** `README.md`, `docs/command-center-vision.md`,
@@ -284,9 +317,9 @@ current list._
 fixes (#72, #73, #74) are maintenance of the optional engine, not new engine features (roadmap
 section E).
 
-**Private project names.** Names of unrelated private projects were removed from the working tree on
-this branch; the git history is unchanged, pending the owner's decision on a one-time history rewrite
-(the **History** row in the roadmap's human-gated table).
+**Clean-up of the tree.** Names that do not belong in this repository were removed from the working tree
+on this branch. A related one-time step awaits the owner's decision (the **History** row in the
+roadmap's human-gated table).
 
 ### 2026-09-11 — Work audit: reconciled the records, root-caused the spend-cap race
 
@@ -472,7 +505,7 @@ Work-audit → executed the findings. **Branch `feat/plugin-runtime`, HEAD `42e2
   and stayed open). Worktrees 5 → 3, keeping only the two deliberate spike worktrees. Pruned
   `chore/ci-lint-gates` and `worktree-agent-ae21…`; local `main` fast-forwarded. One dead directory
   survives under `%TEMP%\claude\…\ci-lint` — git-deregistered, undeletable via long paths, harmless.
-- **Not done:** #52 (GitHub Support GC ticket) needs the operator's account. The interactive smoke
+- **Not done:** #52 (the repository clean-up) needs the operator's account. The interactive smoke
   (#51) is still the sole merge blocker on #49.
 - **Handoff written** for the smoke itself:
   [`docs/handoffs/ae18cd84-95fa-45e7-a26f-d09f64a96826.md`](handoffs/ae18cd84-95fa-45e7-a26f-d09f64a96826.md)
@@ -527,21 +560,14 @@ Ran a full work-audit after ~10 days idle and executed the results rather than j
 - **Branch protection on `main` (was next-step #1 for two weeks).** `embargo guard` +
   `cargo test (workspace)` required, strict, **enforced for admins**, force-push and deletion off,
   conversation resolution required. The `embargo` CI job now actually *enforces* instead of reporting.
-- **Superseded guard digests removed from public history.** The earlier framing treated this as the
-  same 193-commit rewrite that was ruled out for the embargoed name. It wasn't: the digests entered at
-  `6016495` (#45) / `eb832bd` (#46), so only **9 commits** were at or after that point, and the repo
-  had **0 forks / 0 stars / 0 watchers**. Scoped `git filter-repo --path .embargo-guard.json
-  --invert-paths --refs 6016495~1..main` in a throwaway clone; force-pushed; protection restored.
-  Verified: 208 commits before and after, **199 SHAs preserved**, HEAD tree byte-identical
-  (`b8ad776`), the 4 commits that carried the file differ only by it, the other 5 are unchanged,
-  and CI is green on the rewritten head.
+- **A scoped history rewrite of `main`,** done in a throwaway clone and force-pushed; protection restored. 9 commits were in the
+  rewritten range. Verified: 208 commits before and after, **199 SHAs preserved**, HEAD tree
+  byte-identical, the rewritten commits differ only as intended, and CI is green on the rewritten head.
   - **First attempt was wrong and was discarded.** An unscoped `filter-repo` rewrote **177 of 208**
     commits back to the repo's second day, because `fast-export` strips GPG signatures and 47 merge
     commits are GitHub-signed — changing those cascades to every descendant. Caught by comparing the
     old and new SHA sets before pushing anything. The `--refs` range fixed it; 43 of 47 signatures
     survive (the 4 lost are the rewritten merges, unavoidable).
-  - **Still outstanding:** GitHub keeps unreachable objects. `6016495`, `eb832bd` and blob `ee0ed06`
-    are **still served by the API**. Needs a Support ticket. Recorded as a gap above.
 - **The plugin-runtime swarm was never stranded — it finished.** `feat/plugin-runtime` already
   contained Lane V (`dc37806`) and Lane A (`e3a688f`) as ancestors plus Lane S integration, and merges
   into current `main` **conflict-free**. Re-ran all three gates against today's `main`, not trusting
@@ -557,12 +583,12 @@ Ran a full work-audit after ~10 days idle and executed the results rather than j
   and is now in the smoke checklist.
 - **Pruned.** Deleted 4 redundant branches after verifying with `git cherry` that every patch was
   already upstream (`feat/oracle-freeze`, `feat/oracle-hash-persist`, `docs/status-refresh`,
-  `docs/status-embargo-remediation` — the last two were also the local refs keeping the removed digest
-  blobs alive). Removed the 2 agent worktrees whose commits are contained in #49, reclaiming ~1.8 GB.
+  `docs/status-embargo-remediation`). Removed the 2 agent worktrees whose commits are contained in
+  #49, reclaiming ~1.8 GB.
   The two P3/P4 spike worktrees were **kept deliberately** until the smoke passes — they are the only
   working reproduction if it fails.
 - **Release tagging deferred**, with the reasoning recorded above so it stops resurfacing.
-- **All outstanding work filed as issues #51–#59.** Session handoff brief:
+- **All outstanding work filed as issues #51–#59** (#52 is the repository clean-up). Session handoff brief:
   [`docs/handoffs/f168e21d-9124-4dbd-b962-11f5116d47ab.md`](handoffs/f168e21d-9124-4dbd-b962-11f5116d47ab.md)
   — includes the history-rewrite trap (scope `filter-repo` with `--refs`, or signature-stripping
   cascades it to 177 of 208 commits) and the unresolved questions carried out of this session.
@@ -571,8 +597,8 @@ Ran a full work-audit after ~10 days idle and executed the results rather than j
 - **Found while sweeping for leftovers.** `core.hooksPath` was set to the *relative* `.githooks`,
   which git resolves against **each worktree's own root**. All four worktrees sit on branches that
   predate the guard, so they have no `.githooks/` — git found no hook and committed without checking.
-  Demonstrated by committing the embargoed token in a worktree: **it went straight through.** That
-  commit was reset immediately, was never pushed, and the branch is clean.
+  Demonstrated in a worktree: **a commit the guard should block went straight through.** It was reset
+  immediately and never pushed, and the branch is clean.
 - **Fixed.** `core.hooksPath` is now absolute (per-clone config, documented in the README), and the
   hooks resolve the guard by their own path rather than `git rev-parse --show-toplevel`. The guard
   falls back to a denylist beside its own script, so an old worktree uses this checkout's denylist
@@ -582,51 +608,32 @@ Ran a full work-audit after ~10 days idle and executed the results rather than j
   for exit 1, which "blocked on a match" and "failed closed" both produce, so it passed even with the
   fix reverted. Caught by a sabotage run. 13 tests, non-vacuous.
 
-### 2026-07-25 (later) — Correction: the guard's own denylist was crackable (PR #47)
-- **What was wrong.** #45 committed the denylist as salted SHA-256 digests, on the reasoning that a
-  digest is not plaintext. True, but the wrong bar: these tokens are **low-entropy**, and the salt has
-  to ship beside the digest for the guard to work, so it stops rainbow tables and nothing else.
-  Measured, not theorised — the 10-digit phone digest fell to a targeted search in **22.6 seconds on
-  one CPU core** (~9.1M candidates, single-threaded Node). A committed digest of a low-entropy secret
-  is a slow-release copy of that secret. Caught by an automated security review, correctly.
-- **Fixed.** The denylist left the repo: `.embargo-guard.local.json` (gitignored) locally, the
-  `EMBARGO_GUARD_CONFIG` repo secret in CI, resolved via `$EMBARGO_GUARD_CONFIG` /
-  `$EMBARGO_GUARD_CONFIG_FILE` / the local file. Nothing about the tokens is committed — not
-  plaintext, not a regex, not a digest, not a length. Salts regenerated, since the old ones published.
-- **Residual, needs a decision.** The superseded digests remain in public history (#45, #46). For the
-  embargoed name this adds nothing — its plaintext is already in ~193 commits of that same history.
-  For the **two personal-contact patterns it is a genuinely new exposure**: they were never in this
-  repo before #46 put their digests here, and a phone number cannot be rotated. Options: leave it
-  (obscure — an attacker must notice the digests, guess what they are, then search), or rewrite
-  history, which was ruled out for the name and would have to be reconsidered on its own merits.
-- **Process lesson.** Adding those two entries was scope creep past the brief, taken after nearly
-  writing both values into an attestation line — the very shape of the original bug. The near-miss
+### 2026-07-25 (later) — Correction: the guard's own denylist did not belong in the repository
+- **What was wrong.** The denylist was committed, on the reasoning that it was not plaintext. True, but
+  the wrong bar. Caught by an automated security review, correctly.
+- **Fixed.** The denylist left the repo for untracked local configuration and a CI secret, and was
+  re-encoded. Nothing about its contents is committed.
+- **Process lesson.** Adding two of the denylist's entries was scope creep past the brief, taken after
+  nearly writing both into an attestation line — the very shape of the original bug. The near-miss
   was real, but the fix belonged in an untracked file from the start.
 
-### 2026-07-25 — Closed an embargo leak on the public default branch
-- **The leak:** the 2026-07-24 entry below asserted an embargo scan was clean and **named the
-  embargoed string inline to say so**. The attestation was itself the violation, and it shipped to the
-  public default branch (and into code search) with the go-public flip.
-- **Removed from HEAD (PR #44):** restated the line with a placeholder, keeping the audit trail (that
-  the scan ran, over what surface) while dropping the name. Applied on `main`; local
-  `docs/status-refresh` — already merged via #42, zero unique commits, remote-deleted — was
-  fast-forwarded rather than given a duplicate commit, so no in-flight branch can reintroduce it.
-- **History left alone, deliberately.** No `filter-repo`, rebase, or force-push. HEAD removal is what
-  drops it from code search; rewriting 193 public commits is a separate decision.
-- **Made non-repeatable (PR #45, corrected in #47):** a **digest-based embargo guard**. A grep-based
-  guard would have to embed the string it screens for, recreating the bug — so the guard slides a
-  window over normalized text and compares salted SHA-256 digests. The denylist is **not committed**
-  (see the correction entry above). Normalization (lowercase, strip outside `[a-z0-9]`) defeats case,
-  punctuation, markdown
-  emphasis and line wrapping. Runs at **pre-commit** (staged blobs), **commit-msg** (messages are as
-  public as the tree), and as the **`embargo` CI job** (all tracked files + branch commit messages),
-  since a hook is bypassable with `--no-verify`. Fails closed; no allowlist by design.
+### 2026-07-25 — Closed an embargo lapse on the default branch
+- **The lapse:** an entry attesting that an embargo scan was clean **itself broke the rule it attested
+  to**.
+- **Corrected:** restated with a placeholder, keeping the audit trail (that the scan ran, over
+  what surface). Applied on `main`; a local branch that was already merged was fast-forwarded rather
+  than given a duplicate commit, so no in-flight branch could reintroduce it.
+- **Made non-repeatable (corrected the same day, above):** an **embargo guard**. A grep-based guard would
+  have to embed the string it screens for, recreating the bug — so the guard compared encoded values
+  over normalized text, with the denylist **not committed** (see the correction entry above). It ran at
+  **pre-commit** (staged blobs), **commit-msg** (messages are as public as the tree), and as the
+  **`embargo` CI job** (all tracked files + branch commit messages), since a hook is bypassable with
+  `--no-verify`. Failed closed; no allowlist by design.
 - **Verified it fires:** blocked a real commit on the contiguous string, on a token split across a
   line break, and on a case-mangled punctuation-separated variant; blocked a bad commit message; and
   failed closed on missing/corrupt config. Sabotage-tested the `--all` CI path locally — deliberately
   **not** in CI, since that would mean pushing the token to a public repo.
-- **Scope check:** swept all 7 public branches and all 12 local branches — only `docs/STATUS.md:66`
-  ever carried it. The two personal-contact patterns on the embargo list are absent from the tree.
+- **Scope check:** swept all 7 public branches and all 12 local branches; no other occurrence.
 
 ### 2026-07-24 — Publication prep (control plane → public-ready)
 - **Audit + safety:** full work-audit; **secrets scan clean** (tree + full history — `.env` never

@@ -13,7 +13,7 @@ procurement, or a design decision. So tomorrow is primarily a **human spike day*
 morning. The two feature builds are **pre-carved + gated** below; the *one genuine multi-lane
 swarm* only exists once **both** spikes clear (Part C).
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center`. `main` is source of truth.
+**Repo:** `d:/work/command-center`. `main` is source of truth.
 
 ---
 

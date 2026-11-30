@@ -181,8 +181,8 @@ import session_state.keying as k
 
 
 def test_path_to_slug_windows_drive():
-    s = k.path_to_slug(PureWindowsPath(r"D:\MajorProjects\CURRENT\command-center"))
-    assert s == "D--MajorProjects-CURRENT-command-center"
+    s = k.path_to_slug(PureWindowsPath(r"D:\work\command-center"))
+    assert s == "D--work-command-center"
 
 
 def test_canonical_project_root_collapses_worktree():
@@ -329,7 +329,7 @@ def test_vendoring_parity_with_recall():
     from pathlib import PureWindowsPath
     import session_state.keying as k
     samples = [
-        PureWindowsPath(r"D:\MajorProjects\CURRENT\command-center"),
+        PureWindowsPath(r"D:\work\command-center"),
         Path("/repo/.claude/worktrees/agent-x"),
         Path("/plain/project"),
     ]

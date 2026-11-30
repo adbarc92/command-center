@@ -12,7 +12,7 @@ launch lanes to a **daily-usable, self-launching desktop app**, by running one *
 then a **5-lane parallel swarm**. Then the only things left for launch are human-gated (spikes,
 API-key run, certs).
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center` (Windows; PowerShell + Bash). `main` @ `afb782d`.
+**Repo:** `d:/work/command-center` (Windows; PowerShell + Bash). `main` @ `afb782d`.
 
 ---
 

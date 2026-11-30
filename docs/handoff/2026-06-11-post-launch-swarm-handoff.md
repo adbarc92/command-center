@@ -11,7 +11,7 @@ spikes (P3, P4) gate the big feature builds, and a signed release needs certs yo
 a **small 2-lane parallel swarm** (deferred overlays + packaging hardening) that can run anytime,
 independent of the spikes.
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center` (Windows; PowerShell + Bash). `main` was
+**Repo:** `d:/work/command-center` (Windows; PowerShell + Bash). `main` was
 `affac36` at audit; **this plan assumes PRs #17–#21 have merged** (the launch swarm).
 
 ---

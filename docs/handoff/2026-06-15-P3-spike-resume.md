@@ -63,7 +63,7 @@ All paths absolute. Docker infra (postgres/redis/minio) was **left running** —
      **500 routes (need the `api` service):** `/dashboard`, `/queue`, `/calendar`; `/` 307→`/dashboard`→500.
 2. **Cockpit harness** (the worktree — NOT the main checkout):
    ```bash
-   cd "/d/MajorProjects/CURRENT/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
+   cd "/d/work/command-center/.claude/worktrees/agent-a709aaf1bcad07d41/cockpit/ui"
    npm run sidecar        # builds fleetd-serve sidecar (required before tauri build)
    npm run tauri dev      # compiles (~1.5 min cached), opens the GUI, fleetd on :8787
    ```

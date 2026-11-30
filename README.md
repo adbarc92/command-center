@@ -5,12 +5,14 @@
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![app: Tauri + Svelte](https://img.shields.io/badge/app-Tauri%20%C2%B7%20Svelte-24C8DB.svg)](cockpit/ui/)
 
-> **Status (2026-11-29).** The first build of the session organizer exists on the
-> `feat/session-organizer` branch. On the same day the owner removed three earlier parts of
-> the project from this repository (see [What was removed](#what-was-removed)). The checks
-> recorded below were made **before** that removal and must be run again. **No person has
-> watched or operated the app yet, nothing has built or run it on macOS or Linux, and it is
-> not merged or released.** `main` still holds an earlier and different application.
+> **Status (2026-11-29).** The first build of the session organizer is on the
+> `feat/session-organizer` branch. It has been reviewed by several independent automated
+> passes. Its automated checks, and a scripted run of the packaged app, pass on Windows,
+> except for one lint that fails there on current stable Rust.
+> **No person has operated the app, and no interactive agent session has run inside it.
+> macOS has not been tried, Linux only partly, and nothing is merged or released.** `main`
+> still holds an earlier and different application. A design pass is the next step, and is
+> waiting for the owner to choose among three directions.
 
 ---
 
@@ -48,9 +50,9 @@ Two terms are used throughout:
 ### In this build (on `feat/session-organizer`; not merged, not released)
 
 Each line is a requirement the build was written to. The marker 🧪 means the same thing on
-every line: **built, and checked by machine on Windows before the removal, but not yet
-watched or operated by a person.** The machine checks did not reach every line equally; the
-two lists after the features say what they covered and what they did not.
+every line: **built, and checked by machine on Windows, but not yet operated by a person.**
+The machine checks did not reach every line equally; the two lists after the features say
+what they covered and what they did not.
 
 - 🧪 **One window for all projects.** Sessions from every project folder appear in one
   sidebar, grouped by project.
@@ -58,12 +60,14 @@ two lists after the features say what they covered and what they did not.
   session's prompt cache expires, read from the session's own transcript. The cache
   lifetime is 5 minutes or 1 hour depending on the session, and the app reads which one
   applies. The figure is an estimate.
-- 🧪 **Session status.** Each session is marked as working, waiting on you, or idle. The
-  status is a heuristic read from the session's transcript.
+- 🧪 **Session status.** A session running in the app is marked as working, waiting on you,
+  or idle. A session running somewhere else, such as an editor, can only show working or
+  idle. The status is a heuristic read from the session's transcript.
 - 🧪 **Folders persist.** A project folder is added once and stays in the sidebar.
 - 🧪 **Sessions are hosted by the app, in terminals.** Closing the window does not end
-  them: the window hides to the system tray while sessions are live. Any past session
-  can be resumed in one action.
+  them: while sessions are live the window hides to the system tray, or is minimised where
+  a tray icon may not be visible (on Linux, always). Any past session can be resumed in
+  one action.
 - 🧪 **Local and private.** The app reads the data the agent already keeps on disk
   (`~/.claude` for Claude Code). There is no cloud service and no account.
 - 🧪 **Launch profiles and session sources.** Agent command-line tools are started
@@ -74,45 +78,34 @@ two lists after the features say what they covered and what they did not.
 - 🧪 **An IDE-style interface.** An activity bar, a sidebar, a tabbed main area, an
   inspector and a status bar. The layout is IDE-style; there is no code editor.
 
-**What was checked, before the removal** (2026-11-29, on Windows only; to be run again):
+**What was checked** (2026-11-29, by machine, with no person watching):
 
-- **The automated checks passed:** formatting, lint and tests for the app's Rust backend,
-  the interface's type checks and unit tests, and a production build of the interface.
-- **An automated smoke run of the real debug app passed on Windows 11.** A script drove
-  the real interface and the real backend against real local session data. No person was
-  watching the window. In that run:
-  - the session index read a store of a few thousand sessions (about 1.5–2.3 s for the
-    first scan, under 0.1 s afterwards), and the sidebar grouped them by project with cache
-    readouts such as `59m` and `cold`;
-  - opening a past session showed its transcript with a Resume action, and the inspector
-    showed its status and cache time;
-  - the Settings view rendered;
-  - a plain terminal started from the "New session" dialog ran a typed command and showed
-    its output;
-  - with that terminal live, a window close request hid the window and left the app and
-    the terminal running; after the terminal was ended, a close request exited the app
-    and left no child processes.
-- **A separate run of the backend alone** showed that the folder picker opens and returns
-  nothing on cancel; that the config file is read back as written and keeps fields it
-  does not know; and that `claude --version` runs through the terminal host.
+- **The automated checks pass on Windows, except one lint:** formatting and tests for the
+  app's Rust backend, the interface's type checks and unit tests, and a production build.
+  The exception is Clippy, Rust's lint tool. It passes with Rust 1.93, but current stable
+  (1.100) reports one style error in code that only Windows compiles.
+- **The Rust and interface tests pass on Linux.** The app itself has not been opened there.
+- **A scripted run of the packaged app passes on Windows 11.** The script drove the release
+  executable with its built interface. It listed real local sessions, opened a transcript,
+  ran a command in a plain terminal, and closed the window.
+- **Several independent automated reviews** read the code and tried to break it. Their
+  confirmed findings are fixed, or are being worked through, on the same branch.
 
 **Not yet checked:**
 
-- **This build as it now stands.** Every result above is from before the removal.
 - **A person using the app.** The watched smoke run is still to do, on Windows first.
-- **macOS and Linux.** Nothing has compiled or run this build there. CI on those platforms
-  will be the first check.
-- **An interactive Claude Code session inside the app.** Only `claude --version` and a
-  plain terminal have run in it. Starting a new agent session, resuming a real one, and
-  the status and cache indicators changing while an agent works were covered by unit
-  tests with fakes and by a mock in a browser, not in the real app.
-- **The tray icon and its menu.** The window hides and the process survives, but nobody
-  has clicked the icon or the menu.
-- **The folder picker returning a chosen path, and quitting with live sessions.**
+- **An interactive agent session inside the app.** Starting a new agent session, resuming a
+  real one, and the status and cache indicators changing while an agent works have not been
+  seen in the real app. They are covered by unit tests with fakes and by a mock in a browser.
+- **macOS.** Nothing has compiled or run this build there. CI will be the first check.
+- **Linux beyond the tests.** The app has not been opened there.
+- **Installing a build from this branch**, the tray icon's menu, the folder picker returning
+  a chosen path, and quitting with live sessions.
 
 ### Not started
 
-A UI design pass is next, before any further feature. Then: notifications when a session
+A UI design pass is next, before any further feature; the owner is choosing among three
+directions. Then: notifications when a session
 needs you, a plan-usage panel, a session daemon so that sessions survive the app itself
 exiting, a documented way for an external source to supply sessions, support for other
 agent tools, and remote control. The order is in [`docs/ROADMAP.md`](docs/ROADMAP.md).
@@ -226,8 +219,11 @@ The code and its documents remain in this repository's git history.
 | [`spikes/`](spikes) | The record of the experiments behind the session-state plugin |
 | [`docs/`](docs) | [Vision](docs/command-center-vision.md), [roadmap](docs/ROADMAP.md), [status](docs/STATUS.md) and design records; [`docs/ROUTER.md`](docs/ROUTER.md) is the way in |
 
-**Releases.** No tagged release exists. Signed release bundles are wired in CI
-([`release.yml`](.github/workflows/release.yml)) and wait on code-signing certificates.
+**Releases.** No tagged release exists. [`release.yml`](.github/workflows/release.yml) builds
+a draft release from a tag. It is written to sign the macOS and Windows bundles when the
+signing secrets are set, and to build them unsigned when they are not. No certificate
+exists yet and the workflow has never been run on a tag. See
+[`docs/release/signing-and-updates.md`](docs/release/signing-and-updates.md).
 
 **Where to look.** [`docs/STATUS.md`](docs/STATUS.md) is the living record of what is true
 today. [`docs/ROADMAP.md`](docs/ROADMAP.md) holds the build order and everything planned.

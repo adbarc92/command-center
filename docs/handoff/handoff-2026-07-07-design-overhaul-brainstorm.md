@@ -48,8 +48,8 @@ design in sections → write spec to `docs/superpowers/specs/2026-07-07-cockpit-
 
 ## Visual companion server (flaky in this VS Code env)
 
-- Start script: `C:\Users\barclay\.claude\plugins\cache\claude-plugins-official\superpowers\6.1.1\skills\brainstorming\scripts\start-server.sh`
-- Restart on same port/key with: `bash <script> --project-dir "/d/MajorProjects/CURRENT/command-center"`
+- Start script: `C:\Users\<user>\.claude\plugins\cache\claude-plugins-official\superpowers\6.1.1\skills\brainstorming\scripts\start-server.sh`
+- Restart on same port/key with: `bash <script> --project-dir "/d/work/command-center"`
   (reuses port **60390**, key `8877fe95…b720686`; the user's open tab reconnects itself).
 - It has died once between turns (bg task exit 127). On restart it makes a NEW session dir under
   `.superpowers/brainstorm/<pid>-<ts>/` — **re-copy `flavors.html` into the new `content/` dir**

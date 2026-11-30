@@ -4,7 +4,9 @@ The Command Center desktop app (Tauri 2 + Svelte 5): a single-window organizer f
 coding-agent sessions, Claude Code first. It lists the sessions on this machine grouped by
 project and runs each one in a terminal inside the window.
 
-This build is unreleased and has not had a watched smoke run.
+This build is unreleased. Its automated checks and a scripted run of the packaged app pass on
+Windows, except for one Clippy lint that fails there on current stable Rust (1.100). No person
+has operated it, and no interactive agent session has run inside it.
 
 ## Views
 

@@ -42,10 +42,11 @@ roadmap items in the `product` lane.
 
 1. **The session organizer's first build** (**O1**) — the new shell, the session index, hosted
    terminals, and the cache and status indicators. 🛠️ **Built on `feat/session-organizer` (not
-   merged). Its machine checks on Windows were made before the removal of the engine, the board and
-   the plugin runtime, and must be re-run. Not yet watched or operated by a person, and not yet built
-   or run on macOS or Linux.**
-2. **UI design pass** (**D**) — 💡 **next, before further features.**
+   merged) and reviewed by several independent automated passes. Its automated checks and a scripted
+   run of the packaged app pass on Windows, except one Clippy lint on current stable Rust. Not operated
+   by a person; no interactive agent session has run inside it; macOS not tried and Linux only partly.**
+2. **UI design pass** (**D**) — 💡 **next, before further features; waiting for the owner to choose
+   among three directions.**
 3. **Hardening and a watched smoke run** (**O2**) — on Windows, then macOS and Linux.
 4. **Notifications when a session needs the operator, and a plan-usage panel** (**O3** = **C8** + **C7**).
 5. **A session daemon** (**O4**) — so sessions survive the app itself exiting or updating.
@@ -84,14 +85,14 @@ spend, a product decision, or out-of-repo procurement.
 | # | Item | Why only you | Unblocks |
 |---|---|---|---|
 | ~~**P5**~~ | ✅ **RESOLVED 2026-11-29 — environment.** The question was "engine or environment?". The Command Center is the operator's environment, in a narrower form than the question imagined: a session board. The engine is no longer in this repository. | — | Done. |
-| **Smoke** | **Watched smoke run of the session organizer's first build** (O2). A person operates the built app on Windows, then macOS and Linux, and each result is recorded against a criterion written beforehand. **Still to do (2026-11-29).** An automated run exists: a script drove the real debug app on Windows 11 with no person watching (recorded in [`STATUS.md`](STATUS.md)). **That run was made before the engine, the board and the plugin runtime were removed, and must itself be re-run.** The watched run must add what it did not cover: a person seeing and operating the window; an interactive Claude Code session started in the app and a real one resumed, with the status and cache indicators changing while the agent works; the tray icon and its menu; the folder picker returning a chosen path; quitting with live sessions; and macOS and Linux, where nothing has built or run this build yet. | A watched/visual session on three operating systems. | Any claim that the first build works; every later step in the build order. |
-| **History** | **One-time rewrite of this repository's git history to match the cleaned tree.** The rewrite removes names of unrelated private projects. Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | A git history that matches the working tree. |
-| **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
+| **Smoke** | **Watched smoke run of the session organizer's first build** (O2). A person operates the built app on Windows, then macOS and Linux, and each result is recorded against a criterion written beforehand. **Still to do (2026-11-29).** An automated run exists: a script drove the packaged app on Windows 11 with no person watching (recorded in [`STATUS.md`](STATUS.md)). The watched run must add what it did not cover: a person seeing and operating the window; an interactive Claude Code session started in the app and a real one resumed, with the status and cache indicators changing while the agent works; the tray icon and its menu; the folder picker returning a chosen path; quitting with live sessions; an installed build; and macOS and Linux, where the app has not been opened. | A watched/visual session on three operating systems. | Any claim that the first build works; every later step in the build order. |
+| **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
+| **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
 
 **Status of the rest (2026-11-29):** the session organizer's first build (O1) exists on
-`feat/session-organizer`. The record of its machine checks is in [`STATUS.md`](STATUS.md) and predates
-the removal. No person has watched or operated it, nothing has built or run it on macOS or Linux, and
-nothing is merged or released; `main` still holds an earlier and different application. Remaining to a
+`feat/session-organizer`. The record of its machine checks is in [`STATUS.md`](STATUS.md). No person
+has operated it, macOS is untried, the app has not been opened on Linux, and nothing is merged or
+released; `main` still holds an earlier and different application. Remaining to a
 **first signed release** = D + O1 verified by O2 + certs + one signed release run.
 
 > **CI.** Actions is free for this public repository. `cargo test (workspace)` is the only required check
@@ -103,10 +104,10 @@ nothing is merged or released; `main` still holds an earlier and different appli
 ## O. Session organizer  ·  🛠️ first build built, watched run still to do  ·  lane: product
 
 The product, as decided on 2026-11-29. The order of these items is the build order above. O1 has been
-built and was checked by machine on Windows before the removal; no person has watched or operated it
-yet. The status of each later item is on its own heading.
+built, reviewed by automated passes and checked by machine on Windows; no person has operated it yet.
+The status of each later item is on its own heading.
 
-### O1. First build  ·  🛠️ built on `feat/session-organizer` · machine checks to be re-run · not yet watched by a person
+### O1. First build  ·  🛠️ built on `feat/session-organizer` · machine checks pass on Windows except one lint · not yet operated by a person
 
 The new shell, the session index, hosted terminals, and the cache and status indicators. The scope is
 the list of requirements the product is built to:
@@ -116,10 +117,12 @@ the list of requirements the product is built to:
 - **Prompt-cache status per session** in the sidebar: the time remaining until the cache expires, read
   from the session's own transcript. The cache lifetime is 5 minutes or 1 hour depending on the
   session, and the app reads which.
-- **Session status:** working, waiting on the operator, idle.
+- **Session status:** working, waiting on the operator, idle. As built, "waiting" is shown only for
+  sessions hosted by the app: for one running elsewhere, waiting cannot be told from ended.
 - **Folders persist:** a project is added once and stays.
 - **Sessions are hosted by the app, in terminals,** so closing the window does not end them (the
-  window hides to the tray while sessions are live), and any past session can be resumed in one action.
+  window hides to the tray while sessions are live, or is minimised where a tray icon may not be
+  visible), and any past session can be resumed in one action.
 - **Local and private:** the app reads the agent's existing local data (`~/.claude`), with no cloud
   service and no account.
 - **Launch profiles and session sources.** Agent CLIs are launched through configurable *launch
@@ -135,30 +138,29 @@ the list of requirements the product is built to:
 contract for this build is `cockpit/ui/src/lib/sessions/types.ts`.
 
 *Where that stands (2026-11-29):* **not met.** The watched run has not happened, so every requirement
-still waits on O2. What exists is machine evidence, on Windows only: the automated checks passed, and a
-script drove the real debug app through an automated smoke run with no person watching. **All of it was
-made before the engine, the board and the plugin runtime were removed, and must be re-run.** The
-figures are in [`STATUS.md`](STATUS.md).
+still waits on O2. What exists is machine evidence: the automated checks pass on Windows except one
+Clippy lint on current stable Rust, the tests pass on Linux, several independent automated reviews have been made, and a script drove the packaged app on
+Windows with no person watching. The record is in [`STATUS.md`](STATUS.md).
 
-- **Exercised by the automated run, still to be seen by a person:** one window with sessions grouped
-  by project; cache readouts in the sidebar; a past session's transcript with a Resume action, and its
-  status and cache time in the inspector; a plain terminal hosted by the app, which kept running when
-  a window close request hid the window; reading the agent's local data; the IDE-style shell with its
-  Sessions and Settings views. A separate run of the backend alone showed the config file reading back
-  as written.
+- **Exercised by an automated run on Windows, still to be seen by a person:** one window with sessions
+  grouped by project; cache readouts in the sidebar; a past session's transcript with a Resume action,
+  and its status and cache time in the inspector; a plain terminal hosted by the app, which kept running
+  when a window close request hid the window; reading the agent's local data; the IDE-style shell with
+  its Sessions and Settings views; the config file reading back as written.
 - **Not exercised in the real app by anything, so resting wholly on O2:** starting a new agent session
-  and resuming a real one (only `claude --version` and a plain terminal have run in the terminal
+  and resuming a real one (only `claude --version` and plain terminals have run in the terminal
   host); the status and cache indicators changing while an agent works (covered by unit tests with
   fakes and by a mock in a browser); the tray icon and its menu; adding a folder through the picker
   (it opens and returns nothing on cancel; a chosen path is unchecked); quitting with live sessions;
-  and everything on macOS and Linux.
+  and the app itself on macOS and Linux.
 - Session status is a heuristic read from the transcript, and the cache time is an estimate.
 
 ### D. UI design pass  ·  💡 next, before further features  ·  lane: product
 
 A design pass over the interface of the session organizer, after O1 and before any further feature is
-built. The scope is not written yet and needs the owner. Two documents in the repository describe the
-earlier product's interface and are history, not a brief for this:
+built. Three directions have been prepared, and the pass waits for the owner to choose one. Two
+documents in the repository describe the earlier product's interface and are history, not a brief for
+this:
 [`design/claude-design-brief.md`](design/claude-design-brief.md) and
 [`design/current-state.md`](design/current-state.md). Issue #56 (design overhaul) is the nearest
 existing issue.
@@ -169,8 +171,7 @@ Fix what the first build's own tests and first use turn up, then run a watched s
 operates the app while each result is recorded against a criterion written beforehand. **Windows
 first, then macOS and Linux.**
 
-- **Re-run the automated checks and the automated smoke run first.** The recorded ones predate the
-  removal.
+- **Re-run the automated checks and the scripted run first,** on the build the person will use.
 - **Smoke the packaged build, not only the dev build.** Earlier smoke runs of this shell found five
   defects of one shape: the dev path was exercised and the path that ships was not (`GAP-132` in
   [`testing/PLAN.md`](testing/PLAN.md)).

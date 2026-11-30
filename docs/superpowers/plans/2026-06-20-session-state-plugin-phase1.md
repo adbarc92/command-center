@@ -186,8 +186,8 @@ import path from "node:path";
 import * as k from "../src/keying.mjs";
 
 test("pathToSlug replaces separators and drive colon", () => {
-  assert.equal(k.pathToSlug("D:\\MajorProjects\\CURRENT\\command-center"),
-    "D--MajorProjects-CURRENT-command-center");
+  assert.equal(k.pathToSlug("D:\\work\\command-center"),
+    "D--work-command-center");
 });
 
 test("canonicalProjectRoot collapses .claude/worktrees/<name>", () => {
@@ -1419,7 +1419,7 @@ git commit -m "chore(session-state): remove merged Python tool + manual skill (s
 - [ ] **Step 3: Install the Node plugin for this machine + acceptance**
 
 ```bash
-pwsh -NoProfile -Command "claude plugin marketplace add 'D:\MajorProjects\CURRENT\command-center'; claude plugin install session-state@command-center"
+pwsh -NoProfile -Command "claude plugin marketplace add 'D:\work\command-center'; claude plugin install session-state@command-center"
 ```
 Then verify exactly one `save-state` resolves and it's the plugin's (not Python):
 ```bash

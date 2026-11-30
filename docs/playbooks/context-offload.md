@@ -1,6 +1,6 @@
 # Context offload — Tier 1 (local memory recall + offload)
 
-> Playbook for **Roadmap [item 3](../ROADMAP.md#3-dual-tier-context-offload-for-budget), Tier 1 only.**
+> Playbook for **Roadmap [item 3](../ROADMAP.md), Tier 1 only.**
 > Serves the North Star pillars **context hygiene** + **low cost**: stop re-deriving stable
 > facts at token cost. Lane C (`feat/context-offload-t1`). Date: 2026-06-09.
 >
@@ -40,7 +40,7 @@ roadmap 6B, blocked on the product shipping) and does not duplicate its logic.
 
 `~/.claude/projects/<slug>/memory/` — a `MEMORY.md` index plus one note file per fact. The `<slug>`
 is the project path with separators/colons replaced by `-`
-(`D:\…\command-center` → `D--MajorProjects-CURRENT-command-center`). Honour `CLAUDE_CONFIG_DIR` if set.
+(`D:\…\command-center` → `D--work-command-center`). Honour `CLAUDE_CONFIG_DIR` if set.
 
 **Worktree note (important):** a git worktree under `<root>/.claude/worktrees/<name>` has its own
 path *and its own slug*, but it is the **same logical project** and must share the parent's memory.
@@ -125,7 +125,7 @@ to Lane Z** — add this entry to the `hooks` block of `~/.claude/settings.json`
     "hooks": [
       {
         "type": "command",
-        "command": "python \"C:\\Users\\barclay\\.claude\\tools\\context-offload\\recall.py\" --format hook",
+        "command": "python \"C:\\Users\\<user>\\.claude\\tools\\context-offload\\recall.py\" --format hook",
         "timeout": 5
       }
     ]
@@ -136,7 +136,7 @@ to Lane Z** — add this entry to the `hooks` block of `~/.claude/settings.json`
 - **Event:** `SessionStart`. **Matcher:** `""` (all session starts). **Timeout:** `5`s (the script
   is local file I/O; it self-degrades to empty output well within this).
 - **Deploy step (Lane Z or install):** copy `tools/context-offload/` →
-  `C:\Users\barclay\.claude\tools\context-offload\` so the hook's absolute path resolves. (The repo
+  `C:\Users\<user>\.claude\tools\context-offload\` so the hook's absolute path resolves. (The repo
   copy under `tools/` is the source of truth; the `~/.claude` copy is what the hook executes,
   mirroring the existing `claude-cache-countdown` hook layout in `~/.claude/tools/`.) Alternatively
   point the hook's path straight at the repo checkout.
@@ -164,7 +164,7 @@ worktree→canonical collapse the `SessionStart` hook will hit:
 $ python tools/context-offload/recall.py
 <session-memory>
 Durable facts recalled from this project's local memory store (Tier-1 context offload). These are agent-derived decisions, gotchas, and "why" — treat as known; recall the full note only when a task needs its detail.
-Store: C:\Users\barclay\.claude\projects\d--MajorProjects-CURRENT-command-center\memory
+Store: C:\Users\<user>\.claude\projects\d--work-command-center\memory
 
 - Command Center North Star (command-center-north-star.md) — the mission + the membership test for what belongs in the Command Center
 - ContextCurator is the user's own product (contextcurator-is-users-own-product.md) — integrate the cc_* MCP when it ships; don't rebuild eviction/pinning

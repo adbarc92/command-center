@@ -163,5 +163,5 @@ This is the most valuable part of this brief. Every item below actually happened
 2. Record what the RED phase actually found — the rationalisation table should come from observed
    subagent behaviour, not from imagination.
 3. If a memory note is warranted, update
-   `~/.claude/projects/d--MajorProjects-CURRENT-command-center/memory/smoke-testing-via-structured-dialog.md`
+   `~/.claude/projects/d--work-command-center/memory/smoke-testing-via-structured-dialog.md`
    and its `MEMORY.md` index line, which currently point at the draft's name.

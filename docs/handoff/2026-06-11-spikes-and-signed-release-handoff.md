@@ -9,7 +9,7 @@
 remains is **human-gated** (two visual spikes, one paid mission, code-signing certs). This doc hands
 off those gates + a short list of autonomous tidies that were offered but not yet done.
 
-**Repo:** `d:/MajorProjects/CURRENT/command-center` (Windows; PowerShell + Bash). `main` is at
+**Repo:** `d:/work/command-center` (Windows; PowerShell + Bash). `main` is at
 **`185ff20`** after this session.
 
 ---
