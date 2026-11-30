@@ -20,7 +20,7 @@
 
   /** Letting go of any of these ends the round: the modifiers of the key that moves it. */
   const held = $derived.by(() => {
-    const chord = store.prefs.binding('recent').parsed;
+    const chord = store.prefs.binding('recent').parsed ?? store.prefs.binding('recentBack').parsed;
     return new Set([chord?.ctrl && 'Control', chord?.alt && 'Alt', chord?.meta && 'Meta'].filter(Boolean) as string[]);
   });
 
@@ -54,8 +54,10 @@
     if (id === 'recent' || id === 'recentBack') store.cycle(id === 'recent' ? 1 : -1);
     else if (event.key === 'ArrowDown') store.cycle(1);
     else if (event.key === 'ArrowUp') store.cycle(-1);
-    else if (event.key === 'Enter') void commit(false);
-    else if (event.key === 'Escape') store.endCycle(false);
+    else if (event.key === 'Enter') {
+      // Held down, it is still the one that opened this.
+      if (!event.repeat) void commit(false);
+    } else if (event.key === 'Escape') store.endCycle(false);
     event.preventDefault();
     event.stopPropagation();
   }

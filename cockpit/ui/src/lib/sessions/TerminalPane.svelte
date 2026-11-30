@@ -264,7 +264,8 @@
   );
 </script>
 
-<svelte:window onkeyupcapture={onkeyup} />
+<!-- A key let go of while the window is not in front is not heard of. -->
+<svelte:window onkeyupcapture={onkeyup} onblur={() => presses.clear()} />
 
 <div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={visible}>
   <div class="wrap" {onwheel}>

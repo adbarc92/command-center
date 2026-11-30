@@ -270,6 +270,8 @@ describe('format helpers', () => {
     const noon = new Date(2026, 5, 17, 12).getTime();
     expect(relativeTime(new Date(2026, 5, 15, 20).getTime(), noon)).toBe('2 d ago');
     expect(relativeTime(new Date(2026, 5, 16, 1).getTime(), noon)).toBe('1 d ago');
+    // The day clocks go back has 25 hours, where they do.
+    expect(relativeTime(new Date(2026, 10, 1, 0, 5).getTime(), new Date(2026, 10, 1, 23, 55).getTime())).toMatch(/^(23 h|1 d) ago$/);
   });
 
   it('truncates with an ellipsis', () => {

@@ -4,7 +4,7 @@
   import { tick } from 'svelte';
   import { glyphOf, stateWords } from './attention';
   import { absoluteTime, displayText, relativeTime, sessionTitle } from './format';
-  import { byPointer } from './guard';
+  import { byPointer, isModifier } from './guard';
   import { folderChoices, historyRows, rowFolder, slice, sourceChoices, sourceLabel } from './history';
   import ProfileBadge from './ProfileBadge.svelte';
   import { anyHistory, type HistoryFilter } from './search';
@@ -117,6 +117,7 @@
 
   function onkeydown(event: KeyboardEvent) {
     if (event.isComposing || event.ctrlKey || event.metaKey) return;
+    if (!event.repeat && !isModifier(event.key)) store.noteBrowsing();
     const page = Math.max(1, Math.floor((heightPx || UNMEASURED_PX) / rowPx) - 1);
     const inList = event.currentTarget === list;
     if (event.key === 'ArrowDown') void move(at + 1);
