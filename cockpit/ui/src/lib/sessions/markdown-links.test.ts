@@ -49,6 +49,30 @@ describe('what is judged is what is shown', () => {
     expect(link(`https://bank.example/a${ch}b`, 'https://bank.example/ab')).toContain('(opens ');
   });
 
+  // Shown as a space: what is before it is read as the whole address.
+  it.each(['\u2800', '\u3164', '\uffa0', '\u115f', '\u1160'])('a character shown as a blank always says where the link goes (%j)', (ch) => {
+    const label = `https://bank.example${ch}.evil.example/`;
+    expect(shown(`[${label}](https://bank.example.evil.example/)`)).toContain('(opens https://bank.example.evil.example/)');
+    expect(shown(`[bank.example${ch}evil](https://bank.exampleevil/)`)).toContain('(opens ');
+    expect(shown(`[${label}](${label})`) ?? '(opens ').toContain('(opens ');
+  });
+
+  // The parser keeps these in the path, or the host, and a reader takes them for a slash.
+  it.each(['\u2044', '\u2215', '\u29f8'])('a look-alike slash in a label that is the address itself (%j)', (ch) => {
+    const href = `https://bank.example/a${ch}b`;
+    const root = document.createDocumentFragment();
+    const a = document.createElement('a');
+    a.setAttribute('href', href);
+    a.textContent = href;
+    root.append(a);
+    labelLinks(root);
+    expect(a.textContent).toContain('(opens https://bank.example/a%');
+  });
+
+  it('an address in another script that is its own label stays as it is', () => {
+    expect(shown('[https://münchen.example/straße](https://münchen.example/straße)')).toBe('https://münchen.example/straße');
+    expect(shown('[https://例え.example/](https://例え.example/)')).toBe('https://例え.example/');
+  });
   it('leaves an honest link and text in other scripts alone', () => {
     expect(shown('[https://github.com/a/b](https://github.com/a/b)')).toBe('https://github.com/a/b');
     expect(shown('[שלום עולם](https://example.com)')).toBe('שלום עולם');
