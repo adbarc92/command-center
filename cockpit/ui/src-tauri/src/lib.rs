@@ -36,6 +36,15 @@ mod pty;
 mod sessions;
 mod tray;
 
+/// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
+/// ending the app does not): end whatever is still running. After the teardown below has run,
+/// that is nothing.
+fn end_sessions_on_exit(host: &pty::PtyHost, event: &tauri::RunEvent) {
+    if matches!(event, tauri::RunEvent::Exit) {
+        host.kill_all();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -91,6 +100,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            end_sessions_on_exit(&app_handle.state::<Arc<pty::PtyHost>>(), &event);
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 // `app_handle.exit(0)` below re-emits `ExitRequested`. Preventing that
                 // re-entry too would call this handler forever: the process never exits and

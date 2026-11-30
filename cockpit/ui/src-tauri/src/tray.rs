@@ -5,9 +5,9 @@
 //! real. With no live pty, closing does what it always did — the window closes and the app
 //! exits through the normal `ExitRequested` teardown.
 //!
-//! The tray icon exists only while the window is hidden. If it cannot be created (a Linux
-//! desktop without an app-indicator host, say) the window is minimised instead, so there is
-//! always a way back to it.
+//! The tray icon exists only while the window is hidden. If it cannot be created the window is
+//! minimised instead, so there is always a way back to it — and on Linux it is always minimised,
+//! because there an icon can be created without an error on a desktop that shows none.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +24,9 @@ const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
 const QUIT_ID: &str = "tray-quit";
 const APP_NAME: &str = "Command Center";
+/// Whether a tray icon that was created without an error can be seen. On Linux that takes an
+/// app-indicator host, which many desktops do not run, and nothing reports that there is none.
+const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count.
 #[derive(Default)]
@@ -68,16 +71,22 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 
     api.prevent_close();
-    match show_tray(app, live) {
-        Ok(()) => {
-            let _ = window.hide();
-        }
-        Err(e) => {
-            // No tray, so hiding would strand the window: keep it reachable on the taskbar.
-            log::warn!("tray: cannot create the tray icon ({e}); minimising instead");
-            let _ = window.minimize();
-        }
+    let tray = show_tray(app, live);
+    if let Err(e) = &tray {
+        log::warn!("tray: cannot create the tray icon ({e}); minimising instead");
     }
+    if may_hide(tray.is_ok(), TRAY_IS_CERTAIN) {
+        let _ = window.hide();
+    } else {
+        // Hiding could strand the window: keep it reachable on the taskbar.
+        let _ = window.minimize();
+    }
+}
+
+/// Whether the window may be hidden, given whether its tray icon was created and whether this is
+/// a desktop where that proves the icon can be seen.
+fn may_hide(tray_created: bool, tray_is_certain: bool) -> bool {
+    tray_created && tray_is_certain
 }
 
 /// Create the tray icon, or make the existing one visible again.
@@ -161,6 +170,20 @@ mod tests {
         assert_eq!(quit_label(1), "Quit (ends 1 live session)");
         assert_eq!(quit_label(2), "Quit (ends 2 live sessions)");
         assert_eq!(quit_label(17), "Quit (ends 17 live sessions)");
+    }
+
+    #[test]
+    fn the_window_is_only_hidden_behind_an_icon_that_is_certain_to_be_there() {
+        assert!(may_hide(true, true));
+        assert!(!may_hide(false, true));
+        // Linux: created without an error, and shown nowhere.
+        assert!(!may_hide(true, false));
+        assert!(!may_hide(false, false));
+        assert_eq!(
+            TRAY_IS_CERTAIN,
+            cfg!(any(windows, target_os = "macos")),
+            "only where the system itself shows tray icons"
+        );
     }
 
     #[test]

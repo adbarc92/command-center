@@ -52,6 +52,7 @@ const EXIT_SETTLE: Duration = Duration::from_millis(60);
 const EXIT_DRAIN: Duration = Duration::from_millis(1500);
 /// How long a killed process tree gets to die before it is killed harder.
 const KILL_GRACE: Duration = Duration::from_millis(800);
+const SHUTTING_DOWN: &str = "Command Center is shutting down";
 
 // ---------------------------------------------------------------------------------------------
 // Contract types
@@ -94,8 +95,20 @@ pub struct PtyInfo {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct PtySnapshot {
+    /// Base64 of the retained output.
+    data_b64: String,
+    /// Where the retained output ends in the pty's output: `pty://data` bytes below this are
+    /// covered by the snapshot.
+    end_offset: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct PtyDataEvent<'a> {
     pty_id: &'a str,
+    /// Where the chunk starts in the pty's output: it covers `[offset, offset + byteLength)`.
+    offset: u64,
     data_b64: String,
 }
 
@@ -112,9 +125,11 @@ struct PtyExitEvent<'a> {
 
 /// Where a pty's output and exit go.
 pub trait PtyEvents: Send + Sync + 'static {
-    /// A batch of raw terminal bytes. A batch may end inside a UTF-8 sequence.
-    fn data(&self, pty_id: &str, bytes: &[u8]);
-    /// The process ended. Called exactly once per pty, after its last `data`.
+    /// A batch of raw terminal bytes, the first of them at `offset` in the pty's output. A batch
+    /// may end inside a UTF-8 sequence.
+    fn data(&self, pty_id: &str, offset: u64, bytes: &[u8]);
+    /// The process ended. Called exactly once per pty, after its last `data`. For
+    /// one that never had a process, only if [`PtyHost::list`] has shown it.
     fn exit(&self, pty_id: &str, exit_code: Option<i64>);
 }
 
@@ -123,9 +138,10 @@ struct TauriEvents {
 }
 
 impl PtyEvents for TauriEvents {
-    fn data(&self, pty_id: &str, bytes: &[u8]) {
+    fn data(&self, pty_id: &str, offset: u64, bytes: &[u8]) {
         let payload = PtyDataEvent {
             pty_id,
+            offset,
             data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
         };
         let _ = self.app.emit_to(UI_WINDOW, DATA_EVENT, payload);
@@ -148,6 +164,8 @@ impl PtyEvents for TauriEvents {
 pub struct RingBuffer {
     cap: usize,
     buf: VecDeque<u8>,
+    /// How many bytes have ever been pushed: the stream position just past the newest one.
+    pushed: u64,
 }
 
 impl RingBuffer {
@@ -155,10 +173,12 @@ impl RingBuffer {
         Self {
             cap,
             buf: VecDeque::new(),
+            pushed: 0,
         }
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
+        self.pushed += bytes.len() as u64;
         if bytes.len() >= self.cap {
             self.buf.clear();
             self.buf.extend(&bytes[bytes.len() - self.cap..]);
@@ -171,6 +191,10 @@ impl RingBuffer {
 
     pub fn to_vec(&self) -> Vec<u8> {
         self.buf.iter().copied().collect()
+    }
+
+    pub fn pushed(&self) -> u64 {
+        self.pushed
     }
 
     #[cfg(test)]
@@ -186,6 +210,8 @@ impl RingBuffer {
 struct ExitState {
     alive: bool,
     exit_code: Option<i64>,
+    /// The process has exited, and something it started was still there when it did.
+    left_behind: bool,
 }
 
 struct PtyRecord {
@@ -226,12 +252,74 @@ impl PtyRecord {
     fn is_alive(&self) -> bool {
         self.state.lock().unwrap().alive
     }
+
+    /// Whether the process is over but something it started still is not.
+    fn has_left_behind(&self) -> bool {
+        self.state.lock().unwrap().left_behind && self.pid.is_some_and(platform::is_leaderless)
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        let master = self.master.lock().unwrap();
+        master
+            .as_ref()
+            .ok_or_else(|| format!("pty has exited: {}", self.pty_id))?
+            .resize(pty_size(cols, rows))
+            .map_err(|e| format!("resize failed: {e:#}"))
+    }
+}
+
+/// A pty that is being started, and what has been asked of it meanwhile.
+struct Starting {
+    /// What it will be, until there is a record to ask.
+    info: PtyInfo,
+    /// `pty_list` has shown it to someone.
+    listed: bool,
+    /// The latest size `pty_resize` has given it.
+    resized: Option<(u16, u16)>,
+    /// `pty_kill` has asked for it to be ended.
+    kill_requested: bool,
+    /// It has started, into a shutdown, and is being ended.
+    ending: bool,
+}
+
+#[derive(Default)]
+struct Registry {
+    records: HashMap<String, Arc<PtyRecord>>,
+    /// The ids being started: taken, but with no record yet.
+    starting: HashMap<String, Starting>,
+    /// Set by [`PtyHost::kill_all`] and never cleared: nothing may start, or stay, from then on.
+    shutting_down: bool,
 }
 
 /// Tauri-managed: every pty the app has started and not yet forgotten.
 #[derive(Default)]
 pub struct PtyHost {
-    ptys: Mutex<HashMap<String, Arc<PtyRecord>>>,
+    /// Only ever held for a moment, never across a filesystem or process call: the main thread
+    /// takes it too ([`PtyHost::live_count`], [`PtyHost::kill_all`]).
+    ptys: Mutex<Registry>,
+}
+
+/// An id in [`Registry::starting`], given up again unless the start goes through.
+struct Reservation<'a> {
+    host: &'a PtyHost,
+    pty_id: &'a str,
+    events: &'a dyn PtyEvents,
+    held: bool,
+    /// There is a process, and its exit will be announced as any other.
+    started: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.held {
+            return;
+        }
+        let given_up = self.host.ptys.lock().unwrap().starting.remove(self.pty_id);
+        // Whoever was shown it is not waiting for the spawn's answer, so tell them.
+        if !self.started && given_up.is_some_and(|starting| starting.listed) {
+            self.events.exit(self.pty_id, None);
+        }
+    }
 }
 
 impl PtyHost {
@@ -242,28 +330,109 @@ impl PtyHost {
         req: PtySpawnRequest,
         events: Arc<dyn PtyEvents>,
     ) -> Result<PtyInfo, String> {
+        self.spawn_with(req, &*Arc::clone(&events), |req| start(req, events))
+    }
+
+    /// [`Self::spawn`], with the step that starts the process passed in.
+    fn spawn_with(
+        &self,
+        req: PtySpawnRequest,
+        events: &dyn PtyEvents,
+        start: impl FnOnce(&PtySpawnRequest) -> Result<Arc<PtyRecord>, String>,
+    ) -> Result<PtyInfo, String> {
         if req.pty_id.trim().is_empty() {
             return Err("ptyId must not be empty".to_owned());
         }
-        // Held across the spawn so two requests for one id cannot both pass the check, and so
-        // `pty_forget` cannot run between the child's start and its record appearing.
-        let mut ptys = self.ptys.lock().unwrap();
-        if ptys.contains_key(&req.pty_id) {
-            return Err(format!("ptyId already in use: {}", req.pty_id));
+        // Reserve the id, so that two requests for it cannot both pass the check, and start the
+        // process with the lock released: looking at a working directory on an unreachable
+        // network share takes 20 s, and every other pty would have to wait for it.
+        {
+            let mut ptys = self.ptys.lock().unwrap();
+            if ptys.shutting_down {
+                return Err(SHUTTING_DOWN.to_owned());
+            }
+            if ptys.records.contains_key(&req.pty_id) || ptys.starting.contains_key(&req.pty_id) {
+                return Err(format!("ptyId already in use: {}", req.pty_id));
+            }
+            let info = PtyInfo {
+                pty_id: req.pty_id.clone(),
+                cwd: req.cwd.clone(),
+                program: req.program.clone(),
+                args: req.args.clone(),
+                session_id: req.session_id.clone(),
+                profile_id: req.profile_id.clone(),
+                title: req.title.clone(),
+                started_at_ms: now_ms(),
+                alive: true,
+                exit_code: None,
+            };
+            let starting = Starting {
+                info,
+                listed: false,
+                resized: None,
+                kill_requested: false,
+                ending: false,
+            };
+            ptys.starting.insert(req.pty_id.clone(), starting);
         }
-        let record = start(&req, events)?;
-        let info = record.info();
-        ptys.insert(req.pty_id, record);
-        Ok(info)
+        let mut reservation = Reservation {
+            host: self,
+            pty_id: &req.pty_id,
+            events,
+            held: true,
+            started: false,
+        };
+        let record = start(&req)?;
+        reservation.started = true;
+
+        let kill_requested = loop {
+            let mut ptys = self.ptys.lock().unwrap();
+            if ptys.shutting_down {
+                // `kill_all` collected its list before this process existed. The reservation is
+                // still held: if `kill_all` has not given up on this start yet, it waits for this
+                // to be done rather than let the app exit first.
+                if let Some(starting) = ptys.starting.get_mut(&req.pty_id) {
+                    starting.ending = true;
+                }
+                drop(ptys);
+                kill_records(&[record]);
+                return Err(SHUTTING_DOWN.to_owned());
+            }
+            let resized = ptys
+                .starting
+                .get_mut(&req.pty_id)
+                .and_then(|starting| starting.resized.take());
+            let Some((cols, rows)) = resized else {
+                reservation.held = false;
+                ptys.records.insert(req.pty_id.clone(), Arc::clone(&record));
+                let starting = ptys.starting.remove(&req.pty_id);
+                break starting.is_some_and(|starting| starting.kill_requested);
+            };
+            // With the lock released, and before the record can be found, so that this cannot
+            // come after a later resize and undo it.
+            drop(ptys);
+            let _ = record.resize(cols, rows);
+        };
+        if kill_requested {
+            kill_records(&[Arc::clone(&record)]);
+        }
+        // Read last: a process that is over by now may have been announced already.
+        Ok(record.info())
+    }
+
+    pub fn info(&self, pty_id: &str) -> Result<PtyInfo, String> {
+        Ok(self.get(pty_id)?.info())
     }
 
     fn get(&self, pty_id: &str) -> Result<Arc<PtyRecord>, String> {
-        self.ptys
-            .lock()
-            .unwrap()
-            .get(pty_id)
-            .cloned()
-            .ok_or_else(|| format!("unknown pty: {pty_id}"))
+        let ptys = self.ptys.lock().unwrap();
+        ptys.records.get(pty_id).cloned().ok_or_else(|| {
+            if ptys.starting.contains_key(pty_id) {
+                format!("pty is still starting: {pty_id}")
+            } else {
+                format!("unknown pty: {pty_id}")
+            }
+        })
     }
 
     /// Send keystrokes (or pasted text) to the process.
@@ -279,19 +448,25 @@ impl PtyHost {
             .map_err(|e| format!("write to pty failed: {e}"))
     }
 
+    /// One that is still starting gets the size as soon as it has started: the UI does not say it
+    /// again.
     pub fn resize(&self, pty_id: &str, cols: u16, rows: u16) -> Result<(), String> {
-        let record = self.get(pty_id)?;
-        let master = record.master.lock().unwrap();
-        master
-            .as_ref()
-            .ok_or_else(|| format!("pty has exited: {pty_id}"))?
-            .resize(pty_size(cols, rows))
-            .map_err(|e| format!("resize failed: {e:#}"))
+        if let Some(starting) = self.ptys.lock().unwrap().starting.get_mut(pty_id) {
+            starting.resized = Some((cols, rows));
+            return Ok(());
+        }
+        self.get(pty_id)?.resize(cols, rows)
     }
 
     /// End the process and everything it started. The record stays (`alive: false`) and
-    /// `pty://exit` follows as for any exit. Killing an exited pty does nothing.
+    /// `pty://exit` follows as for any exit. Killing an exited pty ends what it left behind, if
+    /// anything, and announces nothing. One that is still starting is ended as soon as it has
+    /// started.
     pub fn kill(&self, pty_id: &str) -> Result<(), String> {
+        if let Some(starting) = self.ptys.lock().unwrap().starting.get_mut(pty_id) {
+            starting.kill_requested = true;
+            return Ok(());
+        }
         let record = self.get(pty_id)?;
         kill_records(&[record]);
         Ok(())
@@ -300,26 +475,30 @@ impl PtyHost {
     /// Drop the record of an exited pty. Unknown ids are fine: forgetting is idempotent.
     pub fn forget(&self, pty_id: &str) -> Result<(), String> {
         let mut ptys = self.ptys.lock().unwrap();
-        match ptys.get(pty_id) {
+        if ptys.starting.contains_key(pty_id) {
+            return Err(format!("pty is still starting; kill it first: {pty_id}"));
+        }
+        match ptys.records.get(pty_id) {
             Some(record) if record.is_alive() => {
                 Err(format!("pty is still running; kill it first: {pty_id}"))
             }
             _ => {
-                ptys.remove(pty_id);
+                ptys.records.remove(pty_id);
                 Ok(())
             }
         }
     }
 
-    /// Every record, oldest first.
+    /// Every pty, oldest first. One that is still starting is among them, as alive: a webview
+    /// that is reloaded meanwhile asks only once. If that start then fails, `pty://exit` says so.
     pub fn list(&self) -> Vec<PtyInfo> {
-        let mut all: Vec<PtyInfo> = self
-            .ptys
-            .lock()
-            .unwrap()
-            .values()
-            .map(|r| r.info())
-            .collect();
+        let mut ptys = self.ptys.lock().unwrap();
+        let mut all: Vec<PtyInfo> = ptys.records.values().map(|r| r.info()).collect();
+        for starting in ptys.starting.values_mut() {
+            starting.listed = true;
+            all.push(starting.info.clone());
+        }
+        drop(ptys);
         all.sort_by(|a, b| {
             a.started_at_ms
                 .cmp(&b.started_at_ms)
@@ -328,32 +507,45 @@ impl PtyHost {
         all
     }
 
-    /// The retained tail of the pty's raw output (at most [`RING_BYTES`]).
-    pub fn snapshot(&self, pty_id: &str) -> Result<Vec<u8>, String> {
-        Ok(self.get(pty_id)?.ring.lock().unwrap().to_vec())
+    /// The retained tail of the pty's raw output (at most [`RING_BYTES`]), and how many bytes
+    /// the pty had emitted in all when it was taken: the stream position the tail ends at.
+    pub fn snapshot(&self, pty_id: &str) -> Result<(Vec<u8>, u64), String> {
+        let record = self.get(pty_id)?;
+        let ring = record.ring.lock().unwrap();
+        Ok((ring.to_vec(), ring.pushed()))
     }
 
+    /// How many sessions closing the app would end: those running, and those about to be.
     pub fn live_count(&self) -> usize {
-        self.ptys
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|r| r.is_alive())
-            .count()
+        let ptys = self.ptys.lock().unwrap();
+        ptys.starting.len() + ptys.records.values().filter(|r| r.is_alive()).count()
     }
 
-    /// App exit: end every live pty's process tree. Returns once they are gone or have been
-    /// force-killed, within about [`KILL_GRACE`].
+    /// App exit: end every pty's process tree, and let no more start. Returns once they are gone
+    /// or have been force-killed, within about [`KILL_GRACE`]. A start in flight gets as long
+    /// again to finish, and once it has, as long as ending it takes: about three times
+    /// [`KILL_GRACE`] in all. One that does not finish in time is not waited for; it is ended
+    /// when it does finish, if the app is still there. Calling it again is harmless.
     pub fn kill_all(&self) {
-        let live: Vec<Arc<PtyRecord>> = self
-            .ptys
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|r| r.is_alive())
-            .cloned()
-            .collect();
-        kill_records(&live);
+        let (first, records) = {
+            let mut ptys = self.ptys.lock().unwrap();
+            let first = !std::mem::replace(&mut ptys.shutting_down, true);
+            let records: Vec<Arc<PtyRecord>> = ptys.records.values().cloned().collect();
+            (first, records)
+        };
+        kill_records(&records);
+        if first {
+            let deadline = Instant::now() + KILL_GRACE;
+            loop {
+                let in_time = Instant::now() < deadline;
+                let ptys = self.ptys.lock().unwrap();
+                if !ptys.starting.values().any(|s| s.ending || in_time) {
+                    break;
+                }
+                drop(ptys);
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
     }
 }
 
@@ -487,6 +679,7 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
         state: Mutex::new(ExitState {
             alive: true,
             exit_code: None,
+            left_behind: false,
         }),
         master: Mutex::new(Some(pair.master)),
         writer: Mutex::new(Some(writer)),
@@ -601,8 +794,12 @@ fn pump_loop(chunks: mpsc::Receiver<Vec<u8>>, record: &PtyRecord, events: &dyn P
             }
         }
         if !batch.is_empty() {
-            record.ring.lock().unwrap().push(&batch);
-            events.data(&record.pty_id, &batch);
+            // Held until the batch is out, so that a snapshot never covers output that has not
+            // been emitted: what it holds and where it ends always match the events so far.
+            let mut ring = record.ring.lock().unwrap();
+            let offset = ring.pushed();
+            ring.push(&batch);
+            events.data(&record.pty_id, offset, &batch);
         }
         if closed {
             break;
@@ -617,10 +814,13 @@ fn finish(
     drained: &mpsc::Receiver<()>,
     events: &dyn PtyEvents,
 ) {
+    // Asked at once: from here on the number is free to be reused if nothing is left.
+    let left_behind = record.pid.is_some_and(platform::tree_remains);
     {
         let mut state = record.state.lock().unwrap();
         state.alive = false;
         state.exit_code = exit_code;
+        state.left_behind = left_behind;
     }
     // On Unix the reader sees EOF by itself once the last process on the pty is gone. A
     // Windows pseudoconsole keeps its output pipe open until it is closed, so wait a moment
@@ -638,22 +838,39 @@ fn finish(
 
 /// End the process trees of `records`, wait briefly for them to go, then force what is left.
 fn kill_records(records: &[Arc<PtyRecord>]) {
-    let live: Vec<&Arc<PtyRecord>> = records.iter().filter(|r| r.is_alive()).collect();
-    if live.is_empty() {
+    let doomed: Vec<&Arc<PtyRecord>> = records
+        .iter()
+        .filter(|r| r.is_alive() || r.has_left_behind())
+        .collect();
+    if doomed.is_empty() {
         return;
     }
-    let pids: Vec<u32> = live.iter().filter_map(|r| r.pid).collect();
+    let pids: Vec<u32> = doomed.iter().filter_map(|r| r.pid).collect();
     platform::terminate_trees(&pids);
 
     let deadline = Instant::now() + KILL_GRACE;
-    while live.iter().any(|r| r.is_alive()) && Instant::now() < deadline {
+    // The trees that have had something left in them every time they were looked at. Once one
+    // has been seen empty its number may be given to a stranger, so it is never signalled again;
+    // until then the system cannot reuse it.
+    let mut remaining = pids;
+    loop {
+        remaining.retain(|pid| platform::tree_remains(*pid));
+        let done = remaining.is_empty() && !doomed.iter().any(|r| r.is_alive());
+        if done || Instant::now() >= deadline {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(15));
     }
-    for record in live.iter().filter(|r| r.is_alive()) {
+    for record in &doomed {
+        let alive = record.is_alive();
         if let Some(pid) = record.pid {
-            platform::force_kill_tree(pid);
+            if alive || remaining.contains(&pid) {
+                platform::force_kill_tree(pid);
+            }
         }
-        let _ = record.killer.lock().unwrap().kill();
+        if alive {
+            let _ = record.killer.lock().unwrap().kill();
+        }
     }
 }
 
@@ -697,6 +914,16 @@ mod platform {
     pub fn force_kill_tree(pid: u32) {
         terminate_trees(&[pid]);
     }
+
+    /// `terminate_trees` has already killed every descendant outright, and once the root is gone
+    /// there is nothing to find the rest by.
+    pub fn tree_remains(_pid: u32) -> bool {
+        false
+    }
+
+    pub fn is_leaderless(_pid: u32) -> bool {
+        false
+    }
 }
 
 #[cfg(unix)]
@@ -714,17 +941,40 @@ mod platform {
         signal_group(pid, libc::SIGKILL);
     }
 
-    fn signal_group(pid: u32, signal: libc::c_int) {
+    /// Whether the process group still has anyone in it, its leader or not. While it has, its
+    /// number is not given to another process or group.
+    pub fn tree_remains(pid: u32) -> bool {
+        signal_group(pid, 0)
+    }
+
+    /// Whether the process group has someone in it, but no longer the process it is named after.
+    /// A number that has been given out again since belongs to a new process, so a stranger's
+    /// group is not mistaken for this one for as long as its leader is there.
+    pub fn is_leaderless(pid: u32) -> bool {
+        tree_remains(pid) && !process_exists(pid)
+    }
+
+    fn process_exists(pid: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only asks whether the process is there.
+        let found = unsafe { libc::kill(pid, 0) } == 0;
+        found || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    /// False when there is no such group.
+    fn signal_group(pid: u32, signal: libc::c_int) -> bool {
         let Ok(pgid) = libc::pid_t::try_from(pid) else {
-            return;
+            return false;
         };
         if pgid <= 1 {
-            return;
+            return false;
         }
         // SAFETY: `killpg` takes plain integers and has no memory-safety preconditions.
-        unsafe {
-            libc::killpg(pgid, signal);
-        }
+        let sent = unsafe { libc::killpg(pgid, signal) } == 0;
+        // Any other refusal (EPERM) is about processes that are there.
+        sent || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 }
 
@@ -750,11 +1000,14 @@ pub async fn pty_spawn(
     host: Host<'_>,
     req: PtySpawnRequest,
 ) -> Result<PtyInfo, String> {
-    let host = Arc::clone(host.inner());
+    let (host, spawner) = (host.inner(), Arc::clone(host.inner()));
     let events: Arc<dyn PtyEvents> = Arc::new(TauriEvents { app: app.clone() });
-    let info = blocking(move || host.spawn(req, events)).await?;
+    let spawned = blocking(move || spawner.spawn(req, events)).await;
+    // Whatever came of it: a start that fails counted as live for as long as it lasted.
     crate::tray::refresh(&app);
-    Ok(info)
+    let info = spawned?;
+    // The refresh may have had to wait for the main thread. Say how things stand now.
+    Ok(host.info(&info.pty_id).unwrap_or(info))
 }
 
 /// `pty_write { ptyId, data }` — `data` is UTF-8 text.
@@ -795,13 +1048,16 @@ pub async fn pty_list(host: Host<'_>) -> Result<Vec<PtyInfo>, String> {
     Ok(host.list())
 }
 
-/// `pty_snapshot { ptyId } -> string` — base64 of the retained output.
+/// `pty_snapshot { ptyId } -> PtySnapshot`
 #[tauri::command]
-pub async fn pty_snapshot(host: Host<'_>, pty_id: String) -> Result<String, String> {
+pub async fn pty_snapshot(host: Host<'_>, pty_id: String) -> Result<PtySnapshot, String> {
     let host = Arc::clone(host.inner());
     blocking(move || {
-        host.snapshot(&pty_id)
-            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+        let (bytes, end_offset) = host.snapshot(&pty_id)?;
+        Ok(PtySnapshot {
+            data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            end_offset,
+        })
     })
     .await
 }
@@ -812,19 +1068,19 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     enum Event {
-        Data(Vec<u8>),
+        Data(u64, Vec<u8>),
         Exit(Option<i64>),
     }
 
     struct Channel(Mutex<mpsc::Sender<(String, Event)>>);
 
     impl PtyEvents for Channel {
-        fn data(&self, pty_id: &str, bytes: &[u8]) {
+        fn data(&self, pty_id: &str, offset: u64, bytes: &[u8]) {
             let _ = self
                 .0
                 .lock()
                 .unwrap()
-                .send((pty_id.to_owned(), Event::Data(bytes.to_vec())));
+                .send((pty_id.to_owned(), Event::Data(offset, bytes.to_vec())));
         }
         fn exit(&self, pty_id: &str, exit_code: Option<i64>) {
             let _ = self
@@ -837,24 +1093,31 @@ mod tests {
 
     /// One pty under test: its host, and everything it has emitted so far.
     struct Harness {
-        host: PtyHost,
+        host: Arc<PtyHost>,
         events: Arc<dyn PtyEvents>,
         rx: mpsc::Receiver<(String, Event)>,
         output: Vec<u8>,
+        /// How many bytes each pty has emitted.
+        emitted: HashMap<String, u64>,
         exits: Vec<Option<i64>>,
     }
 
-    /// Generous: a cold PowerShell start on a loaded CI machine takes seconds.
+    /// How long nothing at all may happen. Generous: a cold PowerShell start on a loaded CI
+    /// machine takes seconds.
     const PATIENCE: Duration = Duration::from_secs(60);
+    /// How long something may keep happening. A pty that goes quiet has hung; one that is still
+    /// producing is only slow, and how slow is up to the machine's other work.
+    const PATIENCE_IN_ALL: Duration = Duration::from_secs(600);
 
     impl Harness {
         fn new() -> Self {
             let (tx, rx) = mpsc::channel();
             Self {
-                host: PtyHost::default(),
+                host: Arc::new(PtyHost::default()),
                 events: Arc::new(Channel(Mutex::new(tx))),
                 rx,
                 output: Vec::new(),
+                emitted: HashMap::new(),
                 exits: Vec::new(),
             }
         }
@@ -869,15 +1132,20 @@ mod tests {
 
         /// Take events until `done` holds; panic with what was seen if it never does.
         fn pump_until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-            let deadline = Instant::now() + PATIENCE;
+            let deadline = Instant::now() + PATIENCE_IN_ALL;
             while !done(self) {
                 let wait = deadline
                     .checked_duration_since(Instant::now())
                     .unwrap_or_else(|| {
                         panic!("timed out waiting for {what}; saw: {:?}", self.text())
                     });
-                match self.rx.recv_timeout(wait) {
-                    Ok((_, Event::Data(bytes))) => self.output.extend_from_slice(&bytes),
+                match self.rx.recv_timeout(wait.min(PATIENCE)) {
+                    Ok((pty_id, Event::Data(offset, bytes))) => {
+                        let emitted = self.emitted.entry(pty_id).or_default();
+                        assert_eq!(offset, *emitted, "chunks must follow on without a gap");
+                        *emitted += bytes.len() as u64;
+                        self.output.extend_from_slice(&bytes);
+                    }
                     Ok((_, Event::Exit(code))) => self.exits.push(code),
                     Err(_) => panic!("timed out waiting for {what}; saw: {:?}", self.text()),
                 }
@@ -962,17 +1230,18 @@ mod tests {
         assert!(!listed[0].alive);
         assert_eq!(listed[0].exit_code, Some(7));
         assert_eq!(h.host.live_count(), 0);
-        let snapshot = h.host.snapshot("p1").unwrap();
+        let (snapshot, end_offset) = h.host.snapshot("p1").unwrap();
         assert_eq!(
             snapshot, h.output,
             "the snapshot is exactly what was emitted"
         );
+        assert_eq!(end_offset, h.output.len() as u64);
 
         // Exactly one exit event, and no output after it.
         std::thread::sleep(Duration::from_millis(300));
         match h.rx.try_recv() {
             Ok((_, Event::Exit(_))) => panic!("a second exit event was emitted"),
-            Ok((_, Event::Data(_))) => panic!("output was emitted after the exit event"),
+            Ok((_, Event::Data(..))) => panic!("output was emitted after the exit event"),
             Err(_) => {}
         }
 
@@ -1090,6 +1359,22 @@ mod tests {
         h.pump_until("both exit events", |h| h.exits.len() == 2);
         assert_eq!(h.host.live_count(), 0);
         assert_eq!(h.host.list().len(), 2);
+    }
+
+    /// Not every way out passes through `ExitRequested` first (macOS ending the app does not).
+    #[test]
+    fn the_exit_event_ends_every_live_pty_however_the_app_got_there() {
+        let mut h = Harness::new();
+        h.spawn(long_running("p1")).unwrap();
+        h.wait_for_output("READY");
+        crate::end_sessions_on_exit(&h.host, &tauri::RunEvent::Ready);
+        assert_eq!(h.host.live_count(), 1);
+
+        crate::end_sessions_on_exit(&h.host, &tauri::RunEvent::Exit);
+        assert_eq!(h.host.live_count(), 0);
+        h.wait_for_exit();
+        // After the teardown that `ExitRequested` runs, it is one more call that does nothing.
+        crate::end_sessions_on_exit(&h.host, &tauri::RunEvent::Exit);
     }
 
     #[test]
@@ -1369,9 +1654,549 @@ mod tests {
         // business; what matters is that it is more than the ring can hold.
         assert!(h.output.len() > RING_BYTES, "got {} bytes", h.output.len());
 
-        let snapshot = h.host.snapshot("p1").unwrap();
+        let (snapshot, end_offset) = h.host.snapshot("p1").unwrap();
+        assert_eq!(end_offset, h.output.len() as u64, "counts what fell out");
         assert_eq!(snapshot.len(), RING_BYTES);
         assert_eq!(snapshot, &h.output[h.output.len() - RING_BYTES..]);
+    }
+
+    /// A start that announces itself and then waits to be told to go on, as `is_dir` on an
+    /// unreachable network folder does for twenty seconds.
+    struct SlowStart {
+        entered: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+        /// The record the start produced, once it has.
+        started: mpsc::Receiver<Arc<PtyRecord>>,
+        result: mpsc::Receiver<Result<PtyInfo, String>>,
+    }
+
+    impl SlowStart {
+        /// Begin spawning `req` on another thread, and return once it is inside the start.
+        fn begin(h: &Harness, req: PtySpawnRequest) -> Self {
+            let (entered_tx, entered) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let (started_tx, started) = mpsc::channel();
+            let (result_tx, result) = mpsc::channel();
+            let (host, events) = (Arc::clone(&h.host), Arc::clone(&h.events));
+            std::thread::spawn(move || {
+                let info = host.spawn_with(req, &*Arc::clone(&events), |req| {
+                    entered_tx.send(()).unwrap();
+                    // An error here is the test having failed: let the thread go.
+                    release_rx
+                        .recv()
+                        .map_err(|_| "start abandoned".to_owned())?;
+                    let record = start(req, events)?;
+                    let _ = started_tx.send(Arc::clone(&record));
+                    Ok(record)
+                });
+                let _ = result_tx.send(info);
+            });
+            let slow = Self {
+                entered,
+                release,
+                started,
+                result,
+            };
+            slow.entered.recv_timeout(PATIENCE).unwrap();
+            slow
+        }
+
+        fn finish(&self) -> Result<PtyInfo, String> {
+            self.release.send(()).unwrap();
+            self.result.recv_timeout(PATIENCE).unwrap()
+        }
+    }
+
+    /// Run `work` on another thread; fail if it does not return promptly.
+    fn promptly<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(work()));
+        rx.recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("{what} was blocked"))
+    }
+
+    fn long_running(pty_id: &str) -> PtySpawnRequest {
+        shell(
+            pty_id,
+            "[Console]::WriteLine('READY'); Start-Sleep -Seconds 600",
+            "echo READY; sleep 600",
+        )
+    }
+
+    #[test]
+    fn a_start_that_hangs_blocks_no_other_pty() {
+        let mut h = Harness::new();
+        h.spawn(shell(
+            "other",
+            "[Console]::WriteLine('READY'); [Console]::ReadLine(); exit 0",
+            "echo READY; read l; exit 0",
+        ))
+        .unwrap();
+        h.wait_for_output("READY");
+        let slow = SlowStart::begin(&h, shell("slow", "exit 3", "exit 3"));
+
+        let host = Arc::clone(&h.host);
+        let (listed, live) = promptly("the host", move || {
+            host.resize("other", 90, 20).unwrap();
+            host.snapshot("other").unwrap();
+            host.forget("never-existed").unwrap();
+            let seen = (host.list(), host.live_count());
+            host.write("other", b"\r").unwrap();
+            seen
+        });
+        // The write arrived: the other shell read its line and went away.
+        assert_eq!(h.wait_for_exit(), Some(0));
+
+        // What is only being started is listed: a webview that has just been reloaded, and has
+        // lost the spawn's answer, hears of it in no other way. And it is something closing
+        // would end.
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].pty_id, "other");
+        assert_eq!(listed[1].pty_id, "slow");
+        assert_eq!(listed[1].session_id.as_deref(), Some("session-1"));
+        assert_eq!(listed[1].title.as_deref(), Some("a title"));
+        assert!(listed[1].alive);
+        assert_eq!(live, 2);
+
+        // Its id is taken, and it is not there to be used or forgotten.
+        let err = h.spawn(shell("slow", "exit 0", "exit 0")).unwrap_err();
+        assert!(err.contains("already in use"), "{err}");
+        for result in [
+            h.host.write("slow", b"x"),
+            h.host.snapshot("slow").map(drop),
+            h.host.forget("slow"),
+        ] {
+            let err = result.unwrap_err();
+            assert!(err.contains("still starting"), "{err}");
+        }
+
+        assert_eq!(slow.finish().unwrap().pty_id, "slow");
+        assert_eq!(h.host.list().len(), 2);
+        h.pump_until("the second exit", |h| h.exits.len() == 2);
+        assert_eq!(h.exits[1], Some(3));
+        assert_eq!(h.host.live_count(), 0);
+    }
+
+    /// A webview that was told of a pty has to be told that it came to nothing: it is not the one
+    /// that asked for the start, or no longer waits for the answer.
+    #[test]
+    fn a_start_that_was_listed_and_then_fails_is_announced_as_over() {
+        let mut h = Harness::new();
+        let slow = SlowStart::begin(&h, shell("p1", "exit 0", "exit 0"));
+        assert_eq!(h.host.list().len(), 1);
+        drop(slow.release);
+        assert!(slow.result.recv_timeout(PATIENCE).unwrap().is_err());
+        assert_eq!(h.wait_for_exit(), None);
+        assert!(h.host.list().is_empty());
+        h.host.forget("p1").unwrap();
+
+        // Whoever asked for one that nobody listed has the error, and that is all there is to it.
+        let slow = SlowStart::begin(&h, shell("p2", "exit 0", "exit 0"));
+        drop(slow.release);
+        assert!(slow.result.recv_timeout(PATIENCE).unwrap().is_err());
+        assert!(h.rx.recv_timeout(Duration::from_millis(200)).is_err());
+
+        // One that does start is over when its process is, and only then.
+        let slow = SlowStart::begin(&h, shell("p3", "exit 3", "exit 3"));
+        assert_eq!(h.host.list().len(), 1);
+        slow.finish().unwrap();
+        h.pump_until("the exit", |h| h.exits.len() == 2);
+        assert_eq!(h.exits[1], Some(3));
+        assert!(h.rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    /// The UI says what size its terminal is once, and not again until that changes.
+    #[test]
+    fn a_resize_during_a_start_reaches_the_process() {
+        let mut h = Harness::new();
+        let slow = SlowStart::begin(
+            &h,
+            shell(
+                "p1",
+                "[Console]::WriteLine('READY'); while ($true) { $l = [Console]::ReadLine(); \
+                 [Console]::WriteLine('W=' + [Console]::WindowWidth + ';') }",
+                r#"echo READY; while read l; do echo "W=$(stty size | cut -d' ' -f2);"; done"#,
+            ),
+        );
+        h.host.resize("p1", 111, 30).unwrap();
+        h.host.resize("p1", 123, 41).unwrap();
+        slow.finish().unwrap();
+        h.wait_for_output("READY");
+        // As in `writes_and_resizes_reach_a_running_process`: it may take a moment to show.
+        for _ in 0..40 {
+            let answers = h.text().matches("W=").count();
+            h.host.write("p1", b"\r").unwrap();
+            h.pump_until("a width report", |h| {
+                h.text().matches("W=").count() > answers
+            });
+            if h.text().contains("W=123;") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(h.text().contains("W=123;"), "output was {:?}", h.text());
+        h.host.kill("p1").unwrap();
+    }
+
+    #[test]
+    fn a_start_that_fails_or_panics_frees_its_id() {
+        let h = Harness::new();
+        let request = || shell("p1", "exit 0", "exit 0");
+        let err = h
+            .host
+            .spawn_with(request(), &*h.events, |_| Err("no such luck".to_owned()))
+            .unwrap_err();
+        assert_eq!(err, "no such luck");
+        assert_eq!(h.host.live_count(), 0);
+
+        let (host, events) = (Arc::clone(&h.host), Arc::clone(&h.events));
+        let req = request();
+        let panicked =
+            std::thread::spawn(move || host.spawn_with(req, &*events, |_| panic!("boom")));
+        assert!(panicked.join().is_err());
+        assert_eq!(h.host.live_count(), 0);
+        assert!(h.host.list().is_empty());
+
+        // Killing it is now as unknown as it ever was, and the id can be used.
+        assert!(h.host.kill("p1").is_err());
+        h.spawn(request()).unwrap();
+    }
+
+    #[test]
+    fn a_pty_killed_while_it_is_starting_ends_as_soon_as_it_has_started() {
+        let mut h = Harness::new();
+        let slow = SlowStart::begin(&h, long_running("p1"));
+        let host = Arc::clone(&h.host);
+        promptly("kill", move || host.kill("p1")).unwrap();
+        slow.finish().unwrap();
+
+        // As for any kill: one exit event, and the record stays until it is forgotten.
+        assert_ne!(h.wait_for_exit(), Some(0));
+        assert_eq!(h.host.live_count(), 0);
+        assert_eq!(h.host.list().len(), 1);
+        h.host.forget("p1").unwrap();
+
+        // The request died with that start: the next user of the id is not killed for it.
+        h.spawn(long_running("p1")).unwrap();
+        assert_eq!(h.host.live_count(), 1);
+        h.host.kill("p1").unwrap();
+    }
+
+    #[test]
+    fn a_process_that_finishes_starting_during_shutdown_is_killed() {
+        let mut h = Harness::new();
+        h.spawn(long_running("running")).unwrap();
+        let slow = SlowStart::begin(&h, long_running("slow"));
+
+        // It waits a little for the start, but not for as long as it takes.
+        let host = Arc::clone(&h.host);
+        promptly("kill_all", move || host.kill_all());
+        h.wait_for_exit();
+
+        let err = slow.finish().unwrap_err();
+        assert!(err.contains("shutting down"), "{err}");
+        assert!(slow.started.try_recv().is_ok(), "it did start");
+        h.pump_until("both exits", |h| h.exits.len() == 2);
+        assert_eq!(h.host.list().len(), 1, "it leaves no record");
+
+        // Nothing starts from here on, and shutting down again does nothing.
+        let err = h.spawn(long_running("late")).unwrap_err();
+        assert!(err.contains("shutting down"), "{err}");
+        h.host.kill_all();
+        assert_eq!(h.host.list().len(), 1);
+    }
+
+    /// The process must be dead before the app goes away: after that nobody is left to kill it.
+    #[test]
+    fn shutdown_gives_a_start_in_flight_time_to_finish() {
+        let h = Harness::new();
+        let slow = SlowStart::begin(&h, long_running("slow"));
+        // This one never does finish, so it gets all the time there is.
+        let began = Instant::now();
+        h.host.kill_all();
+        assert!(began.elapsed() >= KILL_GRACE);
+        assert!(slow.finish().is_err());
+    }
+
+    /// The wait is for the process to be gone, not only for it to have started.
+    #[test]
+    fn shutdown_waits_for_the_end_of_a_start_that_finishes_in_time() {
+        let h = Harness::new();
+        let (entered_tx, entered) = mpsc::channel();
+        let (host, events) = (Arc::clone(&h.host), Arc::clone(&h.events));
+        let spawning = std::thread::spawn(move || {
+            host.spawn_with(long_running("slow"), &*events, |_| {
+                entered_tx.send(()).unwrap();
+                while !host.ptys.lock().unwrap().shutting_down {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // Started well within the time it has, with a process that takes all of
+                // `KILL_GRACE` to end: this one never reports its exit.
+                std::thread::sleep(KILL_GRACE / 4);
+                Ok(bare_record("slow"))
+            })
+        });
+        entered.recv_timeout(PATIENCE).unwrap();
+        h.host.kill_all();
+        assert!(
+            h.host.ptys.lock().unwrap().starting.is_empty(),
+            "the app would exit with the process still being ended"
+        );
+        assert!(spawning.join().unwrap().is_err());
+    }
+
+    /// The process can be over before the spawn has been answered. The answer must say so, since
+    /// the exit event may have gone out already.
+    #[test]
+    fn a_spawn_reports_a_process_that_has_already_exited() {
+        let mut h = Harness::new();
+        let slow = SlowStart::begin(&h, shell("p1", "exit 7", "exit 7"));
+        // Hold the spawn up, between the start and its record appearing, until the process is
+        // over and announced.
+        let host = Arc::clone(&h.host);
+        let ptys = host.ptys.try_lock().expect("held during a start");
+        slow.release.send(()).unwrap();
+        assert_eq!(h.wait_for_exit(), Some(7));
+        drop(ptys);
+
+        let info = slow.result.recv_timeout(PATIENCE).unwrap().unwrap();
+        assert!(!info.alive);
+        assert_eq!(info.exit_code, Some(7));
+    }
+
+    /// Remembers what it was sent, taking its time over it.
+    #[derive(Default)]
+    struct SlowSink {
+        chunks: Mutex<Vec<(u64, Vec<u8>)>>,
+    }
+
+    impl SlowSink {
+        fn stream(&self) -> Vec<u8> {
+            let chunks = self.chunks.lock().unwrap();
+            chunks.iter().flat_map(|(_, bytes)| bytes.clone()).collect()
+        }
+    }
+
+    impl PtyEvents for SlowSink {
+        fn data(&self, _: &str, offset: u64, bytes: &[u8]) {
+            std::thread::sleep(Duration::from_millis(5));
+            self.chunks.lock().unwrap().push((offset, bytes.to_vec()));
+        }
+        fn exit(&self, _: &str, _: Option<i64>) {}
+    }
+
+    #[derive(Debug)]
+    struct NoProcess;
+
+    impl ChildKiller for NoProcess {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(NoProcess)
+        }
+    }
+
+    /// A record with no process behind it, for feeding the pump by hand.
+    fn bare_record(pty_id: &str) -> Arc<PtyRecord> {
+        Arc::new(PtyRecord {
+            pty_id: pty_id.into(),
+            cwd: String::new(),
+            program: String::new(),
+            args: vec![],
+            session_id: None,
+            profile_id: None,
+            title: None,
+            started_at_ms: 0,
+            pid: None,
+            state: Mutex::new(ExitState {
+                alive: true,
+                exit_code: None,
+                left_behind: false,
+            }),
+            master: Mutex::new(None),
+            writer: Mutex::new(None),
+            killer: Mutex::new(Box::new(NoProcess)),
+            ring: Mutex::new(RingBuffer::new(RING_BYTES)),
+        })
+    }
+
+    /// The contract behind `endOffset`: whenever a snapshot is taken, it ends exactly at a point
+    /// of the emitted stream, so a client that writes it and then drops everything below that
+    /// point from the events loses nothing and repeats nothing.
+    #[test]
+    fn a_snapshot_and_the_events_after_it_make_up_the_whole_stream() {
+        let h = Harness::new();
+        let record = bare_record("p1");
+        h.host
+            .spawn_with(shell("p1", "", ""), &*h.events, |_| Ok(Arc::clone(&record)))
+            .unwrap();
+
+        let sink = Arc::new(SlowSink::default());
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(READ_QUEUE);
+        let pump = {
+            let (record, sink) = (Arc::clone(&record), Arc::clone(&sink));
+            std::thread::spawn(move || pump_loop(rx, &record, sink.as_ref()))
+        };
+        // Enough to overflow the ring, in chunks of awkward sizes.
+        let stream: Vec<u8> = (0..RING_BYTES + RING_BYTES / 2)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let feeder = {
+            let stream = stream.clone();
+            std::thread::spawn(move || {
+                if cfg!(windows) {
+                    // Taken out of the stream, so it has no place in the offsets either.
+                    tx.send(CURSOR_QUERY.to_vec()).unwrap();
+                }
+                for chunk in stream.chunks(7001) {
+                    tx.send(chunk.to_vec()).unwrap();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+
+        let mut snapshots = Vec::new();
+        while !pump.is_finished() {
+            let (bytes, end) = h.host.snapshot("p1").unwrap();
+            // Read after the snapshot was taken: everything in it must be there already.
+            let emitted = sink.stream().len() as u64;
+            assert!(
+                end <= emitted,
+                "the snapshot ends at {end} but only {emitted} bytes have been emitted"
+            );
+            snapshots.push((bytes, end));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        feeder.join().unwrap();
+        pump.join().unwrap();
+        assert!(snapshots.len() > 5, "snapshots were taken along the way");
+        assert_eq!(sink.stream(), stream);
+
+        let chunks = sink.chunks.lock().unwrap();
+        for (snapshot, end) in snapshots {
+            let mut seen = snapshot;
+            let mut at = end;
+            for (offset, bytes) in chunks.iter() {
+                let skip = end.saturating_sub(*offset).min(bytes.len() as u64) as usize;
+                let fresh = &bytes[skip..];
+                if !fresh.is_empty() {
+                    assert_eq!(*offset + skip as u64, at, "a gap or an overlap");
+                    at += fresh.len() as u64;
+                    seen.extend_from_slice(fresh);
+                }
+            }
+            assert_eq!(at, stream.len() as u64);
+            assert_eq!(seen, &stream[stream.len() - seen.len()..]);
+        }
+    }
+
+    /// `cmd.exe` cannot have a UNC working directory: it says so and carries on in `C:\Windows`.
+    /// An agent must not be let loose there. A `\\?\` path is the one such path every machine has.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_shim_is_not_started_in_a_unc_folder() {
+        let dir = tmp_dir("unc");
+        let shim = dir.join("cc-unc-test.cmd");
+        std::fs::write(&shim, "@echo off\r\necho IN=%CD%;\r\n").unwrap();
+        let verbatim = format!(r"\\?\{}", dir.display());
+
+        let mut h = Harness::new();
+        let mut req = shell("p1", "", "");
+        req.program = shim.to_string_lossy().into_owned();
+        req.args = vec![];
+        req.cwd.clone_from(&verbatim);
+        match h.spawn(req) {
+            Ok(_) => {
+                h.wait_for_exit();
+                panic!("it ran: {:?}", h.text());
+            }
+            Err(err) => {
+                assert!(err.contains(&verbatim), "which folder: {err}");
+                assert!(err.contains("drive letter"), "what to do: {err}");
+            }
+        }
+        assert!(h.host.list().is_empty());
+    }
+
+    #[cfg(unix)]
+    fn process_exists(pid: u32) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    /// The leader dies of SIGHUP at once; something it started that ignores SIGHUP does not.
+    #[cfg(unix)]
+    #[test]
+    fn kill_ends_a_group_member_that_ignores_sighup() {
+        let mut h = Harness::new();
+        h.spawn(shell(
+            "p1",
+            "",
+            r#"sh -c 'trap "" HUP; echo "PID=$$;"; sleep 600; :' & exec sleep 600"#,
+        ))
+        .unwrap();
+        let pid = announced_pid(&mut h);
+        assert!(process_exists(pid));
+
+        h.host.kill("p1").unwrap();
+        h.wait_for_exit();
+        assert!(gone_soon(pid), "the group member survived the kill");
+    }
+
+    /// The pid that the process prints as `PID=…;`.
+    #[cfg(unix)]
+    fn announced_pid(h: &mut Harness) -> u32 {
+        h.wait_for_output(";");
+        let text = h.text();
+        let rest = text.split("PID=").nth(1).unwrap();
+        rest.split(';').next().unwrap().parse().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn gone_soon(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_exists(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !process_exists(pid)
+    }
+
+    /// A pty whose process has ended by itself, leaving behind something that ignores SIGHUP.
+    #[cfg(unix)]
+    fn with_a_member_left_behind() -> (Harness, u32) {
+        let mut h = Harness::new();
+        h.spawn(shell(
+            "p1",
+            "",
+            r#"sh -c 'trap "" HUP; echo "PID=$$;"; sleep 600; :' & read l; exit 5"#,
+        ))
+        .unwrap();
+        let pid = announced_pid(&mut h);
+        h.host.write("p1", b"\r").unwrap();
+        assert_eq!(h.wait_for_exit(), Some(5));
+        assert!(process_exists(pid), "it is left behind");
+        assert_eq!(h.host.live_count(), 0);
+        (h, pid)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_ends_what_an_exited_process_left_in_its_group() {
+        let (h, pid) = with_a_member_left_behind();
+        h.host.kill("p1").unwrap();
+        assert!(gone_soon(pid), "it survived the kill");
+        // The process itself had been announced as over, and that stands.
+        assert!(h.rx.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(h.host.list()[0].exit_code, Some(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_ends_what_an_exited_process_left_in_its_group() {
+        let (h, pid) = with_a_member_left_behind();
+        h.host.kill_all();
+        assert!(gone_soon(pid), "it survived the app");
     }
 
     #[test]
@@ -1390,11 +2215,20 @@ mod tests {
     fn events_serialise_to_the_contract_shape() {
         let data = PtyDataEvent {
             pty_id: "p1",
+            offset: 4096,
             data_b64: base64::engine::general_purpose::STANDARD.encode(b"hi"),
         };
         assert_eq!(
             serde_json::to_value(data).unwrap(),
-            serde_json::json!({ "ptyId": "p1", "dataB64": "aGk=" })
+            serde_json::json!({ "ptyId": "p1", "offset": 4096, "dataB64": "aGk=" })
+        );
+        let snapshot = PtySnapshot {
+            data_b64: "aGk=".into(),
+            end_offset: 4098,
+        };
+        assert_eq!(
+            serde_json::to_value(snapshot).unwrap(),
+            serde_json::json!({ "dataB64": "aGk=", "endOffset": 4098 })
         );
         let exit = PtyExitEvent {
             pty_id: "p1",

@@ -140,6 +140,15 @@ fn is_absolute(name: &str, windows: bool) -> bool {
     rooted(name) || (has_drive_prefix(name) && rooted(&name[2..]))
 }
 
+/// Whether `cmd.exe` would take `dir` for a UNC path: anything that starts with two separators,
+/// `\\?\C:\…` included.
+fn is_unc(dir: &Path) -> bool {
+    let dir = dir.to_string_lossy();
+    let mut chars = dir.chars();
+    let mut separator = || matches!(chars.next(), Some('\\' | '/'));
+    separator() && separator()
+}
+
 fn has_drive_prefix(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
@@ -175,6 +184,7 @@ fn powershell(env: &SearchEnv) -> PathBuf {
 ///   that way — a quoted script path followed by a quoted argument loses its quotes and fails
 ///   with "'C:\Users\Some' is not recognized". `cmd.exe` expands the variable *after* it has
 ///   decided how to treat quotes, and never re-scans the expansion for `%VAR%`.
+///   In a UNC working directory, which `cmd.exe` cannot have, it is an error.
 /// - `x.ps1` → `pwsh -NoLogo -File x.ps1 …`. The user's execution policy is left alone.
 /// - anything else is started directly.
 pub fn plan_launch(
@@ -200,6 +210,13 @@ pub fn plan_launch(
         .map(str::to_ascii_lowercase);
 
     match extension.as_deref() {
+        // `cmd.exe` will not have a UNC working directory. It does not fail: it prints a notice and
+        // runs the script in the Windows directory instead.
+        Some("cmd" | "bat") if env.windows && is_unc(env.cwd) => Err(format!(
+            "{program} is a batch file, which Windows cannot run in the network folder {}. \
+             Start it from a path with a drive letter: map the share to a drive and use that.",
+            env.cwd.display()
+        )),
         Some("cmd" | "bat") if env.windows => Ok(Launch {
             program: PathBuf::from(
                 comspec
@@ -636,6 +653,64 @@ mod tests {
             launch.env[0].1,
             format!("\"{}\"", file(NPM, "old.bat").display())
         );
+    }
+
+    #[test]
+    fn a_batch_file_is_refused_in_a_unc_folder_and_nothing_else_is() {
+        let files = Files::new(&[
+            file(BIN, "shim.cmd"),
+            file(BIN, "old.BAT"),
+            file(BIN, "real.exe"),
+            file(BIN, "run.ps1"),
+            file(BIN, "pwsh.exe"),
+        ]);
+        let has = files.has();
+        let plan = |program: &str, cwd: &str| {
+            let env = SearchEnv {
+                cwd: Path::new(cwd),
+                ..win(BIN, Some(PATHEXT), &has)
+            };
+            plan_launch(program, &[], &env, None, None)
+        };
+
+        for unc in [
+            r"\\server\share\my repo",
+            "//server/share/my repo",
+            r"\/server\share",
+            r"\\wsl$\Ubuntu\home",
+            r"\\?\C:\work",
+            r"\\?\UNC\server\share",
+        ] {
+            for program in ["shim", "shim.cmd", "old.BAT"] {
+                let err = plan(program, unc).unwrap_err();
+                assert!(err.contains(unc), "which folder: {err}");
+                assert!(err.contains(program), "which program: {err}");
+                assert!(err.contains("drive letter"), "what to do: {err}");
+            }
+            // PowerShell and real executables are at home there, as is the default shell.
+            for program in ["real", "run.ps1", ""] {
+                assert!(plan(program, unc).is_ok(), "{program} in {unc}");
+            }
+        }
+        for local in [
+            r"C:\work\a & b 100% ^!('x')",
+            "D:/work/été",
+            r"Z:\",
+            r"\rooted",
+            "proj",
+            "",
+        ] {
+            assert!(plan("shim", local).is_ok(), "{local}");
+        }
+
+        // On Unix two leading slashes are just a path.
+        let files = Files::new(&[file("/usr/bin", "x.cmd")]);
+        let has = files.has();
+        let env = SearchEnv {
+            cwd: Path::new("//work"),
+            ..unix("/usr/bin", None, &has)
+        };
+        assert!(plan_launch("x.cmd", &[], &env, None, None).is_ok());
     }
 
     #[test]
