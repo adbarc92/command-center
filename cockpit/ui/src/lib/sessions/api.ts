@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri } from '../config.svelte';
+import { mockFlags } from './mock-flags';
 import type {
   LiveSession,
   PtyDataEvent,
@@ -77,7 +78,7 @@ export function createTauriApi(): SessionsApi {
 export async function defaultSessionsApi(): Promise<SessionsApi> {
   if (inTauri()) return createTauriApi();
   const { createMockApi } = await import('./mock');
-  return createMockApi();
+  return createMockApi({ big: mockFlags().big });
 }
 
 /**

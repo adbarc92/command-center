@@ -19,34 +19,69 @@
 //             already covers is dropped. Input and resizes go out one call at a time per pty.
 // Tabs        A tab is `s:<sessionId>` or, for a plain terminal, `t:<ptyId>`. A session tab
 //             shows the terminal while one hosts the session and the transcript otherwise, so
-//             resuming or ending a session never changes which tab it is.
+//             resuming or ending a session never changes which tab it is. Tabs are in one to
+//             three groups (groups.ts); everything that moves them goes through `#arrange`.
+// Attention   `standings` says where every session that is running stands, and `sections` puts
+//             them in order (attention.ts). Next and Return walk those that wait (walk.ts); back,
+//             forward and most-recent switching go by where the operator has been (trail.ts).
+// Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
+//             until the operator lets them through (guard.ts). Nothing held is ever sent.
 
 import { appConfig } from '../config.svelte';
+import { Preferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs } from './args';
 import type { SessionsApi } from './api';
-import { cacheState } from './cache';
+import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
+import { badgeFor, type Badge } from './badges';
 import {
   decodeBase64,
   displayHost,
   displayText,
   errorText,
+  folderName,
   networkHost,
   normalizePath,
   projectKey,
   sessionTitle,
   terminalTitle,
 } from './format';
+import {
+  addFirst,
+  addTab,
+  allTabs,
+  closeTab,
+  directionOf,
+  emptyLayout,
+  fitLayout,
+  focusGroup,
+  groupOf,
+  joinGroup,
+  keepTab,
+  layoutOf,
+  maxGroups,
+  moveTab,
+  openTab,
+  pruneTabs,
+  readLayout,
+  rects,
+  renameTabs,
+  resizeGroups,
+  selectedTab,
+  selectTab,
+  shownTabs,
+  splitWith,
+  type Direction,
+  type Layout,
+  type Rect,
+  type SplitChoice,
+  type Stage,
+} from './groups';
+import { dropInput, hold, isMouseReport, isTerminalReply, pressKey, shouldHold, type GuardKey, type GuardState } from './guard';
+import { anyHistory, buildSearch, matchesWords, queryWords, sessionMatches, type HistoryFilter, type SearchIndex } from './search';
 import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, writtenElsewhere, type HostState, type StatusInfo } from './status';
 import type { TerminalSize } from './terminal';
-import {
-  buildTree,
-  FILTER_PROJECT_LIMIT,
-  groupProjects,
-  PER_PROJECT_LIMIT,
-  SHOW_MORE_STEP,
-  type ProjectGroup,
-  type ProjectTree,
-} from './tree';
+import { emptyTrail, peek, renameCycle, renameRecent, renameTrail, startCycle, stepCycle, touchRecent, visit, type Cycle, type Trail } from './trail';
+import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
   LaunchProfile,
@@ -58,19 +93,24 @@ import type {
   SessionSummary,
   Workspace,
 } from './types';
+import { advance, nextTarget, renameOrigin, type Place, type Walk } from './walk';
 
 export const POLL_MS = 3000;
 export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 520;
-export const SIDEBAR_DEFAULT = 280;
+export const SIDEBAR_DEFAULT = 300;
 /** Output kept for a pty whose terminal widget has not attached yet. */
 const PENDING_BYTES_MAX = 4 * 1024 * 1024;
 /** Exits remembered for ptys this store does not know yet. */
 const EARLY_EXITS_MAX = 256;
 /** The size a pty starts with before its terminal has been measured. */
 const DEFAULT_SIZE = { cols: 100, rows: 30 };
+/** The width of a terminal column until one has been measured. */
+const DEFAULT_COLUMN_PX = 7.8;
+/** Sessions remembered as set aside. */
+const ASIDE_MAX = 200;
 /** Where the sizes of running terminals outlive a reload of the window. */
 const SIZES_KEY = 'command-center.pty-sizes';
 /** Where the sessions that terminals have moved to, and the tabs, outlive a reload of the window. */
@@ -115,8 +155,14 @@ export interface SessionsStoreOptions {
 /** What this view keeps under `config.ui.sessions`. */
 interface SessionsUiState {
   sidebarWidth: number;
-  inspectorOpen: boolean;
+  explorerOpen: boolean;
+  /** Folders, by project key. */
   collapsed: string[];
+  collapsedSections: string[];
+  /** When each session was set aside. */
+  aside: Record<string, number>;
+  layout: Layout;
+  /** What is in `layout`, as versions without groups read it. */
   openTabs: string[];
   selectedTab: string | null;
 }
@@ -181,13 +227,70 @@ interface Hosted {
 
 interface Remembered extends Pick<SessionsUiState, 'openTabs' | 'selectedTab'> {
   hosts: Record<string, Hosted>;
+  /** Null when there is none, as in what a version without groups remembered. */
+  layout: Layout | null;
+}
+
+export interface ByPointer {
+  /** By mouse. Anything else is a keyboard jump, which the approval guard may hold. */
+  pointer?: boolean;
+}
+
+/** How the operator came to a tab. */
+export interface OpenOptions extends ByPointer {
+  /** In the preview tab, which the next one replaces. For past sessions. */
+  preview?: boolean;
+}
+
+/** `pick` and `start` end a walk through the waiting sessions. */
+interface ArriveOptions extends OpenOptions {
+  how?: 'pick' | 'start' | 'next' | 'return' | 'trail' | 'cycle' | 'side';
+}
+
+/** One group of tabs, resolved against the current data. */
+export interface TabGroupView {
+  id: string;
+  index: number;
+  /** It has the operator's attention. */
+  focused: boolean;
+  tabs: TabView[];
+  selected: TabView | null;
+  rect: Rect;
+}
+
+/** Where Next goes. */
+export interface NextSession {
+  key: string;
+  title: string;
+  standing: Standing;
+  /** Its place among all that wait, from 1. */
+  place: number;
+  total: number;
+}
+
+/** Where Return goes. */
+export interface ReturnPlace {
+  title: string;
+  key: string | null;
+  history: HistoryFilter | null;
+}
+
+/** How many sessions of a folder are running, by section. */
+export interface FolderLive {
+  waiting: number;
+  /** Of those waiting, how many need an answer to go on. */
+  approvals: number;
+  running: number;
+  idle: number;
 }
 
 /** Where the operator was when something was started. */
 interface Mark {
   selectedTab: string | null;
+  history: HistoryFilter | null;
   focusTick: number;
   uses: number;
+  browses: number;
 }
 
 /** What a tab shows, resolved against the current data. */
@@ -204,15 +307,15 @@ export type TabView =
     }
   | { kind: 'terminal'; key: string; title: string; pty: PtyInfo };
 
-export interface Attention {
-  working: SessionSummary[];
-  waiting: SessionSummary[];
-  /** Among sessions hosted here with a live cache, the one that goes cold soonest. */
-  soonest: { summary: SessionSummary; label: string; remainingMs: number } | null;
-}
-
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
+
+const isTabKey = (key: string): boolean => /^[st]:./.test(key);
+
+function asTimes(value: unknown): [string, number][] {
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).filter((e): e is [string, number] => Number.isFinite(e[1])).slice(-ASIDE_MAX);
+}
 
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
@@ -251,12 +354,13 @@ function readSizes(): Map<string, TerminalSize> {
 }
 
 function readRemembered(): Remembered {
-  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null };
+  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null, layout: null };
   const textOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
   try {
     const saved = JSON.parse(sessionStorage.getItem(HOSTS_KEY) ?? '{}') as Partial<Record<keyof Remembered, unknown>>;
     remembered.openTabs = asStringArray(saved.openTabs);
     if (typeof saved.selectedTab === 'string') remembered.selectedTab = saved.selectedTab;
+    remembered.layout = readLayout(saved.layout, isTabKey);
     for (const [ptyId, h] of Object.entries((saved.hosts ?? {}) as Record<string, Hosted | null>)) {
       const valid = h && textOrNull(h.sessionId) && textOrNull(h.title) && textOrNull(h.left);
       if (valid && (h.plain === null || textOrNull(h.plain?.title))) remembered.hosts[ptyId] = h;
@@ -269,6 +373,8 @@ function readRemembered(): Remembered {
 
 export class SessionsStore {
   readonly api: SessionsApi;
+  /** Theme, keys and the approval guard's setting. */
+  readonly prefs: Preferences;
   #clock: Clock;
   #config: ConfigPort;
   #newId: () => string;
@@ -286,10 +392,26 @@ export class SessionsStore {
   /** The last scan failure in words; null while scans are working. */
   scanError = $state<string | null>(null);
 
-  tabs = $state.raw<string[]>([]);
-  selectedTab = $state<string | null>(null);
+  /** The open tabs, in their groups. */
+  layout = $state.raw<Layout>(emptyLayout);
+  /** The space the groups are laid out in. */
+  stage = $state.raw<Stage>({ widthPx: 0, heightPx: 0, columnPx: DEFAULT_COLUMN_PX });
+  /** Every open tab, group by group. */
+  readonly tabs: string[] = $derived.by(() => allTabs(this.layout));
+  /** The tab in front in the group that has the operator's attention. */
+  readonly selectedTab: string | null = $derived.by(() => selectedTab(this.layout));
+  /** What the History view is showing; null while it is closed. */
+  history = $state.raw<HistoryFilter | null>(null);
+  /** The tab whose details are open. */
+  detailsFor = $state<string | null>(null);
+  /** Terminals whose keys are held, by pty id. */
+  guards = $state.raw<ReadonlyMap<string, GuardState>>(new Map());
+  /** A round of most-recent switching under way. */
+  cycling = $state.raw<Cycle | null>(null);
   /** Bumped whenever a tab is chosen, so its terminal takes focus even if already in front. */
   focusTick = $state(0);
+  /** The `focusTick` at which something came to the front without the keyboard. */
+  focusWithheld = $state<number | null>(null);
   /** Why a tab's last resume failed, by tab key. */
   tabErrors = $state.raw<Record<string, string>>({});
   /** The question to put to the operator before a process starts in a network folder. */
@@ -302,11 +424,17 @@ export class SessionsStore {
   filter = $state('');
   showOlder = $state(false);
   sidebarWidth = $state(SIDEBAR_DEFAULT);
-  inspectorOpen = $state(true);
+  explorerOpen = $state(true);
+  /** Sections of the explorer that are folded, by id. */
+  collapsedSections = $state.raw<ReadonlySet<string>>(new Set());
   collapsed = $state.raw<ReadonlySet<string>>(new Set());
   opened = $state.raw<ReadonlySet<string>>(new Set());
-  limits = $state.raw<Readonly<Record<string, number>>>({});
 
+  #walk = $state.raw<Walk<HistoryFilter> | null>(null);
+  #trail = $state.raw<Trail>(emptyTrail);
+  #recent = $state.raw<readonly string[]>([]);
+  /** When the operator set each session aside. Some may have gone on since. */
+  #aside = $state.raw<ReadonlyMap<string, number>>(new Map());
   #networkPrompts = $state.raw<NetworkPrompt[]>([]);
   #resumePrompts = $state.raw<ResumePrompt[]>([]);
   /** When the last terminal here that ran a session ended, or moved on to another session. */
@@ -326,12 +454,14 @@ export class SessionsStore {
   #gone = new Set<string>();
   /** Counts what the operator does in running terminals. */
   #uses = 0;
+  /** Counts what the operator does with the keyboard elsewhere, and `focusTick` when it was last. */
+  #browses = { n: 0, focusTick: 0 };
   #sizes = readSizes();
   /** From before a reload of the window. Its `hosts` go once the terminals have been listed. */
   #remembered = readRemembered();
   #pollHandle: unknown = null;
   #tickHandle: unknown = null;
-  #active = true;
+  #active = $state(true);
   #started = false;
   #stopped = false;
   #restored = false;
@@ -353,6 +483,7 @@ export class SessionsStore {
     this.#clock = options.clock ?? systemClock;
     this.#config = options.config ?? appConfig;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
+    this.prefs = new Preferences(this.#config);
     this.now = this.#clock.now();
     this.dataNow = this.now;
   }
@@ -423,53 +554,206 @@ export class SessionsStore {
     ),
   );
 
-  readonly tree: ProjectTree = $derived.by(() =>
-    buildTree(this.groups, {
-      nowMs: this.dataNow,
-      filter: this.filter,
-      limits: this.limits,
-      showOlder: this.showOlder,
-      collapsed: this.collapsed,
-      opened: this.opened,
-      hostedIds: this.hostedIds,
-      runningIds: this.runningIds,
-    }),
-  );
-
-  readonly tabViews: TabView[] = $derived.by(() =>
-    this.tabs.map((key) => this.#resolveTab(key)).filter((t): t is TabView => t !== null),
-  );
+  readonly tabViews: TabView[] = $derived.by(() => this.#resolveTabs(this.tabs));
 
   readonly selected: TabView | null = $derived.by(
     () => this.tabViews.find((t) => t.key === this.selectedTab) ?? null,
   );
 
-  /** What the status bar reports. Only hosted, live or recently written sessions can be non-idle. */
-  readonly attention: Attention = $derived.by(() => {
-    const now = this.now;
-    const working: SessionSummary[] = [];
-    const waiting: SessionSummary[] = [];
-    let soonest: Attention['soonest'] = null;
-    const consider = (s: SessionSummary, provisional: boolean) => {
-      const pty = this.hostBySession.get(s.id);
-      const live = this.#liveOf(s.id, pty);
-      if (!pty && !live && quietMs(s, now) >= EXTERNAL_ACTIVE_MS) return;
-      const { status } = deriveStatus(provisional ? null : s, this.#host(s.id, pty), now, live);
-      if (status === 'working') working.push(s);
-      else if (status === 'waiting') waiting.push(s);
-      if (pty?.alive) {
-        const cache = cacheState(s.cache, now);
-        if (cache && cache.remainingMs > 0 && (!soonest || cache.remainingMs < soonest.remainingMs)) {
-          soonest = { summary: s, label: cache.label, remainingMs: cache.remainingMs };
-        }
-      }
-    };
-    for (const s of this.sessions) consider(s, false);
-    for (const s of this.provisional) consider(s, true);
-    return { working, waiting, soonest };
+  /** How the groups are laid out on the stage there is. */
+  readonly direction: Direction = $derived.by(() => directionOf(this.layout, this.stage));
+  /** How many groups the stage has room for. */
+  readonly maxGroups: number = $derived.by(() => maxGroups(this.stage));
+
+  readonly tabGroups: TabGroupView[] = $derived.by(() => {
+    const at = rects(this.layout, this.direction);
+    return this.layout.groups.map((g, index) => {
+      const tabs = this.#resolveTabs(g.tabs);
+      const selected = tabs.find((t) => t.key === g.selected) ?? null;
+      return { id: g.id, index, focused: index === this.layout.focus, tabs, selected, rect: at[index] };
+    });
   });
 
+  /** The tab that the next past session replaces. */
+  readonly previewTab: string | null = $derived.by(() => this.layout.preview);
+
+  /** The tab the operator is at: null while none is open, or History covers it. */
+  readonly inFront: string | null = $derived.by(() => (this.history ? null : this.selectedTab));
+
+  // ── attention ──────────────────────────────────────────────────────────────
+
+  /** Every session that is running, here or elsewhere, or that has a terminal here. */
+  readonly standings: ReadonlyMap<string, Standing> = $derived.by(() => {
+    const standings = new Map<string, Standing>();
+    for (const s of this.sessions) {
+      const quiet = quietMs(s, this.now) >= EXTERNAL_ACTIVE_MS;
+      if (quiet && !this.hostBySession.has(s.id) && !this.live.has(s.id)) continue;
+      standings.set(s.id, this.#standing(s.id));
+    }
+    for (const s of this.provisional) standings.set(s.id, this.#standing(s.id));
+    return standings;
+  });
+
+  /** Those that are running, in the explorer's sections and in order, with the plain terminals. */
+  readonly sections: Sections = $derived.by(() => buildSections(this.standings.values(), this.terminals));
+
+  // As text first, so that what depends on it is worked out again only when it really changes.
+  readonly #listed: string = $derived.by(() =>
+    [...this.standings.values()].filter((s) => s.section).map((s) => s.id).sort().join('\n'),
+  );
+  /** Sessions listed under Waiting on you, Running or Idle, and so not under their folder. */
+  readonly listedIds: ReadonlySet<string> = $derived.by(() => new Set(this.#listed.split('\n').filter(Boolean)));
+
+  /** The folder tree, without what the sections list. */
+  readonly folders: ProjectTree = $derived.by(() =>
+    buildTree(this.groups, {
+      nowMs: this.dataNow,
+      filter: this.filter,
+      showOlder: this.showOlder,
+      collapsed: this.collapsed,
+      opened: this.opened,
+      hostedIds: this.hostedIds,
+      runningIds: this.runningIds,
+      listedIds: this.listedIds,
+    }),
+  );
+
+  /** What is running in each folder, by project key. Folders with nothing running are not in it. */
+  readonly folderLive: ReadonlyMap<string, FolderLive> = $derived.by(() => {
+    const folders = new Map<string, FolderLive>();
+    const at = (path: string) => {
+      const key = projectKey(path);
+      let f = folders.get(key);
+      if (!f) folders.set(key, (f = { waiting: 0, approvals: 0, running: 0, idle: 0 }));
+      return f;
+    };
+    for (const s of this.standings.values()) {
+      if (!s.section) continue;
+      const f = at(this.folderOf(s.id));
+      f[s.section]++;
+      if (s.section === 'waiting' && s.need === 'approval') f.approvals++;
+    }
+    for (const t of this.terminals) if (t.alive) at(t.cwd).idle++;
+    return folders;
+  });
+
+  /** The one solid fill on screen: the mark of the waiting session that goes cold next. */
+  readonly solid: { id: string; where: SolidPlace } | null = $derived.by(() =>
+    solidAt(this.sections.waiting, {
+      isShown: (id) => this.#active && !this.history && shownTabs(this.layout).includes(sessionTab(id)),
+      isListed: (id) =>
+        this.#active && this.explorerOpen && !this.collapsedSections.has('waiting') && this.matchesFilter(id),
+    }),
+  );
+
+  /** Where Next goes; null when nothing else is waiting. */
+  readonly next: NextSession | null = $derived.by(() => {
+    const target = nextTarget(this.sections.waiting, this.#currentSession, this.#walk);
+    if (!target) return null;
+    const { id, place, total } = target;
+    return { key: sessionTab(id), title: this.titleOf(id), standing: this.standing(id), place, total };
+  });
+
+  /** Where Return goes; null unless Next was used, and while that place is in front. */
+  readonly returnPlace: ReturnPlace | null = $derived.by(() => {
+    const origin = this.#walk?.origin;
+    if (!origin) return null;
+    if (origin.history) return this.history ? null : { ...origin, title: 'History' };
+    const view = origin.key === null || origin.key === this.inFront ? null : this.#resolveTab(origin.key);
+    return view && { ...origin, title: view.title };
+  });
+
+  readonly canGoBack: boolean = $derived.by(() => this.history !== null || this.#along(-1) !== null);
+  readonly canGoForward: boolean = $derived.by(() => this.#along(1) !== null);
+
+  /** The tabs used most recently, newest first, the one in front among them. */
+  readonly recent: TabView[] = $derived.by(() => this.#resolveTabs(this.#recent));
+
+  /** Finds sessions and folders. Built when first used after the data changes. */
+  readonly search: SearchIndex = $derived.by(() => buildSearch(this.sessions, this.groups));
+
   // ── lookups ────────────────────────────────────────────────────────────────
+
+  /** The session in front; none while another view is. */
+  get #currentSession(): string | null {
+    return this.#active && this.inFront?.startsWith('s:') ? this.inFront.slice(2) : null;
+  }
+
+  #standing(sessionId: string): Standing {
+    const pty = this.hostBySession.get(sessionId) ?? null;
+    const live = this.#liveOf(sessionId, pty);
+    const summary = this.byId.get(sessionId) ?? null;
+    const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live);
+    const setAside = this.#aside.get(sessionId);
+    return standingOf({
+      id: sessionId,
+      summary,
+      pty,
+      live,
+      status,
+      elsewhere: this.runningElsewhere(sessionId),
+      asideAtMs: setAside !== undefined && staysAside(setAside, status.status, summary, live) ? setAside : null,
+      nowMs: this.now,
+    });
+  }
+
+  /** Where a session stands, running or not. */
+  standing(sessionId: string): Standing {
+    return this.standings.get(sessionId) ?? this.#standing(sessionId);
+  }
+
+  titleOf(sessionId: string): string {
+    const summary = this.byId.get(sessionId);
+    return sessionTitle(summary ?? { title: this.hostBySession.get(sessionId)?.title ?? null, lastPrompt: null });
+  }
+
+  /** The folder a session runs in; '' when that is not recorded. */
+  folderOf(sessionId: string): string {
+    const recorded = this.byId.get(sessionId)?.projectDir || this.live.get(sessionId)?.cwd;
+    return recorded || (this.hostBySession.get(sessionId)?.cwd ?? '');
+  }
+
+  readonly #folderNames = $derived.by(() => new Map(this.groups.map((g) => [g.key, g.name])));
+
+  /** A folder as the operator knows it: by the name given to it, or its own. */
+  nameOfFolder(path: string): string {
+    return this.#folderNames.get(projectKey(path)) ?? folderName(path);
+  }
+
+  /** Whether the explorer's filter lets a session through. */
+  matchesFilter(sessionId: string): boolean {
+    const words = queryWords(this.filter);
+    return words.length === 0 || this.matches(sessionId, words);
+  }
+
+  /** Whether every word is found in a session or, as in the folder tree, in the name of its folder. */
+  matches(sessionId: string, words: readonly string[]): boolean {
+    const summary = this.byId.get(sessionId);
+    if (summary && sessionMatches(summary, words)) return true;
+    const folder = this.folderOf(sessionId);
+    const also = [this.titleOf(sessionId), this.nameOfFolder(folder), ...[folder, summary?.gitBranch, summary?.model].map((t) => displayText(t ?? ''))];
+    return matchesWords(also.join('\n').toLowerCase(), words);
+  }
+
+  /** The launch profile a session runs with, or would be resumed with. */
+  profileOf(sessionId: string): LaunchProfile | null {
+    const summary = this.byId.get(sessionId);
+    return this.profile(this.hostBySession.get(sessionId)?.profileId) ?? (summary ? this.resumeProfile(summary) : null);
+  }
+
+  /** The profile's mark on a session; null for the default profile. */
+  badgeOf(sessionId: string): Badge | null {
+    return badgeFor(this.profileOf(sessionId), this.config.defaultProfileId);
+  }
+
+  /** What a tab would show, open or not; null when there is nothing. */
+  viewOf(key: string): TabView | null {
+    return this.#resolveTab(key);
+  }
+
+  #resolveTabs(keys: readonly string[]): TabView[] {
+    return keys.map((key) => this.#resolveTab(key)).filter((t): t is TabView => t !== null);
+  }
 
   #host(sessionId: string, pty: PtyInfo | null | undefined): HostState {
     return {
@@ -587,10 +871,17 @@ export class SessionsStore {
     for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts]) prompt.answer(false);
   }
 
-  /** The shell says whether this view is in front. Countdowns stop ticking while it is not. */
-  setActive(active: boolean): void {
+  /**
+   * The shell says whether this view is in front. Countdowns stop ticking while it is not. Coming
+   * back to it by key is a jump into what is in front there, like any other.
+   */
+  setActive(active: boolean, opts: ByPointer = {}): void {
+    const back = active && !this.#active;
     this.#active = active;
     this.#syncTick();
+    if (!back) return;
+    this.focusWithheld = null;
+    this.#guardArrival(null, opts.pointer ?? false);
   }
 
   #syncTick(): void {
@@ -637,6 +928,7 @@ export class SessionsStore {
       this.#polling = false;
       this.ready = true;
       this.now = this.#clock.now();
+      this.#settleAside();
     }
   }
 
@@ -775,6 +1067,9 @@ export class SessionsStore {
     for (const { pty } of changes) this.#noteEnded(pty);
     this.ptys = this.ptys.map((p) => (byPty.has(p.ptyId) ? { ...p, ...byPty.get(p.ptyId) } : p));
     this.#moveTabs(new Map(shown.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
+    // A past session that a terminal here has gone on with is not for the next one to replace.
+    const { previewTab } = this;
+    if (previewTab !== null && this.#resolveTab(previewTab)?.pty) this.#arrange(keepTab(this.layout, previewTab));
     this.#remember();
   }
   /** No terminal here runs its session any more. What it wrote until now was its own. */
@@ -840,6 +1135,7 @@ export class SessionsStore {
     this.ptys = this.ptys.map((p) =>
       p.ptyId === event.ptyId ? { ...p, alive: false, exitCode: event.exitCode } : p,
     );
+    this.#setGuard(event.ptyId, null);
   }
 
   /** A pty as the backend described it, ended if its exit has been announced since. */
@@ -967,9 +1263,17 @@ export class SessionsStore {
     return this.ptys.some((p) => p.ptyId === ptyId && p.alive);
   }
 
-  /** Keystrokes from a terminal widget. Dropped once the process has ended. */
+  /**
+   * What a terminal widget sends. Dropped once the process has ended, and, but for what the
+   * terminal answers by itself, while its keys are held: whichever way it came in.
+   */
   write(ptyId: string, data: string): void {
     if (!this.#alive(ptyId)) return;
+    const guard = this.guards.get(ptyId);
+    if (guard && !isTerminalReply(data)) {
+      if (!isMouseReport(data)) this.#setGuard(ptyId, dropInput(guard, this.#clock.now()));
+      return;
+    }
     this.#inOrder(ptyId, () => this.api.ptyWrite(ptyId, data));
   }
 
@@ -1138,6 +1442,7 @@ export class SessionsStore {
       });
       for (const old of ended) void this.forget(old.ptyId);
       this.#unhide(cwd);
+      this.#keepAside(sessionId, null);
       this.#openStarted(key, at);
     } catch (err) {
       fail(errorText(err));
@@ -1160,6 +1465,7 @@ export class SessionsStore {
     this.#channels.delete(ptyId);
     this.#sizes.delete(ptyId);
     this.#follows.delete(ptyId);
+    this.#setGuard(ptyId, null);
     // A tab with nothing left to show closes: a plain terminal, or a session never written.
     const key = this.#tabOf(pty);
     const stillShown = pty.sessionId && (this.byId.has(pty.sessionId) || this.hostBySession.has(pty.sessionId));
@@ -1173,25 +1479,35 @@ export class SessionsStore {
 
   // ── tabs ───────────────────────────────────────────────────────────────────
 
-  openSession(sessionId: string): void {
-    this.#openTab(sessionTab(sessionId));
+  openSession(sessionId: string, opts: OpenOptions = {}): void {
+    this.#openTab(sessionTab(sessionId), opts);
   }
 
-  openTerminal(ptyId: string): void {
-    this.#openTab(terminalTab(ptyId));
+  openTerminal(ptyId: string, opts: OpenOptions = {}): void {
+    this.#openTab(terminalTab(ptyId), opts);
   }
 
-  selectTab(key: string): void {
-    if (!this.tabs.includes(key)) return;
-    this.selectedTab = key;
-    this.focusTick++;
-    this.#persist();
+  selectTab(key: string, opts: ByPointer = {}): void {
+    if (this.tabs.includes(key)) this.#arrive(selectTab(this.layout, key), opts);
+  }
+
+  /** A preview becomes a tab that stays. */
+  keepTab(key: string): void {
+    this.#arrange(keepTab(this.layout, key));
+  }
+
+  /** The next or previous tab of the group in focus, round and round. */
+  stepTab(by: 1 | -1, opts: ByPointer = {}): void {
+    const { tabs, selected } = this.tabGroups[this.layout.focus];
+    if (tabs.length === 0) return;
+    const at = tabs.findIndex((t) => t.key === selected?.key);
+    this.selectTab(tabs[at < 0 ? 0 : (at + by + tabs.length) % tabs.length].key, opts);
   }
 
   /** Closes a tab. A running session stays running and listed; an ended terminal is forgotten. */
-  closeTab(key: string): void {
+  closeTab(key: string, opts: ByPointer = {}): void {
     const view = this.tabViews.find((t) => t.key === key);
-    this.#removeTab(key);
+    this.#removeTab(key, opts);
     this.#clearTabError(key);
     if (view?.pty && !view.pty.alive) void this.forget(view.pty.ptyId);
   }
@@ -1205,8 +1521,14 @@ export class SessionsStore {
     if (this.#alive(ptyId)) this.#uses++;
   }
 
+  /** The operator has taken the keyboard to the explorer or the tabs, or uses it there. */
+  noteBrowsing(): void {
+    this.#browses = { n: this.#browses.n + 1, focusTick: this.focusTick };
+  }
+
   #mark(): Mark {
-    return { selectedTab: this.selectedTab, focusTick: this.focusTick, uses: this.#uses };
+    const { selectedTab, history, focusTick } = this;
+    return { selectedTab, history, focusTick, uses: this.#uses, browses: this.#browses.n };
   }
 
   /** A menu or question that has just closed gives the keyboard back first; that is not a use. */
@@ -1216,41 +1538,70 @@ export class SessionsStore {
 
   /**
    * Opens the tab of something that has just started. A start can take a while; if the operator
-   * has since chosen a tab, or gone on in a running terminal, that stays in front and keeps the
-   * keyboard.
+   * has since chosen a tab, gone on in a running terminal, opened or searched History, or moved
+   * about in the explorer, that stays in front and keeps the keyboard.
    */
   #openStarted(key: string, at: Mark): void {
     const undisturbed =
       this.selectedTab === at.selectedTab && this.focusTick === at.focusTick && this.#uses === at.uses;
-    if (undisturbed || this.selectedTab === key) return this.#openTab(key);
-    if (this.tabs.includes(key)) return;
-    this.tabs = [...this.tabs, key];
-    this.#persist();
+    const browsing = this.#browses.n !== at.browses && this.#browses.focusTick === this.focusTick;
+    const elsewhere = browsing || this.history !== at.history;
+    if (!elsewhere && (undisturbed || this.selectedTab === key)) return this.#openTab(key, { how: 'start' });
+    // It is in front all the same if its tab was.
+    if (this.selectedTab === key) this.focusWithheld = this.focusTick;
+    this.#arrange(addTab(keepTab(this.layout, key), key));
   }
 
   /** What these tabs show has become another session: each stays where it is, under its new key. */
   #moveTabs(moves: Map<string, string>): void {
+    this.#walk = renameOrigin(this.#walk, moves);
+    this.#trail = renameTrail(this.#trail, moves);
+    this.#recent = renameRecent(this.#recent, moves);
+    if (this.cycling) this.cycling = renameCycle(this.cycling, moves);
+    if (this.detailsFor !== null) this.detailsFor = moves.get(this.detailsFor) ?? this.detailsFor;
     for (const from of [...moves.keys()]) if (!this.tabs.includes(from)) moves.delete(from);
     if (moves.size === 0) return;
-    const taken = new Set(moves.values());
-    this.tabs = this.tabs.filter((k) => moves.has(k) || !taken.has(k)).map((k) => moves.get(k) ?? k);
-    if (this.selectedTab) this.selectedTab = moves.get(this.selectedTab) ?? this.selectedTab;
+    this.#arrange(renameTabs(this.layout, moves));
     for (const from of moves.keys()) this.#clearTabError(from);
-    this.#persist();
   }
-  #openTab(key: string): void {
-    if (!this.tabs.includes(key)) this.tabs = [...this.tabs, key];
-    this.selectedTab = key;
+
+  #openTab(key: string, opts: ArriveOptions = {}): void {
+    // Only what no terminal here shows has nothing to lose by being replaced.
+    const preview = !!opts.preview && this.#resolveTab(key)?.pty === null;
+    this.#arrive(openTab(this.layout, key, { preview }), opts);
+  }
+
+  #removeTab(key: string, opts: ByPointer = {}): void {
+    const before = this.inFront;
+    this.#arrange(closeTab(this.layout, key));
+    if (this.inFront !== before) this.#guardArrival(before, opts.pointer ?? false);
+  }
+
+  /** Goes to what is in front in this layout, and gives it the keyboard. */
+  #arrive(layout: Layout, { how = 'pick', pointer = false }: ArriveOptions = {}): void {
+    const before = this.inFront;
+    this.history = null;
+    this.cycling = null;
+    this.#arrange(layout, how !== 'trail');
+    if ((how === 'pick' || how === 'start') && this.inFront !== before) this.#walk = null;
     this.focusTick++;
+    // What has just been started cannot have asked anything yet.
+    if (how !== 'start') this.#guardArrival(before, pointer);
+  }
+
+  /** Every change to which tabs are open, where, and in front. */
+  #arrange(layout: Layout, remember = true): void {
+    if (layout === this.layout) return;
+    this.layout = layout;
+    this.#noteFront(remember);
     this.#persist();
   }
 
-  #removeTab(key: string): void {
-    const at = this.tabs.indexOf(key);
-    if (at < 0) return;
-    this.tabs = this.tabs.filter((k) => k !== key);
-    if (this.selectedTab === key) this.selectedTab = this.tabs[at] ?? this.tabs[at - 1] ?? null;
-    this.#persist();
+  #noteFront(remember: boolean): void {
+    const key = this.selectedTab;
+    if (key === null) return;
+    if (remember) this.#trail = visit(this.#trail, key);
+    if (this.#recent[0] !== key) this.#recent = touchRecent(this.#recent, key);
   }
 
   #clearTabError(key: string): void {
@@ -1263,11 +1614,236 @@ export class SessionsStore {
   #pruneTabs(): void {
     if (this.scanError) return;
     const live = new Set(this.tabViews.map((t) => t.key));
-    const kept = this.tabs.filter((k) => live.has(k));
-    if (kept.length === this.tabs.length) return;
-    this.tabs = kept;
-    if (this.selectedTab && !live.has(this.selectedTab)) this.selectedTab = kept[0] ?? null;
+    this.#arrange(pruneTabs(this.layout, (key) => live.has(key)));
+  }
+
+  // ── groups ─────────────────────────────────────────────────────────────────
+
+  /** The space for the groups, as measured. With less of it, groups that no longer fit are joined. */
+  setStage(widthPx: number, heightPx: number, columnPx = this.stage.columnPx): void {
+    if (!(widthPx > 0) || !(heightPx > 0)) return; // out of sight
+    const { stage } = this;
+    if (stage.widthPx === widthPx && stage.heightPx === heightPx && stage.columnPx === columnPx) return;
+    this.stage = { widthPx, heightPx, columnPx };
+    if (this.#restored) this.#arrange(fitLayout(this.layout, this.maxGroups));
+  }
+
+  /** Where the keyboard goes, when a group is clicked or stepped into. */
+  focusGroup(index: number, opts: ByPointer = {}): void {
+    if (index === this.layout.focus || !this.layout.groups[index]) return;
+    this.#arrive(focusGroup(this.layout, index), { how: 'side', ...opts });
+  }
+
+  stepGroup(by: 1 | -1 = 1, opts: ByPointer = {}): void {
+    const n = this.layout.groups.length;
+    this.focusGroup((this.layout.focus + by + n) % n, opts);
+  }
+
+  /** What `split` would show: the session that matters most and is not on screen. */
+  get splitCandidate(): string | null {
+    const shown = new Set(shownTabs(this.layout));
+    const { waiting, running, idle, terminals } = this.sections;
+    const keys = [
+      ...[...waiting, ...running, ...idle].filter((s) => s.here).map((s) => sessionTab(s.id)),
+      ...terminals.filter((t) => t.alive).map((t) => terminalTab(t.ptyId)),
+      ...this.tabs,
+    ];
+    return keys.find((key) => !shown.has(key)) ?? null;
+  }
+
+  /** Shows another terminal beside this one, which keeps the keyboard. False when nothing could be. */
+  split(key: string | null = this.splitCandidate): boolean {
+    const front = this.selectedTab;
+    const layout = key === null || front === null ? this.layout : splitWith(this.layout, key, this.maxGroups);
+    if (front === null || layout === this.layout) return false;
+    this.#arrange(groupOf(layout, front) < 0 ? layout : selectTab(layout, front));
+    if (this.history) this.closeHistory();
+    else this.focusTick++;
+    return true;
+  }
+
+  /** Opens a session or terminal beside what is in front: where it is, in a new group, or in the next one. */
+  openToSide(key: string, opts: ByPointer = {}): void {
+    const { layout } = this;
+    const at = groupOf(layout, key);
+    let opened = at >= 0 && at !== layout.focus ? selectTab(layout, key) : splitWith(layout, key, this.maxGroups);
+    if (opened === layout) opened = openTab(layout, key, { group: at < 0 ? (layout.focus + 1) % layout.groups.length : undefined });
+    this.#arrive(opened, { how: 'side', ...opts });
+  }
+
+  /** Moves a group's tabs into its neighbour. */
+  join(index: number = this.layout.focus): void {
+    this.#arrange(joinGroup(this.layout, index));
+    this.focusTick++;
+  }
+
+  /** Splits while there is room, else joins the group in focus. */
+  splitOrJoin(): void {
+    if (this.layout.groups.length >= this.maxGroups || !this.split()) this.join();
+  }
+
+  /** Moves a tab into another group, or along its own. */
+  moveTab(key: string, group: number, at?: number, opts: ByPointer = {}): void {
+    this.#arrive(moveTab(this.layout, key, group, at), { how: 'side', ...opts });
+  }
+
+  /** The share of the space of two neighbouring groups that the first one, `index - 1`, gets. */
+  resizeGroups(index: number, share: number): void {
+    this.#arrange(resizeGroups(this.layout, index, share));
+  }
+
+  setSplitChoice(split: SplitChoice): void {
+    if (split !== this.layout.split) this.#arrange({ ...this.layout, split });
+  }
+
+  toggleDetails(key: string | null = this.inFront): void {
+    this.detailsFor = this.detailsFor === key ? null : key;
+  }
+
+  // ── going places ───────────────────────────────────────────────────────────
+
+  /** A past session that is not open comes back as a preview. One that is open stays what it is. */
+  #openAgain(key: string, opts: ArriveOptions): void {
+    this.#openTab(key, { preview: true, ...opts });
+  }
+
+  /** Opens the waiting session that `next` names. The first time, this place is pinned for Return. */
+  goNext(opts: ByPointer = {}): boolean {
+    const { next } = this;
+    if (!next) return false;
+    const from: Place<HistoryFilter> = { key: this.selectedTab, history: this.history };
+    const walk = advance(this.#walk, this.sections.waiting, this.#currentSession, next.standing.id, from);
+    this.#openAgain(next.key, { how: 'next', ...opts });
+    this.#walk = walk;
+    return true;
+  }
+
+  /** Back to where the first Next was pressed, which ends the walk. */
+  goReturn(opts: ByPointer = {}): boolean {
+    const place = this.returnPlace;
+    if (!place) return false;
+    if (place.key !== null) this.#openAgain(place.key, { how: 'return', ...opts });
+    this.history = place.history;
+    this.#walk = null;
+    return true;
+  }
+
+  #along(by: 1 | -1) {
+    return peek(this.#trail, by, (key) => this.#resolveTab(key) !== null, this.inFront);
+  }
+
+  /** Where the operator was before, or (by 1) after. From History, back goes to what it covers. */
+  goAlong(by: 1 | -1, opts: ByPointer = {}): boolean {
+    if (by === -1 && this.history) {
+      this.closeHistory(opts);
+      return true;
+    }
+    const step = this.#along(by);
+    if (!step) return false;
+    this.#openAgain(step.key, { how: 'trail', ...opts });
+    this.#trail = step.trail;
+    return true;
+  }
+
+  /** Starts a round through the most recent tabs, or moves on in it. Nothing opens until it ends. */
+  cycle(by: 1 | -1): void {
+    this.cycling = this.cycling
+      ? stepCycle(this.cycling, by)
+      : startCycle(this.recent.map((t) => t.key), this.inFront, by);
+  }
+
+  /** Ends the round at what is chosen, or, cancelled, where it began. */
+  endCycle(open: boolean, opts: ByPointer = {}): void {
+    const { cycling } = this;
+    this.cycling = null;
+    const key = open ? cycling?.keys[cycling.at] : undefined;
+    if (key && key !== this.inFront && this.#resolveTab(key)) this.#openAgain(key, { how: 'cycle', ...opts });
+  }
+
+  /** The History view covers the groups; the terminals in them go on as they are. */
+  openHistory(filter: Partial<HistoryFilter> = {}): void {
+    this.history = { ...anyHistory, ...filter };
+  }
+
+  closeHistory(opts: ByPointer = {}): void {
+    if (!this.history) return;
+    this.history = null;
+    this.focusTick++;
+    this.#guardArrival(null, opts.pointer ?? false);
+  }
+
+  // ── setting aside ──────────────────────────────────────────────────────────
+
+  /** A waiting session goes to Idle, until it goes on or is brought back. */
+  setAside(sessionId: string, aside: boolean): void {
+    if (aside && this.standing(sessionId).need === null) return;
+    this.#keepAside(sessionId, aside ? this.#clock.now() : null);
+  }
+
+  #keepAside(sessionId: string, atMs: number | null): void {
+    if (atMs === null && !this.#aside.has(sessionId)) return;
+    const aside = new Map(this.#aside);
+    aside.delete(sessionId);
+    if (atMs !== null) aside.set(sessionId, atMs);
+    this.#aside = new Map([...aside].slice(-ASIDE_MAX));
     this.#persist();
+  }
+
+  /** Forgets that a session was set aside once it has gone on, or its next wait would be too. */
+  #settleAside(): void {
+    for (const id of [...this.#aside.keys()]) {
+      const { need, aside, here } = this.standing(id);
+      if (!aside && (need !== null || here)) this.#keepAside(id, null);
+    }
+  }
+
+  // ── the approval guard ─────────────────────────────────────────────────────
+
+  /** Holds the keys of the terminal the keyboard has come to, if that is called for. */
+  #guardArrival(before: string | null, pointer: boolean): void {
+    const key = this.inFront;
+    const view = key === null ? null : this.#resolveTab(key);
+    const pty = view?.pty;
+    if (!view || !pty?.alive) return;
+    if (pointer) return this.#setGuard(pty.ptyId, null);
+    if (key === before) return;
+    const awaitsAnswer = view.kind === 'session' && this.#liveOf(view.sessionId, pty)?.status === 'waiting';
+    if (shouldHold({ mode: this.prefs.guard, pointer, awaitsAnswer })) this.#setGuard(pty.ptyId, hold(this.#clock.now()));
+  }
+
+  #setGuard(ptyId: string, guard: GuardState | null): void {
+    if (guard === null && !this.guards.has(ptyId)) return;
+    const guards = new Map(this.guards);
+    if (guard) guards.set(ptyId, guard);
+    else guards.delete(ptyId);
+    this.guards = guards;
+  }
+
+  /** Set while the keys of a terminal are held. */
+  guardOf(ptyId: string): GuardState | null {
+    return this.guards.get(ptyId) ?? null;
+  }
+
+  /** A key pressed while they are held. It is never sent; it may let the ones after it through. */
+  guardKey(ptyId: string, key: GuardKey): void {
+    const guard = this.guards.get(ptyId);
+    if (!guard) return;
+    const next = pressKey(guard, key, this.#clock.now());
+    if (next === null) this.releaseGuard(ptyId);
+    else if (next !== guard) this.#setGuard(ptyId, next);
+  }
+
+  /** Text that came without keys while they are held, and has been kept from the terminal. */
+  guardDrop(ptyId: string): void {
+    const guard = this.guards.get(ptyId);
+    if (guard) this.#setGuard(ptyId, dropInput(guard, this.#clock.now()));
+  }
+
+  /** The operator has clicked the terminal, or released it with the keyboard. */
+  releaseGuard(ptyId: string): void {
+    if (!this.guards.has(ptyId)) return;
+    this.#setGuard(ptyId, null);
+    this.focusTick++;
   }
 
   // ── sidebar ────────────────────────────────────────────────────────────────
@@ -1287,18 +1863,21 @@ export class SessionsStore {
     this.#persist();
   }
 
-  showMore(key: string): void {
-    const current = this.limits[key] ?? (this.filter.trim() ? FILTER_PROJECT_LIMIT : PER_PROJECT_LIMIT);
-    this.limits = { ...this.limits, [key]: current + SHOW_MORE_STEP };
-  }
-
   setSidebarWidth(px: number, persist = true): void {
     this.sidebarWidth = clamp(Math.round(px), SIDEBAR_MIN, SIDEBAR_MAX);
     if (persist) this.#persist();
   }
 
-  setInspectorOpen(open: boolean): void {
-    this.inspectorOpen = open;
+  setExplorerOpen(open: boolean): void {
+    this.explorerOpen = open;
+    this.#persist();
+  }
+
+  /** Folds or unfolds a section of the explorer: a `SectionId`, or an id of the explorer's own. */
+  toggleSection(id: string): void {
+    const sections = new Set(this.collapsedSections);
+    if (!sections.delete(id)) sections.add(id);
+    this.collapsedSections = sections;
     this.#persist();
   }
 
@@ -1351,16 +1930,31 @@ export class SessionsStore {
     if (typeof saved.sidebarWidth === 'number') {
       this.sidebarWidth = clamp(saved.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
     }
-    if (typeof saved.inspectorOpen === 'boolean') this.inspectorOpen = saved.inspectorOpen;
+    if (typeof saved.explorerOpen === 'boolean') this.explorerOpen = saved.explorerOpen;
     this.collapsed = new Set(asStringArray(saved.collapsed));
-    // Tabs opened before the saved layout arrived stay, after the restored ones.
-    const open = [...(remembered?.openTabs ?? []), ...asStringArray(saved.openTabs)];
-    const restored = open.filter((k) => k.startsWith('s:') || k.startsWith('t:'));
-    this.tabs = [...new Set([...restored, ...this.tabs])];
-    if (!this.selectedTab) {
-      const wanted = remembered?.selectedTab ?? (typeof saved.selectedTab === 'string' ? saved.selectedTab : null);
-      this.selectedTab = wanted && this.tabs.includes(wanted) ? wanted : (this.tabs[0] ?? null);
-    }
+    this.collapsedSections = new Set(asStringArray(saved.collapsedSections));
+    this.#aside = new Map([...asTimes(saved.aside), ...this.#aside]);
+
+    const savedTabs = asStringArray(saved.openTabs).filter(isTabKey);
+    const rememberedTabs = (remembered?.openTabs ?? []).filter(isTabKey);
+    const savedSelected = typeof saved.selectedTab === 'string' ? saved.selectedTab : null;
+    let layout =
+      remembered?.layout ??
+      (rememberedTabs.length ? layoutOf(rememberedTabs, null) : null) ??
+      readLayout(saved.layout, isTabKey) ??
+      layoutOf(savedTabs, null);
+    // Tabs opened before the saved layout arrived stay, and so does what the operator has in front.
+    // Read late, the saved tabs join those there are: the groups on screen are not rearranged.
+    const front = this.selectedTab ?? remembered?.selectedTab ?? savedSelected;
+    const late = this.#restored && this.tabs.length > 0;
+    const { preview } = this.layout;
+    const saving = [...rememberedTabs, ...savedTabs];
+    if (late) layout = addFirst(this.layout, [...allTabs(layout), ...saving]);
+    else for (const key of [...saving, ...this.tabs]) layout = addTab(layout, key);
+    if (preview !== null) layout = { ...layout, preview };
+    if (front !== null) layout = selectTab(layout, front);
+    this.layout = this.stage.widthPx > 0 ? fitLayout(layout, this.maxGroups) : layout;
+    this.#noteFront(true);
     this.#restored = true;
   }
 
@@ -1368,8 +1962,11 @@ export class SessionsStore {
     if (!this.#restored) return;
     const ui: SessionsUiState = {
       sidebarWidth: this.sidebarWidth,
-      inspectorOpen: this.inspectorOpen,
+      explorerOpen: this.explorerOpen,
       collapsed: [...this.collapsed],
+      collapsedSections: [...this.collapsedSections],
+      aside: Object.fromEntries(this.#aside),
+      layout: this.layout,
       openTabs: this.tabs,
       selectedTab: this.selectedTab,
     };
@@ -1386,7 +1983,7 @@ export class SessionsStore {
       const follow = this.#follows.get(ptyId);
       hosts[ptyId] = { sessionId, title, plain: follow?.plain ?? null, left: follow?.left ?? null };
     }
-    const remembered: Remembered = { hosts, openTabs: this.tabs, selectedTab: this.selectedTab };
+    const remembered: Remembered = { hosts, openTabs: this.tabs, selectedTab: this.selectedTab, layout: this.layout };
     try {
       sessionStorage.setItem(HOSTS_KEY, JSON.stringify(remembered));
     } catch {

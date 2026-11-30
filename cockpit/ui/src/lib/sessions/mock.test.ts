@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { rowReadout } from './cache';
 import { decodeBase64 } from './format';
-import { createMockApi } from './mock';
+import { BIG_FOLDERS, BIG_SESSIONS, createMockApi } from './mock';
+import { mockConfig } from './mock-config';
+import { mockFlags } from './mock-flags';
 import { SessionsStore } from './store.svelte';
 import { FakeClock, memoryConfig, settle, T0 } from './testkit';
 import { RECENT_WINDOW_MS } from './tree';
@@ -15,10 +16,10 @@ afterEach(() => {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function startOnMock() {
+async function startOnMock(big = false) {
   const clock = new FakeClock();
-  const api = createMockApi({ now: () => clock.now() });
-  const store = new SessionsStore({ api, clock, config: memoryConfig().store });
+  const api = createMockApi({ now: () => clock.now(), big });
+  const store = new SessionsStore({ api, clock, config: memoryConfig(mockConfig()).store });
   stores.push(store);
   await store.start();
   await settle();
@@ -33,7 +34,7 @@ describe('the mock backend', () => {
     expect(store.groups).toHaveLength(12);
     const old = store.groups.filter((g) => g.lastActivityMs < T0 - RECENT_WINDOW_MS);
     expect(old.length).toBeGreaterThanOrEqual(3);
-    expect(store.tree.olderCount).toBe(old.length);
+    expect(store.folders.olderCount).toBe(old.length);
     expect(store.sessions.some((s) => s.title === null && s.lastPrompt !== null)).toBe(true);
     expect(store.sessions.some((s) => s.title === null && s.lastPrompt === null)).toBe(true);
   });
@@ -56,21 +57,15 @@ describe('the mock backend', () => {
     expect(store.terminals).toHaveLength(1);
   });
 
-  it('covers every heat stage on both lifetimes, with one cache about to go cold', async () => {
+  it('covers every stage of a cache on both lifetimes, with one about to go cold', async () => {
     const { store } = await startOnMock();
-    const shown = store.sessions
-      .map((s) => ({ s, readout: rowReadout(s.cache, T0) }))
-      .filter((x) => x.readout !== null);
-    const heats = new Set(shown.map((x) => `${x.readout!.heat}/${x.s.cache!.ttlSeconds}`));
-    for (const heat of ['hot', 'warm', 'cooling', 'cold']) {
-      expect([...heats].some((h) => h.startsWith(heat)), heat).toBe(true);
-    }
-    expect([...heats].some((h) => h.endsWith('/300') && !h.startsWith('cold'))).toBe(true);
-    expect([...heats].some((h) => h.endsWith('/3600') && !h.startsWith('cold'))).toBe(true);
-    const soon = shown.filter((x) => x.readout!.remainingMs > 0 && x.readout!.remainingMs <= 60_000);
-    expect(soon).toHaveLength(1);
+    const all = store.sessions.map((s) => store.standing(s.id));
+    const shown = all.filter((s) => s.phase !== 'none');
+    expect(new Set(shown.map((s) => s.phase))).toEqual(new Set(['hold', 'warm', 'last', 'cold']));
+    expect(new Set(shown.filter((s) => s.phase !== 'cold').map((s) => s.ttlSeconds))).toEqual(new Set([300, 3600]));
+    expect(shown.filter((s) => s.remainingMs !== null && s.remainingMs <= 60_000)).toHaveLength(1);
     // Most sessions are long cold and say nothing.
-    expect(shown.length).toBeLessThan(store.sessions.length / 2);
+    expect(shown.length).toBeLessThan(all.length / 2);
   });
 
   it('keeps the session in another window looking active from scan to scan', async () => {
@@ -170,5 +165,41 @@ describe('the mock backend: which session is running in a terminal', () => {
     await poll();
     await poll();
     expect(store.terminals.map((t) => t.ptyId)).toEqual([plain]);
+  });
+});
+
+describe('the mock backend: the cast', () => {
+  it('has sessions waiting in every way, most urgent first, and others running and idle', async () => {
+    const { store } = await startOnMock();
+    const { waiting, running, idle, terminals } = store.sections;
+    expect(waiting[0]).toMatchObject({ phase: 'last', need: 'approval', reported: true, here: true });
+    expect(new Set(waiting.map((s) => `${s.need}/${s.reported}/${s.here}`)).size).toBeGreaterThanOrEqual(4);
+    expect(waiting.at(-1)!.phase).toBe('cold');
+    expect(running.length).toBeGreaterThanOrEqual(4);
+    expect(running.some((s) => s.elsewhere)).toBe(true);
+    expect([idle.length, terminals.length]).toEqual([0, 1]);
+    expect(store.solid).toMatchObject({ id: waiting[0].id });
+    expect(new Set(store.sessions.map((s) => store.badgeOf(s.id)?.text))).toEqual(new Set([undefined, 'CX', 'LM']));
+  });
+
+  it('has an approval that a key answers', async () => {
+    const { store, api, clock } = await startOnMock();
+    const { id } = store.sections.waiting[0];
+    await api.ptyWrite(store.hostBySession.get(id)!.ptyId, '1');
+    clock.advance(3000);
+    await settle();
+    expect(store.standing(id).section).toBe('running');
+  });
+
+  it('can have 250 folders and 5,000 sessions', async () => {
+    expect([mockFlags(''), mockFlags('?mock'), mockFlags('?mock=big')]).toEqual([
+      { profiles: false, big: false },
+      { profiles: true, big: false },
+      { profiles: true, big: true },
+    ]);
+    const { store } = await startOnMock(true);
+    expect([store.sessions.length, store.groups.length]).toEqual([BIG_SESSIONS, BIG_FOLDERS]);
+    expect([BIG_SESSIONS, BIG_FOLDERS]).toEqual([5000, 250]);
+    expect(store.folders.olderCount).toBeGreaterThan(200);
   });
 });

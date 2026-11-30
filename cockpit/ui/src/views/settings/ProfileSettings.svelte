@@ -1,0 +1,433 @@
+<script lang="ts">
+  // The launch profiles: what a session's terminal can be started with, and the mark its sessions wear.
+  //
+  // Text fields commit when the operator leaves them (the `change` event), not on every keystroke: an
+  // argument line is stored as an array, and re-rendering it from a half-typed line would fight the
+  // typing.
+  import { onDestroy, tick } from 'svelte';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import { appConfig } from '../../lib/config.svelte';
+  import { BADGE_SHAPES, badgeFor, badgeText, initials, type Badge } from '../../lib/sessions/badges';
+  import ProfileBadge from '../../lib/sessions/ProfileBadge.svelte';
+  import { addProfile, applyDraft, badgeTwin, draftOf, emptyDraft, joinArgs, removeProfile, type ProfileDraft } from '../../lib/shell/settings';
+
+  const config = $derived(appConfig.value);
+
+  // One form is open at a time: the profile being edited, or the one being added.
+  let editingId = $state<string | null>(null);
+  let adding = $state(false);
+  let confirmingDelete = $state<string | null>(null);
+  let draft = $state<ProfileDraft>(emptyDraft());
+  let root: HTMLElement;
+
+  // Until then, the profiles were the built-in ones: a form filled from one of those, or a question
+  // about it, is not about the operator's profile of the same id. A profile being added is their own.
+  onDestroy(
+    appConfig.onRecovered(() => {
+      editingId = null;
+      confirmingDelete = null;
+    }),
+  );
+
+  /** Puts the keyboard on a control, once it is there: what had it may be gone. */
+  async function focus(testid: string, profileId?: string): Promise<void> {
+    await tick();
+    const rows = [...root.querySelectorAll<HTMLElement>('[data-testid="profile"]')];
+    const within = profileId === undefined ? root : rows.find((r) => r.dataset.profileId === profileId);
+    within?.querySelector<HTMLElement>(`[data-testid="${testid}"]`)?.focus();
+  }
+
+  function edit(id: string): void {
+    const profile = config.profiles.find((p) => p.id === id);
+    if (!profile) return;
+    adding = false;
+    confirmingDelete = null;
+    if (editingId === id) {
+      editingId = null;
+      return;
+    }
+    draft = draftOf(profile);
+    editingId = id;
+  }
+
+  function finishEdit(id: string): void {
+    editingId = null;
+    void focus('profile-edit', id);
+  }
+
+  /** Saves the open form's fields onto the profile being edited. */
+  function commitEdit(): void {
+    const id = editingId;
+    if (!id) return;
+    const next = $state.snapshot(draft);
+    appConfig.update((d) => {
+      const profile = d.profiles.find((p) => p.id === id);
+      if (profile) applyDraft(profile, next);
+    });
+    // A blank name is not saved; put the stored one back in the field. Of a badge, what is kept.
+    const saved = appConfig.value.profiles.find((p) => p.id === id);
+    if (saved && !draft.label.trim()) draft.label = saved.label;
+    draft.badgeText = badgeText(draft.badgeText);
+  }
+
+  function startAdd(): void {
+    editingId = null;
+    confirmingDelete = null;
+    draft = emptyDraft();
+    adding = true;
+    void focus('profile-name');
+  }
+
+  function cancelAdd(): void {
+    adding = false;
+    void focus('profile-add');
+  }
+
+  function finishAdd(): void {
+    if (!draft.label.trim()) return;
+    const next = $state.snapshot(draft);
+    let id = '';
+    appConfig.update((d) => void (id = addProfile(d, next)));
+    adding = false;
+    void focus('profile-edit', id);
+  }
+
+  function setDefault(id: string): void {
+    appConfig.update((d) => {
+      if (d.profiles.some((p) => p.id === id)) d.defaultProfileId = id;
+    });
+  }
+
+  function askToDelete(id: string): void {
+    confirmingDelete = id;
+    void focus('profile-delete-no', id);
+  }
+
+  function keepProfile(id: string): void {
+    confirmingDelete = null;
+    void focus('profile-delete', id);
+  }
+
+  function deleteProfile(id: string): void {
+    const at = config.profiles.findIndex((p) => p.id === id);
+    appConfig.update((d) => void removeProfile(d, id));
+    confirmingDelete = null;
+    if (editingId === id) editingId = null;
+    const { profiles } = appConfig.value;
+    void focus('profile-edit', profiles[Math.min(at, profiles.length - 1)]?.id);
+  }
+
+  // ── the badge of the open form ───────────────────────────────────────────
+  const formId = $derived(adding ? null : editingId);
+  const drafted: Badge | null = $derived.by(() => {
+    const text = badgeText(draft.badgeText);
+    if (text) return { text, shape: draft.badgeShape };
+    if (formId === config.defaultProfileId || !draft.label.trim()) return null;
+    return { text: initials(draft.label), shape: 'outline' };
+  });
+  const twin = $derived(badgeTwin(config, formId, drafted));
+</script>
+
+{#snippet profileFields(prefix: string, oncommit: (() => void) | undefined)}
+  <div class="field">
+    <label class="ui-label" for="{prefix}-name">Name</label>
+    <input id="{prefix}-name" class="ui-input" data-testid="profile-name" bind:value={draft.label} onchange={oncommit} />
+  </div>
+  <div class="field">
+    <div class="badge-fields">
+      <div class="field">
+        <label class="ui-label" for="{prefix}-badge">Badge</label>
+        <input
+          id="{prefix}-badge"
+          class="ui-input mono badge-text"
+          data-testid="profile-badge-text"
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="{prefix}-badge-hint"
+          bind:value={draft.badgeText}
+          onchange={oncommit}
+        />
+      </div>
+      <div class="field">
+        <label class="ui-label" for="{prefix}-shape">Badge shape</label>
+        <select
+          id="{prefix}-shape"
+          class="ui-select"
+          data-testid="profile-badge-shape"
+          disabled={!badgeText(draft.badgeText)}
+          bind:value={draft.badgeShape}
+          onchange={oncommit}
+        >
+          {#each BADGE_SHAPES as s (s.id)}<option value={s.id}>{s.label}</option>{/each}
+        </select>
+      </div>
+      <div class="field">
+        <span class="ui-label">Shown as</span>
+        <span class="preview" data-testid="profile-badge-preview">
+          {#if drafted}<ProfileBadge badge={drafted} name={draft.label.trim()} />{:else}<span class="hint">No badge</span>{/if}
+        </span>
+      </div>
+    </div>
+    <p class="hint" id="{prefix}-badge-hint">
+      Two characters that tell this profile’s sessions apart from the others. Left blank, they are taken from the name; the
+      default profile then has none, so a badge always means something else.
+    </p>
+    {#if twin}
+      <p class="hint" data-testid="profile-badge-twin">“{twin}” looks the same.</p>
+    {/if}
+  </div>
+  <div class="field">
+    <label class="ui-label" for="{prefix}-program">Program</label>
+    <input
+      id="{prefix}-program"
+      class="ui-input mono"
+      data-testid="profile-program"
+      placeholder="Default shell"
+      spellcheck="false"
+      bind:value={draft.program}
+      onchange={oncommit}
+    />
+    <p class="hint">Leave blank to open your default shell.</p>
+  </div>
+  <div class="field">
+    <label class="ui-label" for="{prefix}-new">Arguments for a new session</label>
+    <input
+      id="{prefix}-new"
+      class="ui-input mono"
+      data-testid="profile-new-args"
+      spellcheck="false"
+      bind:value={draft.newArgs}
+      onchange={oncommit}
+    />
+  </div>
+  <div class="field">
+    <label class="ui-label" for="{prefix}-resume">Arguments to resume a session</label>
+    <input
+      id="{prefix}-resume"
+      class="ui-input mono"
+      data-testid="profile-resume-args"
+      spellcheck="false"
+      bind:value={draft.resumeArgs}
+      onchange={oncommit}
+    />
+    <p class="hint">Leave blank if this program cannot resume a session.</p>
+  </div>
+  <div class="field">
+    <label class="ui-label" for="{prefix}-source">Session source</label>
+    <select id="{prefix}-source" class="ui-select" data-testid="profile-source" bind:value={draft.source} onchange={oncommit}>
+      <option value="">None</option>
+      <option value="claude-code">Claude Code</option>
+      {#if draft.source && draft.source !== 'claude-code'}
+        <option value={draft.source}>{draft.source}</option>
+      {/if}
+    </select>
+    <p class="hint">Whose saved sessions this profile can resume.</p>
+  </div>
+{/snippet}
+
+<section aria-labelledby="set-profiles" bind:this={root}>
+  <h2 id="set-profiles" tabindex="-1">Launch profiles</h2>
+  <p class="desc">
+    A profile is a program to run in a session's terminal. In its arguments,
+    <span class="mono">{'{sessionId}'}</span> is replaced with the session's id and
+    <span class="mono">{'{cwd}'}</span> with its working folder.
+  </p>
+
+  <ul class="rows" data-testid="profiles">
+    {#each config.profiles as p (p.id)}
+      {@const isDefault = p.id === config.defaultProfileId}
+      {@const badge = badgeFor(p, config.defaultProfileId)}
+      <li data-testid="profile" data-profile-id={p.id}>
+        <div class="row">
+          <input
+            type="radio"
+            name="default-profile"
+            aria-label="Start new sessions with {p.label}"
+            title="Start new sessions with {p.label}"
+            data-testid="profile-default"
+            checked={isDefault}
+            onchange={() => setDefault(p.id)}
+          />
+          <span class="mark">{#if badge}<ProfileBadge {badge} name={p.label} />{/if}</span>
+          <span class="pname ui-truncate">{p.label}</span>
+          {#if isDefault}<span class="ui-badge" data-testid="profile-default-badge">Default</span>{/if}
+          <span class="pcmd mono ui-truncate" title="{p.program || 'default shell'} {joinArgs(p.newArgs)}">
+            {p.program || 'default shell'}
+            {joinArgs(p.newArgs)}
+          </span>
+          <button
+            type="button"
+            class="ui-icon-btn"
+            aria-label="Edit {p.label}"
+            title="Edit {p.label}"
+            aria-expanded={editingId === p.id}
+            data-testid="profile-edit"
+            onclick={() => edit(p.id)}
+          >
+            <Pencil size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="ui-icon-btn"
+            aria-label="Delete {p.label}"
+            title={isDefault ? 'The default profile cannot be deleted. Choose another default first.' : `Delete ${p.label}`}
+            disabled={isDefault}
+            data-testid="profile-delete"
+            onclick={() => askToDelete(p.id)}
+          >
+            <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        </div>
+
+        {#if confirmingDelete === p.id}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div
+            class="confirm"
+            role="group"
+            aria-label="Delete the profile “{p.label}”?"
+            data-testid="profile-delete-confirm"
+            onkeydown={(e) => {
+              if (e.key === 'Escape') keepProfile(p.id);
+            }}
+          >
+            <span>Delete the profile “{p.label}”? Sessions started with it keep running.</span>
+            <span class="ui-spacer"></span>
+            <button type="button" class="ui-btn" data-testid="profile-delete-no" onclick={() => keepProfile(p.id)}>Keep it</button>
+            <button type="button" class="ui-btn danger" data-testid="profile-delete-yes" onclick={() => deleteProfile(p.id)}>
+              Delete profile
+            </button>
+          </div>
+        {/if}
+
+        {#if editingId === p.id}
+          <div class="form" role="group" aria-label="Edit {p.label}" data-testid="profile-form">
+            {@render profileFields(`profile-${p.id}`, commitEdit)}
+            <div class="form-actions">
+              <button type="button" class="ui-btn" data-testid="profile-done" onclick={() => finishEdit(p.id)}>Done</button>
+            </div>
+          </div>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+  <p class="hint">The selected profile starts new sessions. To delete it, choose another default first.</p>
+
+  {#if adding}
+    <form
+      class="form"
+      aria-label="New profile"
+      data-testid="profile-add-form"
+      onsubmit={(e) => {
+        e.preventDefault();
+        finishAdd();
+      }}
+    >
+      {@render profileFields('profile-new', undefined)}
+      <div class="form-actions">
+        <button type="button" class="ui-btn" onclick={cancelAdd}>Cancel</button>
+        <button type="submit" class="ui-btn primary" data-testid="profile-add-save" disabled={!draft.label.trim()}>Add profile</button>
+      </div>
+    </form>
+  {:else}
+    <button type="button" class="ui-btn start" data-testid="profile-add" onclick={startAdd}>
+      <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+      Add profile
+    </button>
+  {/if}
+</section>
+
+<style>
+  .hint {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  .rows {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .rows > li + li {
+    border-top: 1px solid var(--border);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--row-live-h);
+    padding: 0 var(--sp-2) 0 var(--sp-3);
+  }
+  .mark {
+    flex: none;
+    display: flex;
+    justify-content: center;
+    width: 5ch;
+  }
+  .pname {
+    flex: none;
+    max-width: 40%;
+    font-weight: 500;
+    color: var(--fg);
+  }
+  .pcmd {
+    flex: 1;
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  .start {
+    align-self: flex-start;
+  }
+
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-top: 1px solid var(--border);
+    background: var(--surface-1);
+    color: var(--fg);
+  }
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border-top: 1px solid var(--border);
+    background: var(--surface-1);
+  }
+  form.form {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .field > .hint {
+    margin-top: var(--sp-1);
+  }
+  .badge-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+  }
+  .badge-text {
+    width: 8ch;
+  }
+  .preview {
+    display: flex;
+    align-items: center;
+    min-height: var(--control-h);
+  }
+  .form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+</style>

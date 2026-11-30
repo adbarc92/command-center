@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from '@xterm/xterm';
 import { SessionsStore } from './store.svelte';
-import { viewShortcut, xtermFactory, type TerminalAdapter, type TerminalHooks, type TerminalSize, type TerminalTheme } from './terminal';
+import { measureColumn, viewShortcut, xtermFactory, type TerminalAdapter, type TerminalHooks, type TerminalSize, type TerminalTheme } from './terminal';
 import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle } from './testkit';
 import type { PtyInfo } from './types';
 
@@ -269,6 +269,41 @@ describe('the keyboard and the clipboard', () => {
     select.mockReturnValue(false);
     press('c', 'KeyC', 67, { ctrlKey: true });
     expect(sent).toEqual(['\x03', '\x03']);
+  });
+});
+
+describe('where things are on screen', () => {
+  it('the cursor, from the first row to the last, also after scrolling back', async () => {
+    const term = await makeTerminal(undefined, {}, { cols: 20, rows: 11 });
+    expect(term.cursorPlace!()).toBe(0);
+    term.write(bytes('\r\n'.repeat(5)));
+    await parsed(term);
+    expect(term.cursorPlace!()).toBe(0.5);
+    term.write(bytes('\r\n'.repeat(40)));
+    await parsed(term);
+    expect(term.cursorPlace!()).toBe(1);
+  });
+
+  it('it is scrolled by lines, pixels or pages, and the process is not told', async () => {
+    const sent: string[] = [];
+    const term = await makeTerminal(undefined, {}, { cols: 20, rows: 11 });
+    term.onInput((data) => sent.push(data));
+    const lines: number[] = [];
+    vi.spyOn(Terminal.prototype, 'scrollLines').mockImplementation((n) => void lines.push(n));
+    term.scroll!({ deltaY: -3, deltaMode: 1 });
+    term.scroll!({ deltaY: 1, deltaMode: 2 });
+    for (let i = 0; i < 4; i++) term.scroll!({ deltaY: 13 * 1.2 * 0.5, deltaMode: 0 }); // half a line each
+    expect(lines).toEqual([-3, 11, 1, 1]);
+    expect(sent).toEqual([]);
+  });
+
+  it('a column is measured in the font of the terminal, and not at all where nothing is laid out', () => {
+    const scope = document.createElement('div');
+    expect(measureColumn(scope)).toBeUndefined();
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 250, 20));
+    expect(measureColumn(scope)).toBe(250 / 32);
+    expect((rect.mock.contexts[0] as HTMLElement).textContent).toHaveLength(32);
+    expect(scope.children).toHaveLength(0); // nothing of it stays
   });
 });
 

@@ -1,325 +1,304 @@
 <script lang="ts">
-  // The left column: every session, grouped by project folder. It renders only the slice
-  // the store's tree hands it, so its cost follows what is on screen, not what is known.
-  import ChevronDown from '@lucide/svelte/icons/chevron-down';
-  import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import EyeOff from '@lucide/svelte/icons/eye-off';
+  // The explorer: what is running, under Waiting on you, Running and Idle, above the folders with
+  // their past sessions. Each half scrolls by itself, so that what waits stays on screen.
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
-  import Pin from '@lucide/svelte/icons/pin';
-  import PinOff from '@lucide/svelte/icons/pin-off';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
   import Plus from '@lucide/svelte/icons/plus';
-  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-  import { displayText, relativeTime, terminalTitle } from './format';
-  import SessionRow from './SessionRow.svelte';
-  import { sessionTab, terminalTab, type SessionsStore } from './store.svelte';
-  import { SHOW_MORE_STEP } from './tree';
+  import { untrack } from 'svelte';
+  import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
+  import { countOf, folderBlocks, folderKeys, liveKeys, liveSections } from './explorer';
+  import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
+  import { ExplorerNav } from './explorer-nav.svelte';
+  import ExplorerFolders from './ExplorerFolders.svelte';
+  import { displayText } from './format';
+  import LiveSections from './LiveSections.svelte';
+  import { queryWords } from './search';
+  import type { SessionsStore, TabView } from './store.svelte';
+  import type { ProjectNode } from './tree';
 
   interface Props {
     store: SessionsStore;
     /** Open the new-session dialog, optionally with a folder already chosen. */
     onnew: (folder?: string) => void;
     onaddfolder: () => void;
+    /** Ask to end a running terminal; the view confirms first. */
+    onend: (tab: TabView) => void;
+    onresume: (sessionId: string) => void;
   }
-  let { store, onnew, onaddfolder }: Props = $props();
+  let { store, onnew, onaddfolder, onend, onresume }: Props = $props();
 
-  const tree = $derived(store.tree);
+  let body = $state<HTMLElement | null>(null);
+  let filterInput: HTMLInputElement;
+  let menu = $state.raw<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
+  /** Folders folded while filtering. */
+  let folded = $state.raw<ReadonlySet<string>>(new Set());
 
-  /** Arrow keys walk the rows; Left and Right fold and unfold a project. */
+  const tree = $derived(store.folders);
+  const words = $derived(queryWords(store.filter));
+  const nav: ExplorerNav = new ExplorerNav({ keys: () => keys, front: () => store.inFront, root: () => body });
+
+  const live = $derived(
+    liveSections(store.sections, {
+      matches: (id) => store.matches(id, words),
+      filtering: words.length > 0,
+      collapsed: store.collapsedSections,
+      keep: new Set([store.inFront, nav.at]),
+    }),
+  );
+  const blocks = $derived(
+    folderBlocks(tree, {
+      showOlder: store.showOlder,
+      folded,
+      inUse: (key) => store.folderLive.has(key),
+      history: store.sessions.length > 0,
+    }),
+  );
+  const keys: string[] = $derived([...liveKeys(live), ...folderKeys(blocks)]);
+  const folders = $derived(tree.projects.length + tree.olderCount);
+  const found = $derived(live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0));
+  const nothing = $derived(live.length === 0 && tree.projects.length === 0);
+
+  $effect(() => {
+    void store.filter;
+    folded = new Set();
+  });
+
+  // A row that moves to another place in the page, or leaves it, would take the keyboard with it.
+  let had: { key: string; index: number } | null = null;
+  let before: readonly string[] = [];
+  $effect.pre(() => {
+    const now = keys;
+    const key = untrack(() => nav.focused());
+    const leaving = untrack(() => nav.at) !== key; // for the row that the arrow keys go to
+    had = key === null || leaving ? null : { key, index: Math.max(0, before.indexOf(key)) };
+    before = now;
+  });
+  $effect(() => {
+    void keys;
+    if (had) untrack(() => nav.restore(had!));
+  });
+
+  $effect(() => {
+    const key = store.inFront;
+    if (key !== null) untrack(() => void nav.reveal(key));
+  });
+
+  function toggleFolder(node: ProjectNode, open: boolean) {
+    if (!tree.filtering) return store.toggleCollapsed(node.key, node.collapsed);
+    const next = new Set(folded);
+    if (open) next.add(node.key);
+    else next.delete(node.key);
+    folded = next;
+  }
+
+  // ── menus ──────────────────────────────────────────────────────────────────
+
+  function menuOf(key: string): RowMenu | null {
+    const handlers = { onend, onresume, onnew };
+    const id = key.slice(2);
+    if (key.startsWith('s:')) return sessionMenu(store, id, handlers);
+    if (key.startsWith('t:')) return terminalMenu(store, id, handlers);
+    const node = key.startsWith('f:') ? tree.projects.find((p) => p.key === id) : undefined;
+    return node ? folderMenu(store, node, handlers) : null;
+  }
+  function openMenu(key: string, x: number, y: number): boolean {
+    const made = menuOf(key);
+    if (made) menu = { x, y, label: `Actions for ${made.title}`, items: made.items };
+    return made !== null;
+  }
+  function menuUnder(key: string, el: HTMLElement): boolean {
+    const box = el.getBoundingClientRect();
+    return openMenu(key, box.left, box.bottom);
+  }
+  const rowOf = (event: Event) => (event.target as Element).closest<HTMLElement>('[data-row]');
+
+  function oncontextmenu(event: MouseEvent) {
+    const row = rowOf(event);
+    if (!row) return;
+    // One asked for by key has no place of its own: it hangs under the row.
+    const opened =
+      event.clientX === 0 && event.clientY === 0
+        ? menuUnder(row.dataset.row!, row)
+        : openMenu(row.dataset.row!, event.clientX, event.clientY);
+    if (opened) event.preventDefault();
+  }
+
+  // ── keys ───────────────────────────────────────────────────────────────────
+
   function onkeydown(event: KeyboardEvent) {
-    const body = event.currentTarget as HTMLElement;
-    const target = event.target as HTMLElement;
-    if (!target.matches('[data-nav]')) return;
-    const rows = Array.from(body.querySelectorAll<HTMLElement>('[data-nav]'));
-    const at = rows.indexOf(target);
-    let next: HTMLElement | undefined;
-    if (event.key === 'ArrowDown') next = rows[at + 1];
-    else if (event.key === 'ArrowUp') next = rows[at - 1];
-    else if (event.key === 'Home') next = rows[0];
-    else if (event.key === 'End') next = rows[rows.length - 1];
-    else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      const expanded = target.getAttribute('aria-expanded');
-      if (expanded === null) return;
-      if ((event.key === 'ArrowRight') === (expanded === 'false')) target.click();
+    store.noteBrowsing();
+    const row = rowOf(event);
+    const key = row?.dataset.row;
+    if (row && key && ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu')) {
+      if (menuUnder(key, row)) event.preventDefault();
+    } else if (key && event.key === 'Enter' && event.altKey && /^[st]:/.test(key) && (event.target as HTMLElement).dataset.nav) {
       event.preventDefault();
-      return;
-    } else return;
-    event.preventDefault();
-    next?.focus();
+      store.openToSide(key);
+    } else {
+      nav.key(event);
+    }
+  }
+  function onfocusin(event: FocusEvent) {
+    const key = rowOf(event)?.dataset.row;
+    if (key) nav.at = key;
+  }
+  function onfilterkey(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      void nav.focus(keys.find((k) => k.startsWith('s:')) ?? keys[0]);
+    } else if (event.key === 'Escape' && store.filter) {
+      event.preventDefault();
+      store.filter = '';
+    }
+  }
+  function clearFilter() {
+    store.filter = '';
+    filterInput.focus();
   }
 </script>
 
-<aside class="ui-pane sidebar" aria-label="Sessions">
-  <div class="ui-pane-header">
-    <span>Sessions</span>
-    {#if store.scanError}
-      <span class="scan-error ui-truncate" role="status" title={`${store.scanError}\nShowing the last result. Trying again every few seconds.`}>
-        <TriangleAlert size={12} aria-hidden="true" />
-        <span class="ui-truncate">Can't read sessions, retrying</span>
-      </span>
-    {/if}
-    <span class="ui-spacer"></span>
-    <button type="button" class="ui-icon-btn" aria-label="New session" title="New session" onclick={() => onnew()}>
-      <Plus size={15} aria-hidden="true" />
-    </button>
-    <button type="button" class="ui-icon-btn" aria-label="Add folder" title="Add folder" onclick={onaddfolder}>
-      <FolderPlus size={15} aria-hidden="true" />
+<aside class="ui-pane sidebar" aria-label="Sessions" data-testid="explorer">
+  <div class="top">
+    <span class="filter">
+      <ListFilter size={14} aria-hidden="true" />
+      <input
+        class="ui-input"
+        type="search"
+        placeholder="Filter"
+        aria-label="Filter sessions and folders"
+        title={`Filter by title, folder, branch or model (${store.prefs.chord('filter')})`}
+        autocomplete="off"
+        spellcheck="false"
+        bind:this={filterInput}
+        bind:value={store.filter}
+        onkeydown={onfilterkey}
+      />
+    </span>
+    <button
+      type="button"
+      class="ui-btn new"
+      aria-label="New session"
+      title={`New session (${store.prefs.chord('newSession')})`}
+      onclick={() => onnew()}
+    >
+      <Plus size={14} aria-hidden="true" />New
     </button>
   </div>
 
-  <div class="filter">
-    <input
-      class="ui-input"
-      type="search"
-      placeholder="Filter sessions and folders"
-      aria-label="Filter sessions and folders"
-      bind:value={store.filter}
-    />
-  </div>
+  {#if store.scanError}
+    <p class="scan-error" role="status" title={`${store.scanError}\nShowing the last result. Trying again every few seconds.`}>
+      <TriangleAlert size={12} aria-hidden="true" />
+      <span class="ui-truncate">Can't read sessions, retrying</span>
+    </p>
+  {/if}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="ui-pane-body" {onkeydown}>
-    {#if !store.ready}
-      <p class="note">Reading sessions…</p>
-    {:else if tree.projects.length === 0 && tree.filtering}
-      <p class="note">Nothing matches “{store.filter.trim()}”. The filter looks at session titles and folder names.</p>
-    {:else if tree.projects.length === 0 && tree.olderCount === 0}
-      <p class="note">No sessions yet. Start one with New session, or add a folder to keep it here.</p>
-    {/if}
+  <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
+    <div class="live" data-testid="live">
+      {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
+        <p class="note">Nothing is waiting on you.</p>
+      {/if}
+      <LiveSections {store} {nav} sections={live} onmenu={menuUnder} />
+    </div>
 
-    <ul class="tree">
-      {#each tree.projects as project (project.key)}
-        <li data-testid="project" data-project-key={project.key}>
-          <div class="ui-row project">
-            <button
-              type="button"
-              class="toggle"
-              data-nav
-              aria-expanded={!project.collapsed}
-              title={displayText(project.path) || 'Sessions whose transcript does not record a folder'}
-              onclick={() => store.toggleCollapsed(project.key, project.collapsed)}
-            >
-              {#if project.collapsed}
-                <ChevronRight size={14} aria-hidden="true" />
-              {:else}
-                <ChevronDown size={14} aria-hidden="true" />
-              {/if}
-              <span class="ui-truncate name">{project.name}</span>
-              {#if project.hidden}
-                <span class="ui-subtle ended" title="A hidden folder, listed while something is running in it">hidden</span>
-              {/if}
-              {#if project.pinned}
-                <span class="pin-mark" title="Pinned"><Pin size={11} aria-hidden="true" /></span>
-              {/if}
-            </button>
-            <span class="count ui-num" aria-label={`${project.count} sessions`}>{project.count}</span>
-            {#if project.path}
-              <span class="actions">
-                <button
-                  type="button"
-                  class="ui-icon-btn"
-                  aria-label={`New session in ${project.name}`}
-                  title="New session here"
-                  onclick={() => onnew(project.path)}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="ui-icon-btn"
-                  aria-label={project.pinned ? `Unpin ${project.name}` : `Pin ${project.name}`}
-                  title={project.pinned ? 'Unpin folder' : 'Pin folder to the top'}
-                  onclick={() => store.setPinned(project.path, !project.pinned)}
-                >
-                  {#if project.pinned}
-                    <PinOff size={14} aria-hidden="true" />
-                  {:else}
-                    <Pin size={14} aria-hidden="true" />
-                  {/if}
-                </button>
-                {#if !project.hidden}
-                  <button
-                    type="button"
-                    class="ui-icon-btn"
-                    aria-label={`Hide ${project.name}`}
-                    title="Hide folder from this list (Add folder brings it back). What is running in it stays listed."
-                    onclick={() => store.hideFolder(project.path)}
-                  >
-                    <EyeOff size={14} aria-hidden="true" />
-                  </button>
-                {/if}
-              </span>
-            {/if}
-          </div>
-
-          {#if !project.collapsed}
-            <ul>
-              {#each project.terminals as pty (pty.ptyId)}
-                <li class="terminal" data-testid="terminal-row">
-                  <button
-                    type="button"
-                    class="ui-row"
-                    class:selected={store.selectedTab === terminalTab(pty.ptyId)}
-                    data-nav
-                    aria-current={store.selectedTab === terminalTab(pty.ptyId) ? 'true' : undefined}
-                    title={`${terminalTitle(pty)}\n${pty.alive ? 'Running in this window' : 'Ended'}\nFolder: ${displayText(pty.cwd)}\nStarted: ${relativeTime(pty.startedAtMs, store.now)}`}
-                    onclick={() => store.openTerminal(pty.ptyId)}
-                  >
-                    <SquareTerminal size={13} aria-hidden="true" />
-                    <span class="ui-truncate grow">{terminalTitle(pty)}</span>
-                    {#if !pty.alive}<span class="ui-subtle ended">ended</span>{/if}
-                  </button>
-                </li>
-              {/each}
-              {#each project.sessions as summary (summary.id)}
-                <SessionRow
-                  {store}
-                  {summary}
-                  selected={store.selectedTab === sessionTab(summary.id)}
-                  onopen={() => store.openSession(summary.id)}
-                />
-              {/each}
-              {#if project.moreCount > 0}
-                <li>
-                  <button type="button" class="ui-row more" data-nav onclick={() => store.showMore(project.key)}>
-                    <span class="ui-num">
-                      {project.moreCount > SHOW_MORE_STEP
-                        ? `Show ${SHOW_MORE_STEP} more of ${project.moreCount}`
-                        : `Show ${project.moreCount} more`}
-                    </span>
-                  </button>
-                </li>
-              {:else if project.sessions.length === 0 && project.terminals.length === 0}
-                <li class="none">No sessions here yet.</li>
-              {/if}
-            </ul>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-
-    {#if tree.truncatedCount > 0}
-      <p class="note">
-        <span class="ui-num">{tree.truncatedCount}</span> more matches are not shown. Type more to narrow the filter.
-      </p>
-    {/if}
-    {#if tree.olderCount > 0}
-      <button type="button" class="ui-row older" data-nav aria-expanded="false" onclick={() => (store.showOlder = true)}>
-        <ChevronRight size={14} aria-hidden="true" />
-        <span class="grow">Older projects</span>
-        <span class="count ui-num">{tree.olderCount}</span>
-      </button>
-    {:else if store.showOlder && !tree.filtering && tree.projects.some((p) => p.older)}
-      <button type="button" class="ui-row older" data-nav onclick={() => (store.showOlder = false)}>
-        <ChevronDown size={14} aria-hidden="true" />
-        <span class="grow">Hide older projects</span>
-      </button>
-    {/if}
+    <ExplorerFolders {store} {nav} {blocks} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
+      {#snippet heading()}
+        <button type="button" class="ui-icon-btn" aria-label="Add folder" title="Add folder" onclick={onaddfolder}>
+          <FolderPlus size={15} aria-hidden="true" />
+        </button>
+      {/snippet}
+      {#if !store.ready}
+        <p class="note">Reading sessions…</p>
+      {:else if nothing && tree.filtering}
+        <p class="note">
+          Nothing matches “{displayText(store.filter.trim())}”. The filter looks at titles, folders, branches and models.
+          <button type="button" class="link" onclick={clearFilter}>Clear filter</button>
+        </p>
+      {:else if nothing && folders === 0}
+        <p class="note">No sessions yet. Start one with New, or add a folder to keep it here.</p>
+      {:else if tree.filtering && tree.projects.length === 0}
+        <p class="note">No past session matches.</p>
+      {/if}
+    </ExplorerFolders>
   </div>
+
+  <span class="ui-sr" aria-live="polite">{tree.filtering && !nothing ? countOf(found, 'match', 'matches') : ''}</span>
 </aside>
+
+{#if menu}
+  {#key menu}
+    <ContextMenu x={menu.x} y={menu.y} label={menu.label} items={menu.items} onclose={() => (menu = null)} />
+  {/key}
+{/if}
 
 <style>
   .sidebar {
+    position: relative;
     height: 100%;
   }
-  .scan-error {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-weight: 400;
-    font-size: var(--fs-xs);
-    color: var(--st-error);
-  }
-  .filter {
+  .top {
     flex: none;
     display: flex;
+    gap: var(--sp-2);
     padding: var(--sp-2);
-    border-bottom: 1px solid var(--border);
   }
-  .filter .ui-input {
-    flex: 1;
-  }
-  ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .tree {
-    padding-bottom: var(--sp-2);
-  }
-  .project {
-    padding-left: var(--sp-1);
-    gap: var(--sp-1);
-    cursor: default;
-  }
-  .toggle {
+  .filter {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
     align-items: center;
+    color: var(--fg-muted);
+  }
+  .filter > :global(svg) {
+    position: absolute;
+    left: var(--sp-2);
+    pointer-events: none;
+  }
+  .filter .ui-input {
+    flex: 1;
+    padding-left: calc(var(--sp-2) * 2 + var(--glyph));
+  }
+  .new {
+    flex: none;
+  }
+  .scan-error {
+    flex: none;
+    display: flex;
+    align-items: center;
     gap: var(--sp-1);
-    align-self: stretch;
+    margin: 0;
+    padding: 0 var(--sp-3) var(--sp-1);
+    font-size: var(--fs-sm);
+    color: var(--st-error);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .live {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: hidden auto;
+    scroll-padding-top: var(--control-h);
+    padding-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--border);
+  }
+  .note {
+    margin: 0;
+    padding: var(--sp-1) var(--sp-3);
+    color: var(--fg-muted);
+  }
+  .link {
     padding: 0;
     border: 0;
     background: transparent;
-    text-align: left;
-    font-weight: 500;
     color: var(--fg);
+    text-decoration: underline;
+    text-underline-offset: 2px;
     cursor: pointer;
-  }
-  .pin-mark {
-    flex: none;
-    display: inline-flex;
-    color: var(--fg-subtle);
-  }
-  .count {
-    flex: none;
-    min-width: 16px;
-    padding-right: var(--sp-1);
-    text-align: right;
-    font-size: var(--fs-xs);
-    color: var(--fg-subtle);
-  }
-  .actions {
-    display: none;
-    flex: none;
-  }
-  .project:hover .actions,
-  .project:focus-within .actions {
-    display: inline-flex;
-  }
-  .project:hover .count,
-  .project:focus-within .count {
-    display: none;
-  }
-  .terminal .ui-row,
-  .more {
-    padding-left: var(--sp-5);
-  }
-  .more,
-  .older {
-    font-size: var(--fs-sm);
-    color: var(--fg-subtle);
-  }
-  .older {
-    padding-left: var(--sp-1);
-    gap: var(--sp-1);
-  }
-  .grow {
-    flex: 1;
-  }
-  .ended {
-    flex: none;
-    font-size: var(--fs-xs);
-  }
-  .none,
-  .note {
-    margin: 0;
-    padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-5);
-    font-size: var(--fs-sm);
-    color: var(--fg-subtle);
-  }
-  .note {
-    padding: var(--sp-3);
   }
 </style>

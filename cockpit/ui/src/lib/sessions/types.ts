@@ -176,6 +176,8 @@ export interface LaunchProfile {
   /** The source whose sessions this profile can resume, or null. */
   source: SourceId | null;
   env?: Record<string, string>;
+  /** The operator's mark for its sessions. Read it with `savedBadge`; the backend only keeps it. */
+  badge?: { text: string; shape: string };
 }
 
 /** A project folder the operator has added or pinned. */

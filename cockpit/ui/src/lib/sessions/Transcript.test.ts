@@ -29,7 +29,7 @@ function mount(entries: unknown) {
   const api = fakeApi({ sessions: [summary({ id: 'past' })] });
   api.transcripts.past = entries as TranscriptEntry[];
   const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-  const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+  const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
   return { ...view, api, store };
 }
 
@@ -61,7 +61,7 @@ describe('Transcript: entries it did not expect', () => {
     cleanup();
     api.sessionTranscript = async () => value as never;
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('could not be read'));
     expect(screen.queryByText(/Reading the transcript/)).toBeNull();
     void container;
@@ -72,7 +72,7 @@ describe('Transcript: entries it did not expect', () => {
     cleanup();
     api.sessionTranscript = () => Promise.reject(reason);
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('could not be read'));
     expect(screen.queryByText(/Reading the transcript/)).toBeNull();
     for (const p of screen.getByRole('alert').querySelectorAll('p')) expect(p.textContent).not.toMatch(/^\s*(null|undefined)?\s*$/);
@@ -373,7 +373,7 @@ describe('Transcript: a read that fails', () => {
     let calls = 0;
     api.sessionTranscript = () => (calls++, Promise.reject('the file is locked'));
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('the file is locked');
     await fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
@@ -658,10 +658,9 @@ describe('Transcript: short texts from the transcript', () => {
     ] })];
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
     const s = summary({ id: 'past', projectDir: `C:/${x}` });
-    const { container } = render(Transcript, { props: { store, summary: s, error: `no ${x}`, onresume: () => {} } });
+    const { container } = render(Transcript, { props: { store, summary: s, error: `no ${x}` } });
     await waitFor(() => expect(screen.getAllByTestId('entry')).toHaveLength(1));
     const written = 'a\\u{202e}b\\u{1b}';
-    expect(screen.getByRole('button', { name: 'Resume' }).title).toBe(`Resume in C:/${written}`);
     expect(screen.getByTestId('resume-error').textContent).toContain(`no ${written}`);
     expect(screen.getByTestId('resume-error').textContent).toContain(`C:/${written}`);
     expect(container.querySelector('header .mono')?.textContent).toBe(written);
@@ -685,7 +684,7 @@ describe('Transcript: errors', () => {
     const api = fakeApi();
     api.sessionTranscript = () => Promise.reject('cannot read C:/a\u202eb/x');
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
     expect((await screen.findByRole('alert')).textContent).toContain('cannot read C:/a\\u{202e}b/x');
     cleanup();
 
@@ -699,14 +698,14 @@ describe('Transcript: errors', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const odd = { get kind(): never { throw new Error('odd \u202e'); } } as unknown as TranscriptBlock;
     api.sessionTranscript = async () => [entry({ blocks: [odd] })];
-    render(Transcript, { props: { store, summary: summary({ id: 'past' }), onresume: () => {} } });
+    render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
     expect((await screen.findByTestId('entry-error')).textContent).toContain('odd \\u{202e}');
   });
 
   it('are readable when they have several lines', async () => {
     const { store } = mount([]);
     cleanup();
-    render(Transcript, { props: { store, summary: summary({ id: 'past' }), error: 'no\r\nsuch\nfolder', onresume: () => {} } });
+    render(Transcript, { props: { store, summary: summary({ id: 'past' }), error: 'no\r\nsuch\nfolder' } });
     expect((await screen.findByTestId('resume-error')).textContent).toContain('no\nsuch\nfolder');
   });
 });
@@ -745,7 +744,7 @@ describe('Transcript: its place, when it is left and opened again', () => {
     const api = fakeApi();
     api.transcripts.past = entries;
     const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }), place, onresume: () => {} } });
+    const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }), place } });
     await waitFor(() => expect(screen.getAllByTestId('entry')).toHaveLength(entries.length));
     await settle();
     const scroller = view.container.querySelector<HTMLElement>('.entries')!;

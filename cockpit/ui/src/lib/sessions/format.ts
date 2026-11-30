@@ -165,14 +165,20 @@ export function formatCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-/** "just now", "40 s ago", "12 min ago", "3 h ago", "5 d ago", then a date. */
+/** How many midnights there are between two times, in the operator's own. */
+function midnights(ms: number, nowMs: number): number {
+  const day = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  return Math.round((day(nowMs) - day(ms)) / 86_400_000);
+}
+
+/** "just now", "40 s ago", "12 min ago", "3 h ago", "5 d ago" by the calendar, then a date. */
 export function relativeTime(ms: number, nowMs: number): string {
   const diff = nowMs - ms;
   if (diff < 10_000) return 'just now';
   if (diff < 60_000) return `${Math.floor(diff / 1000)} s ago`;
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} min ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} h ago`;
-  if (diff < 30 * 86_400_000) return `${Math.floor(diff / 86_400_000)} d ago`;
+  if (diff < 30 * 86_400_000) return `${midnights(ms, nowMs)} d ago`;
   return new Date(ms).toLocaleDateString();
 }
 

@@ -5,20 +5,19 @@
 // It is two steps so the expensive one runs only when the data changes:
 //   groupProjects  buckets and sorts everything by project folder
 //   buildTree      applies the view options (filter, recency window, per-project limit)
-// The view renders only what `buildTree` returns, so thousands of sessions in the store cost
-// nothing on screen.
+// The view draws what is in sight of what `buildTree` returns, so thousands of sessions in the
+// store cost nothing on screen.
 
-import { displayText, folderName, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
+import { displayText, folderName, normalizePath, projectKey, terminalTitle } from './format';
+import { matchesWords, queryWords, sessionMatches } from './search';
 import type { PtyInfo, SessionSummary, Workspace } from './types';
 
 export const RECENT_WINDOW_MS = 14 * 86_400_000;
 export const PER_PROJECT_LIMIT = 5;
-/** How many more sessions one "Show more" click reveals. */
-export const SHOW_MORE_STEP = 50;
 /** Per-project limit while a filter is active. */
-export const FILTER_PROJECT_LIMIT = 25;
-/** Most session rows a filtered tree returns in total; the rest are counted, not rendered. */
-export const FILTER_MAX_ROWS = 300;
+export const FILTER_PROJECT_LIMIT = 5;
+/** Most session rows a filtered tree returns in total; the rest are counted only. */
+export const FILTER_MAX_ROWS = 1500;
 
 export interface ProjectGroup {
   key: string;
@@ -43,7 +42,7 @@ export interface ProjectNode {
   /** The operator hid the folder; it is here only for what is still running in it. */
   hidden: boolean;
   isWorkspace: boolean;
-  /** Outside the recency window and not pinned: shown only under "Older projects". */
+  /** Outside the recency window and not pinned: shown only under "older folders". */
   older: boolean;
   collapsed: boolean;
   lastActivityMs: number;
@@ -52,13 +51,17 @@ export interface ProjectNode {
   /** The slice to render; empty while collapsed. */
   sessions: SessionSummary[];
   terminals: PtyInfo[];
-  /** Sessions held back behind "Show N more". */
+  /** Sessions held back by the limit. */
   moreCount: number;
+  /** All sessions of the folder (those matching), also the ones listed somewhere else. */
+  total: number;
+  /** While filtering: what of the filter the folder's own name does not answer. */
+  query: string;
 }
 
 export interface ProjectTree {
   projects: ProjectNode[];
-  /** Projects held back behind "Older projects". 0 while they are shown or a filter is on. */
+  /** Projects held back behind "older folders". 0 while they are shown or a filter is on. */
   olderCount: number;
   filtering: boolean;
   /** While filtering: matching sessions left out because the tree hit its row cap. */
@@ -70,8 +73,6 @@ export interface TreeOptions {
   filter?: string;
   recentWindowMs?: number;
   perProjectLimit?: number;
-  /** Per-project limits raised by "Show more", keyed by project key. */
-  limits?: Readonly<Record<string, number>>;
   showOlder?: boolean;
   /** Projects the operator collapsed. */
   collapsed?: ReadonlySet<string>;
@@ -81,6 +82,8 @@ export interface TreeOptions {
   hostedIds?: ReadonlySet<string>;
   /** Those whose terminal is still running: shown even in a hidden folder. */
   runningIds?: ReadonlySet<string>;
+  /** Sessions listed somewhere else, under Waiting, Running or Idle. Terminals then are too. */
+  listedIds?: ReadonlySet<string>;
 }
 
 export function groupProjects(
@@ -141,10 +144,20 @@ export function groupProjects(
   return list;
 }
 
-function hasHosted(g: ProjectGroup, hostedIds: ReadonlySet<string> | undefined): boolean {
-  if (g.terminals.length > 0) return true;
+function hasHosted(g: Shown, hostedIds: ReadonlySet<string> | undefined): boolean {
+  if (g.inUse || g.terminals.length > 0) return true;
   if (!hostedIds || hostedIds.size === 0) return false;
   return g.sessions.some((s) => hostedIds.has(s.id));
+}
+
+/** A folder with what there is to show of it; `all` also has the sessions listed somewhere else. */
+type Shown = ProjectGroup & { all: readonly SessionSummary[]; inUse?: boolean };
+
+/** Without what is listed somewhere else, which still makes the folder one that is in use. */
+function unlisted(g: ProjectGroup, listedIds: ReadonlySet<string>): Shown {
+  const inUse = g.terminals.length > 0 || g.sessions.some((s) => listedIds.has(s.id));
+  const sessions = inUse ? g.sessions.filter((s) => !listedIds.has(s.id)) : g.sessions;
+  return { ...g, sessions, terminals: [], all: g.sessions, inUse };
 }
 
 function runningOnly(g: ProjectGroup, runningIds: ReadonlySet<string> | undefined): ProjectGroup {
@@ -172,16 +185,18 @@ function sliceSessions(
 }
 
 export function buildTree(groups: readonly ProjectGroup[], options: TreeOptions): ProjectTree {
-  const needle = (options.filter ?? '').trim().toLowerCase();
+  const words = queryWords(options.filter ?? '');
+  const { listedIds } = options;
   const visible = groups
     .map((g) => (g.hidden ? runningOnly(g, options.runningIds) : g))
+    .map((g): Shown => (listedIds ? unlisted(g, listedIds) : { ...g, all: g.sessions }))
     .filter((g) => !g.hidden || g.sessions.length + g.terminals.length > 0);
-  return needle ? filteredTree(visible, needle, options) : defaultTree(visible, options);
+  return words.length ? filteredTree(visible, words, options) : defaultTree(visible, options);
 }
 
-function defaultTree(groups: readonly ProjectGroup[], options: TreeOptions): ProjectTree {
+function defaultTree(groups: readonly Shown[], options: TreeOptions): ProjectTree {
   const windowMs = options.recentWindowMs ?? RECENT_WINDOW_MS;
-  const baseLimit = options.perProjectLimit ?? PER_PROJECT_LIMIT;
+  const limit = options.perProjectLimit ?? PER_PROJECT_LIMIT;
   const cutoff = options.nowMs - windowMs;
   const projects: ProjectNode[] = [];
   let olderCount = 0;
@@ -195,7 +210,6 @@ function defaultTree(groups: readonly ProjectGroup[], options: TreeOptions): Pro
     const collapsed = older
       ? !(options.opened?.has(g.key) ?? false)
       : (options.collapsed?.has(g.key) ?? false);
-    const limit = options.limits?.[g.key] ?? baseLimit;
     const sessions = collapsed ? [] : sliceSessions(g.sessions, limit, options.hostedIds);
     projects.push({
       key: g.key,
@@ -211,32 +225,37 @@ function defaultTree(groups: readonly ProjectGroup[], options: TreeOptions): Pro
       sessions,
       terminals: collapsed ? [] : g.terminals,
       moreCount: collapsed ? 0 : g.sessions.length - sessions.length,
+      total: g.all.length,
+      query: '',
     });
   }
   return { projects, olderCount, filtering: false, truncatedCount: 0 };
 }
 
-/** A filter searches everything: recency, "older" and collapsed state do not apply. */
-function filteredTree(groups: readonly ProjectGroup[], needle: string, options: TreeOptions): ProjectTree {
+/**
+ * A filter searches everything: recency, "older" and collapsed state do not apply. Every word must
+ * be found, in the session (as `SessionsStore.matchesFilter` looks for it) or in its folder's name.
+ */
+function filteredTree(groups: readonly Shown[], words: readonly string[], options: TreeOptions): ProjectTree {
   const projects: ProjectNode[] = [];
   let rowsLeft = FILTER_MAX_ROWS;
   let truncatedCount = 0;
-  // Names are shown with what is invisible in them written out; match the filter like that too.
-  const written = displayText(needle);
-  const matches = (text: string) => [needle, written].some((n) => text.toLowerCase().includes(n));
 
   for (const g of groups) {
-    const folderMatches = matches(g.name) || matches(g.path);
+    const folder = `${g.name}
+${displayText(g.path)}`.toLowerCase();
     // A folder that matches by name shows all its sessions; otherwise only the matching ones.
-    const sessions = folderMatches
-      ? g.sessions
-      : g.sessions.filter((s) => matches(sessionTitle(s)));
+    const rest = words.filter((w) => !folder.includes(w));
+    const folderMatches = rest.length === 0;
+    const matching = (list: readonly SessionSummary[]) => (folderMatches ? list : list.filter((s) => sessionMatches(s, rest)));
+    const all = matching(g.all);
+    const sessions = g.sessions === g.all ? all : matching(g.sessions);
     const terminals = folderMatches
       ? g.terminals
-      : g.terminals.filter((t) => matches(terminalTitle(t)));
+      : g.terminals.filter((t) => matchesWords(terminalTitle(t).toLowerCase(), rest));
     if (!folderMatches && sessions.length === 0 && terminals.length === 0) continue;
 
-    const limit = Math.min(options.limits?.[g.key] ?? FILTER_PROJECT_LIMIT, rowsLeft);
+    const limit = Math.min(FILTER_PROJECT_LIMIT, rowsLeft);
     const shown = sessions.slice(0, limit);
     // Past the row cap a project would be a bare heading; count its matches instead.
     if (shown.length === 0 && sessions.length > 0 && terminals.length === 0) {
@@ -245,7 +264,7 @@ function filteredTree(groups: readonly ProjectGroup[], needle: string, options: 
     }
     rowsLeft -= shown.length;
     const beyondLimit = sessions.length - shown.length;
-    // What the per-project limit holds back can be revealed; what the row cap holds back cannot.
+    // History shows what the per-project limit holds back; what the row cap holds back is only counted.
     const revealable = rowsLeft > 0 ? beyondLimit : 0;
     truncatedCount += beyondLimit - revealable;
 
@@ -263,6 +282,8 @@ function filteredTree(groups: readonly ProjectGroup[], needle: string, options: 
       sessions: shown,
       terminals,
       moreCount: revealable,
+      total: all.length,
+      query: rest.join(' '),
     });
   }
   return { projects, olderCount: 0, filtering: true, truncatedCount };

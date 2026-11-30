@@ -3,6 +3,7 @@
 // inject a fake because jsdom cannot lay a terminal out.
 
 import { platformShell } from './args';
+import { dimRules } from './terminal-dim';
 
 export interface TerminalSize {
   cols: number;
@@ -28,6 +29,14 @@ export interface TerminalAdapter {
    */
   fit(): TerminalSize | null;
   focus(): void;
+  /** Where its cursor is on screen: 0 in the first row, 1 in the last. */
+  cursorPlace?(): number;
+  /** Scrolls through its output as a wheel does. The process is not told. */
+  scroll?(event: Pick<WheelEvent, 'deltaY' | 'deltaMode'>): void;
+  /** Forgets text that its own field has been given and it has not sent on. */
+  clearInput?(): void;
+  /** The look has changed while it runs. */
+  setTheme?(theme: TerminalTheme): void;
   dispose(): void;
 }
 
@@ -38,6 +47,12 @@ export interface TerminalTheme {
   selection: string;
   fontFamily: string;
   fontSize: number;
+  /** The sixteen colours, by xterm's names. */
+  ansi?: Readonly<Record<string, string>>;
+  /** Text is lifted to at least this contrast; 1 leaves it as it is. */
+  minContrast?: number;
+  /** Dim text keeps at least this contrast. */
+  dimContrast?: number;
 }
 
 export interface TerminalHooks {
@@ -45,6 +60,8 @@ export interface TerminalHooks {
   openLink(url: string): void;
   /** The pointer is over a link in the output (its real target), or has left it (null). */
   hoverLink?(url: string | null): void;
+  /** Whether a key is the app's, and so not for the process. Without it, those of `viewShortcut` are. */
+  ownsKey?(event: KeyboardEvent): boolean;
 }
 
 /** `size` is the pty's size, when known: output that arrives before `open` is laid out at it. */
@@ -62,10 +79,6 @@ function isLetter(event: KeyboardEvent, letter: string): boolean {
 
 /** What the view does with a key wherever the focus is, also inside a terminal. */
 export type ViewShortcut = 'leave' | 'next' | 'previous';
-
-/** For tooltips: the keys below, in words. */
-export const VIEW_SHORTCUTS_HINT =
-  'Ctrl+Shift+L: from a terminal to its tab\nCtrl+Shift+PageDown, Ctrl+Shift+PageUp: next and previous tab';
 
 /**
  * The few keys the view keeps for itself. A terminal has no code to send a process for any of
@@ -97,7 +110,54 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
     selection: token('--accent-wash', 'gray'),
     fontFamily: token('--font-terminal', 'monospace'),
     fontSize: parseFloat(token('--fs-md', '13')) || 13,
+    ansi: Object.fromEntries(
+      ANSI.flatMap((name) => {
+        const value = token(`--ansi-${name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, '');
+        return value ? [[name, value]] : [];
+      }),
+    ),
+    minContrast: parseFloat(token('--terminal-min-contrast', '1')) || 1,
+    dimContrast: parseFloat(token('--terminal-dim-contrast', '')) || undefined,
   };
+}
+
+/** The width of one column in the terminal's font, or undefined where there is nothing to measure. */
+export function measureColumn(scope: Element): number | undefined {
+  const probe = document.createElement('span');
+  const { fontFamily, fontSize } = readTerminalTheme(scope);
+  probe.textContent = 'W'.repeat(32);
+  probe.style.cssText = `position: absolute; visibility: hidden; white-space: pre; font: ${fontSize}px ${fontFamily}`;
+  scope.append(probe);
+  const { width } = probe.getBoundingClientRect();
+  probe.remove();
+  return width > 0 ? width / 32 : undefined;
+}
+
+const COLOURS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+const ANSI = [...COLOURS, ...COLOURS.map((c) => `bright${c[0].toUpperCase()}${c.slice(1)}`)];
+
+function xtermTheme(theme: TerminalTheme): Record<string, string> {
+  return {
+    ...theme.ansi,
+    background: theme.background,
+    foreground: theme.foreground,
+    cursor: theme.cursor,
+    cursorAccent: theme.background,
+    selectionBackground: theme.selection,
+  };
+}
+
+/** The stylesheet of all terminals: they share one look. */
+let dimSheet: HTMLStyleElement | null = null;
+
+/** Has dim text readable: xterm shows it at half strength, however little contrast that leaves. */
+function dimStyles(theme: TerminalTheme): void {
+  if (!dimSheet) {
+    dimSheet = document.createElement('style');
+    document.head.append(dimSheet);
+  }
+  const css = dimRules(theme);
+  if (dimSheet.textContent !== css) dimSheet.textContent = css;
 }
 
 /** The real terminal. Imports xterm.js and its stylesheet the first time it is called. */
@@ -109,6 +169,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
     import('@xterm/xterm/css/xterm.css'),
   ]);
 
+  dimStyles(theme);
   const term = new Terminal({
     ...size,
     fontFamily: theme.fontFamily,
@@ -124,13 +185,8 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
       hover: (_event, uri) => hooks.hoverLink?.(uri),
       leave: () => hooks.hoverLink?.(null),
     },
-    theme: {
-      background: theme.background,
-      foreground: theme.foreground,
-      cursor: theme.cursor,
-      cursorAccent: theme.background,
-      selectionBackground: theme.selection,
-    },
+    minimumContrastRatio: theme.minContrast ?? 1,
+    theme: xtermTheme(theme),
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
@@ -145,7 +201,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   // Ctrl+V pastes on Windows, where no program expects it; elsewhere agents take images with it.
   // Ctrl+Shift+V pastes everywhere. The browser does the pasting: it arrives at `onpaste` below.
   term.attachCustomKeyEventHandler((event) => {
-    if (viewShortcut(event)) return false;
+    if (hooks.ownsKey ? hooks.ownsKey(event) : viewShortcut(event)) return false;
     const control = event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey;
     if (control && isLetter(event, 'v') && (event.shiftKey || platformShell() === 'powershell')) return false;
     if (control && isLetter(event, 'c') && term.hasSelection()) {
@@ -167,6 +223,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   let container: HTMLElement | null = null;
 
   let opened = false;
+  let scrolled = 0;
   return {
     open(element) {
       container = element;
@@ -191,6 +248,26 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
     },
     focus() {
       term.focus();
+    },
+    cursorPlace() {
+      const { cursorY, baseY, viewportY } = term.buffer.active;
+      return term.rows > 1 ? Math.min(1, Math.max(0, (cursorY + baseY - viewportY) / (term.rows - 1))) : 0;
+    },
+    scroll({ deltaY, deltaMode }) {
+      // In pixels, lines or pages; what is left of a line counts towards the next one.
+      const lines = deltaMode === 0 ? deltaY / (theme.fontSize * 1.2) : deltaMode === 1 ? deltaY : deltaY * term.rows;
+      scrolled += lines;
+      const whole = Math.trunc(scrolled);
+      scrolled -= whole;
+      if (whole !== 0) term.scrollLines(whole);
+    },
+    clearInput() {
+      if (term.textarea) term.textarea.value = '';
+    },
+    setTheme(next) {
+      dimStyles(next);
+      term.options.theme = xtermTheme(next);
+      term.options.minimumContrastRatio = next.minContrast ?? 1;
     },
     dispose() {
       container?.removeEventListener('paste', onpaste, true);

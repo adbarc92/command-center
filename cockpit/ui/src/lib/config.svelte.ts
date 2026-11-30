@@ -5,6 +5,7 @@
 // writers doing their own read-modify-write would overwrite each other.
 
 import { invoke } from '@tauri-apps/api/core';
+import { mockFlags } from './sessions/mock-flags';
 import type { AppConfig } from './sessions/types';
 
 /** True inside the Tauri shell; false in a plain browser (`npm run dev`) and in tests. */
@@ -43,15 +44,19 @@ const tauriBackend: ConfigBackend = {
 };
 
 const STORAGE_KEY = 'command-center.config';
+/** With `?mock` in the address, settings of their own that start with the mock's profiles. */
+const mocked = mockFlags().profiles;
+const storageKey = mocked ? `${STORAGE_KEY}.mock` : STORAGE_KEY;
 
 /** Plain-browser stand-in, so the UI can be developed without the shell. */
 const browserBackend: ConfigBackend = {
   async get() {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as AppConfig) : defaultConfig();
+    const raw = globalThis.localStorage?.getItem(storageKey);
+    if (raw) return JSON.parse(raw) as AppConfig;
+    return mocked ? (await import('./sessions/mock-config')).mockConfig() : defaultConfig();
   },
   async set(config) {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(config));
+    globalThis.localStorage?.setItem(storageKey, JSON.stringify(config));
   },
 };
 

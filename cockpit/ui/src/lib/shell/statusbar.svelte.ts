@@ -6,7 +6,7 @@
 // purpose, so the bar keeps showing, say, how many sessions are waiting while another view
 // is in front.
 
-export type StatusTone = 'working' | 'waiting' | 'idle' | 'ok' | 'error' | 'info';
+import type { Glyph } from '../sessions/attention';
 
 export interface StatusItem {
   /** Unique within the owner. */
@@ -14,10 +14,13 @@ export interface StatusItem {
   text: string;
   /** Shown as the item's tooltip. */
   title?: string;
-  /** Colours a leading dot; omit for plain text. */
-  tone?: StatusTone;
+  /** A leading state mark; omit for plain text. */
+  glyph?: Glyph;
   side?: 'left' | 'right';
-  onclick?: () => void;
+  /** In the typeface for paths. */
+  mono?: boolean;
+  /** `by`: whether a mouse clicked it, or a key. */
+  onclick?: (by?: { pointer: boolean }) => void;
 }
 
 class StatusBarStore {

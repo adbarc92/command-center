@@ -4,27 +4,33 @@
   // and its scrollback survive. A hidden pane has no size, so it is never fitted: fitting
   // happens when the pane becomes visible and when its container changes size.
   import { onMount, untrack } from 'svelte';
+  import { theme } from '../shell/theme.svelte';
   import { openExternal } from './api';
   import { displayLink, errorText } from './format';
-  import type { SessionsStore } from './store.svelte';
+  import { byPointer, isModifier } from './guard';
+  import GuardOverlay from './GuardOverlay.svelte';
+  import { commandFor } from './keys';
+  import type { ByPointer, SessionsStore } from './store.svelte';
   import { readTerminalTheme, type TerminalAdapter, type TerminalFactory } from './terminal';
   import type { PtyInfo } from './types';
 
   interface Props {
     store: SessionsStore;
     pty: PtyInfo;
-    /** Its tab is selected and the view is in front. */
+    /** Its tab is in front in a group, and the view is in front. */
     visible: boolean;
+    /** Its group has the operator's attention: the keyboard goes to this terminal. */
+    focused?: boolean;
     /** A dialog is open over the view. The terminal takes the keyboard once it has closed. */
     blocked?: boolean;
     factory: TerminalFactory;
     /** Set when the session can be resumed after it ends. */
     onresume?: () => void;
-    onclose: () => void;
+    onclose: (by: ByPointer) => void;
     /** Why the last resume failed, if it did. */
     error?: string | null;
   }
-  let { store, pty, visible, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
+  let { store, pty, visible, focused = true, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
 
   const RESIZE_DEBOUNCE_MS = 80;
 
@@ -38,6 +44,15 @@
   // A plain boolean of its own, so the effect below re-runs when visibility flips and not
   // whenever the expression the parent computes it from is re-evaluated.
   const shown = $derived(visible);
+  const wanted = $derived(visible && focused);
+  const guard = $derived(store.guardOf(pty.ptyId));
+  /** What is said over the terminal is at the end of it that is further from the cursor. */
+  let place = $state<'top' | 'bottom'>('top');
+  const said = $derived(guard !== null || !pty.alive);
+
+  function findPlace() {
+    if (said && term) place = (term.cursorPlace?.() ?? 1) < 0.5 ? 'bottom' : 'top';
+  }
 
   function fit() {
     if (!term || !opened || !shown) return;
@@ -45,6 +60,7 @@
     if (!size || (size.cols === lastSize.cols && size.rows === lastSize.rows)) return;
     lastSize = size;
     store.resize(pty.ptyId, size.cols, size.rows);
+    findPlace();
   }
 
   onMount(() => {
@@ -58,6 +74,7 @@
     const hooks = {
       openLink: (url: string) => void openExternal(url),
       hoverLink: (url: string | null) => (link = url === null ? null : displayLink(url)),
+      ownsKey: (event: KeyboardEvent) => commandFor(store.prefs.keys, event, true) !== null,
     };
     // Laid out at its process's own size from the start: output that arrives while it is out of
     // sight is full of positions on that screen.
@@ -95,6 +112,11 @@
     // Something started earlier must not come to the front over a terminal that is in use.
     const onuse = () => store.noteUse(ptyId);
     for (const type of ['focusin', 'keydown', 'pointerdown', 'paste']) host.addEventListener(type, onuse, true);
+    // Held keys never get as far as the widget, nor does text that comes without any. (What gets
+    // past that, such as what is pasted, the store drops.)
+    host.addEventListener('keydown', onheldkey, true);
+    for (const type of COMPOSITION) host.addEventListener(type, oncomposition, true);
+    for (const type of ['beforeinput', 'input']) host.addEventListener(type, onheldinput, true);
 
     return () => {
       disposed = true;
@@ -104,6 +126,94 @@
       offInput();
       created?.dispose();
     };
+  });
+
+  /**
+   * Keys that are down, and whether the terminal is to have them. One that went down while keys were
+   * held, or somewhere else before the keyboard came here, is not its own however long it repeats.
+   */
+  const presses = new Map<string, boolean>();
+
+  /** What a key is told by until it is let go of. Without a code, only one that Shift does not change. */
+  const keyName = ({ code, key }: KeyboardEvent) => code || (key.length > 1 && !isModifier(key) ? key : '');
+
+  function onheldkey(event: KeyboardEvent) {
+    const key = keyName(event);
+    const composing = event.isComposing || event.keyCode === 229;
+    const held = store.guardOf(pty.ptyId) !== null;
+    const own = !held && (presses.get(key) ?? (!event.repeat || isModifier(event.key) || !key));
+    // macOS says nothing of a key let go of while Command is down.
+    if (key && !event.metaKey && !isModifier(event.key)) presses.set(key, own);
+    // One that an input method has, for what it was given while keys were held, is not the terminal's.
+    if (own && !(composing && composition === 'held')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (held) store.guardKey(pty.ptyId, { key: event.key, repeat: event.repeat, composing });
+  }
+
+  function onkeyup(event: KeyboardEvent) {
+    presses.delete(keyName(event));
+  }
+
+  const COMPOSITION = ['compositionstart', 'compositionupdate', 'compositionend'] as const;
+  /** A composition under way: begun while keys were held, of which nothing is sent on, or not. */
+  let composition: 'held' | 'free' | null = null;
+  let settling: ReturnType<typeof setTimeout> | undefined;
+
+  function oncomposition(event: CompositionEvent) {
+    if (event.type === 'compositionstart') {
+      clearTimeout(settling);
+      composition = guard ? 'held' : 'free';
+    }
+    const held = composition === 'held' || (composition === null && guard !== null);
+    if (held) event.stopPropagation();
+    if (event.type !== 'compositionend') return;
+    if (!held) {
+      composition = null;
+      return;
+    }
+    if (event.data) store.guardDrop(pty.ptyId);
+    // Its text may be put into the field only after this.
+    settling = setTimeout(() => {
+      composition = null;
+      term?.clearInput?.();
+    });
+  }
+
+  function onheldinput(event: Event) {
+    const composed = composition === 'held';
+    if (composition === 'free' || (!composed && !guard)) return;
+    event.stopPropagation();
+    if (composed) return;
+    if (event.type === 'input') {
+      term?.clearInput?.();
+      return;
+    }
+    event.preventDefault();
+    store.guardDrop(pty.ptyId);
+  }
+
+  // Whatever the field was given meanwhile would be sent with the next thing composed.
+  let wasHeld = false;
+  $effect(() => {
+    const held = guard !== null;
+    if (wasHeld && !held && composition === null) term?.clearInput?.();
+    wasHeld = held;
+  });
+
+  /** What is under the overlay of held keys can be read through. */
+  function onwheel(event: WheelEvent) {
+    if (!guard || event.ctrlKey) return;
+    event.preventDefault();
+    term?.scroll?.(event);
+  }
+
+  // A theme chosen while it runs. The tokens are read once they are in effect.
+  let themed = theme.resolved;
+  $effect(() => {
+    if (!term || theme.resolved === themed) return;
+    themed = theme.resolved;
+    term.setTheme?.(readTerminalTheme(host));
   });
 
   /** Not while the operator is typing into something else, which a terminal must not cut short. */
@@ -131,12 +241,19 @@
         opened = true;
       }
       fit();
-      focusWanted = true;
     });
+  });
+  // Once it has its size.
+  $effect(() => {
+    if (shown) findPlace();
+  });
+  $effect(() => {
+    const withheld = store.focusTick === store.focusWithheld;
+    if (term && wanted && !withheld) focusWanted = true;
   });
   $effect(() => {
     void store.focusTick;
-    if (!term || !shown || blocked || !focusWanted) return;
+    if (!term || !wanted || blocked || !focusWanted) return;
     focusWanted = false;
     if (mayTakeFocus()) term.focus();
   });
@@ -147,34 +264,41 @@
   );
 </script>
 
+<svelte:window onkeyupcapture={onkeyup} />
+
 <div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={visible}>
-  {#if !pty.alive}
-    <div class="ended" role="status" data-testid="terminal-ended">
-      <span class="ui-dot" data-tone={pty.exitCode ? 'error' : 'idle'}></span>
-      <span class="ui-num grow">
-        {endedText} The output below stays until you close it.
-        {#if elsewhere}
-          <strong data-testid="ended-elsewhere">
-            The session looks active in another window. Resuming it here would run it twice.
-          </strong>
-        {/if}
-      </span>
-      {#if onresume}
-        <button type="button" class="ui-btn primary" onclick={onresume}>Resume</button>
-      {/if}
-      <button type="button" class="ui-btn" onclick={onclose}>Close</button>
-    </div>
-  {/if}
-  {#if error}
-    <p class="problem" role="alert">Could not resume: {error}</p>
-  {/if}
-  {#if loadError}
-    <p class="problem" role="alert">
-      The terminal could not be loaded: {loadError}. The session is still running; reload the window to try again.
-    </p>
-  {/if}
-  <div class="wrap">
+  <div class="wrap" {onwheel}>
     <div class="host" bind:this={host}></div>
+    {#if guard}
+      <GuardOverlay {store} ptyId={pty.ptyId} {guard} {place} />
+    {/if}
+    <!-- Over the terminal and never beside it: nothing said here resizes it. -->
+    <div class="notes" data-place={place}>
+      {#if error}
+        <p class="problem" role="alert">Could not resume: {error}</p>
+      {/if}
+      {#if loadError}
+        <p class="problem" role="alert">
+          The terminal could not be loaded: {loadError}. The session is still running; reload the window to try again.
+        </p>
+      {/if}
+      {#if !pty.alive}
+        <div class="ended ui-pop" role="status" data-testid="terminal-ended">
+          <span class="ui-num words" data-failed={pty.exitCode ? '' : undefined}>
+            {endedText} Its output stays until you close it.
+            {#if elsewhere}
+              <strong data-testid="ended-elsewhere">
+                The session looks active in another window. Resuming it here would run it twice.
+              </strong>
+            {/if}
+          </span>
+          {#if onresume}
+            <button type="button" class="ui-btn small" onclick={onresume}>Resume</button>
+          {/if}
+          <button type="button" class="ui-btn small" onclick={(e) => onclose({ pointer: byPointer(e) })}>Close</button>
+        </div>
+      {/if}
+    </div>
     {#if link}
       <p class="link" data-testid="link-target">
         Opens
@@ -196,30 +320,57 @@
   .pane.hidden {
     display: none;
   }
-  .ended {
-    flex: none;
+  .notes {
+    position: absolute;
+    left: var(--sp-3);
+    right: var(--sp-4);
+    z-index: calc(var(--z-head) + 1);
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: var(--sp-2);
-    min-height: var(--tab-h);
-    padding: var(--sp-1) var(--sp-3);
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-1);
+    max-height: calc(100% - 2 * var(--sp-2));
+    overflow: auto;
+    pointer-events: none;
+  }
+  .notes[data-place='top'] {
+    top: var(--sp-2);
+  }
+  .notes[data-place='bottom'] {
+    bottom: var(--sp-2);
+  }
+  .notes > * {
+    pointer-events: auto;
+  }
+  .ended {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+    box-shadow: none;
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  .grow {
-    flex: 1;
+  .words {
+    flex: 1 1 16ch;
     min-width: 0;
   }
+  .words[data-failed] {
+    color: var(--st-error);
+  }
+  .words strong {
+    color: var(--fg);
+  }
   .problem {
-    flex: none;
     margin: 0;
     padding: var(--sp-2) var(--sp-3);
-    border-bottom: 1px solid var(--border);
+    border: 1px solid var(--st-error);
+    border-radius: var(--radius-pop);
     background: var(--st-error-wash);
     font-size: var(--fs-sm);
     color: var(--st-error);
+    overflow-wrap: anywhere;
   }
   .wrap {
     position: relative;
@@ -247,5 +398,13 @@
   .host {
     width: 100%;
     height: 100%;
+  }
+  /* Where the keys go. */
+  .wrap:has(.host:focus-within)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--accent);
+    pointer-events: none;
   }
 </style>

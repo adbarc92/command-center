@@ -1,6 +1,7 @@
 // Pure helpers behind the Settings view: turning what the operator types into the shapes
 // `AppConfig` stores. No Svelte, no Tauri, so every rule here is unit-tested directly.
 
+import { badgeFor, badgeText, savedBadge, type Badge, type BadgeShape } from '../sessions/badges';
 import type { AppConfig, LaunchProfile } from '../sessions/types';
 
 /**
@@ -85,19 +86,25 @@ export interface ProfileDraft {
   resumeArgs: string;
   /** '' means no session source. */
   source: string;
+  /** '' means none of its own. */
+  badgeText: string;
+  badgeShape: BadgeShape;
 }
 
 export function emptyDraft(): ProfileDraft {
-  return { label: '', program: '', newArgs: '', resumeArgs: '', source: '' };
+  return { label: '', program: '', newArgs: '', resumeArgs: '', source: '', badgeText: '', badgeShape: 'outline' };
 }
 
 export function draftOf(profile: LaunchProfile): ProfileDraft {
+  const badge = savedBadge(profile);
   return {
     label: profile.label,
     program: profile.program,
     newArgs: joinArgs(profile.newArgs),
     resumeArgs: profile.resumeArgs ? joinArgs(profile.resumeArgs) : '',
     source: profile.source ?? '',
+    badgeText: badge?.text ?? '',
+    badgeShape: badge?.shape ?? 'outline',
   };
 }
 
@@ -108,6 +115,23 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
   profile.newArgs = splitArgs(draft.newArgs);
   profile.resumeArgs = draft.resumeArgs.trim() ? splitArgs(draft.resumeArgs) : null;
   profile.source = draft.source || null;
+  const before = draftOf(profile);
+  const text = badgeText(draft.badgeText);
+  // Left alone unless it was changed: a later version may have saved a shape this one does not know.
+  if (text === before.badgeText && (!text || draft.badgeShape === before.badgeShape)) return;
+  if (text) profile.badge = { text, shape: draft.badgeShape };
+  else delete profile.badge;
+}
+
+/** The label of another profile whose sessions show the same mark, or null. */
+export function badgeTwin(config: AppConfig, id: string | null, badge: Badge | null): string | null {
+  if (!badge) return null;
+  const twin = config.profiles.find((p) => {
+    if (p.id === id) return false;
+    const other = badgeFor(p, config.defaultProfileId);
+    return other?.text === badge.text && other.shape === badge.shape;
+  });
+  return twin?.label ?? null;
 }
 
 /** Adds a profile built from `draft` and returns its id, which no other profile has. */

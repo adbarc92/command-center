@@ -1,99 +1,145 @@
 <script lang="ts">
-  // One session in the sidebar: a single line, with the cache fuse directly under it.
-  import Plug from '@lucide/svelte/icons/plug';
-  import { rowReadout } from './cache';
+  // A past session under its folder: one line, with when something last happened in it.
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import Play from '@lucide/svelte/icons/play';
+  import Snowflake from '@lucide/svelte/icons/snowflake';
+  import { cacheWords } from './attention';
+  import { canResume, sessionTooltip } from './explorer-menu';
+  import type { ExplorerNav } from './explorer-nav.svelte';
+  import ExplorerActions, { type RowAction } from './ExplorerActions.svelte';
   import { displayText, relativeTime, sessionTitle } from './format';
-  import { STATUS_WORDS } from './status';
-  import type { SessionsStore } from './store.svelte';
+  import { byPointer } from './guard';
+  import ProfileBadge from './ProfileBadge.svelte';
+  import { sessionTab, type SessionsStore } from './store.svelte';
   import type { SessionSummary } from './types';
 
   interface Props {
     store: SessionsStore;
+    nav: ExplorerNav;
     summary: SessionSummary;
-    selected: boolean;
-    onopen: () => void;
+    onresume: (sessionId: string) => void;
+    /** Open the row's menu under one of its buttons. */
+    onmenu: (key: string, under: HTMLElement) => void;
   }
-  let { store, summary, selected, onopen }: Props = $props();
+  let { store, nav, summary, onresume, onmenu }: Props = $props();
 
+  const key = $derived(sessionTab(summary.id));
   const title = $derived(sessionTitle(summary));
-  const status = $derived(store.statusOf(summary.id));
-  const hosted = $derived(store.hostBySession.get(summary.id)?.alive ?? false);
-  const readout = $derived(rowReadout(summary.cache, store.now));
+  const standing = $derived(store.standing(summary.id));
+  const cold = $derived(standing.phase === 'cold');
+  const badge = $derived(store.badgeOf(summary.id));
+  const selected = $derived(store.inFront === key);
+  const stop = $derived(nav.stop === key);
 
-  const tooltip = $derived(
-    [
-      title,
-      status.reason ? `${STATUS_WORDS[status.status]}: ${status.reason}` : STATUS_WORDS[status.status],
-      summary.projectDir && `Folder: ${displayText(summary.projectDir)}`,
-      summary.gitBranch && `Branch: ${displayText(summary.gitBranch)}`,
-      `Last activity: ${relativeTime(summary.lastActivityMs, store.now)}`,
-      readout && (readout.remainingMs > 0 ? `Cache: ${readout.label} left (estimate)` : 'Cache cold (estimate)'),
-    ]
-      .filter(Boolean)
-      .join('\n'),
-  );
+  function onclick(event: MouseEvent) {
+    const pointer = byPointer(event);
+    if (event.altKey) store.openToSide(key, { pointer });
+    else store.openSession(summary.id, { preview: true, pointer });
+  }
+
+  const actions = $derived.by((): RowAction[] => {
+    const list: RowAction[] = [];
+    if (canResume(store, summary.id)) {
+      list.push({ label: `Resume ${title}`, title: 'Resume', icon: Play, onclick: () => onresume(summary.id) });
+    }
+    list.push({
+      label: `More actions for ${title}`,
+      title: 'More actions (Shift+F10)',
+      icon: Ellipsis,
+      onclick: (e) => onmenu(key, e.currentTarget as HTMLElement),
+      menu: true,
+    });
+    return list;
+  });
 </script>
 
-<li class="session" data-testid="session-row" data-session-id={summary.id} data-status={status.status}>
+<li
+  class="past"
+  class:selected
+  data-row={key}
+  data-testid="session-row"
+  data-session-id={summary.id}
+  data-status={standing.status}
+>
   <button
     type="button"
-    class="ui-row"
-    class:selected
-    data-nav
+    class="main"
+    data-nav={key}
+    tabindex={stop ? 0 : -1}
     aria-current={selected ? 'true' : undefined}
-    title={tooltip}
-    onclick={onopen}
+    title={sessionTooltip(store, summary.id)}
+    {onclick}
+    ondblclick={() => store.keepTab(key)}
   >
-    <span class="ui-dot" data-tone={status.status}></span>
-    <span class="sr-only">{STATUS_WORDS[status.status]}.</span>
-    <span class="ui-truncate title">{title}</span>
-    {#if hosted}
-      <span class="live" title="Running in this window" data-testid="live-mark">
-        <Plug size={12} aria-hidden="true" />
-        <span class="sr-only">Running in this window.</span>
-      </span>
-    {/if}
-    {#if readout}
-      <span class="ui-num readout" data-heat-text={readout.heat} data-testid="cache-readout">{readout.label}</span>
+    <span class="ui-truncate title" dir="auto">{title}</span>
+    {#if badge}<ProfileBadge {badge} name={displayText(store.profileOf(summary.id)?.label ?? '')} />{/if}
+    {#if cold}
+      <span class="meta ice" data-testid="cache-readout"><Snowflake size={12} aria-hidden="true" />{cacheWords(standing, store.now)}</span>
+    {:else if standing.phase !== 'none'}
+      <span class="meta" data-testid="cache-readout">{cacheWords(standing, store.now)}</span>
+    {:else}
+      <span class="meta">{relativeTime(summary.lastActivityMs, store.now)}</span>
     {/if}
   </button>
-  <div
-    class="ui-fuse"
-    data-heat={readout?.heat ?? 'cold'}
-    style:--fuse={readout ? readout.fraction.toFixed(4) : '0'}
-    aria-hidden="true"
-  ></div>
+  <ExplorerActions {actions} {stop} />
 </li>
 
 <style>
-  .session {
+  .past {
+    position: relative;
     list-style: none;
   }
-  .ui-row {
-    padding-left: var(--sp-5);
+  .main {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    height: var(--row-tree-h);
+    padding: 0 var(--sp-2) 0 var(--sp-5);
+    border: 0;
+    background: transparent;
+    text-align: left;
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .past:hover .main {
+    background: var(--surface-3);
+    color: var(--fg);
+  }
+  .selected .main,
+  .selected:hover .main {
+    background: var(--surface-4);
+    color: var(--fg);
+  }
+  .selected .main::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--fg);
   }
   .title {
     flex: 1;
   }
-  .live {
+  .meta {
     flex: none;
     display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     color: var(--fg-subtle);
   }
-  .readout {
-    flex: none;
-    font-size: var(--fs-sm);
-    font-weight: 500;
+  /* Its buttons come in that place. */
+  .past:hover .meta,
+  .past:has(:focus-visible) .meta {
+    opacity: 0;
   }
-  .ui-fuse {
-    margin-left: var(--sp-5);
+  .meta.ice {
+    color: var(--cold);
   }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  .selected .meta:not(.ice) {
+    color: var(--fg);
   }
 </style>

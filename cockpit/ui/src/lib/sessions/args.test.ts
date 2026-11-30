@@ -266,6 +266,10 @@ describe('format helpers', () => {
     expect(relativeTime(now - 12 * 60_000, now)).toBe('12 min ago');
     expect(relativeTime(now - 3 * 3_600_000, now)).toBe('3 h ago');
     expect(relativeTime(now - 5 * 86_400_000, now)).toBe('5 d ago');
+    // In days of the calendar, as History's headings are.
+    const noon = new Date(2026, 5, 17, 12).getTime();
+    expect(relativeTime(new Date(2026, 5, 15, 20).getTime(), noon)).toBe('2 d ago');
+    expect(relativeTime(new Date(2026, 5, 16, 1).getTime(), noon)).toBe('1 d ago');
   });
 
   it('truncates with an ellipsis', () => {
