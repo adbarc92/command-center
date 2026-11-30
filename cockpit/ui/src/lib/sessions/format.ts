@@ -2,18 +2,44 @@
 
 import type { PtyInfo, SessionSummary } from './types';
 
-/** Forward slashes, no trailing slash (a bare drive root keeps its slash). */
+/** Starts like a Windows path: a drive ("C:", "C:\x", "C:/x") or a UNC share ("\\host", "//host"). */
+const WINDOWS_PATH = /^(?:[a-zA-Z]:(?:[\\/]|$)|\\\\|\/\/)/;
+
+/**
+ * No trailing slash (a bare drive root keeps its slash), and forward slashes in a Windows
+ * path. In a Unix path a backslash is part of a name, and so are spaces at either end.
+ */
 export function normalizePath(path: string): string {
-  const p = path.trim().replace(/\\/g, '/');
+  const p = WINDOWS_PATH.test(path) ? path.replace(/\\/g, '/') : path;
   if (p.length <= 1) return p;
   if (/^[a-zA-Z]:\/?$/.test(p)) return p.endsWith('/') ? p : `${p}/`;
   return p.replace(/\/+$/, '');
 }
 
-/** The identity of a project folder. Drive-letter paths compare without regard to case. */
+/** The identity of a project folder. Windows paths compare without regard to case. */
 export function projectKey(path: string): string {
   const p = normalizePath(path);
-  return /^[a-zA-Z]:\//.test(p) ? p.toLowerCase() : p;
+  return WINDOWS_PATH.test(p) ? p.toLowerCase() : p;
+}
+
+/**
+ * The machine that Windows contacts to open this folder, in lower case, or null for a local
+ * one. A path that does not name a host outright stands for itself alone: a device path can
+ * still lead to one, and Windows resolves "." and ".." first, even across the host's name.
+ */
+export function networkHost(path: string): string | null {
+  if (!/^(?:[\\/]{2}|\\\?\?\\)/.test(path)) return null;
+  const rest = path.replace(/^[\\/]{2}\.(?=[\\/])/, ''); // that dot marks a device path
+  if (/(?:^|[\\/])[. ]+(?:[\\/]|$)/.test(rest)) return path.toLowerCase();
+  const segments = path.toLowerCase().split(/[\\/]+/).filter(Boolean);
+  const [first, second, third] = segments;
+  if (first !== '?' && first !== '.' && first !== '??') return first ?? path;
+  return second === 'unc' && third ? third : segments.join('/');
+}
+
+/** Untrusted text for a decision: control and invisible characters are written out. */
+export function showHidden(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`);
 }
 
 /** The last path segment: what a project is called when it has no name of its own. */

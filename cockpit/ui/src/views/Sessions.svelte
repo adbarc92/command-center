@@ -6,7 +6,7 @@
   // terminals keep running; while inactive it neither takes focus nor measures anything.
   import { onMount, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
-  import { errorText, sessionTitle, truncate } from '../lib/sessions/format';
+  import { errorText, sessionTitle, showHidden, truncate } from '../lib/sessions/format';
   import Inspector from '../lib/sessions/Inspector.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
@@ -308,6 +308,24 @@
         </div>
       </Modal>
     {/if}
+
+    {#if store.networkPrompt}
+      {@const prompt = store.networkPrompt}
+      {#key prompt}
+        <Modal title="Connect to another computer?" onclose={() => prompt.answer(false)}>
+          <p class="confirm">
+            This folder is not on this computer. Starting here connects to
+            <strong class="untrusted">{showHidden(prompt.host)}</strong>, which can see who is signed in. Continue only if you
+            know that computer. You will not be asked about it again until the app restarts.
+          </p>
+          <p class="confirm untrusted mono">{showHidden(prompt.folder)}</p>
+          <div class="row end">
+            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
+            <button type="button" class="ui-btn primary" onclick={() => prompt.answer(true)}>Connect</button>
+          </div>
+        </Modal>
+      {/key}
+    {/if}
   {:else if startError}
     <div class="ui-empty" role="alert">
       <h2>The Sessions view could not start</h2>
@@ -405,5 +423,8 @@
     margin: 0 0 var(--sp-4);
     font-size: var(--fs-md);
     color: var(--fg-muted);
+  }
+  .untrusted {
+    overflow-wrap: anywhere;
   }
 </style>

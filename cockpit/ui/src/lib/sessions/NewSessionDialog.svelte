@@ -56,7 +56,7 @@
     starting = true;
     error = null;
     try {
-      await store.startSession({ cwd: folder, profileId });
+      await store.startSession({ cwd: folder, profileId, picked: browsed.includes(folder) });
       onclose();
     } catch (err) {
       error = errorText(err);

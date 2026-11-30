@@ -10,7 +10,8 @@
 //             output goes through a channel per pty, so bytes that arrive before the terminal
 //             widget exists are kept, and a terminal that was already running (the webview
 //             reloaded, the window came back from the tray) gets its snapshot before anything
-//             live.
+//             live. Every byte has a position in the pty's stream, so live output the snapshot
+//             already covers is dropped. Input and resizes go out one call at a time per pty.
 // Tabs        A tab is `s:<sessionId>` or, for a plain terminal, `t:<ptyId>`. A session tab
 //             shows the terminal while one hosts the session and the transcript otherwise, so
 //             resuming or ending a session never changes which tab it is.
@@ -19,7 +20,7 @@ import { appConfig } from '../config.svelte';
 import { resumeProfileFor, substituteArgs } from './args';
 import type { SessionsApi } from './api';
 import { cacheState } from './cache';
-import { decodeBase64, errorText, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
+import { decodeBase64, errorText, networkHost, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
 import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, type StatusInfo } from './status';
 import {
   buildTree,
@@ -49,6 +50,8 @@ export const SIDEBAR_MAX = 520;
 export const SIDEBAR_DEFAULT = 280;
 /** Output kept for a pty whose terminal widget has not attached yet. */
 const PENDING_BYTES_MAX = 4 * 1024 * 1024;
+/** Exits remembered for ptys this store does not know yet. */
+const EARLY_EXITS_MAX = 256;
 /** The size a pty starts with before its terminal has been measured. */
 const DEFAULT_SIZE = { cols: 100, rows: 30 };
 
@@ -88,7 +91,21 @@ interface SessionsUiState {
   selectedTab: string | null;
 }
 
-export type TerminalSink = (bytes: Uint8Array) => void;
+/** `parsed`, when given, is to be called once these bytes have been processed. */
+export type TerminalSink = (bytes: Uint8Array, parsed?: () => void) => void;
+
+/** A folder on another machine that something wants to start a process in. */
+export interface NetworkPrompt {
+  host: string;
+  folder: string;
+  answer(allowed: boolean): void;
+}
+
+interface OutputChunk {
+  /** The stream position of the first byte. */
+  offset: number;
+  bytes: Uint8Array;
+}
 
 interface Channel {
   /** live: pass bytes on. await-attach: a snapshot will cover them. snapshotting: hold them. */
@@ -96,7 +113,13 @@ interface Channel {
   sink: TerminalSink | null;
   pending: Uint8Array[];
   pendingBytes: number;
-  held: Uint8Array[];
+  held: OutputChunk[];
+  /** The stream position of the next byte to show; anything below it has been. */
+  next: number;
+  /** Started here, and none of its output has been given to a widget yet. */
+  unseen: boolean;
+  /** Counts attachments, so a snapshot asked for by an earlier one is ignored. */
+  attachment: number;
 }
 
 /** What a tab shows, resolved against the current data. */
@@ -131,6 +154,13 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
+/** Which of two transcripts of one session to show. Total, so the scan order does not matter. */
+function newerCopy(a: SessionSummary, b: SessionSummary): boolean {
+  if (a.lastActivityMs !== b.lastActivityMs) return a.lastActivityMs > b.lastActivityMs;
+  if (a.fileMtimeMs !== b.fileMtimeMs) return a.fileMtimeMs > b.fileMtimeMs;
+  return `${a.source}\n${a.storeKey}` <= `${b.source}\n${b.storeKey}`;
+}
+
 export class SessionsStore {
   readonly api: SessionsApi;
   #clock: Clock;
@@ -156,6 +186,8 @@ export class SessionsStore {
   focusTick = $state(0);
   /** Why a tab's last resume failed, by tab key. */
   tabErrors = $state.raw<Record<string, string>>({});
+  /** The question to put to the operator before a process starts in a network folder. */
+  readonly networkPrompt = $derived.by((): NetworkPrompt | null => this.#networkPrompts[0] ?? null);
 
   filter = $state('');
   showOlder = $state(false);
@@ -165,7 +197,11 @@ export class SessionsStore {
   opened = $state.raw<ReadonlySet<string>>(new Set());
   limits = $state.raw<Readonly<Record<string, number>>>({});
 
+  #networkPrompts = $state.raw<NetworkPrompt[]>([]);
+
   #index = new Map<string, SessionSummary>();
+  /** Every transcript found for a session id, by store folder: the same id can be in several. */
+  #copies = new Map<string, Map<string, SessionSummary>>();
   #newestMtimeMs = 0;
   #polling = false;
   #pollHandle: unknown = null;
@@ -176,6 +212,15 @@ export class SessionsStore {
   #restored = false;
   #unsubs: (() => void)[] = [];
   #channels = new Map<string, Channel>();
+  /** Calls waiting behind the one in progress, per pty. Absent when none is. */
+  #calls = new Map<string, (() => Promise<void>)[]>();
+  #earlyExits = new Map<string, number | null>();
+  /** Sessions being started or resumed right now. */
+  #launching = new Set<string>();
+  /** New sessions being started right now, by folder and profile. */
+  #starting = new Map<string, Promise<void>>();
+  /** Hosts the operator has agreed to contact. Never saved. */
+  #allowedHosts = new Set<string>();
   #lastSize = DEFAULT_SIZE;
 
   constructor(options: SessionsStoreOptions) {
@@ -375,6 +420,7 @@ export class SessionsStore {
     this.#pollHandle = this.#tickHandle = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
+    for (const prompt of this.#networkPrompts) prompt.answer(false);
   }
 
   /** The shell says whether this view is in front. Countdowns stop ticking while it is not. */
@@ -404,10 +450,14 @@ export class SessionsStore {
   async poll(): Promise<void> {
     if (this.#polling || this.#stopped) return;
     this.#polling = true;
+    // A file time later than this says nothing about what has been seen: a clock was wrong, or
+    // the file changed during the scan. Trusting it would skip every change made before it.
+    const startedAt = this.#clock.now();
+    this.#newestMtimeMs = Math.min(this.#newestMtimeMs, startedAt);
     try {
       const since = this.#newestMtimeMs > 0 ? Math.max(0, this.#newestMtimeMs - SCAN_SLACK_MS) : undefined;
       const list = await this.api.sessionsScan(since);
-      this.#merge(list);
+      this.#merge(list, startedAt);
       this.scanError = null;
     } catch (err) {
       this.scanError = `Could not read sessions: ${errorText(err)}`;
@@ -418,14 +468,20 @@ export class SessionsStore {
     }
   }
 
-  #merge(list: readonly SessionSummary[]): void {
+  #merge(list: readonly SessionSummary[], startedAt: number): void {
     let changed = false;
     for (const s of list) {
-      if (s.fileMtimeMs > this.#newestMtimeMs) this.#newestMtimeMs = s.fileMtimeMs;
-      const prev = this.#index.get(s.id);
+      this.#newestMtimeMs = Math.max(this.#newestMtimeMs, Math.min(s.fileMtimeMs, startedAt));
+      const copyKey = `${s.source}\n${s.storeKey}`;
+      let copies = this.#copies.get(s.id);
+      if (!copies) this.#copies.set(s.id, (copies = new Map()));
+      const prev = copies.get(copyKey);
       // The slack window returns the same rows again; only a real difference is a change.
       if (prev && JSON.stringify(prev) === JSON.stringify(s)) continue;
-      this.#index.set(s.id, s);
+      copies.set(copyKey, s);
+      const newest = [...copies.values()].reduce((a, b) => (newerCopy(a, b) ? a : b));
+      if (this.#index.get(s.id) === newest) continue;
+      this.#index.set(s.id, newest);
       changed = true;
     }
     if (changed) {
@@ -439,7 +495,7 @@ export class SessionsStore {
   #channel(ptyId: string): Channel {
     let ch = this.#channels.get(ptyId);
     if (!ch) {
-      ch = { mode: 'live', sink: null, pending: [], pendingBytes: 0, held: [] };
+      ch = { mode: 'live', sink: null, pending: [], pendingBytes: 0, held: [], next: 0, unseen: false, attachment: 0 };
       this.#channels.set(ptyId, ch);
     }
     return ch;
@@ -461,22 +517,51 @@ export class SessionsStore {
     const ch = this.#channel(event.ptyId);
     // Output from before the snapshot is asked for is in the snapshot; do not show it twice.
     if (ch.mode === 'await-attach') return;
-    const bytes = decodeBase64(event.dataB64);
-    if (ch.mode === 'snapshotting') ch.held.push(bytes);
-    else this.#deliver(ch, bytes);
+    const chunk = { offset: event.offset, bytes: decodeBase64(event.dataB64) };
+    if (ch.mode === 'snapshotting') ch.held.push(chunk);
+    else this.#deliverNew(ch, chunk);
+  }
+
+  /** Delivers the part of a chunk that lies past what has been shown. */
+  #deliverNew(ch: Channel, { offset, bytes }: OutputChunk): void {
+    const fresh = ch.next > offset ? bytes.subarray(ch.next - offset) : bytes;
+    if (fresh.length === 0) return;
+    ch.next = offset + bytes.length;
+    this.#deliver(ch, fresh);
   }
 
   #onExit(event: PtyExitEvent): void {
+    if (!this.ptys.some((p) => p.ptyId === event.ptyId)) {
+      // The process ended before the call that started or listed it came back.
+      this.#earlyExits.set(event.ptyId, event.exitCode);
+      if (this.#earlyExits.size > EARLY_EXITS_MAX) {
+        for (const oldest of this.#earlyExits.keys()) {
+          this.#earlyExits.delete(oldest);
+          break;
+        }
+      }
+      return;
+    }
     if (!this.ptys.some((p) => p.ptyId === event.ptyId && p.alive)) return;
     this.ptys = this.ptys.map((p) =>
       p.ptyId === event.ptyId ? { ...p, alive: false, exitCode: event.exitCode } : p,
     );
   }
 
+  /** A pty as the backend described it, ended if its exit has been announced since. */
+  #withExit(info: PtyInfo): PtyInfo {
+    const known = this.ptys.find((p) => p.ptyId === info.ptyId);
+    if (known && !known.alive) return { ...info, alive: false, exitCode: known.exitCode };
+    if (!this.#earlyExits.has(info.ptyId)) return info;
+    const exitCode = this.#earlyExits.get(info.ptyId) ?? null;
+    this.#earlyExits.delete(info.ptyId);
+    return info.alive ? { ...info, alive: false, exitCode } : info;
+  }
+
   /** Takes over terminals that were already running in the backend. */
   #adopt(list: readonly PtyInfo[]): void {
     const known = new Set(this.ptys.map((p) => p.ptyId));
-    const fresh = list.filter((p) => !known.has(p.ptyId));
+    const fresh = list.filter((p) => !known.has(p.ptyId)).map((p) => this.#withExit(p));
     for (const p of fresh) {
       const ch = this.#channel(p.ptyId);
       ch.mode = 'await-attach';
@@ -489,69 +574,113 @@ export class SessionsStore {
   /**
    * Connects a terminal widget to a pty's output and returns the function that disconnects
    * it. Kept output is written first; an adopted pty gets its snapshot, then whatever arrived
-   * while the snapshot was on its way.
+   * while the snapshot was on its way and is not in it. `onInputReady` is called once the
+   * widget's input may be passed on: after a snapshot has been parsed (a terminal answers the
+   * queries in it, and they were answered, or given up on, long ago), else before any output.
+   * The snapshot of a pty started here that no widget has shown yet is not a replay.
    */
-  attachTerminal(ptyId: string, sink: TerminalSink): () => void {
+  attachTerminal(ptyId: string, sink: TerminalSink, onInputReady: () => void = () => {}): () => void {
     const ch = this.#channel(ptyId);
+    // Another widget has been given the output so far; this one needs it from the snapshot.
+    if (ch.sink) this.#awaitAttach(ch);
     ch.sink = sink;
+    const attachment = ++ch.attachment;
     if (ch.mode === 'await-attach') {
       ch.mode = 'snapshotting';
-      void this.#replaySnapshot(ptyId, ch);
-    } else if (ch.mode === 'live') {
+      void this.#replaySnapshot(ptyId, ch, onInputReady);
+    } else {
+      ch.unseen = false;
+      onInputReady();
       const pending = ch.pending;
       ch.pending = [];
       ch.pendingBytes = 0;
       for (const bytes of pending) sink(bytes);
     }
     return () => {
-      if (ch.sink !== sink) return;
+      if (ch.attachment !== attachment) return;
       ch.sink = null;
       // A widget that attaches later starts empty, so it needs the snapshot again.
-      if (this.#channels.get(ptyId) === ch) {
-        ch.mode = 'await-attach';
-        ch.pending = [];
-        ch.pendingBytes = 0;
-        ch.held = [];
-      }
+      if (this.#channels.get(ptyId) === ch) this.#awaitAttach(ch);
     };
   }
 
-  async #replaySnapshot(ptyId: string, ch: Channel): Promise<void> {
-    const sink = ch.sink;
-    let snapshot: Uint8Array | null = null;
+  #awaitAttach(ch: Channel): void {
+    ch.mode = 'await-attach';
+    ch.pending = [];
+    ch.pendingBytes = 0;
+    ch.held = [];
+  }
+
+  async #replaySnapshot(ptyId: string, ch: Channel, onInputReady: () => void): Promise<void> {
+    const attachment = ch.attachment;
+    let snapshot: { bytes: Uint8Array; endOffset: number } | null = null;
     try {
-      snapshot = decodeBase64(await this.api.ptySnapshot(ptyId));
+      const { dataB64, endOffset } = await this.api.ptySnapshot(ptyId);
+      snapshot = { bytes: decodeBase64(dataB64), endOffset };
     } catch {
       // No snapshot: the terminal starts from the live output alone.
     }
     // The widget went away, or another one took over, while the snapshot was on its way.
-    if (ch.sink !== sink || ch.mode !== 'snapshotting') return;
-    if (snapshot && snapshot.length) this.#deliver(ch, snapshot);
+    if (ch.attachment !== attachment || ch.mode !== 'snapshotting' || !ch.sink) return;
+    if (snapshot) ch.next = snapshot.endOffset;
+    const replay = !ch.unseen && !!snapshot?.bytes.length;
+    ch.unseen = false;
+    if (!replay) onInputReady();
+    if (snapshot?.bytes.length) ch.sink(snapshot.bytes, replay ? onInputReady : undefined);
     const held = ch.held;
     ch.held = [];
     ch.mode = 'live';
-    for (const bytes of held) this.#deliver(ch, bytes);
+    for (const chunk of held) this.#deliverNew(ch, chunk);
+  }
+
+  /**
+   * Makes a call about a pty after the ones before it have finished, well or badly. With none
+   * in progress it goes out at once. Calls still waiting when the process ends are dropped.
+   */
+  #inOrder(ptyId: string, call: () => Promise<void>): void {
+    const waiting = this.#calls.get(ptyId);
+    if (waiting) {
+      waiting.push(call);
+      return;
+    }
+    const queue: (() => Promise<void>)[] = [];
+    this.#calls.set(ptyId, queue);
+    void (async () => {
+      for (let next: (() => Promise<void>) | undefined = call; next; next = queue.shift()) {
+        if (!this.#alive(ptyId)) continue;
+        try {
+          await next();
+        } catch {
+          // A failed write or resize must not hold up the next.
+        }
+      }
+      this.#calls.delete(ptyId);
+    })();
+  }
+
+  #alive(ptyId: string): boolean {
+    return this.ptys.some((p) => p.ptyId === ptyId && p.alive);
   }
 
   /** Keystrokes from a terminal widget. Dropped once the process has ended. */
   write(ptyId: string, data: string): void {
-    if (!this.ptys.some((p) => p.ptyId === ptyId && p.alive)) return;
-    void this.api.ptyWrite(ptyId, data).catch(() => undefined);
+    if (!this.#alive(ptyId)) return;
+    this.#inOrder(ptyId, () => this.api.ptyWrite(ptyId, data));
   }
 
   /** A terminal widget was measured. Remembered as the size the next pty starts with. */
   resize(ptyId: string, cols: number, rows: number): void {
     this.#lastSize = { cols, rows };
-    if (!this.ptys.some((p) => p.ptyId === ptyId && p.alive)) return;
-    void this.api.ptyResize(ptyId, cols, rows).catch(() => undefined);
+    if (!this.#alive(ptyId)) return;
+    this.#inOrder(ptyId, () => this.api.ptyResize(ptyId, cols, rows));
   }
 
   async #spawn(req: Omit<PtySpawnRequest, 'ptyId' | 'cols' | 'rows'>): Promise<PtyInfo> {
     const ptyId = this.#newId();
     // The channel exists before the process does, so its first output has somewhere to go.
-    this.#channel(ptyId);
+    this.#channel(ptyId).unseen = true;
     try {
-      const info = await this.api.ptySpawn({ ...req, ptyId, ...this.#lastSize });
+      const info = this.#withExit(await this.api.ptySpawn({ ...req, ptyId, ...this.#lastSize }));
       this.ptys = [...this.ptys.filter((p) => p.ptyId !== info.ptyId), info];
       return info;
     } catch (err) {
@@ -560,21 +689,66 @@ export class SessionsStore {
     }
   }
 
-  /** Starts a profile in a folder and opens its tab. Rejects with the backend's error. */
-  async startSession(opts: { cwd: string; profileId: string }): Promise<void> {
+  /**
+   * True once it is all right to start a process in `cwd`. Starting one in a network folder
+   * makes the system contact that machine (and on Windows sign in to it), and the folder may
+   * come from a transcript, so the operator is asked first, once per machine.
+   */
+  #mayUseFolder(cwd: string): Promise<boolean> {
+    const host = networkHost(cwd);
+    if (host === null || this.#allowedHosts.has(host)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const prompt: NetworkPrompt = {
+        host,
+        folder: cwd,
+        answer: (allowed) => {
+          this.#networkPrompts = this.#networkPrompts.filter((p) => p !== prompt);
+          if (allowed) this.#allowedHosts.add(host);
+          resolve(allowed);
+        },
+      };
+      this.#networkPrompts = [...this.#networkPrompts, prompt];
+    });
+  }
+
+  /**
+   * Starts a profile in a folder and opens its tab. Rejects with the backend's error. Asked
+   * again while that is still under way, it starts nothing more and shares the outcome.
+   * `picked` says the operator chose the folder in the system's own dialog.
+   */
+  startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
+    const key = `${opts.profileId}\n${projectKey(opts.cwd)}`;
+    let starting = this.#starting.get(key);
+    if (!starting) {
+      starting = this.#startSession(opts).finally(() => this.#starting.delete(key));
+      this.#starting.set(key, starting);
+    }
+    return starting;
+  }
+
+  async #startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
     const profile = this.profile(opts.profileId);
     if (!profile) throw new Error('That launch profile no longer exists. Pick another one.');
     const cwd = normalizePath(opts.cwd);
+    if (!opts.picked && !(await this.#mayUseFolder(cwd))) {
+      throw new Error(`the folder is on ${networkHost(cwd)}, and connecting to it was not allowed.`);
+    }
     const sessionId = profile.source ? this.#newId() : null;
-    const info = await this.#spawn({
-      cwd,
-      program: profile.program,
-      args: substituteArgs(profile.newArgs, { sessionId: sessionId ?? '', cwd }),
-      env: profile.env,
-      sessionId,
-      profileId: profile.id,
-      title: sessionId ? 'New session' : profile.label,
-    });
+    if (sessionId) this.#launching.add(sessionId);
+    let info: PtyInfo;
+    try {
+      info = await this.#spawn({
+        cwd,
+        program: profile.program,
+        args: substituteArgs(profile.newArgs, { sessionId: sessionId ?? '', cwd }),
+        env: profile.env,
+        sessionId,
+        profileId: profile.id,
+        title: sessionId ? 'New session' : profile.label,
+      });
+    } finally {
+      if (sessionId) this.#launching.delete(sessionId);
+    }
     // Starting work in a folder the operator had hidden brings it back.
     if (this.workspaceFor(cwd)?.hidden) this.#editWorkspace(cwd, (w) => (w.hidden = false));
     this.#openTab(info.sessionId ? sessionTab(info.sessionId) : terminalTab(info.ptyId));
@@ -583,6 +757,8 @@ export class SessionsStore {
   /** Resumes a past session in its own folder. A failure is shown in the session's tab. */
   async resume(sessionId: string): Promise<void> {
     const key = sessionTab(sessionId);
+    // Two agents on one session would both write its transcript.
+    if (this.#launching.has(sessionId)) return;
     const summary = this.byId.get(sessionId);
     const fail = (message: string) => {
       this.tabErrors = { ...this.tabErrors, [key]: message };
@@ -598,8 +774,10 @@ export class SessionsStore {
       return fail('The transcript does not record which folder this session ran in, so it cannot be resumed here.');
     }
     const ended = this.ptys.filter((p) => p.sessionId === sessionId && !p.alive);
+    this.#launching.add(sessionId);
     try {
       const cwd = normalizePath(summary.projectDir);
+      if (!(await this.#mayUseFolder(cwd))) return;
       await this.#spawn({
         cwd,
         program: profile.program,
@@ -613,6 +791,8 @@ export class SessionsStore {
       this.#openTab(key);
     } catch (err) {
       fail(errorText(err));
+    } finally {
+      this.#launching.delete(sessionId);
     }
   }
 

@@ -10,9 +10,15 @@ export interface TerminalSize {
 export interface TerminalAdapter {
   /** Puts the terminal on screen. Called once, the first time its pane is visible. */
   open(container: HTMLElement): void;
-  /** Raw pty output. A chunk may end inside a UTF-8 sequence. Works before `open`. */
-  write(bytes: Uint8Array): void;
-  /** What the operator types or pastes. Returns the unsubscribe function. */
+  /**
+   * Raw pty output. A chunk may end inside a UTF-8 sequence. Works before `open`. `parsed` is
+   * called once these bytes, and nothing written after them, have been processed.
+   */
+  write(bytes: Uint8Array, parsed?: () => void): void;
+  /**
+   * What the operator types or pastes, and the terminal's own answers to queries in the output.
+   * Returns the unsubscribe function.
+   */
   onInput(handler: (data: string) => void): () => void;
   /**
    * Sizes the terminal to its container. Returns the new size, or null when the container
@@ -69,6 +75,8 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
     scrollback: 10_000,
     cursorBlink: false,
     allowProposedApi: false,
+    // OSC 8 hyperlinks. Without this xterm asks with confirm() and opens a window itself.
+    linkHandler: { activate: (_event, uri) => hooks.openLink(uri) },
     theme: {
       background: theme.background,
       foreground: theme.foreground,
@@ -99,8 +107,8 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
       term.open(container);
       opened = true;
     },
-    write(bytes) {
-      term.write(bytes);
+    write(bytes, parsed) {
+      term.write(bytes, parsed);
     },
     onInput(handler) {
       const sub = term.onData(handler);
