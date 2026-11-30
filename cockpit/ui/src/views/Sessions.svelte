@@ -11,8 +11,11 @@
   import { onMount, tick, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import CycleList from '../lib/sessions/CycleList.svelte';
-  import { displayHost, displayText, errorText } from '../lib/sessions/format';
+  import Divider from '../lib/sessions/Divider.svelte';
+  import { cacheWords, glyphOf } from '../lib/sessions/attention';
+  import { displayHost, displayText, errorText, folderName, relativeTime } from '../lib/sessions/format';
   import GroupFrame from '../lib/sessions/GroupFrame.svelte';
+  import { byPointer } from '../lib/sessions/guard';
   import History from '../lib/sessions/History.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
@@ -28,8 +31,9 @@
     type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
+  import StateGlyph from '../lib/sessions/StateGlyph.svelte';
   import Switcher from '../lib/sessions/Switcher.svelte';
-  import { xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
+  import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import Transcript from '../lib/sessions/Transcript.svelte';
   import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
@@ -100,8 +104,15 @@
     const s = store;
     const el = stage;
     if (!s || !el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => s.setStage(el.clientWidth, el.clientHeight));
+    let columnPx = measureColumn(el);
+    const measure = () => s.setStage(el.clientWidth, el.clientHeight, columnPx);
+    const observer = new ResizeObserver(measure);
     observer.observe(el);
+    // The terminal's font may come later than the page.
+    void document.fonts?.ready.then(() => {
+      columnPx = measureColumn(el) ?? columnPx;
+      measure();
+    });
     return () => observer.disconnect();
   });
 
@@ -148,6 +159,25 @@
       if (now && !now.focused && slot.contains(document.activeElement)) store?.focusGroup(now.index);
     });
   }
+
+  // Said once for all terminals, in a place that is always there: what appears together with its
+  // words is often not read out.
+  const held = $derived.by(() => {
+    const tab = active && !covered ? groups.find((g) => g.focused)?.selected : null;
+    return tab?.pty && store?.guardOf(tab.pty.ptyId) ? tab : null;
+  });
+  const dropping = $derived(!!held?.pty && (store?.guardOf(held.pty.ptyId)?.dropped ?? 0) > 0);
+  let heldIn: TabView | null = null;
+  let released = $state('');
+  $effect(() => {
+    const now = held;
+    untrack(() => {
+      // Let go of, and not just left.
+      const here = groups.find((g) => g.focused)?.selected;
+      released = !now && heldIn && here?.key === heldIn.key ? `Keys go to “${heldIn.title}” again.` : '';
+      heldIn = now;
+    });
+  });
 
   // ── transcripts ────────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
@@ -301,33 +331,23 @@
     }
   }
 
-  // ── sidebar resizing ───────────────────────────────────────────────────────
-  let drag: { startX: number; startWidth: number } | null = null;
-
-  function onresizestart(event: PointerEvent) {
-    if (!store || event.button !== 0) return;
-    drag = { startX: event.clientX, startWidth: store.sidebarWidth };
-    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  }
-  function onresizemove(event: PointerEvent) {
-    if (drag) store?.setSidebarWidth(drag.startWidth + event.clientX - drag.startX, false);
-  }
-  function onresizeend() {
-    if (!drag || !store) return;
-    drag = null;
-    store.setSidebarWidth(store.sidebarWidth);
-  }
-  function onresizekey(event: KeyboardEvent) {
-    if (!store) return;
-    const step = event.shiftKey ? 40 : 10;
-    if (event.key === 'ArrowLeft') store.setSidebarWidth(store.sidebarWidth - step);
-    else if (event.key === 'ArrowRight') store.setSidebarWidth(store.sidebarWidth + step);
-    else if (event.key === 'Home') store.setSidebarWidth(SIDEBAR_MIN);
-    else if (event.key === 'End') store.setSidebarWidth(SIDEBAR_MAX);
-    else return;
-    event.preventDefault();
-  }
+  // What to open when no tab is.
+  const EMPTY_WAITING = 3;
+  const EMPTY_RECENT = 4;
+  const nothingOpen = $derived(store?.selectedTab === null);
+  const lately = $derived.by(() => {
+    if (!store || !nothingOpen) return [];
+    const { listedIds } = store;
+    const found: SessionSummary[] = [];
+    for (const s of store.sessions) {
+      if (listedIds.has(s.id)) continue;
+      const at = found.findIndex((f) => f.lastActivityMs < s.lastActivityMs);
+      if (at >= 0) found.splice(at, 0, s);
+      else if (found.length < EMPTY_RECENT) found.push(s);
+      found.length = Math.min(found.length, EMPTY_RECENT);
+    }
+    return found;
+  });
 </script>
 
 <svelte:window onkeydowncapture={(event) => void workbench.key(event, active)} />
@@ -345,34 +365,37 @@
           onresume={resume}
         />
       </div>
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-      <div
-        class="resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize the session list"
-        aria-valuenow={store.sidebarWidth}
-        aria-valuemin={SIDEBAR_MIN}
-        aria-valuemax={SIDEBAR_MAX}
-        tabindex="0"
-        title="Drag to resize. Double-click to reset."
-        onpointerdown={onresizestart}
-        onpointermove={onresizemove}
-        onpointerup={onresizeend}
-        onpointercancel={onresizeend}
-        ondblclick={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
-        onkeydown={onresizekey}
-      ></div>
+      <div class="resizer">
+        <Divider
+          label="Resize the session list"
+          upright
+          value={store.sidebarWidth}
+          min={SIDEBAR_MIN}
+          max={SIDEBAR_MAX}
+          step={10}
+          valueAt={(px) => px - root.getBoundingClientRect().left}
+          placeOf={(width) => root.getBoundingClientRect().left + width}
+          onset={(width) => store?.setSidebarWidth(width)}
+          onreset={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
+        />
+      </div>
     {/if}
 
     <section class="main" aria-label="Open sessions">
-      {#if actionError}
-        <p class="problem" role="alert">
-          <span class="grow">{actionError}</span>
-          <button type="button" class="ui-btn ghost" onclick={() => (actionError = null)}>Dismiss</button>
-        </p>
-      {/if}
+      <div class="ui-sr" aria-live="polite" data-testid="guard-said">
+        {#if held}
+          Keys are held in “{held.title}”, so that this jump cannot answer anything. Pause, then press Enter to type there.
+          {#if dropping}What you typed was dropped.{/if}
+        {:else}{released}{/if}
+      </div>
       <div class="stage" bind:this={stage}>
+        {#if actionError}
+          <!-- Over the terminals, whose size it does not change. -->
+          <p class="problem" role="alert">
+            <span class="grow">{actionError}</span>
+            <button type="button" class="ui-btn ghost small" onclick={() => (actionError = null)}>Dismiss</button>
+          </p>
+        {/if}
         {#each groups as group (group.id)}
           <GroupFrame {store} {group} onend={askToEnd} onresume={resume} />
         {/each}
@@ -385,6 +408,8 @@
             class="slot"
             class:away={!group}
             style={slotStyle(group)}
+            role={group ? 'tabpanel' : undefined}
+            aria-label={group?.selected?.title}
             onpointerdowncapture={(e) => onslotpointer(e, group)}
             onfocusin={(e) => onslotfocus(e, group)}
           >
@@ -409,6 +434,8 @@
             class="slot"
             class:away={!t.group}
             style={slotStyle(t.group)}
+            role={t.group ? 'tabpanel' : undefined}
+            aria-label={t.group?.selected?.title}
             data-shown={!!t.group}
             onpointerdowncapture={(e) => onslotpointer(e, t.group)}
             onfocusin={(e) => onslotfocus(e, t.group)}
@@ -426,15 +453,53 @@
         {#each groups as group (group.id)}
           {@const tab = group.selected}
           {#if !tab}
-            <div class="slot ui-empty" style={slotStyle(group)} data-testid="sessions-empty">
-              <h2>No session open</h2>
-              <p>
-                Every coding-agent session on this machine is listed on the left, those waiting on you first. Open one
-                to read it or resume it here, or start a new one.
-              </p>
-              <div class="row">
-                <button type="button" class="ui-btn primary" onclick={() => (workbench.newSession = {})}>New session</button>
-                <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
+            {@const waiting = store.sections.waiting.slice(0, EMPTY_WAITING)}
+            <div class="slot empty" data-testid="sessions-empty">
+              <div class="ui-empty">
+                <h2>No session open</h2>
+                <p>
+                  Every coding-agent session on this machine is listed on the left, those waiting on you first. Open one
+                  to read it or resume it here, or start a new one. Closing a tab never ends a session.
+                </p>
+                <div class="row">
+                  <button type="button" class="ui-btn primary" onclick={() => (workbench.newSession = {})}>New session</button>
+                  <button type="button" class="ui-btn" title={store.prefs.chord('switcher')} onclick={() => openSwitcher('')}>
+                    Go to a session
+                  </button>
+                  <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
+                </div>
+                {#if waiting.length > 0}
+                  <h3>Waiting on you</h3>
+                  <ul>
+                    {#each waiting as s (s.id)}
+                      <li>
+                        <button type="button" class="ui-row" onclick={(e) => store?.openSession(s.id, { preview: true, pointer: byPointer(e) })}>
+                          <StateGlyph glyph={glyphOf(s)} urgent={s.phase === 'last' && s.burning} />
+                          <span class="ui-truncate name">{store.titleOf(s.id)}</span>
+                          <span class="ui-truncate ui-muted">{folderName(store.folderOf(s.id))}</span>
+                          {#if s.phase !== 'none'}
+                            <span class="ui-count" data-phase={s.phase}>{cacheWords(s, store.now)}</span>
+                          {/if}
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if lately.length > 0}
+                  <h3>Recent</h3>
+                  <ul>
+                    {#each lately as s (s.id)}
+                      <li>
+                        <button type="button" class="ui-row" onclick={(e) => store?.openSession(s.id, { preview: true, pointer: byPointer(e) })}>
+                          <StateGlyph glyph="past" />
+                          <span class="ui-truncate name">{store.titleOf(s.id)}</span>
+                          <span class="ui-truncate ui-muted">{folderName(s.projectDir)}</span>
+                          <span class="ui-muted ui-num when">{relativeTime(s.lastActivityMs, store.now)}</span>
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
               </div>
             </div>
           {:else if tab.kind === 'session' && !tab.pty && !tab.summary}
@@ -539,15 +604,9 @@
   }
   .resizer {
     flex: none;
-    width: 5px;
+    width: calc(var(--sp-1) + 1px);
     margin: 0 -3px 0 -2px;
-    z-index: 2;
-    cursor: col-resize;
-    touch-action: none;
-  }
-  .resizer:hover,
-  .resizer:focus-visible {
-    background: var(--accent-wash);
+    z-index: calc(var(--z-head) + 1);
   }
   .main {
     flex: 1;
@@ -560,22 +619,30 @@
     flex: 1;
     min-height: 0;
   }
+  /* What is over a terminal stays under what opens from a group's head. */
   .slot {
     position: absolute;
+    z-index: 0;
   }
   .slot.away {
     inset: 0;
     visibility: hidden;
   }
   .problem {
-    flex: none;
+    position: absolute;
+    left: var(--sp-3);
+    right: var(--sp-3);
+    bottom: var(--sp-3);
+    z-index: var(--z-pop);
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     margin: 0;
     padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
-    border-bottom: 1px solid var(--border);
+    border: 1px solid var(--st-error);
+    border-radius: var(--radius-pop);
     background: var(--st-error-wash);
+    box-shadow: var(--shadow-pop);
     font-size: var(--fs-sm);
     color: var(--st-error);
   }
@@ -583,6 +650,35 @@
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .empty {
+    inset: var(--tab-h) 0 0 0;
+    overflow: auto;
+  }
+  .empty .ui-empty {
+    max-width: 640px;
+  }
+  .empty p {
+    max-width: 60ch;
+  }
+  .empty h3 {
+    margin: var(--sp-2) 0 0;
+    font-size: var(--fs-md);
+    font-weight: 600;
+    color: var(--fg-muted);
+  }
+  .empty ul {
+    align-self: stretch;
+    margin: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-3)) 0;
+    padding: 0;
+    list-style: none;
+  }
+  .empty .name {
+    flex: 1;
+    color: var(--fg);
+  }
+  .empty .when {
+    flex: none;
   }
   .loading {
     margin: 0;

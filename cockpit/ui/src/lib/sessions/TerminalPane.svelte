@@ -45,6 +45,13 @@
   const shown = $derived(visible);
   const wanted = $derived(visible && focused);
   const guard = $derived(store.guardOf(pty.ptyId));
+  /** What is said over the terminal is at the end of it that is further from the cursor. */
+  let place = $state<'top' | 'bottom'>('top');
+  const said = $derived(guard !== null || !pty.alive);
+
+  function findPlace() {
+    if (said && term) place = (term.cursorPlace?.() ?? 1) < 0.5 ? 'bottom' : 'top';
+  }
 
   function fit() {
     if (!term || !opened || !shown) return;
@@ -52,6 +59,7 @@
     if (!size || (size.cols === lastSize.cols && size.rows === lastSize.rows)) return;
     lastSize = size;
     store.resize(pty.ptyId, size.cols, size.rows);
+    findPlace();
   }
 
   onMount(() => {
@@ -123,6 +131,13 @@
     store.guardKey(pty.ptyId, event);
   }
 
+  /** What is under the overlay of held keys can be read through. */
+  function onwheel(event: WheelEvent) {
+    if (!guard || event.ctrlKey) return;
+    event.preventDefault();
+    term?.scroll?.(event);
+  }
+
   // A theme chosen while it runs. The tokens are read once they are in effect.
   let themed = theme.resolved;
   $effect(() => {
@@ -158,6 +173,10 @@
       fit();
     });
   });
+  // Once it has its size.
+  $effect(() => {
+    if (shown) findPlace();
+  });
   $effect(() => {
     void store.focusTick;
     if (term && wanted) focusWanted = true;
@@ -176,36 +195,38 @@
 </script>
 
 <div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={visible}>
-  {#if !pty.alive}
-    <div class="ended" role="status" data-testid="terminal-ended">
-      <span class="ui-dot" data-tone={pty.exitCode ? 'error' : 'idle'}></span>
-      <span class="ui-num grow">
-        {endedText} The output below stays until you close it.
-        {#if elsewhere}
-          <strong data-testid="ended-elsewhere">
-            The session looks active in another window. Resuming it here would run it twice.
-          </strong>
-        {/if}
-      </span>
-      {#if onresume}
-        <button type="button" class="ui-btn primary" onclick={onresume}>Resume</button>
-      {/if}
-      <button type="button" class="ui-btn" onclick={onclose}>Close</button>
-    </div>
-  {/if}
-  {#if error}
-    <p class="problem" role="alert">Could not resume: {error}</p>
-  {/if}
-  {#if loadError}
-    <p class="problem" role="alert">
-      The terminal could not be loaded: {loadError}. The session is still running; reload the window to try again.
-    </p>
-  {/if}
-  <div class="wrap">
+  <div class="wrap" {onwheel}>
     <div class="host" bind:this={host}></div>
     {#if guard}
-      <GuardOverlay {store} ptyId={pty.ptyId} {guard} />
+      <GuardOverlay {store} ptyId={pty.ptyId} {guard} {place} />
     {/if}
+    <!-- Over the terminal and never beside it: nothing said here resizes it. -->
+    <div class="notes" data-place={place}>
+      {#if error}
+        <p class="problem" role="alert">Could not resume: {error}</p>
+      {/if}
+      {#if loadError}
+        <p class="problem" role="alert">
+          The terminal could not be loaded: {loadError}. The session is still running; reload the window to try again.
+        </p>
+      {/if}
+      {#if !pty.alive}
+        <div class="ended ui-pop" role="status" data-testid="terminal-ended">
+          <span class="ui-num words" data-failed={pty.exitCode ? '' : undefined}>
+            {endedText} Its output stays until you close it.
+            {#if elsewhere}
+              <strong data-testid="ended-elsewhere">
+                The session looks active in another window. Resuming it here would run it twice.
+              </strong>
+            {/if}
+          </span>
+          {#if onresume}
+            <button type="button" class="ui-btn small" class:primary={!elsewhere} onclick={onresume}>Resume</button>
+          {/if}
+          <button type="button" class="ui-btn small" onclick={onclose}>Close</button>
+        </div>
+      {/if}
+    </div>
     {#if link}
       <p class="link" data-testid="link-target">
         Opens
@@ -227,30 +248,57 @@
   .pane.hidden {
     display: none;
   }
-  .ended {
-    flex: none;
+  .notes {
+    position: absolute;
+    left: var(--sp-3);
+    right: var(--sp-4);
+    z-index: calc(var(--z-head) + 1);
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: var(--sp-2);
-    min-height: var(--tab-h);
-    padding: var(--sp-1) var(--sp-3);
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-1);
+    max-height: calc(100% - 2 * var(--sp-2));
+    overflow: auto;
+    pointer-events: none;
+  }
+  .notes[data-place='top'] {
+    top: var(--sp-2);
+  }
+  .notes[data-place='bottom'] {
+    bottom: var(--sp-2);
+  }
+  .notes > * {
+    pointer-events: auto;
+  }
+  .ended {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+    box-shadow: none;
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  .grow {
-    flex: 1;
+  .words {
+    flex: 1 1 16ch;
     min-width: 0;
   }
+  .words[data-failed] {
+    color: var(--st-error);
+  }
+  .words strong {
+    color: var(--fg);
+  }
   .problem {
-    flex: none;
     margin: 0;
     padding: var(--sp-2) var(--sp-3);
-    border-bottom: 1px solid var(--border);
+    border: 1px solid var(--st-error);
+    border-radius: var(--radius-pop);
     background: var(--st-error-wash);
     font-size: var(--fs-sm);
     color: var(--st-error);
+    overflow-wrap: anywhere;
   }
   .wrap {
     position: relative;
@@ -278,5 +326,13 @@
   .host {
     width: 100%;
     height: 100%;
+  }
+  /* Where the keys go. */
+  .wrap:has(.host:focus-within)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--accent);
+    pointer-events: none;
   }
 </style>

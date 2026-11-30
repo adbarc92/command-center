@@ -321,11 +321,13 @@ describe('Sessions view: details', () => {
     const inspector = within(screen.getByTestId('inspector'));
 
     expect(inspector.getByTestId('inspector-status').textContent).toMatch(/Waiting on you\s*Your turn/);
-    const cache = inspector.getByTestId('inspector-cache');
-    expect(cache.textContent).toContain('42m');
-    expect(cache.querySelector('[data-heat-text]')?.getAttribute('data-heat-text')).toBe('hot');
-    expect(cache.querySelector('.ui-fuse')?.getAttribute('data-heat')).toBe('hot');
+    expect(inspector.getByTestId('inspector-cache').textContent).toContain('42m left');
     expect(inspector.getByText('estimate')).toBeTruthy();
+    // How warm it is, and the fuse, are in the strip and the seam; there is no second fuse.
+    expect(strip().getByTestId('strip-cache').dataset.phase).toBe('warm');
+    expect(screen.getByTestId('seam').dataset.kind).toBe('burn');
+    expect(screen.getByTestId('seam').style.getPropertyValue('--fuse')).toBe('0.7000');
+    expect(screen.getByTestId('inspector').querySelector('.ui-fuse')).toBeNull();
 
     const text = screen.getByTestId('inspector').textContent ?? '';
     for (const expected of ['1 hour', '18 min ago', '80k', '50k', 'claude-test', '$1.25', 'main', 'C:/work/alpha', 'default', 'live']) {

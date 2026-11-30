@@ -1,6 +1,7 @@
 <script lang="ts">
   // The line between the context strip and the terminal: the only prominent fuse. It burns while a
   // session has stopped with its cache warm, is dashed once the cache is cold, and else is plain.
+  // The strip says the same in words.
   import { seamTicks, type Standing } from './attention';
 
   interface Props {
@@ -24,8 +25,9 @@
   aria-hidden="true"
 >
   {#if kind === 'burn'}
-    <i></i>
-    {#each { length: ticks - 1 }, n}<u style:left={`${((n + 1) / ticks) * 100}%`}></u>{/each}
+    <!-- A fuse of its own for each session, or it would run from one's length to the next one's. -->
+    {#key standing?.id}<i></i>{/key}
+    {#each { length: Math.max(0, ticks - 1) }, n}<u style:left={`${((n + 1) / ticks) * 100}%`}></u>{/each}
   {/if}
 </div>
 
@@ -60,6 +62,7 @@
     top: 0;
     bottom: 0;
     width: 2px;
+    margin-left: -1px;
     background: var(--surface-0);
   }
 </style>

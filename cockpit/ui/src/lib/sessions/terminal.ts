@@ -28,6 +28,10 @@ export interface TerminalAdapter {
    */
   fit(): TerminalSize | null;
   focus(): void;
+  /** Where its cursor is on screen: 0 in the first row, 1 in the last. */
+  cursorPlace?(): number;
+  /** Scrolls through its output as a wheel does. The process is not told. */
+  scroll?(event: Pick<WheelEvent, 'deltaY' | 'deltaMode'>): void;
   /** The look has changed while it runs. */
   setTheme?(theme: TerminalTheme): void;
   dispose(): void;
@@ -71,10 +75,6 @@ function isLetter(event: KeyboardEvent, letter: string): boolean {
 /** What the view does with a key wherever the focus is, also inside a terminal. */
 export type ViewShortcut = 'leave' | 'next' | 'previous';
 
-/** For tooltips: the keys below, in words. */
-export const VIEW_SHORTCUTS_HINT =
-  'Ctrl+Shift+L: from a terminal to its tab\nCtrl+Shift+PageDown, Ctrl+Shift+PageUp: next and previous tab';
-
 /**
  * The few keys the view keeps for itself. A terminal has no code to send a process for any of
  * them, so nothing that runs in one can miss them; every other key goes to the process.
@@ -113,6 +113,18 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
     ),
     minContrast: parseFloat(token('--terminal-min-contrast', '1')) || 1,
   };
+}
+
+/** The width of one column in the terminal's font, or undefined where there is nothing to measure. */
+export function measureColumn(scope: Element): number | undefined {
+  const probe = document.createElement('span');
+  const { fontFamily, fontSize } = readTerminalTheme(scope);
+  probe.textContent = 'W'.repeat(32);
+  probe.style.cssText = `position: absolute; visibility: hidden; white-space: pre; font: ${fontSize}px ${fontFamily}`;
+  scope.append(probe);
+  const { width } = probe.getBoundingClientRect();
+  probe.remove();
+  return width > 0 ? width / 32 : undefined;
 }
 
 const COLOURS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
@@ -191,6 +203,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   let container: HTMLElement | null = null;
 
   let opened = false;
+  let scrolled = 0;
   return {
     open(element) {
       container = element;
@@ -215,6 +228,18 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
     },
     focus() {
       term.focus();
+    },
+    cursorPlace() {
+      const { cursorY, baseY, viewportY } = term.buffer.active;
+      return term.rows > 1 ? Math.min(1, Math.max(0, (cursorY + baseY - viewportY) / (term.rows - 1))) : 0;
+    },
+    scroll({ deltaY, deltaMode }) {
+      // In pixels, lines or pages; what is left of a line counts towards the next one.
+      const lines = deltaMode === 0 ? deltaY / (theme.fontSize * 1.2) : deltaMode === 1 ? deltaY : deltaY * term.rows;
+      scrolled += lines;
+      const whole = Math.trunc(scrolled);
+      scrolled -= whole;
+      if (whole !== 0) term.scrollLines(whole);
     },
     setTheme(next) {
       term.options.theme = xtermTheme(next);
