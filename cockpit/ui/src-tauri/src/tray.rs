@@ -5,17 +5,20 @@
 //! real. With no live pty, closing does what it always did — the window closes and the app
 //! exits through the normal `ExitRequested` teardown.
 //!
-//! The tray icon exists only while the window is hidden. If it cannot be created the operator is
-//! asked instead: quit, or keep the sessions running in a minimised window. So there is always a
-//! way back to the window and a way to quit. On Linux the question is always asked, and no icon is
-//! ever made: one can be created without an error on a desktop that shows none, and without an
-//! indicator library creating one panics.
+//! The tray icon is shown while the window is hidden, and put away when it comes back. The window
+//! is hidden first: on Windows showing an icon waits for the taskbar, which can be busy. If there is
+//! then no icon, the window comes back and the operator is asked instead: quit, or keep the sessions
+//! running in a minimised window. So there is always a way back to the window and a way to quit. No
+//! icon means that making one failed or, on Windows, where that succeeds with or without a taskbar,
+//! that the taskbar does not have it. On Linux the question is always asked, the window stays, and
+//! no icon is ever made: one can be created without an error on a desktop that shows none, and
+//! without an indicator library creating one panics.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -28,8 +31,8 @@ const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
 const QUIT_ID: &str = "tray-quit";
 const APP_NAME: &str = "Command Center";
-/// Whether a tray icon that was created without an error can be seen. On Linux that takes an
-/// app-indicator host, which many desktops do not run, and nothing reports that there is none.
+/// Whether a tray icon that `show_tray` has shown without an error can be seen. On Linux that takes
+/// an app-indicator host, which many desktops do not run, and nothing reports that there is none.
 const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, and
@@ -72,19 +75,19 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
     let app = window.app_handle();
     let live = live_sessions(app);
+    let hide = || {
+        let _ = window.hide();
+    };
     let show_tray = || {
         show_tray(app, live).inspect_err(|e| {
-            log::warn!("tray: cannot create the tray icon ({e}); asking instead");
+            log::warn!("tray: cannot show the tray icon ({e}); asking instead");
         })
     };
-    match on_close(live, TRAY_IS_CERTAIN, show_tray) {
+    match on_close(live, TRAY_IS_CERTAIN, hide, show_tray) {
         OnClose::Close => {}
-        OnClose::Hide => {
-            api.prevent_close();
-            let _ = window.hide();
-        }
+        OnClose::Hide => api.prevent_close(),
         OnClose::Ask => {
-            // Hiding could strand the window, and refusing could strand the operator.
+            // Staying hidden could strand the window, and refusing could strand the operator.
             api.prevent_close();
             ask_to_quit(window, live);
         }
@@ -102,18 +105,23 @@ enum OnClose {
     Ask,
 }
 
-/// `show_tray` is called only where an icon would be relied on: elsewhere it gains nothing, and on
-/// Linux it panics, instead of failing, where no indicator library is installed.
+/// `hide` and `show_tray` are called only where an icon would be relied on, in that order: elsewhere
+/// the icon gains nothing, and on Linux making it panics, instead of failing, where no indicator
+/// library is installed. Where the answer is to ask, the window may have been hidden.
 fn on_close<E>(
     live: usize,
     tray_is_certain: bool,
+    hide: impl FnOnce(),
     show_tray: impl FnOnce() -> Result<(), E>,
 ) -> OnClose {
     if live == 0 {
         return OnClose::Close;
     }
-    let tray_created = tray_is_certain && show_tray().is_ok();
-    if may_hide(tray_created, tray_is_certain) {
+    let tray_shown = tray_is_certain && {
+        hide();
+        show_tray().is_ok()
+    };
+    if may_hide(tray_shown, tray_is_certain) {
         OnClose::Hide
     } else {
         OnClose::Ask
@@ -153,7 +161,8 @@ fn quit_question(live_sessions: usize) -> String {
 /// is broken.
 fn ask_to_quit(window: &Window, live: usize) {
     let app = window.app_handle();
-    // The request may have come from the taskbar, and a minimised window can hide its dialog.
+    // The window may have just been hidden, or the request have come from the taskbar, and a
+    // minimised window can hide its dialog.
     show_main_window(app);
     let Some(question) = app.state::<TrayState>().asking.begin() else {
         return;
@@ -179,20 +188,39 @@ fn ask_to_quit(window: &Window, live: usize) {
         });
 }
 
-/// Whether the window may be hidden, given whether its tray icon was created and whether this is
+/// Whether the window may stay hidden, given whether its tray icon was shown and whether this is
 /// a desktop where that proves the icon can be seen.
-fn may_hide(tray_created: bool, tray_is_certain: bool) -> bool {
-    tray_created && tray_is_certain
+fn may_hide(tray_shown: bool, tray_is_certain: bool) -> bool {
+    tray_shown && tray_is_certain
 }
 
-/// Create the tray icon, or make the existing one visible again.
+/// Create the tray icon, or make the existing one visible again. An error means it is not there.
 fn show_tray(app: &AppHandle, live: usize) -> tauri::Result<()> {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        tray.set_visible(true)?;
-        refresh(app);
-        return Ok(());
-    }
+    let tray = match app.tray_by_id(TRAY_ID) {
+        Some(tray) => {
+            tray.set_visible(true)?;
+            refresh(app);
+            tray
+        }
+        None => create_tray(app, live)?,
+    };
+    check_registered(cfg!(windows), || tray.rect())
+}
 
+/// On Windows the taskbar may not have taken the icon: it can be absent, or have answered too late,
+/// and neither creating an icon nor making it visible reports that. An icon it has not taken has no
+/// place on the screen.
+fn check_registered<R>(
+    on_windows: bool,
+    rect: impl FnOnce() -> tauri::Result<Option<R>>,
+) -> tauri::Result<()> {
+    if on_windows && rect()?.is_none() {
+        return Err(std::io::Error::other("the taskbar does not have it").into());
+    }
+    Ok(())
+}
+
+fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
     let show = MenuItem::with_id(app, SHOW_ID, format!("Show {APP_NAME}"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, quit_label(live), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
@@ -221,10 +249,10 @@ fn show_tray(app: &AppHandle, live: usize) -> tauri::Result<()> {
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
-    builder.build(app)?;
+    let tray = builder.build(app)?;
 
     *app.state::<TrayState>().quit_item.lock().unwrap() = Some(quit);
-    Ok(())
+    Ok(tray)
 }
 
 /// Show, restore and focus the main window, and put the tray icon away.
@@ -286,15 +314,44 @@ mod tests {
     fn closing_with_live_sessions_hides_behind_an_icon_or_asks() {
         // Nothing to keep alive: the window closes and the app exits, and no icon is made.
         let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
-        assert_eq!(on_close(0, true, no_tray), OnClose::Close);
-        assert_eq!(on_close(0, false, no_tray), OnClose::Close);
+        let no_hide = || panic!("the window must not be hidden");
+        assert_eq!(on_close(0, true, no_hide, no_tray), OnClose::Close);
+        assert_eq!(on_close(0, false, no_hide, no_tray), OnClose::Close);
         // The operator can always get back, and quit, from the icon's menu.
-        assert_eq!(on_close(2, true, || Ok::<(), ()>(())), OnClose::Hide);
+        assert_eq!(on_close(2, true, || {}, || Ok::<(), ()>(())), OnClose::Hide);
         // No icon: the close button is the only way to quit, so it offers to.
-        assert_eq!(on_close(2, true, || Err(())), OnClose::Ask);
+        assert_eq!(on_close(2, true, || {}, || Err(())), OnClose::Ask);
         // Where an icon proves nothing none is made: on Linux, making one without an indicator
         // library panics, and takes every session with it.
-        assert_eq!(on_close(2, false, no_tray), OnClose::Ask);
+        assert_eq!(on_close(2, false, no_hide, no_tray), OnClose::Ask);
+    }
+
+    #[test]
+    fn the_window_is_hidden_before_the_taskbar_is_waited_for() {
+        let hidden = std::cell::Cell::new(false);
+        let show_tray = || {
+            assert!(
+                hidden.get(),
+                "still showing while the taskbar is waited for"
+            );
+            Ok::<(), ()>(())
+        };
+        assert_eq!(
+            on_close(1, true, || hidden.set(true), show_tray),
+            OnClose::Hide
+        );
+        assert!(hidden.get());
+    }
+
+    #[test]
+    fn an_icon_the_windows_taskbar_does_not_have_is_an_error() {
+        assert!(check_registered(true, || Ok(Some(()))).is_ok());
+        assert!(check_registered(true, || Ok(None::<()>)).is_err());
+        let failed = || Err::<Option<()>, _>(tauri::Error::WindowNotFound);
+        assert!(check_registered(true, failed).is_err());
+        // Nowhere else does the place say whether the icon is there.
+        let not_asked = || -> tauri::Result<Option<()>> { panic!("asked") };
+        assert!(check_registered(false, not_asked).is_ok());
     }
 
     #[test]

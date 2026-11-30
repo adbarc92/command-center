@@ -5,6 +5,7 @@
   // shortly after each change, so there is no Save button. Text fields commit when the
   // operator leaves them (the `change` event), not on every keystroke: an argument line is
   // stored as an array, and re-rendering it from a half-typed line would fight the typing.
+  import { onDestroy } from 'svelte';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -27,6 +28,15 @@
   let adding = $state(false);
   let confirmingDelete = $state<string | null>(null);
   let draft = $state<ProfileDraft>(emptyDraft());
+
+  // Until then, the profiles were the built-in ones: a form filled from one of those, or a question
+  // about it, is not about the operator's profile of the same id. A profile being added is their own.
+  onDestroy(
+    appConfig.onRecovered(() => {
+      editingId = null;
+      confirmingDelete = null;
+    }),
+  );
 
   function edit(id: string): void {
     const profile = config.profiles.find((p) => p.id === id);

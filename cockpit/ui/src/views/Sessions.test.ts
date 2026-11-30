@@ -873,6 +873,38 @@ describe('Sessions view: links in a terminal', () => {
   });
 });
 
+describe('Sessions view: after the window is reloaded', () => {
+  it('the keyboard stays with the terminal in front when another had been started for its session', async () => {
+    const sessions = [summary({ id: 'A', title: 'a' }), summary({ id: 'B', title: 'b' })];
+    const x = ptyInfo({ ptyId: 'X', sessionId: 'A' });
+    const y = ptyInfo({ ptyId: 'Y', sessionId: 'A', startedAtMs: T0 });
+    const live = [liveSession({ sessionId: 'B', ptyId: 'X' })];
+    const first = await mountView({ sessions, ptys: [x], live, terminals: typingTerminals() });
+    first.api.spawnImpl = async () => y;
+    await fireEvent.click(rowButton('A'));
+    await fireEvent.click(within(screen.getByTestId('inspector')).getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(pane('Y')).toBeTruthy());
+    await settle();
+    cleanup();
+
+    const { terminals, api, clock } = await mountView({
+      sessions,
+      ptys: [x, y],
+      config: first.config.saved(),
+      live: [...live, liveSession({ sessionId: 'A', ptyId: 'Y' })],
+      terminals: typingTerminals(),
+    });
+    for (let i = 0; i < 3; i++) {
+      clock.advance(3000);
+      await settle();
+    }
+    expect(api.callsTo('sessionsLive').length).toBeGreaterThan(1);
+    expect(tabs().find((t) => t.dataset.tabKey === 's:A')).toBeTruthy();
+    expect(document.activeElement?.closest<HTMLElement>('[data-testid="terminal-pane"]')?.dataset.ptyId).toBe('Y');
+    expect(terminals.made.map((t) => t.focuses > 0)).toEqual([false, true]); // X, Y
+  });
+});
+
 describe('Sessions view: terminals not shown yet', () => {
   it('are made at the size their process has', async () => {
     sessionStorage.setItem('command-center.pty-sizes', JSON.stringify({ 'p-live': [120, 40] }));
