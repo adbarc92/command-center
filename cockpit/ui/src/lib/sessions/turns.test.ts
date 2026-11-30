@@ -524,6 +524,16 @@ describe('a note', () => {
 describe('what was said in between', () => {
   const said = (kind: UserLineKind, words: string) => shape(only([operator('Go'), line(kind, words)]));
 
+  it('is what the operator sent while the agent worked; after an ending that starts a turn', () => {
+    expect(said('queued', 'And the docs')).toEqual(['said: And the docs']);
+    const turns = groupTurns([operator('Go'), agent(text('Looking')), line('queued', 'Use tabs'), ends('Done'), line('queued', 'Now push'), agent(text('Pushing'))]);
+    expect(turns.map((turn) => [turn.said?.text, turn.ending, shape(turn)])).toEqual([
+      ['Go', 'finished', ['prose: Looking', 'said: Use tabs']],
+      ['Now push', null, ['prose: Pushing']],
+    ]);
+    expect(groupTurns([line('queued', 'First')]).map((turn) => [turn.said?.text, turn.startCut])).toEqual([['First', false]]);
+  });
+
   it('is a command as it was typed', () => {
     expect(said('command', '/compact now')).toEqual(['said: /compact now']);
     expect(

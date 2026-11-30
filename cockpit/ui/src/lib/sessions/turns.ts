@@ -149,6 +149,14 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
       case 'operator':
         if (words || !hasResults) start({ key: key(0), text: words, atMs: timeOf(entry.timestampMs) });
         break;
+      case 'queued': {
+        if (!words) break;
+        // Delivered while the agent works; or after it has ended, when it goes on because of this.
+        const last = opened.at(-1);
+        if (last && last.turn.ending === null) show({ kind: 'said', key: key(0), text: words });
+        else start({ key: key(0), text: words, atMs: timeOf(entry.timestampMs) });
+        break;
+      }
       case 'command':
       case 'shell': {
         const text = typedOf(words);

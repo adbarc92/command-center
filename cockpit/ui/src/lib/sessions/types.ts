@@ -121,8 +121,8 @@ export interface ToolQuestion {
   choices: string[];
 }
 
-/** Whose words a user line is. Only `operator` ones start a turn. */
-export type UserLineKind = 'operator' | 'command' | 'shell' | 'compaction' | 'interruption' | 'notification' | 'other';
+/** Whose words a user line is. Only `operator` ones start a turn; `queued` ones were sent while the agent worked. */
+export type UserLineKind = 'operator' | 'queued' | 'command' | 'shell' | 'compaction' | 'interruption' | 'notification' | 'other';
 
 /** One main-chain conversation entry, reduced for read-only display. */
 export interface TranscriptEntry {
