@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, TOOL_QUIET_WAITING_MS } from './status';
+import { ANSWER_QUIET_MS, deriveStatus, EXTERNAL_ACTIVE_MS, OPEN_QUIET_MS, quietMs, TOOL_QUIET_WAITING_MS } from './status';
 import type { LastEntryKind } from './types';
 
 const NOW = 1_800_000_000_000;
@@ -22,12 +22,28 @@ describe('quietMs', () => {
 });
 
 describe('deriveStatus: hosted here and running', () => {
-  it('is working while a prompt is unanswered, however long it has been', () => {
+  it('is working while a prompt or a tool result is unanswered, through a long think', () => {
     expect(deriveStatus(entry('user', 10 * 60_000), HERE, NOW).status).toBe('working');
+    expect(deriveStatus(entry('tool_result', 10 * 60_000), HERE, NOW).status).toBe('working');
   });
 
-  it('is working after a tool result, however long it has been', () => {
-    expect(deriveStatus(entry('tool_result', 10 * 60_000), HERE, NOW).status).toBe('working');
+  it('but not for ever: after 15 quiet minutes nobody is answering', () => {
+    expect(ANSWER_QUIET_MS).toBe(15 * 60_000);
+    for (const kind of ['user', 'tool_result'] as const) {
+      expect(deriveStatus(entry(kind, 15 * 60_000 - 1), HERE, NOW).status).toBe('working');
+      expect(deriveStatus(entry(kind, 15 * 60_000), HERE, NOW)).toEqual({ status: 'waiting', reason: 'No reply for a while' });
+    }
+  });
+
+  it('is waiting, "Resumed", while the transcript still ends in what an earlier run left unfinished', () => {
+    const resumed = { ...HERE, startedAtMs: NOW - 5000 };
+    for (const kind of ['user', 'tool_result', 'tool_use', 'other'] as const) {
+      expect(deriveStatus(entry(kind, 60_000), resumed, NOW), kind).toEqual({ status: 'waiting', reason: 'Resumed' });
+    }
+    // Starting may touch the file without adding an entry.
+    expect(deriveStatus({ ...entry('user', 60_000), fileMtimeMs: NOW - 1000 }, resumed, NOW).reason).toBe('Resumed');
+    expect(deriveStatus(entry('assistant_text', 60_000), resumed, NOW).reason).toBe('Your turn');
+    expect(deriveStatus(entry('user', 1000), resumed, NOW)).toEqual({ status: 'working', reason: 'Answering your prompt' });
   });
 
   it('is working on a tool call until it has been quiet for 20 seconds', () => {
@@ -90,5 +106,59 @@ describe('deriveStatus: hosted here but exited', () => {
     expect(deriveStatus(entry('user', 0), ENDED, NOW)).toEqual({ status: 'idle', reason: 'Ended' });
     expect(deriveStatus(entry('tool_use', 0), ENDED, NOW)).toEqual({ status: 'idle', reason: 'Ended' });
     expect(deriveStatus(null, ENDED, NOW)).toEqual({ status: 'idle', reason: 'Ended' });
+  });
+  it('is working in another window once something else has written the transcript after it ended', () => {
+    const ended = { ...ENDED, endedAtMs: NOW - 10_000 };
+    expect(deriveStatus(entry('tool_use', 100), ended, NOW)).toEqual({ status: 'working', reason: 'Active in another window' });
+    // Its own last words, however recent, are not another window.
+    expect(deriveStatus(entry('tool_use', 10_000), ended, NOW)).toEqual({ status: 'idle', reason: 'Ended' });
+    expect(deriveStatus(entry('tool_use', 10_000), { ...ELSEWHERE, endedAtMs: NOW - 10_000 }, NOW).status).toBe('idle');
+    expect(deriveStatus(entry('tool_use', 40_000), { ...ENDED, endedAtMs: NOW - 90_000 }, NOW).reason).toBe('Ended');
+  });
+});
+
+describe('deriveStatus: with what the agent process itself reports', () => {
+  const live = (status: 'busy' | 'idle' | 'waiting' | 'unknown', agoMs: number | null = 1000) => ({
+    status,
+    statusSinceMs: agoMs === null ? null : NOW - agoMs,
+  });
+  const HOUR = 3_600_000;
+
+  it('believes it over the transcript, hosted here', () => {
+    // Esc was pressed: the transcript ends in a user line, the agent is at its prompt.
+    expect(deriveStatus(entry('user', 1000), HERE, NOW, live('idle'))).toEqual({ status: 'waiting', reason: 'Your turn' });
+    expect(deriveStatus(entry('assistant_text', 60_000), HERE, NOW, live('busy')).status).toBe('working');
+    expect(deriveStatus(entry('tool_use', 10 * 60_000), HERE, NOW, live('busy'))).toEqual({ status: 'working', reason: 'Busy' });
+    expect(deriveStatus(entry('tool_use', 1000), HERE, NOW, live('busy'))).toEqual({ status: 'working', reason: 'Running a tool' });
+    expect(deriveStatus(entry('tool_use', 1000), HERE, NOW, live('waiting'))).toEqual({ status: 'waiting', reason: 'Needs your answer' });
+    expect(deriveStatus(null, HERE, NOW, live('idle'))).toEqual({ status: 'waiting', reason: 'Your turn' });
+  });
+
+  it('gives all three states to a session running elsewhere, and says where', () => {
+    const old = entry('assistant_text', 3 * HOUR);
+    expect(deriveStatus(old, ELSEWHERE, NOW, live('busy'))).toEqual({ status: 'working', reason: 'Active in another window' });
+    expect(deriveStatus(old, ELSEWHERE, NOW, live('waiting'))).toEqual({ status: 'waiting', reason: 'Needs your answer, in another window' });
+    expect(deriveStatus(old, ELSEWHERE, NOW, live('idle', 3 * HOUR))).toEqual({ status: 'waiting', reason: 'Your turn, in another window' });
+    expect(deriveStatus(old, ELSEWHERE, NOW, live('idle', 13 * HOUR))).toEqual({ status: 'idle', reason: 'Open, quiet, in another window' });
+    // Ended here and carried on elsewhere.
+    expect(deriveStatus(old, ENDED, NOW, live('waiting')).reason).toBe('Needs your answer, in another window');
+  });
+
+  it('is your turn for 12 hours of idling, then only open', () => {
+    expect(OPEN_QUIET_MS).toBe(12 * HOUR);
+    expect(deriveStatus(null, HERE, NOW, live('idle', 12 * HOUR - 1)).status).toBe('waiting');
+    expect(deriveStatus(null, HERE, NOW, live('idle', 12 * HOUR))).toEqual({ status: 'idle', reason: 'Open, quiet' });
+    // Without a time of its own it goes by the transcript, and with neither it is your turn.
+    expect(deriveStatus(entry('assistant_text', 13 * HOUR), HERE, NOW, live('idle', null)).status).toBe('idle');
+    expect(deriveStatus(null, HERE, NOW, live('idle', null)).status).toBe('waiting');
+  });
+
+  it('goes by the transcript when it does not say, knowing that the process runs', () => {
+    expect(deriveStatus(entry('tool_result', 60_000), HERE, NOW, live('unknown')).reason).toBe('Reading a tool result');
+    expect(deriveStatus(entry('tool_use', 60_000), ELSEWHERE, NOW, live('unknown'))).toEqual({
+      status: 'waiting',
+      reason: 'May be waiting for your approval, in another window',
+    });
+    expect(deriveStatus(entry('assistant_text', 13 * HOUR), ELSEWHERE, NOW, live('unknown')).status).toBe('idle');
   });
 });

@@ -3,7 +3,12 @@
 //
 // Sessions    A full `sessions_scan` at start, then a poll every 3 s asking only for what
 //             changed since the newest file time seen (minus 2 s of slack), merged by id. A
-//             poll never overlaps itself, and a failed one leaves the data as it was.
+//             poll never overlaps itself, and a failed one leaves the data as it was. A file that
+//             could not be read is asked for again, less and less often.
+// Live        With each poll, what the agent processes on this machine report of themselves
+//             (`sessions_live`). It decides the status of a session and which session a terminal
+//             here hosts: after /clear or /resume in one, its tab and its row follow. Without it
+//             (the agent does not say, the call fails) everything goes by the transcripts.
 // Clock       One `now` for every countdown. It ticks each second while the view is in front
 //             and the document is visible; otherwise it only moves when a poll finishes.
 // Terminals   `ptys` is the registry of terminals the backend holds for this app. Their
@@ -20,8 +25,19 @@ import { appConfig } from '../config.svelte';
 import { resumeProfileFor, substituteArgs } from './args';
 import type { SessionsApi } from './api';
 import { cacheState } from './cache';
-import { decodeBase64, errorText, networkHost, normalizePath, projectKey, sessionTitle, terminalTitle } from './format';
-import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, type StatusInfo } from './status';
+import {
+  decodeBase64,
+  displayHost,
+  displayText,
+  errorText,
+  networkHost,
+  normalizePath,
+  projectKey,
+  sessionTitle,
+  terminalTitle,
+} from './format';
+import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, writtenElsewhere, type HostState, type StatusInfo } from './status';
+import type { TerminalSize } from './terminal';
 import {
   buildTree,
   FILTER_PROJECT_LIMIT,
@@ -34,6 +50,7 @@ import {
 import type {
   AppConfig,
   LaunchProfile,
+  LiveSession,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -54,6 +71,15 @@ const PENDING_BYTES_MAX = 4 * 1024 * 1024;
 const EARLY_EXITS_MAX = 256;
 /** The size a pty starts with before its terminal has been measured. */
 const DEFAULT_SIZE = { cols: 100, rows: 30 };
+/** Where the sizes of running terminals outlive a reload of the window. */
+const SIZES_KEY = 'command-center.pty-sizes';
+/** How often a file that could not be read is asked for again, and how many times. */
+const UNREAD_RETRY_MAX_MS = 300_000;
+const UNREAD_RETRIES = 10;
+/** A session is gone from its terminal after this many polls in a row without it. */
+const LIVE_MISSES = 2;
+/** A call that has not answered for this long has failed. */
+const LIVE_TIMEOUT_MS = 10_000;
 
 export interface Clock {
   now(): number;
@@ -72,6 +98,8 @@ export interface ConfigPort {
   readonly value: AppConfig;
   load(): Promise<void>;
   update(change: (draft: AppConfig) => void): void;
+  /** Calls `fn` when the saved config is read after all, following a failure. */
+  onRecovered?(fn: () => void): () => void;
 }
 
 export interface SessionsStoreOptions {
@@ -101,6 +129,13 @@ export interface NetworkPrompt {
   answer(allowed: boolean): void;
 }
 
+/** A session that seems to be running elsewhere and is about to be resumed here as well. */
+export interface ResumePrompt {
+  sessionId: string;
+  title: string;
+  answer(resume: boolean): void;
+}
+
 interface OutputChunk {
   /** The stream position of the first byte. */
   offset: number;
@@ -120,6 +155,25 @@ interface Channel {
   unseen: boolean;
   /** Counts attachments, so a snapshot asked for by an earlier one is ignored. */
   attachment: number;
+}
+
+/** What is known about the sessions running in one terminal, besides the one it hosts. */
+interface Follow {
+  /** A plain terminal's own title, while it hosts an agent started in it by hand. */
+  plain: { title: string | null } | null;
+  /** Polls in a row without the session it hosts. */
+  misses: number;
+  /** The session it hosted before that one. */
+  left: string | null;
+  /** Sessions seen beside the hosted one: those of agents that one runs itself. */
+  beside: Set<string>;
+}
+
+/** Where the operator was when something was started. */
+interface Mark {
+  selectedTab: string | null;
+  focusTick: number;
+  uses: number;
 }
 
 /** What a tab shows, resolved against the current data. */
@@ -154,11 +208,32 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
+/** The summary of a file that could not be read, or had nothing in it: only its name is known. */
+function unread(s: SessionSummary): boolean {
+  return !s.projectDir && s.title === null && s.startedAtMs === null && s.lastEntry === null;
+}
+
 /** Which of two transcripts of one session to show. Total, so the scan order does not matter. */
 function newerCopy(a: SessionSummary, b: SessionSummary): boolean {
+  if (unread(a) !== unread(b)) return unread(b);
   if (a.lastActivityMs !== b.lastActivityMs) return a.lastActivityMs > b.lastActivityMs;
   if (a.fileMtimeMs !== b.fileMtimeMs) return a.fileMtimeMs > b.fileMtimeMs;
   return `${a.source}\n${a.storeKey}` <= `${b.source}\n${b.storeKey}`;
+}
+
+function readSizes(): Map<string, TerminalSize> {
+  const sizes = new Map<string, TerminalSize>();
+  const valid = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 1000;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(SIZES_KEY) ?? '{}') as Record<string, unknown>;
+    for (const [ptyId, size] of Object.entries(saved)) {
+      const [cols, rows] = Array.isArray(size) ? size : [];
+      if (valid(cols) && valid(rows)) sizes.set(ptyId, { cols, rows });
+    }
+  } catch {
+    // Nothing remembered: a terminal not shown yet is laid out at the default size.
+  }
+  return sizes;
 }
 
 export class SessionsStore {
@@ -188,6 +263,10 @@ export class SessionsStore {
   tabErrors = $state.raw<Record<string, string>>({});
   /** The question to put to the operator before a process starts in a network folder. */
   readonly networkPrompt = $derived.by((): NetworkPrompt | null => this.#networkPrompts[0] ?? null);
+  /** The question to put to the operator before a second process starts on a session. */
+  readonly resumePrompt = $derived.by((): ResumePrompt | null => this.#resumePrompts[0] ?? null);
+  /** What agent processes report of themselves, by session id. Empty when nothing is known. */
+  live = $state.raw<ReadonlyMap<string, LiveSession>>(new Map());
 
   filter = $state('');
   showOlder = $state(false);
@@ -198,12 +277,25 @@ export class SessionsStore {
   limits = $state.raw<Readonly<Record<string, number>>>({});
 
   #networkPrompts = $state.raw<NetworkPrompt[]>([]);
+  #resumePrompts = $state.raw<ResumePrompt[]>([]);
+  /** When the last terminal here that ran a session ended, or moved on to another session. */
+  #endedAt = $state.raw<ReadonlyMap<string, number>>(new Map());
 
   #index = new Map<string, SessionSummary>();
   /** Every transcript found for a session id, by store folder: the same id can be in several. */
   #copies = new Map<string, Map<string, SessionSummary>>();
   #newestMtimeMs = 0;
   #polling = false;
+  /** When the `sessions_live` call now out was made. */
+  #liveAskedAt: number | null = null;
+  /** Files that could not be read, by copy: which, when to ask for each again, how often yet. */
+  #unread = new Map<string, { mtimeMs: number; dueAt: number; delayMs: number; tries: number }>();
+  #follows = new Map<string, Follow>();
+  /** Ended terminals that have been dropped. What was reported about them may outlast them. */
+  #gone = new Set<string>();
+  /** Counts what the operator does in running terminals. */
+  #uses = 0;
+  #sizes = readSizes();
   #pollHandle: unknown = null;
   #tickHandle: unknown = null;
   #active = true;
@@ -254,6 +346,9 @@ export class SessionsStore {
   });
 
   readonly hostedIds = $derived.by(() => new Set(this.hostBySession.keys()));
+  readonly runningIds = $derived.by(
+    () => new Set([...this.hostBySession].filter(([, pty]) => pty.alive).map(([sessionId]) => sessionId)),
+  );
 
   /** Rows for sessions started here that no scan has returned yet, built from their terminal. */
   readonly provisional = $derived.by(() => {
@@ -264,7 +359,7 @@ export class SessionsStore {
         id: sessionId,
         source: this.profiles.find((p) => p.id === pty.profileId)?.source ?? '',
         storeKey: '',
-        projectDir: pty.cwd,
+        projectDir: this.live.get(sessionId)?.cwd || pty.cwd,
         title: pty.title,
         lastPrompt: null,
         gitBranch: null,
@@ -304,6 +399,7 @@ export class SessionsStore {
       collapsed: this.collapsed,
       opened: this.opened,
       hostedIds: this.hostedIds,
+      runningIds: this.runningIds,
     }),
   );
 
@@ -315,7 +411,7 @@ export class SessionsStore {
     () => this.tabViews.find((t) => t.key === this.selectedTab) ?? null,
   );
 
-  /** What the status bar reports. Only hosted or recently written sessions can be non-idle. */
+  /** What the status bar reports. Only hosted, live or recently written sessions can be non-idle. */
   readonly attention: Attention = $derived.by(() => {
     const now = this.now;
     const working: SessionSummary[] = [];
@@ -323,8 +419,9 @@ export class SessionsStore {
     let soonest: Attention['soonest'] = null;
     const consider = (s: SessionSummary, provisional: boolean) => {
       const pty = this.hostBySession.get(s.id);
-      if (!pty && quietMs(s, now) >= EXTERNAL_ACTIVE_MS) return;
-      const { status } = deriveStatus(provisional ? null : s, this.#host(pty), now);
+      const live = this.#liveOf(s.id, pty);
+      if (!pty && !live && quietMs(s, now) >= EXTERNAL_ACTIVE_MS) return;
+      const { status } = deriveStatus(provisional ? null : s, this.#host(s.id, pty), now, live);
       if (status === 'working') working.push(s);
       else if (status === 'waiting') waiting.push(s);
       if (pty?.alive) {
@@ -341,13 +438,42 @@ export class SessionsStore {
 
   // ── lookups ────────────────────────────────────────────────────────────────
 
-  #host(pty: PtyInfo | null | undefined): { hostedHere: boolean; alive: boolean } {
-    return { hostedHere: !!pty, alive: !!pty?.alive };
+  #host(sessionId: string, pty: PtyInfo | null | undefined): HostState {
+    return {
+      hostedHere: !!pty,
+      alive: !!pty?.alive,
+      startedAtMs: pty?.startedAtMs,
+      endedAtMs: this.#endedAt.get(sessionId),
+    };
+  }
+
+  /** What the process running a session reports, unless that process has ended here since. */
+  #liveOf(sessionId: string, pty: PtyInfo | null | undefined): LiveSession | null {
+    const live = this.live.get(sessionId);
+    if (!live) return null;
+    if (pty?.alive || live.ptyId === null) return live;
+    const ended = this.ptys.some((p) => p.ptyId === live.ptyId && !p.alive) || this.#gone.has(live.ptyId);
+    return ended ? null : live;
   }
 
   /** The status of a session. A provisional row has no summary yet and reads as "Started". */
   statusOf(sessionId: string): StatusInfo {
-    return deriveStatus(this.byId.get(sessionId) ?? null, this.#host(this.hostBySession.get(sessionId)), this.now);
+    const pty = this.hostBySession.get(sessionId);
+    return deriveStatus(
+      this.byId.get(sessionId) ?? null,
+      this.#host(sessionId, pty),
+      this.now,
+      this.#liveOf(sessionId, pty),
+    );
+  }
+
+  /** True while a session that no terminal here is running seems to be running all the same. */
+  runningElsewhere(sessionId: string): boolean {
+    const pty = this.hostBySession.get(sessionId);
+    if (pty?.alive) return false;
+    if (this.#liveOf(sessionId, pty)) return true;
+    const summary = this.byId.get(sessionId);
+    return !!summary && writtenElsewhere(summary, this.#host(sessionId, pty), this.now);
   }
 
   profile(id: string | null | undefined): LaunchProfile | null {
@@ -398,6 +524,11 @@ export class SessionsStore {
     await this.#config.load();
     if (this.#stopped) return;
     this.#restoreUi();
+    const off = this.#config.onRecovered?.(() => {
+      this.#restoreUi();
+      if (this.ready) this.#pruneTabs();
+    });
+    if (off) this.#unsubs.push(off);
 
     try {
       await this.api.ready();
@@ -420,7 +551,7 @@ export class SessionsStore {
     this.#pollHandle = this.#tickHandle = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
-    for (const prompt of this.#networkPrompts) prompt.answer(false);
+    for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts]) prompt.answer(false);
   }
 
   /** The shell says whether this view is in front. Countdowns stop ticking while it is not. */
@@ -448,6 +579,7 @@ export class SessionsStore {
 
   /** One scan: full the first time (and after a failed first scan), incremental after. */
   async poll(): Promise<void> {
+    void this.#pollLive();
     if (this.#polling || this.#stopped) return;
     this.#polling = true;
     // A file time later than this says nothing about what has been seen: a clock was wrong, or
@@ -455,8 +587,15 @@ export class SessionsStore {
     const startedAt = this.#clock.now();
     this.#newestMtimeMs = Math.min(this.#newestMtimeMs, startedAt);
     try {
-      const since = this.#newestMtimeMs > 0 ? Math.max(0, this.#newestMtimeMs - SCAN_SLACK_MS) : undefined;
+      const due = [...this.#unread].filter(([, u]) => u.dueAt <= startedAt);
+      const from = Math.min(this.#newestMtimeMs, ...due.map(([, u]) => u.mtimeMs));
+      const since = this.#newestMtimeMs > 0 ? Math.max(0, from - SCAN_SLACK_MS) : undefined;
       const list = await this.api.sessionsScan(since);
+      for (const [key, u] of due) {
+        const delayMs = Math.min(u.delayMs * 2, UNREAD_RETRY_MAX_MS);
+        if (u.tries + 1 >= UNREAD_RETRIES) this.#unread.set(key, { ...u, dueAt: Infinity });
+        else this.#unread.set(key, { ...u, tries: u.tries + 1, delayMs, dueAt: startedAt + delayMs });
+      }
       this.#merge(list, startedAt);
       this.scanError = null;
     } catch (err) {
@@ -476,6 +615,14 @@ export class SessionsStore {
       let copies = this.#copies.get(s.id);
       if (!copies) this.#copies.set(s.id, (copies = new Map()));
       const prev = copies.get(copyKey);
+      const unreadKey = `${s.id}\n${copyKey}`;
+      if (unread(s)) {
+        // Ask again later, and meanwhile keep what is known.
+        if (this.#unread.get(unreadKey)?.mtimeMs !== s.fileMtimeMs) {
+          this.#unread.set(unreadKey, { mtimeMs: s.fileMtimeMs, dueAt: startedAt + POLL_MS, delayMs: POLL_MS, tries: 0 });
+        }
+        if (prev && !unread(prev)) continue;
+      } else this.#unread.delete(unreadKey);
       // The slack window returns the same rows again; only a real difference is a change.
       if (prev && JSON.stringify(prev) === JSON.stringify(s)) continue;
       copies.set(copyKey, s);
@@ -488,6 +635,115 @@ export class SessionsStore {
       this.sessions = [...this.#index.values()];
       this.dataNow = this.#clock.now();
     }
+  }
+
+  // ── live sessions ──────────────────────────────────────────────────────────
+
+  /** Asks which sessions are running and what they are doing. Any failure means nothing is known. */
+  async #pollLive(): Promise<void> {
+    if (this.#stopped) return;
+    const askedAt = this.#clock.now();
+    if (this.#liveAskedAt !== null) {
+      if (askedAt - this.#liveAskedAt >= LIVE_TIMEOUT_MS && this.live.size) this.live = new Map();
+      return;
+    }
+    this.#liveAskedAt = askedAt;
+    let list: LiveSession[] | null = null;
+    try {
+      const answer: unknown = await this.api.sessionsLive();
+      if (Array.isArray(answer)) list = answer.filter((r) => typeof r?.sessionId === 'string');
+    } catch {
+      // Silently: the transcripts say enough to go on with.
+    } finally {
+      this.#liveAskedAt = null;
+    }
+    if (this.#stopped) return;
+    if (this.#clock.now() - askedAt >= LIVE_TIMEOUT_MS) list = null;
+    const live = new Map((list ?? []).map((r) => [r.sessionId, r]));
+    if (JSON.stringify([...live]) !== JSON.stringify([...this.live])) this.live = live;
+    if (list) this.#followLive(list);
+  }
+
+  /** Moves each running terminal to the session that is now running in it. */
+  #followLive(list: readonly LiveSession[]): void {
+    const moves = new Map<string, string>();
+    for (const pty of this.ptys) {
+      if (!pty.alive) continue;
+      const inside = list.filter((r) => r.ptyId === pty.ptyId);
+      const follow = this.#follow(pty.ptyId);
+      if (inside.some((r) => r.sessionId === pty.sessionId)) {
+        follow.misses = 0;
+        // Where the one before it runs as well, that one was there first and runs this one.
+        const viaCli = inside.some((r) => r.sessionId === pty.sessionId && r.entrypoint === 'cli');
+        const first = inside.find((r) => r.sessionId === follow.left && (r.entrypoint === 'cli' || !viaCli));
+        if (first) moves.set(pty.ptyId, first.sessionId);
+        for (const r of inside) if (r.sessionId !== (first?.sessionId ?? pty.sessionId)) follow.beside.add(r.sessionId);
+        continue;
+      }
+      // One poll without it could be a record caught half written.
+      if (inside.length === 0) {
+        if (follow.plain && ++follow.misses >= LIVE_MISSES) this.#giveBack(pty, follow.plain.title);
+        continue;
+      }
+      const gone = pty.sessionId === null || ++follow.misses >= LIVE_MISSES;
+      // An agent may run others. The one the operator talks to is started from the command line
+      // (which those it runs may claim too) and is new here when it takes the place of another.
+      const fresh = inside.filter((r) => !follow.beside.has(r.sessionId));
+      let found = fresh.filter((r) => r.entrypoint === 'cli');
+      if (found.length === 0 && gone) found = fresh.length ? fresh : inside;
+      if (found.length > 1) found = found.filter((r) => r.entrypoint === 'cli');
+      if (found.length === 1) moves.set(pty.ptyId, found[0].sessionId);
+    }
+    this.#rehost(moves);
+  }
+
+  #follow(ptyId: string): Follow {
+    let follow = this.#follows.get(ptyId);
+    if (!follow) this.#follows.set(ptyId, (follow = { plain: null, misses: 0, left: null, beside: new Set() }));
+    return follow;
+  }
+
+  /** Makes these terminals the hosts of these sessions, all at once: they may exchange them. */
+  #rehost(moves: Map<string, string>): void {
+    // Two terminals on one session would share a tab, and one would be out of reach.
+    const refused = ([, sessionId]: [string, string]) => {
+      const host = this.hostBySession.get(sessionId);
+      return this.#launching.has(sessionId) || (!!host?.alive && !moves.has(host.ptyId));
+    };
+    for (let no; (no = [...moves].find(refused)); ) moves.delete(no[0]);
+    if (moves.size === 0) return;
+    const taken = new Set(moves.values());
+    const ended = this.ptys.filter((p) => !p.alive && p.sessionId !== null && taken.has(p.sessionId));
+    const changes = this.ptys.flatMap((pty) => {
+      const sessionId = moves.get(pty.ptyId);
+      if (sessionId === undefined) return [];
+      const follow = this.#follow(pty.ptyId);
+      if (pty.sessionId === null) follow.plain = { title: pty.title };
+      follow.left = follow.left === sessionId ? null : pty.sessionId;
+      follow.misses = 0;
+      follow.beside.delete(sessionId);
+      const summary = this.byId.get(sessionId);
+      return [{ pty, sessionId, title: summary ? sessionTitle(summary) : 'New session' }];
+    });
+    this.#setHosted(changes);
+    for (const old of ended) void this.forget(old.ptyId);
+  }
+
+  /** The agent started by hand has ended; the terminal is a plain one again. */
+  #giveBack(pty: PtyInfo, title: string | null): void {
+    this.#follows.delete(pty.ptyId);
+    this.#setHosted([{ pty, sessionId: null, title }]);
+  }
+
+  #setHosted(changes: readonly { pty: PtyInfo; sessionId: string | null; title: string | null }[]): void {
+    const byPty = new Map(changes.map(({ pty, sessionId, title }) => [pty.ptyId, { sessionId, title }]));
+    for (const { pty } of changes) this.#noteEnded(pty);
+    this.ptys = this.ptys.map((p) => (byPty.has(p.ptyId) ? { ...p, ...byPty.get(p.ptyId) } : p));
+    this.#moveTabs(new Map(changes.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
+  }
+  /** No terminal here runs its session any more. What it wrote until now was its own. */
+  #noteEnded(pty: PtyInfo): void {
+    if (pty.sessionId) this.#endedAt = new Map(this.#endedAt).set(pty.sessionId, this.#clock.now());
   }
 
   // ── terminals ──────────────────────────────────────────────────────────────
@@ -542,7 +798,9 @@ export class SessionsStore {
       }
       return;
     }
-    if (!this.ptys.some((p) => p.ptyId === event.ptyId && p.alive)) return;
+    const pty = this.ptys.find((p) => p.ptyId === event.ptyId && p.alive);
+    if (!pty) return;
+    this.#noteEnded(pty);
     this.ptys = this.ptys.map((p) =>
       p.ptyId === event.ptyId ? { ...p, alive: false, exitCode: event.exitCode } : p,
     );
@@ -563,6 +821,7 @@ export class SessionsStore {
     const known = new Set(this.ptys.map((p) => p.ptyId));
     const fresh = list.filter((p) => !known.has(p.ptyId)).map((p) => this.#withExit(p));
     for (const p of fresh) {
+      if (!p.alive) this.#noteEnded(p);
       const ch = this.#channel(p.ptyId);
       ch.mode = 'await-attach';
       ch.pending = [];
@@ -671,12 +930,29 @@ export class SessionsStore {
   /** A terminal widget was measured. Remembered as the size the next pty starts with. */
   resize(ptyId: string, cols: number, rows: number): void {
     this.#lastSize = { cols, rows };
+    this.#setSize(ptyId, { cols, rows });
     if (!this.#alive(ptyId)) return;
     this.#inOrder(ptyId, () => this.api.ptyResize(ptyId, cols, rows));
   }
 
+  /** The size a pty's output is laid out for, when known. */
+  sizeOf(ptyId: string): TerminalSize | undefined {
+    return this.#sizes.get(ptyId);
+  }
+
+  #setSize(ptyId: string, size: TerminalSize): void {
+    this.#sizes.set(ptyId, size);
+    try {
+      const known = [...this.#sizes].filter(([id]) => id === ptyId || this.ptys.some((p) => p.ptyId === id));
+      sessionStorage.setItem(SIZES_KEY, JSON.stringify(Object.fromEntries(known.map(([id, s]) => [id, [s.cols, s.rows]]))));
+    } catch {
+      // Only a reload of the window would have used it.
+    }
+  }
+
   async #spawn(req: Omit<PtySpawnRequest, 'ptyId' | 'cols' | 'rows'>): Promise<PtyInfo> {
     const ptyId = this.#newId();
+    this.#setSize(ptyId, this.#lastSize);
     // The channel exists before the process does, so its first output has somewhere to go.
     this.#channel(ptyId).unseen = true;
     try {
@@ -685,6 +961,7 @@ export class SessionsStore {
       return info;
     } catch (err) {
       this.#channels.delete(ptyId);
+      this.#sizes.delete(ptyId);
       throw err;
     }
   }
@@ -711,6 +988,21 @@ export class SessionsStore {
     });
   }
 
+  /** Whether the operator wants a second process on a session that seems to be running elsewhere. */
+  #askToResume(summary: SessionSummary): Promise<boolean> {
+    return new Promise((resolve) => {
+      const prompt: ResumePrompt = {
+        sessionId: summary.id,
+        title: sessionTitle(summary),
+        answer: (resume) => {
+          this.#resumePrompts = this.#resumePrompts.filter((p) => p !== prompt);
+          resolve(resume);
+        },
+      };
+      this.#resumePrompts = [...this.#resumePrompts, prompt];
+    });
+  }
+
   /**
    * Starts a profile in a folder and opens its tab. Rejects with the backend's error. Asked
    * again while that is still under way, it starts nothing more and shares the outcome.
@@ -730,12 +1022,14 @@ export class SessionsStore {
     const profile = this.profile(opts.profileId);
     if (!profile) throw new Error('That launch profile no longer exists. Pick another one.');
     const cwd = normalizePath(opts.cwd);
+    const at = this.#mark();
     if (!opts.picked && !(await this.#mayUseFolder(cwd))) {
-      throw new Error(`the folder is on ${networkHost(cwd)}, and connecting to it was not allowed.`);
+      throw new Error(`the folder is on ${displayHost(networkHost(cwd) ?? cwd)}, and connecting to it was not allowed.`);
     }
     const sessionId = profile.source ? this.#newId() : null;
     if (sessionId) this.#launching.add(sessionId);
     let info: PtyInfo;
+    this.#markUses(at);
     try {
       info = await this.#spawn({
         cwd,
@@ -749,9 +1043,13 @@ export class SessionsStore {
     } finally {
       if (sessionId) this.#launching.delete(sessionId);
     }
-    // Starting work in a folder the operator had hidden brings it back.
+    this.#unhide(cwd);
+    this.#openStarted(this.#tabOf(info), at);
+  }
+
+  /** Starting work in a folder the operator had hidden brings it back. */
+  #unhide(cwd: string): void {
     if (this.workspaceFor(cwd)?.hidden) this.#editWorkspace(cwd, (w) => (w.hidden = false));
-    this.#openTab(info.sessionId ? sessionTab(info.sessionId) : terminalTab(info.ptyId));
   }
 
   /** Resumes a past session in its own folder. A failure is shown in the session's tab. */
@@ -761,8 +1059,9 @@ export class SessionsStore {
     if (this.#launching.has(sessionId)) return;
     const summary = this.byId.get(sessionId);
     const fail = (message: string) => {
-      this.tabErrors = { ...this.tabErrors, [key]: message };
+      this.tabErrors = { ...this.tabErrors, [key]: message.split('\n').map(displayText).join('\n') };
     };
+    const at = this.#mark();
     this.#clearTabError(key);
     if (!summary) return fail('This session has no transcript yet, so there is nothing to resume.');
     if (this.hostBySession.get(sessionId)?.alive) return this.#openTab(key);
@@ -777,7 +1076,11 @@ export class SessionsStore {
     this.#launching.add(sessionId);
     try {
       const cwd = normalizePath(summary.projectDir);
+      // Its process says it is running. (What only the transcript suggests is shown, not asked about.)
+      const live = this.#liveOf(sessionId, this.hostBySession.get(sessionId));
+      if (live && !(await this.#askToResume(summary))) return;
       if (!(await this.#mayUseFolder(cwd))) return;
+      this.#markUses(at);
       await this.#spawn({
         cwd,
         program: profile.program,
@@ -788,7 +1091,8 @@ export class SessionsStore {
         title: sessionTitle(summary),
       });
       for (const old of ended) void this.forget(old.ptyId);
-      this.#openTab(key);
+      this.#unhide(cwd);
+      this.#openStarted(key, at);
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -805,10 +1109,13 @@ export class SessionsStore {
   async forget(ptyId: string): Promise<void> {
     const pty = this.ptys.find((p) => p.ptyId === ptyId);
     if (!pty) return;
+    if (!pty.alive) this.#gone.add(ptyId);
     this.ptys = this.ptys.filter((p) => p.ptyId !== ptyId);
     this.#channels.delete(ptyId);
+    this.#sizes.delete(ptyId);
+    this.#follows.delete(ptyId);
     // A tab with nothing left to show closes: a plain terminal, or a session never written.
-    const key = pty.sessionId ? sessionTab(pty.sessionId) : terminalTab(ptyId);
+    const key = this.#tabOf(pty);
     const stillShown = pty.sessionId && (this.byId.has(pty.sessionId) || this.hostBySession.has(pty.sessionId));
     if (!stillShown) this.#removeTab(key);
     try {
@@ -843,6 +1150,48 @@ export class SessionsStore {
     if (view?.pty && !view.pty.alive) void this.forget(view.pty.ptyId);
   }
 
+  #tabOf(pty: PtyInfo): string {
+    return pty.sessionId ? sessionTab(pty.sessionId) : terminalTab(pty.ptyId);
+  }
+
+  /** The operator has gone into a terminal, or typed, clicked or pasted there. */
+  noteUse(ptyId: string): void {
+    if (this.#alive(ptyId)) this.#uses++;
+  }
+
+  #mark(): Mark {
+    return { selectedTab: this.selectedTab, focusTick: this.focusTick, uses: this.#uses };
+  }
+
+  /** A menu or question that has just closed gives the keyboard back first; that is not a use. */
+  #markUses(at: Mark): void {
+    queueMicrotask(() => (at.uses = this.#uses));
+  }
+
+  /**
+   * Opens the tab of something that has just started. A start can take a while; if the operator
+   * has since chosen a tab, or gone on in a running terminal, that stays in front and keeps the
+   * keyboard.
+   */
+  #openStarted(key: string, at: Mark): void {
+    const undisturbed =
+      this.selectedTab === at.selectedTab && this.focusTick === at.focusTick && this.#uses === at.uses;
+    if (undisturbed || this.selectedTab === key) return this.#openTab(key);
+    if (this.tabs.includes(key)) return;
+    this.tabs = [...this.tabs, key];
+    this.#persist();
+  }
+
+  /** What these tabs show has become another session: each stays where it is, under its new key. */
+  #moveTabs(moves: Map<string, string>): void {
+    for (const from of [...moves.keys()]) if (!this.tabs.includes(from)) moves.delete(from);
+    if (moves.size === 0) return;
+    const taken = new Set(moves.values());
+    this.tabs = this.tabs.filter((k) => moves.has(k) || !taken.has(k)).map((k) => moves.get(k) ?? k);
+    if (this.selectedTab) this.selectedTab = moves.get(this.selectedTab) ?? this.selectedTab;
+    for (const from of moves.keys()) this.#clearTabError(from);
+    this.#persist();
+  }
   #openTab(key: string): void {
     if (!this.tabs.includes(key)) this.tabs = [...this.tabs, key];
     this.selectedTab = key;
@@ -922,7 +1271,10 @@ export class SessionsStore {
   }
 
   setPinned(path: string, pinned: boolean): void {
-    this.#editWorkspace(path, (w) => (w.pinned = pinned));
+    this.#editWorkspace(path, (w) => {
+      w.pinned = pinned;
+      if (pinned) w.hidden = false;
+    });
   }
 
   hideFolder(path: string): void {

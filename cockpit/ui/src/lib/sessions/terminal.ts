@@ -2,6 +2,8 @@
 // directly: xterm is loaded on demand (it is the largest dependency of the view), and tests
 // inject a fake because jsdom cannot lay a terminal out.
 
+import { platformShell } from './args';
+
 export interface TerminalSize {
   cols: number;
   rows: number;
@@ -41,9 +43,48 @@ export interface TerminalTheme {
 export interface TerminalHooks {
   /** A link in the output was activated. */
   openLink(url: string): void;
+  /** The pointer is over a link in the output (its real target), or has left it (null). */
+  hoverLink?(url: string | null): void;
 }
 
-export type TerminalFactory = (theme: TerminalTheme, hooks: TerminalHooks) => Promise<TerminalAdapter>;
+/** `size` is the pty's size, when known: output that arrives before `open` is laid out at it. */
+export type TerminalFactory = (
+  theme: TerminalTheme,
+  hooks: TerminalHooks,
+  size?: TerminalSize,
+) => Promise<TerminalAdapter>;
+
+/** The key for this letter: by what it types, or by its place where it types no Latin letter. */
+function isLetter(event: KeyboardEvent, letter: string): boolean {
+  const key = event.key.toLowerCase();
+  return /^[a-z]$/.test(key) ? key === letter : event.code === `Key${letter.toUpperCase()}`;
+}
+
+/** What the view does with a key wherever the focus is, also inside a terminal. */
+export type ViewShortcut = 'leave' | 'next' | 'previous';
+
+/** For tooltips: the keys below, in words. */
+export const VIEW_SHORTCUTS_HINT =
+  'Ctrl+Shift+L: from a terminal to its tab\nCtrl+Shift+PageDown, Ctrl+Shift+PageUp: next and previous tab';
+
+/**
+ * The few keys the view keeps for itself. A terminal has no code to send a process for any of
+ * them, so nothing that runs in one can miss them; every other key goes to the process.
+ */
+export function viewShortcut(event: KeyboardEvent): ViewShortcut | null {
+  if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return null;
+  if (event.key === 'PageDown') return 'next';
+  if (event.key === 'PageUp') return 'previous';
+  return isLetter(event, 'l') ? 'leave' : null;
+}
+
+/**
+ * Clipboard text fit to be typed into a terminal: without control characters, or it could end
+ * a bracketed paste early and have the rest taken for keystrokes. Tabs and line ends stay.
+ */
+export function pasteText(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+}
 
 /** Reads the terminal's look from the design tokens in effect at `scope`. */
 export function readTerminalTheme(scope: Element = document.documentElement): TerminalTheme {
@@ -60,7 +101,7 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
 }
 
 /** The real terminal. Imports xterm.js and its stylesheet the first time it is called. */
-export const xtermFactory: TerminalFactory = async (theme, hooks) => {
+export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   const [{ Terminal }, { FitAddon }, { WebLinksAddon }] = await Promise.all([
     import('@xterm/xterm'),
     import('@xterm/addon-fit'),
@@ -69,6 +110,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
   ]);
 
   const term = new Terminal({
+    ...size,
     fontFamily: theme.fontFamily,
     fontSize: theme.fontSize,
     lineHeight: 1.2,
@@ -76,7 +118,12 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
     cursorBlink: false,
     allowProposedApi: false,
     // OSC 8 hyperlinks. Without this xterm asks with confirm() and opens a window itself.
-    linkHandler: { activate: (_event, uri) => hooks.openLink(uri) },
+    // Their text can say anything, so where they lead is shown while the pointer is on one.
+    linkHandler: {
+      activate: (_event, uri) => hooks.openLink(uri),
+      hover: (_event, uri) => hooks.hoverLink?.(uri),
+      leave: () => hooks.hoverLink?.(null),
+    },
     theme: {
       background: theme.background,
       foreground: theme.foreground,
@@ -87,13 +134,21 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
-  term.loadAddon(new WebLinksAddon((_event, uri) => hooks.openLink(uri)));
+  term.loadAddon(
+    new WebLinksAddon((_event, uri) => hooks.openLink(uri), {
+      hover: (_event, uri) => hooks.hoverLink?.(uri),
+      leave: () => hooks.hoverLink?.(null),
+    }),
+  );
 
   // Ctrl+C copies when text is selected, as terminals on Windows do; otherwise it interrupts.
+  // Ctrl+V pastes on Windows, where no program expects it; elsewhere agents take images with it.
+  // Ctrl+Shift+V pastes everywhere. The browser does the pasting: it arrives at `onpaste` below.
   term.attachCustomKeyEventHandler((event) => {
-    const copy =
-      event.type === 'keydown' && event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'c';
-    if (copy && term.hasSelection()) {
+    if (viewShortcut(event)) return false;
+    const control = event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey;
+    if (control && isLetter(event, 'v') && (event.shiftKey || platformShell() === 'powershell')) return false;
+    if (control && isLetter(event, 'c') && term.hasSelection()) {
       void navigator.clipboard?.writeText(term.getSelection()).catch(() => undefined);
       term.clearSelection();
       return false;
@@ -101,10 +156,22 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
     return true;
   });
 
+  // Before xterm's own listeners, which pass control characters on.
+  const onpaste = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const text = pasteText(event.clipboardData.getData('text/plain'));
+    if (text) term.paste(text);
+  };
+  let container: HTMLElement | null = null;
+
   let opened = false;
   return {
-    open(container) {
-      term.open(container);
+    open(element) {
+      container = element;
+      element.addEventListener('paste', onpaste, true);
+      term.open(element);
       opened = true;
     },
     write(bytes, parsed) {
@@ -126,6 +193,7 @@ export const xtermFactory: TerminalFactory = async (theme, hooks) => {
       term.focus();
     },
     dispose() {
+      container?.removeEventListener('paste', onpaste, true);
       term.dispose();
     },
   };

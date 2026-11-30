@@ -5,7 +5,7 @@
   // happens when the pane becomes visible and when its container changes size.
   import { onMount, untrack } from 'svelte';
   import { openExternal } from './api';
-  import { errorText } from './format';
+  import { displayLink, errorText } from './format';
   import type { SessionsStore } from './store.svelte';
   import { readTerminalTheme, type TerminalAdapter, type TerminalFactory } from './terminal';
   import type { PtyInfo } from './types';
@@ -15,6 +15,8 @@
     pty: PtyInfo;
     /** Its tab is selected and the view is in front. */
     visible: boolean;
+    /** A dialog is open over the view. The terminal takes the keyboard once it has closed. */
+    blocked?: boolean;
     factory: TerminalFactory;
     /** Set when the session can be resumed after it ends. */
     onresume?: () => void;
@@ -22,13 +24,15 @@
     /** Why the last resume failed, if it did. */
     error?: string | null;
   }
-  let { store, pty, visible, factory, onresume, onclose, error = null }: Props = $props();
+  let { store, pty, visible, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
 
   const RESIZE_DEBOUNCE_MS = 80;
 
   let host: HTMLDivElement;
   let term = $state.raw<TerminalAdapter | null>(null);
   let loadError = $state<string | null>(null);
+  /** Where the link under the pointer leads. */
+  let link = $state.raw<{ host: string; href: string } | null>(null);
   let opened = false;
   let lastSize = { cols: 0, rows: 0 };
   // A plain boolean of its own, so the effect below re-runs when visibility flips and not
@@ -51,7 +55,13 @@
     let offInput = () => {};
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    factory(readTerminalTheme(host), { openLink: (url) => void openExternal(url) })
+    const hooks = {
+      openLink: (url: string) => void openExternal(url),
+      hoverLink: (url: string | null) => (link = url === null ? null : displayLink(url)),
+    };
+    // Laid out at its process's own size from the start: output that arrives while it is out of
+    // sight is full of positions on that screen.
+    factory(readTerminalTheme(host), hooks, store.sizeOf(ptyId))
       .then((t) => {
         if (disposed) {
           t.dispose();
@@ -82,6 +92,10 @@
           });
     observer?.observe(host);
 
+    // Something started earlier must not come to the front over a terminal that is in use.
+    const onuse = () => store.noteUse(ptyId);
+    for (const type of ['focusin', 'keydown', 'pointerdown', 'paste']) host.addEventListener(type, onuse, true);
+
     return () => {
       disposed = true;
       if (timer) clearTimeout(timer);
@@ -92,9 +106,21 @@
     };
   });
 
+  /** Not while the operator is typing into something else, which a terminal must not cut short. */
+  function mayTakeFocus(): boolean {
+    const el = document.activeElement;
+    if (!el || el === document.body || el.closest('[data-testid="terminal-pane"]')) return true;
+    return !el.closest('[role="dialog"], [role="menu"], input, textarea, select, [contenteditable]');
+  }
+
   // Becoming visible: put the terminal on screen the first time, size it, give it the keys.
   // What `fit` reads along the way is untracked, or a change elsewhere in the store would
   // re-run this and pull focus back into the terminal.
+  $effect(() => {
+    if (!shown) link = null; // the pointer cannot leave a link that is out of sight
+  });
+
+  let focusWanted = false;
   $effect(() => {
     void store.focusTick;
     const t = term;
@@ -105,10 +131,17 @@
         opened = true;
       }
       fit();
-      t.focus();
+      focusWanted = true;
     });
   });
+  $effect(() => {
+    void store.focusTick;
+    if (!term || !shown || blocked || !focusWanted) return;
+    focusWanted = false;
+    if (mayTakeFocus()) term.focus();
+  });
 
+  const elsewhere = $derived(!pty.alive && !!pty.sessionId && store.runningElsewhere(pty.sessionId));
   const endedText = $derived(
     pty.exitCode === null ? 'The process has ended.' : `The process has ended with exit code ${pty.exitCode}.`,
   );
@@ -118,7 +151,14 @@
   {#if !pty.alive}
     <div class="ended" role="status" data-testid="terminal-ended">
       <span class="ui-dot" data-tone={pty.exitCode ? 'error' : 'idle'}></span>
-      <span class="ui-num grow">{endedText} The output below stays until you close it.</span>
+      <span class="ui-num grow">
+        {endedText} The output below stays until you close it.
+        {#if elsewhere}
+          <strong data-testid="ended-elsewhere">
+            The session looks active in another window. Resuming it here would run it twice.
+          </strong>
+        {/if}
+      </span>
       {#if onresume}
         <button type="button" class="ui-btn primary" onclick={onresume}>Resume</button>
       {/if}
@@ -135,6 +175,13 @@
   {/if}
   <div class="wrap">
     <div class="host" bind:this={host}></div>
+    {#if link}
+      <p class="link" data-testid="link-target">
+        Opens
+        {#if link.host}<strong data-testid="link-host">{link.host}</strong>{/if}
+        <span class="mono">{link.href}</span>
+      </p>
+    {/if}
   </div>
 </div>
 
@@ -175,9 +222,27 @@
     color: var(--st-error);
   }
   .wrap {
+    position: relative;
     flex: 1;
     min-height: 0;
     padding: var(--sp-2) 0 var(--sp-2) var(--sp-3);
+  }
+  .link {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    z-index: 3;
+    max-width: 90%;
+    max-height: 5em;
+    margin: 0;
+    padding: var(--sp-1) var(--sp-3);
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    border-top: 1px solid var(--border);
+    background: var(--surface-1);
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
+    pointer-events: none;
   }
   .host {
     width: 100%;

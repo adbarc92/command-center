@@ -6,12 +6,14 @@
 // stage of the cache fuse, three terminals that are "already running" (to exercise
 // re-attaching), and a fake pty that prints a banner, echoes what is typed and exits on
 // `exit`. A fake agent session also writes a "transcript" a moment after it starts, so the
-// provisional row can be watched turning into a real one.
+// provisional row can be watched turning into a real one, and starts over as another session
+// on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`.
 
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
 import type {
   LastEntryKind,
+  LiveSession,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -102,6 +104,8 @@ interface Scripted {
   hosted?: 'alive' | 'exited';
   /** The transcript keeps being written, as if a session were running in another window. */
   external?: boolean;
+  /** It is open in another window, whose agent says it is doing this. */
+  live?: LiveSession['status'];
 }
 
 // One of everything the view has to show. The rest of the sessions are generated.
@@ -111,9 +115,9 @@ const SCRIPTED: Scripted[] = [
   { project: 'billing-service', title: TITLES[2], lastEntry: 'tool_use', quietMs: 2 * MIN, ttlSeconds: 3600, touchedMs: 42 * MIN, hosted: 'alive' },
   { project: 'docs-site', title: TITLES[3], lastEntry: 'assistant_text', quietMs: 53 * MIN, ttlSeconds: 3600, touchedMs: 53 * MIN, hosted: 'alive' },
   { project: 'billing-service', title: TITLES[5], lastEntry: 'assistant_text', quietMs: 22 * MIN, ttlSeconds: 300, touchedMs: 22 * MIN, hosted: 'exited' },
-  { project: 'mobile-app', title: TITLES[4], lastEntry: 'tool_use', quietMs: 1_000, ttlSeconds: 300, touchedMs: 1_000, external: true },
-  { project: 'mobile-app', title: TITLES[6], lastEntry: 'assistant_text', quietMs: 3 * MIN, ttlSeconds: 300, touchedMs: 3 * MIN },
-  { project: 'docs-site', title: TITLES[7], lastEntry: 'assistant_text', quietMs: 25 * MIN, ttlSeconds: 3600, touchedMs: 25 * MIN },
+  { project: 'mobile-app', title: TITLES[4], lastEntry: 'tool_use', quietMs: 1_000, ttlSeconds: 300, touchedMs: 1_000, external: true, live: 'busy' },
+  { project: 'mobile-app', title: TITLES[6], lastEntry: 'assistant_text', quietMs: 3 * MIN, ttlSeconds: 300, touchedMs: 3 * MIN, live: 'idle' },
+  { project: 'docs-site', title: TITLES[7], lastEntry: 'assistant_text', quietMs: 25 * MIN, ttlSeconds: 3600, touchedMs: 25 * MIN, live: 'waiting' },
   { project: 'atlas-api', title: TITLES[8], lastEntry: 'assistant_text', quietMs: 35 * MIN, ttlSeconds: 300, touchedMs: 35 * MIN },
 ];
 
@@ -121,6 +125,8 @@ interface MockPty {
   info: PtyInfo;
   output: Uint8Array[];
   line: string;
+  /** The session running in it since `/clear`, or since an agent was started in it by hand. */
+  running?: string;
 }
 
 export interface MockOptions {
@@ -135,6 +141,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
 
   const sessions = new Map<string, SessionSummary>();
   const external = new Set<string>();
+  const live = new Map<string, LiveSession>();
   const ptys = new Map<string, MockPty>();
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
@@ -181,6 +188,16 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       cachedTokens: Math.round((summary.contextTokens ?? 0) * 0.95),
     };
     if (s.external) external.add(summary.id);
+    if (s.live) {
+      live.set(summary.id, {
+        sessionId: summary.id,
+        status: s.live,
+        statusSinceMs: t0 - s.quietMs,
+        cwd: summary.projectDir,
+        entrypoint: 'claude-vscode',
+        ptyId: null,
+      });
+    }
     if (s.hosted) {
       const ptyId = `mock-pty-${ptys.size + 1}`;
       const alive = s.hosted === 'alive';
@@ -263,9 +280,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     for (const h of exitHandlers) h({ ptyId: pty.info.ptyId, exitCode });
   }
 
+  function sessionIn(pty: MockPty): string | null {
+    return pty.running ?? pty.info.sessionId;
+  }
+
   /** The fake agent "writes its transcript": the session shows up in the next scan. */
   function touchSession(pty: MockPty, change: (s: SessionSummary) => void): void {
-    const id = pty.info.sessionId;
+    const id = sessionIn(pty);
     if (!id) return;
     const t = now();
     const s: SessionSummary = sessions.get(id) ?? {
@@ -294,7 +315,22 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
   }
 
   function runLine(pty: MockPty, line: string): void {
-    const prompt = pty.info.sessionId ? '> ' : '$ ';
+    if (line.trim() === '/clear' && sessionIn(pty)) {
+      pty.running = uuidFrom(rand);
+      emit(pty, '(no content)\r\n> ');
+      return;
+    }
+    if (line.trim() === 'claude' && !sessionIn(pty)) {
+      pty.running = uuidFrom(rand);
+      emit(pty, '\x1b[2m(mock agent started)\x1b[0m\r\n> ');
+      return;
+    }
+    if (line.trim() === 'exit' && !pty.info.sessionId && pty.running) {
+      pty.running = undefined;
+      emit(pty, '$ ');
+      return;
+    }
+    const prompt = sessionIn(pty) ? '> ' : '$ ';
     if (line.trim() === 'exit') {
       emit(pty, 'Session ended.\r\n');
       exit(pty, 0);
@@ -304,7 +340,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       emit(pty, prompt);
       return;
     }
-    if (!pty.info.sessionId) {
+    if (!sessionIn(pty)) {
       emit(pty, `mock: ${line}: nothing runs here\r\n${prompt}`);
       return;
     }
@@ -344,6 +380,16 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return structuredClone(
         modifiedSinceMs === undefined ? all : all.filter((s) => s.fileMtimeMs >= modifiedSinceMs),
       );
+    },
+
+    // The terminals here say nothing of what they are doing, so the transcript rules still show.
+    async sessionsLive() {
+      const inside = [...ptys.values()].flatMap((pty): LiveSession[] => {
+        const sessionId = sessionIn(pty);
+        if (!pty.info.alive || !sessionId) return [];
+        return [{ sessionId, status: 'unknown', statusSinceMs: null, cwd: pty.info.cwd, entrypoint: 'cli', ptyId: pty.info.ptyId }];
+      });
+      return structuredClone([...inside, ...live.values()]);
     },
 
     async sessionTranscript(_storeKey, id) {
@@ -402,7 +448,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
           }
         } else if (ch === '\x03') {
           pty.line = '';
-          emit(pty, `^C\r\n${pty.info.sessionId ? '> ' : '$ '}`);
+          emit(pty, `^C\r\n${sessionIn(pty) ? '> ' : '$ '}`);
         } else if (ch >= ' ') {
           pty.line += ch;
           emit(pty, ch);

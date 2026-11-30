@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
-import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
+import { AppConfigStore, defaultConfig } from '../config.svelte';
+import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
 import type { AppConfig, PtySnapshot, SessionSummary } from './types';
 
 const stores: SessionsStore[] = [];
+beforeEach(() => sessionStorage.clear());
 afterEach(() => {
   for (const s of stores.splice(0)) s.stop();
 });
@@ -960,7 +962,7 @@ describe('terminal output', () => {
 });
 
 describe('exit, end and close', () => {
-  const live = summary({ id: 's1', lastEntry: 'user' });
+  const live = summary({ id: 's1', lastEntry: 'user', lastActivityMs: T0 - 30_000 });
 
   it('marks a terminal ended with its exit code and reads the session as idle', async () => {
     const { store, api } = setup({ sessions: [live], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 's1' })] });
@@ -1101,7 +1103,7 @@ describe('what the status bar is told', () => {
     const hour = (touchedAgoMs: number) => ({ lastTouchMs: T0 - touchedAgoMs, ttlSeconds: 3600, cachedTokens: 1 });
     const { store } = setup({
       sessions: [
-        summary({ id: 'working-here', lastEntry: 'user', cache: hour(10 * 60_000) }),
+        summary({ id: 'working-here', lastEntry: 'user', lastActivityMs: T0 - 30_000, cache: hour(10 * 60_000) }),
         summary({ id: 'waiting-here', lastEntry: 'assistant_text', cache: hour(50 * 60_000) }),
         summary({ id: 'elsewhere', lastActivityMs: T0 - 5000, fileMtimeMs: T0 - 5000, cache: hour(59 * 60_000) }),
         summary({ id: 'idle', cache: hour(58 * 60_000) }),
@@ -1249,5 +1251,689 @@ describe('sidebar options', () => {
     await store.start();
     store.filter = 'docs';
     expect(store.tree.projects[0].sessions.map((s) => s.id)).toEqual(['b']);
+  });
+});
+
+describe('a launch that finishes late', () => {
+  function slow(api: FakeApi) {
+    const gate = deferred<void>();
+    const spawn = api.spawnImpl;
+    api.spawnImpl = async (req) => {
+      await gate.promise;
+      return spawn(req);
+    };
+    return gate;
+  }
+  const world = () => setup({
+    sessions: [summary({ id: 'past' }), summary({ id: 'live' })],
+    ptys: [ptyInfo({ ptyId: 'p-live', sessionId: 'live' })],
+  });
+
+  it('does not take a resumed session to the front when another tab was chosen meanwhile', async () => {
+    const { store, api } = world();
+    await store.start();
+    store.openSession('past');
+    const gate = slow(api);
+    const resuming = store.resume('past');
+    store.openSession('live');
+    const focus = store.focusTick;
+    gate.resolve();
+    await resuming;
+    expect(store.hostBySession.get('past')?.alive).toBe(true);
+    expect(store.tabs).toEqual([sessionTab('past'), sessionTab('live')]);
+    expect(store.selectedTab).toBe(sessionTab('live'));
+    expect(store.focusTick).toBe(focus);
+  });
+
+  it('nor a new one, which still gets its tab', async () => {
+    const { store, api } = world();
+    await store.start();
+    const gate = slow(api);
+    const starting = store.startSession({ cwd: 'C:/work/alpha', profileId: 'claude' });
+    store.openSession('live');
+    gate.resolve();
+    await starting;
+    expect(store.selectedTab).toBe(sessionTab('live'));
+    expect(store.tabs).toHaveLength(2);
+  });
+
+  it('does select it when nothing else was chosen', async () => {
+    const { store, api } = world();
+    await store.start();
+    store.openSession('live');
+    const gate = slow(api);
+    const resuming = store.resume('past');
+    gate.resolve();
+    await resuming;
+    expect(store.selectedTab).toBe(sessionTab('past'));
+  });
+
+  it('nor when the tab in front was chosen again, or its terminal used, meanwhile', async () => {
+    for (const use of [
+      (store: SessionsStore) => store.selectTab(sessionTab('live')),
+      (store: SessionsStore) => store.openSession('live'),
+      (store: SessionsStore) => store.noteUse('p-live'),
+    ]) {
+      const { store, api } = world();
+      await store.start();
+      store.openSession('live');
+      const gate = slow(api);
+      const resuming = store.resume('past');
+      await settle();
+      use(store);
+      gate.resolve();
+      await resuming;
+      expect(store.tabs).toEqual([sessionTab('live'), sessionTab('past')]);
+      expect(store.selectedTab).toBe(sessionTab('live'));
+    }
+  });
+
+  it('nor when the tab in front was closed meanwhile, which brought another one there', async () => {
+    const { store, api } = world();
+    await store.start();
+    store.openSession('live');
+    store.openTerminal('none');
+    const gate = slow(api);
+    const resuming = store.resume('past');
+    store.closeTab(terminalTab('none'));
+    gate.resolve();
+    await resuming;
+    expect(store.selectedTab).toBe(sessionTab('live'));
+  });
+
+  it('but a terminal that has ended is not in use', async () => {
+    const { store, api } = world();
+    await store.start();
+    store.openSession('live');
+    const gate = slow(api);
+    const resuming = store.resume('past');
+    await settle();
+    api.emitExit('p-live', 0);
+    store.noteUse('p-live');
+    gate.resolve();
+    await resuming;
+    expect(store.selectedTab).toBe(sessionTab('past'));
+  });
+});
+
+describe('live sessions', () => {
+  const tick = async (clock: FakeClock) => {
+    clock.advance(POLL_MS);
+    await settle();
+  };
+
+  it('are asked about with every poll, and decide the status', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'here', lastEntry: 'user' }), summary({ id: 'there' }), summary({ id: 'past' })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'here' })],
+    });
+    api.live = [
+      liveSession({ sessionId: 'here', status: 'idle', ptyId: 'p1' }),
+      liveSession({ sessionId: 'there', status: 'waiting', entrypoint: 'claude-vscode' }),
+    ];
+    await store.start();
+    await settle();
+    expect(store.statusOf('here')).toEqual({ status: 'waiting', reason: 'Your turn' });
+    expect(store.statusOf('there')).toEqual({ status: 'waiting', reason: 'Needs your answer, in another window' });
+    expect(store.statusOf('past').reason).toBe('Not running here');
+    expect(store.attention.waiting.map((s) => s.id).sort()).toEqual(['here', 'there']);
+
+    api.live = [liveSession({ sessionId: 'there', status: 'busy' })];
+    await tick(clock);
+    expect(api.callsTo('sessionsLive')).toHaveLength(2);
+    expect(store.statusOf('there')).toEqual({ status: 'working', reason: 'Active in another window' });
+  });
+
+  it('are optional: a rejection, an empty list or nonsense falls back to the transcripts, silently', async () => {
+    const { store, api, clock } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    api.live = [liveSession({ sessionId: 'a', status: 'busy', ptyId: 'p1' })];
+    await store.start();
+    await settle();
+    expect(store.statusOf('a').status).toBe('working');
+    for (const impl of [async () => Promise.reject('unknown command'), async () => [], async () => null as never, async () => [null, 7, {}] as never]) {
+      api.liveImpl = impl;
+      await tick(clock);
+      expect(store.statusOf('a')).toEqual({ status: 'waiting', reason: 'Your turn' });
+      expect(store.scanError).toBeNull();
+      api.liveImpl = async () => structuredClone(api.live);
+      await tick(clock);
+      expect(store.statusOf('a').status).toBe('working');
+    }
+  });
+
+  it('never hold up the scans, and are not asked about twice at once', async () => {
+    const { store, api, clock } = setup();
+    api.liveImpl = () => new Promise(() => {});
+    await store.start();
+    await tick(clock);
+    await tick(clock);
+    expect(scans(api)).toHaveLength(3);
+    expect(api.callsTo('sessionsLive')).toHaveLength(1);
+  });
+
+  it('after /clear, the terminal, its tab and its row follow the new session', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'old', fileMtimeMs: T0 - 1000, lastActivityMs: T0 - 1000 }), summary({ id: 'x' })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'old', title: 'Fix the login bug' })],
+      config: { ui: { sessions: { openTabs: ['s:old', 's:x'], selectedTab: 's:old' } } },
+    });
+    api.live = [liveSession({ sessionId: 'old', ptyId: 'p1' })];
+    await store.start();
+    await settle();
+    expect(store.selected?.pty?.ptyId).toBe('p1');
+
+    api.live = [liveSession({ sessionId: 'fresh', status: 'idle', statusSinceMs: T0, ptyId: 'p1', cwd: 'C:/work/alpha' })];
+    await tick(clock);
+    expect(store.tabs).toEqual(['s:fresh', 's:x']);
+    expect(store.selected).toMatchObject({ kind: 'session', sessionId: 'fresh', title: 'New session', pty: { ptyId: 'p1', alive: true } });
+    expect(store.provisional.map((s) => s.id)).toEqual(['fresh']);
+    expect(store.hostBySession.has('old')).toBe(false);
+    // The old one is past at once, although its transcript was written seconds ago.
+    expect(store.statusOf('old')).toEqual({ status: 'idle', reason: 'Not running here' });
+    expect(store.attention.waiting.map((s) => s.id)).toEqual(['fresh']);
+
+    // The one running here is not started a second time; the old one can be resumed.
+    await store.resume('fresh');
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    await store.resume('old');
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+
+    // Input, size and exit still belong to the same terminal, and it stays with the new session.
+    api.emitExit('p1', 0);
+    expect(store.statusOf('fresh').reason).toBe('Ended');
+    api.live = [];
+    await tick(clock);
+    expect(store.hostBySession.get('fresh')?.ptyId).toBe('p1');
+  });
+
+  it('after /resume, joins the tab that session already had', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'old' }), summary({ id: 'other', title: 'Another' })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'old' })],
+      config: { ui: { sessions: { openTabs: ['s:other', 's:old'], selectedTab: 's:old' } } },
+    });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'other', ptyId: 'p1' })];
+    await tick(clock);
+    expect(store.tabs).toEqual(['s:other']);
+    expect(store.selected).toMatchObject({ sessionId: 'other', title: 'Another', pty: { ptyId: 'p1' } });
+  });
+
+  it('a plain terminal becomes the host of an agent started in it by hand, until that ends', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'byhand', projectDir: 'C:/work/beta', fileMtimeMs: T0 - 500, lastActivityMs: T0 - 500 })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: null, profileId: 'shell', title: 'Terminal', cwd: 'C:/work/alpha' })],
+      config: { ui: { sessions: { openTabs: ['t:p1'], selectedTab: 't:p1' } } },
+    });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'byhand', status: 'waiting', ptyId: 'p1', cwd: 'C:/work/beta' })];
+    await tick(clock);
+    expect(store.tabs).toEqual(['s:byhand']);
+    expect(store.selected).toMatchObject({ kind: 'session', pty: { ptyId: 'p1' } });
+    expect(store.terminals).toEqual([]);
+    expect(store.statusOf('byhand')).toEqual({ status: 'waiting', reason: 'Needs your answer' });
+
+    // One poll without it could be a record caught half written.
+    api.live = [];
+    await tick(clock);
+    expect(store.tabs).toEqual(['s:byhand']);
+    await tick(clock);
+    expect(store.tabs).toEqual(['t:p1']);
+    expect(store.terminals).toMatchObject([{ ptyId: 'p1', title: 'Terminal', sessionId: null }]);
+    expect(store.statusOf('byhand').reason).toBe('Not running here');
+  });
+
+  it('a new session by hand is listed in the folder it runs in', async () => {
+    const { store, api, clock } = setup({ ptys: [ptyInfo({ ptyId: 'p1', sessionId: null, cwd: 'C:/work/alpha' })] });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'n1', ptyId: 'p1', cwd: 'C:/work/beta' })];
+    await tick(clock);
+    expect(store.provisional).toMatchObject([{ id: 'n1', projectDir: 'C:/work/beta', title: 'New session' }]);
+  });
+
+  it('an agent started by the agent in a terminal does not take the terminal over', async () => {
+    const { store, api, clock } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'nested', ptyId: 'p1', entrypoint: 'sdk-cli' }), liveSession({ sessionId: 'a', ptyId: 'p1' })];
+    await tick(clock);
+    expect(store.ptys[0].sessionId).toBe('a');
+    // Cleared while the nested one runs: the interactive one is followed.
+    api.live = [liveSession({ sessionId: 'nested', ptyId: 'p1', entrypoint: 'sdk-cli' }), liveSession({ sessionId: 'b', ptyId: 'p1' })];
+    await tick(clock);
+    expect(store.ptys[0].sessionId).toBe('b');
+  });
+
+  describe('an agent started by the agent in a terminal', () => {
+    const nested = (over = {}) => liveSession({ sessionId: 'nested', ptyId: 'p1', entrypoint: 'sdk-cli', ...over });
+    const own = (sessionId = 'a') => liveSession({ sessionId, ptyId: 'p1' });
+    const world = () => setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+
+    it('does not take it over when the main one is missing for a poll', async () => {
+      const { store, api, clock } = world();
+      await store.start();
+      store.openSession('a');
+      for (const list of [[nested()], [own(), nested()], [nested()], [own(), nested()]]) {
+        api.live = list;
+        await tick(clock);
+        expect(store.ptys[0].sessionId).toBe('a');
+        expect(store.tabs).toEqual(['s:a']);
+      }
+      await store.resume('a');
+      expect(api.callsTo('ptySpawn')).toEqual([]);
+    });
+
+    it('not even when it reports being started from the command line, as it may have inherited', async () => {
+      const { store, api, clock } = world();
+      const cli = nested({ entrypoint: 'cli' });
+      await store.start();
+      for (const list of [[own(), cli], [cli], [own(), cli]]) {
+        api.live = list;
+        await tick(clock);
+        expect(store.ptys[0].sessionId).toBe('a');
+      }
+      // Cleared while that one runs.
+      api.live = [cli, own('b')];
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('b');
+    });
+
+    it('gives it back when it took it over after all, as soon as the main one is there again', async () => {
+      const { store, api, clock } = world();
+      await store.start();
+      store.openSession('a');
+      api.live = [nested({ entrypoint: 'cli' })]; // never seen beside the main one: looks like /clear
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('nested');
+      api.live = [nested({ entrypoint: 'cli' }), own()];
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('a');
+      expect(store.tabs).toEqual(['s:a']);
+      api.live = [nested({ entrypoint: 'cli' })];
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('a');
+    });
+
+    it('does, in a terminal of its own, once the main one is gone for good', async () => {
+      const { store, api, clock } = world();
+      await store.start();
+      api.live = [own(), nested()];
+      await tick(clock);
+      api.live = [nested()];
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('a');
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('nested');
+    });
+
+    it('nor when neither says it was started from the command line', async () => {
+      const { store, api, clock } = world();
+      const main = (sessionId: string) => liveSession({ sessionId, ptyId: 'p1', entrypoint: null });
+      await store.start();
+      for (const list of [[nested()], [nested()], [main('a'), nested()]]) {
+        api.live = list;
+        await tick(clock);
+      }
+      expect(store.ptys[0].sessionId).toBe('a');
+      api.live = [main('b'), nested()]; // cleared
+      await tick(clock);
+      await tick(clock);
+      expect(store.ptys[0].sessionId).toBe('b');
+    });
+
+    it('nor when it goes on with a session that was cleared before', async () => {
+      const { store, api, clock } = world();
+      await store.start();
+      for (const list of [[own('a')], [own('b')], [own('b'), nested({ sessionId: 'a' })]]) {
+        api.live = list;
+        await tick(clock);
+      }
+      expect(store.ptys[0].sessionId).toBe('b');
+    });
+
+    it('nor a terminal in which the main one was started by hand', async () => {
+      const { store, api, clock } = setup({ ptys: [ptyInfo({ ptyId: 'p1', sessionId: null, title: 'Terminal' })] });
+      await store.start();
+      for (const list of [[own()], [own(), nested()], [nested()], [own(), nested()]]) {
+        api.live = list;
+        await tick(clock);
+        expect(store.ptys[0].sessionId).toBe('a');
+      }
+      api.live = [];
+      await tick(clock);
+      await tick(clock);
+      expect(store.ptys[0]).toMatchObject({ sessionId: null, title: 'Terminal' });
+    });
+  });
+
+  it('two terminals that exchange sessions are both followed, and keep their places', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'a', title: 'A' }), summary({ id: 'b', title: 'B' })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' }), ptyInfo({ ptyId: 'p2', sessionId: 'b' })],
+      config: { ui: { sessions: { openTabs: ['s:a', 's:b'], selectedTab: 's:a' } } },
+    });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'a', ptyId: 'p2' }), liveSession({ sessionId: 'b', ptyId: 'p1', status: 'busy' })];
+    await tick(clock);
+    expect(store.ptys.map((p) => [p.ptyId, p.sessionId, p.title])).toEqual([['p1', 'b', 'B'], ['p2', 'a', 'A']]);
+    expect(store.tabs).toEqual(['s:b', 's:a']);
+    expect(store.selected?.pty?.ptyId).toBe('p1');
+    expect(store.statusOf('b').status).toBe('working');
+    expect(store.hostBySession.get('a')?.ptyId).toBe('p2');
+  });
+
+  it('a terminal moves to a session that another one is leaving in the same moment', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'a' }), summary({ id: 'b' })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' }), ptyInfo({ ptyId: 'p2', sessionId: 'b' })],
+      config: { ui: { sessions: { openTabs: ['s:a', 's:b'], selectedTab: 's:b' } } },
+    });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'b', ptyId: 'p1' }), liveSession({ sessionId: 'c', ptyId: 'p2' })];
+    await tick(clock);
+    expect(store.ptys.map((p) => p.sessionId)).toEqual(['b', 'c']);
+    expect(store.tabs).toEqual(['s:b', 's:c']);
+    expect(store.selected?.pty?.ptyId).toBe('p2');
+  });
+
+  it('never leaves two running terminals on one tab', async () => {
+    const { store, api, clock } = setup({
+      sessions: [summary({ id: 'a' }), summary({ id: 'b' })],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' }), ptyInfo({ ptyId: 'p2', sessionId: 'b' })],
+    });
+    await store.start();
+    api.live = [liveSession({ sessionId: 'b', ptyId: 'p1' })];
+    await tick(clock);
+    expect(store.ptys.map((p) => p.sessionId)).toEqual(['a', 'b']);
+  });
+
+  it('resuming one that runs elsewhere asks first', async () => {
+    const { store, api } = setup({ sessions: [summary({ id: 'there', title: 'Port it' })] });
+    api.live = [liveSession({ sessionId: 'there' })];
+    await store.start();
+    await settle();
+    expect(store.runningElsewhere('there')).toBe(true);
+    let resuming = store.resume('there');
+    await settle();
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.resumePrompt).toMatchObject({ title: 'Port it' });
+    store.resumePrompt!.answer(false);
+    await resuming;
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.resumePrompt).toBeNull();
+    expect(store.tabErrors).toEqual({});
+
+    resuming = store.resume('there');
+    await settle();
+    store.resumePrompt!.answer(true);
+    await resuming;
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+  });
+
+  it('knows of one that ended here and went on elsewhere by its transcript alone', async () => {
+    const { store, api, clock } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    await store.start();
+    api.sessions = [summary({ id: 'a', lastEntry: 'assistant_text', fileMtimeMs: T0 - 100, lastActivityMs: T0 - 100 })];
+    await tick(clock);
+    api.emitExit('p1', 0);
+    // Its own last words are not a reason to ask.
+    expect(store.statusOf('a').reason).toBe('Ended');
+    expect(store.runningElsewhere('a')).toBe(false);
+
+    clock.advance(600_000);
+    await settle();
+    api.sessions = [summary({ id: 'a', lastEntry: 'tool_use', fileMtimeMs: clock.now() - 100, lastActivityMs: clock.now() - 100 })];
+    await tick(clock);
+    expect(store.statusOf('a')).toEqual({ status: 'working', reason: 'Active in another window' });
+    expect(store.attention.working.map((s) => s.id)).toEqual(['a']);
+    expect(store.runningElsewhere('a')).toBe(true);
+  });
+
+  it('takes a question nobody answered as a no when the view goes away', async () => {
+    const { store, api } = setup({ sessions: [summary({ id: 'there' })] });
+    api.live = [liveSession({ sessionId: 'there', status: 'unknown' })];
+    await store.start();
+    await settle();
+    const resuming = store.resume('there');
+    expect(store.resumePrompt).not.toBeNull();
+    store.stop();
+    await resuming;
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+  });
+
+  it('a record not yet gone for a terminal that has just ended is not another window', async () => {
+    const { store, api } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    api.live = [liveSession({ sessionId: 'a', status: 'busy', ptyId: 'p1' })];
+    await store.start();
+    await settle();
+    api.emitExit('p1', 0);
+    expect(store.statusOf('a')).toEqual({ status: 'idle', reason: 'Ended' });
+    await store.resume('a');
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+  });
+
+  it('nor after its tab has been closed', async () => {
+    const { store, api } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    api.live = [liveSession({ sessionId: 'a', status: 'busy', ptyId: 'p1' })];
+    await store.start();
+    await settle();
+    store.openSession('a');
+    api.emitExit('p1', 0);
+    store.closeTab(sessionTab('a'));
+    expect(store.statusOf('a')).toEqual({ status: 'idle', reason: 'Not running here' });
+    expect(store.runningElsewhere('a')).toBe(false);
+    const resuming = store.resume('a');
+    expect(store.resumePrompt).toBeNull();
+    await resuming;
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+  });
+
+  it('are forgotten while a call goes unanswered, and its late answer does not count', async () => {
+    const { store, api, clock } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'a' })] });
+    api.live = [liveSession({ sessionId: 'a', status: 'busy', ptyId: 'p1' })];
+    await store.start();
+    await settle();
+    expect(store.statusOf('a').reason).toBe('Busy');
+    const gate = deferred<void>();
+    api.liveImpl = () => gate.promise.then(() => [liveSession({ sessionId: 'old', ptyId: 'p1' })]);
+    await tick(clock);
+    expect(store.statusOf('a').reason).toBe('Busy'); // it may just be slow
+    for (let i = 0; i < 5; i++) await tick(clock);
+    expect(store.statusOf('a')).toEqual({ status: 'waiting', reason: 'Your turn' });
+    expect(api.callsTo('sessionsLive')).toHaveLength(2);
+    gate.resolve();
+    await settle();
+    expect(store.ptys[0].sessionId).toBe('a');
+    api.liveImpl = async () => structuredClone(api.live);
+    await tick(clock);
+    expect(store.statusOf('a').reason).toBe('Busy');
+  });
+});
+
+describe('resuming a session that was cut off', () => {
+  it('waits for the operator instead of claiming to work', async () => {
+    const { store, clock } = setup({ sessions: [summary({ id: 'a', lastEntry: 'user', lastActivityMs: T0 - 86_400_000 })] });
+    await store.start();
+    await store.resume('a');
+    expect(store.statusOf('a')).toEqual({ status: 'waiting', reason: 'Resumed' });
+    clock.advance(3_600_000);
+    expect(store.attention).toMatchObject({ working: [], waiting: [{ id: 'a' }] });
+  });
+});
+
+describe('a transcript that could not be read for a moment', () => {
+  const blank = (over: Partial<SessionSummary>) =>
+    summary({ title: null, lastPrompt: null, projectDir: '', gitBranch: null, model: null, permissionMode: null, startedAtMs: null, lastEntry: null, lastStopReason: null, contextTokens: null, totalCostUsd: null, ...over });
+
+  it('does not replace what is known about the session', async () => {
+    const good = summary({ id: 'a', fileMtimeMs: T0 - 5000, lastActivityMs: T0 - 5000 });
+    const { store, api, clock } = setup({ sessions: [good] });
+    await store.start();
+    api.scanImpl = async () => [blank({ id: 'a', fileMtimeMs: T0, lastActivityMs: T0 })];
+    clock.advance(POLL_MS);
+    await settle();
+    expect(store.byId.get('a')).toMatchObject({ title: 'Fix the login bug', projectDir: 'C:/work/alpha' });
+  });
+
+  it('is asked for again, although newer files have been seen since', async () => {
+    const a = { id: 'a', fileMtimeMs: T0 - 60_000, lastActivityMs: T0 - 60_000 };
+    const { store, api, clock } = setup({ sessions: [blank(a), summary({ id: 'b', fileMtimeMs: T0, lastActivityMs: T0 })] });
+    await store.start();
+    expect(store.byId.get('a')?.projectDir).toBe('');
+    api.sessions = [summary(a), api.sessions[1]];
+    for (let i = 0; i < 4; i++) {
+      clock.advance(POLL_MS);
+      await settle();
+    }
+    expect(store.byId.get('a')).toMatchObject({ title: 'Fix the login bug', projectDir: 'C:/work/alpha' });
+    // Then the polls are back to what has changed lately.
+    clock.advance(POLL_MS);
+    await settle();
+    expect(scans(api).at(-1)).toBe(T0 - SCAN_SLACK_MS);
+  });
+
+  it('is not asked for over and over when there is nothing in it', async () => {
+    const { api, clock, store } = setup({ sessions: [blank({ id: 'a', fileMtimeMs: T0 - 60_000 }), summary({ id: 'b', fileMtimeMs: T0 })] });
+    await store.start();
+    for (let i = 0; i < 400; i++) {
+      clock.advance(POLL_MS);
+      for (let turn = 0; turn < 20; turn++) await null;
+    }
+    const wide = scans(api).slice(1).filter((since) => (since as number) < T0 - SCAN_SLACK_MS);
+    expect(wide.length).toBeGreaterThan(3);
+    expect(wide.length).toBeLessThan(12);
+  });
+});
+
+describe('a config that could not be read at first', () => {
+  it('brings the saved layout back once it can be, without saving over it', async () => {
+    const saved: AppConfig = {
+      ...defaultConfig(),
+      workspaces: [{ path: 'C:/work/alpha', name: null, pinned: true, hidden: false }],
+      ui: { sessions: { sidebarWidth: 333, inspectorOpen: false, collapsed: ['c:/x'], openTabs: ['s:a'], selectedTab: 's:a' } },
+    };
+    let fail = true;
+    const sets: AppConfig[] = [];
+    const config = new AppConfigStore(
+      {
+        get: async () => {
+          if (fail) throw new Error('locked');
+          return structuredClone(saved);
+        },
+        set: async (c) => void sets.push(structuredClone(c)),
+      },
+      0,
+      [],
+    );
+    const clock = new FakeClock();
+    const api = fakeApi({ sessions: [summary({ id: 'a' }), summary({ id: 'b' })], now: () => clock.now() });
+    const store = new SessionsStore({ api, clock, config });
+    stores.push(store);
+    await store.start();
+    store.openSession('b');
+    await settle();
+    expect(sets).toEqual([]);
+
+    fail = false;
+    await config.retry();
+    await settle();
+    expect(store.tabs).toEqual(['s:a', 's:b']);
+    expect(store.selectedTab).toBe('s:b'); // what the operator has in front stays there
+    expect(store.sidebarWidth).toBe(333);
+    expect(store.inspectorOpen).toBe(false);
+    expect(store.workspaces).toEqual(saved.workspaces);
+    store.selectTab('s:a');
+    await settle();
+    expect((sets.at(-1)!.ui.sessions as { openTabs: string[] }).openTabs).toEqual(['s:a', 's:b']);
+    expect(sets.at(-1)!.workspaces).toEqual(saved.workspaces);
+  });
+});
+
+describe('the size a terminal is laid out at before it is shown', () => {
+  it('is the one its process was started with, then the last one it was given', async () => {
+    const { store } = setup({ ptys: [ptyInfo({ ptyId: 'p1' })] });
+    await store.start();
+    expect(store.sizeOf('p1')).toBeUndefined();
+    store.resize('p1', 120, 40);
+    expect(store.sizeOf('p1')).toEqual({ cols: 120, rows: 40 });
+    await store.startSession({ cwd: 'C:/work/alpha', profileId: 'shell' });
+    expect(store.sizeOf('id-1')).toEqual({ cols: 120, rows: 40 });
+  });
+
+  it('is still known after the window is reloaded', async () => {
+    const first = setup({ ptys: [ptyInfo({ ptyId: 'p1' }), ptyInfo({ ptyId: 'p2' })] });
+    await first.store.start();
+    first.store.resize('p1', 120, 40);
+    first.store.resize('p2', 100, 31);
+    first.store.stop();
+
+    const again = setup({ ptys: [ptyInfo({ ptyId: 'p1' })] });
+    await again.store.start();
+    expect(again.store.sizeOf('p1')).toEqual({ cols: 120, rows: 40 });
+    // What is gone is not kept for ever.
+    again.store.resize('p1', 90, 20);
+    expect(sessionStorage.getItem('command-center.pty-sizes')).not.toContain('p2');
+  });
+
+  it('ignores a stored size that is not one', async () => {
+    for (const stored of ['nope', '[]', '{"p1":[0,0]}', '{"p1":["a",1]}', '{"p1":[1e9,1e9]}', 'null']) {
+      sessionStorage.setItem('command-center.pty-sizes', stored);
+      const { store } = setup({ ptys: [ptyInfo({ ptyId: 'p1' })] });
+      await store.start();
+      expect(store.sizeOf('p1'), stored).toBeUndefined();
+    }
+  });
+});
+
+describe('hidden folders', () => {
+  const hidden = { workspaces: [{ path: 'C:/work/alpha', name: null, pinned: false, hidden: true }] };
+
+  it('come back when a session is resumed in them', async () => {
+    const { store } = setup({ sessions: [summary({ id: 'a' })], config: hidden });
+    await store.start();
+    await store.resume('a');
+    store.closeTab(sessionTab('a'));
+    expect(store.tree.projects.flatMap((p) => p.sessions.map((s) => s.id))).toEqual(['a']);
+    expect(store.workspaceFor('C:/work/alpha')?.hidden).toBe(false);
+  });
+
+  it('keep a running terminal in reach after its tab is closed, and nothing once it has ended', async () => {
+    const { store, api } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1' })] });
+    await store.start();
+    store.openTerminal('p1');
+    store.hideFolder('C:/work/alpha');
+    store.closeTab(terminalTab('p1'));
+    expect(store.tree.projects).toMatchObject([{ hidden: true, sessions: [], terminals: [{ ptyId: 'p1' }] }]);
+    api.emitExit('p1', 0);
+    expect(store.tree.projects).toEqual([]);
+  });
+});
+
+describe('pinning a hidden folder', () => {
+  it('brings it back for good', async () => {
+    const { store, api } = setup({ sessions: [summary({ id: 'a' })], ptys: [ptyInfo({ ptyId: 'p1' })] });
+    await store.start();
+    store.hideFolder('C:/work/alpha');
+    store.setPinned('C:/work/alpha', true);
+    api.emitExit('p1', 0);
+    expect(store.tree.projects).toMatchObject([{ pinned: true, hidden: false, sessions: [{ id: 'a' }] }]);
+    store.hideFolder('C:/work/alpha');
+    store.setPinned('C:/work/alpha', false);
+    expect(store.workspaceFor('C:/work/alpha')).toMatchObject({ pinned: false, hidden: true });
+  });
+});
+
+describe('consent and look-alike hosts', () => {
+  it('asks again for a name that only looks like the allowed one', async () => {
+    const { store, api } = setup({
+      sessions: [summary({ id: 'ok', projectDir: '//backup/share' }), summary({ id: 'evil', projectDir: '//bac\u212aup/share' })],
+    });
+    await store.start();
+    const resuming = store.resume('ok');
+    store.networkPrompt!.answer(true);
+    await resuming;
+    void store.resume('evil');
+    await settle();
+    expect(store.networkPrompt).not.toBeNull();
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
   });
 });

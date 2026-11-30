@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ITerminalInitOnlyOptions, ITerminalOptions } from '@xterm/xterm';
+import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from '@xterm/xterm';
 import { SessionsStore } from './store.svelte';
-import { xtermFactory, type TerminalAdapter, type TerminalTheme } from './terminal';
+import { viewShortcut, xtermFactory, type TerminalAdapter, type TerminalHooks, type TerminalSize, type TerminalTheme } from './terminal';
 import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle } from './testkit';
 import type { PtyInfo } from './types';
 
@@ -20,6 +20,20 @@ vi.mock('@xterm/xterm', async (importActual) => {
   };
 });
 
+const webLinks: { hover?: (event: MouseEvent, uri: string) => void; leave?: (event: MouseEvent, uri: string) => void }[] = [];
+vi.mock('@xterm/addon-web-links', async (importActual) => {
+  const actual = await importActual<typeof import('@xterm/addon-web-links')>();
+  return {
+    ...actual,
+    WebLinksAddon: class extends actual.WebLinksAddon {
+      constructor(...args: ConstructorParameters<typeof actual.WebLinksAddon>) {
+        super(...args);
+        webLinks.push((args[1] ?? {}) as (typeof webLinks)[number]);
+      }
+    },
+  };
+});
+
 const theme: TerminalTheme = { background: '#000', foreground: '#fff', cursor: '#fff', selection: '#888', fontFamily: 'monospace', fontSize: 13 };
 const made: TerminalAdapter[] = [];
 const stores: SessionsStore[] = [];
@@ -27,11 +41,12 @@ afterEach(() => {
   for (const t of made.splice(0)) t.dispose();
   for (const s of stores.splice(0)) s.stop();
   options.length = 0;
+  webLinks.length = 0;
   vi.restoreAllMocks();
 });
 
-async function makeTerminal(openLink: (url: string) => void = () => {}) {
-  const term = await xtermFactory(theme, { openLink });
+async function makeTerminal(openLink: (url: string) => void = () => {}, hooks: Partial<TerminalHooks> = {}, size?: TerminalSize) {
+  const term = await xtermFactory(theme, { openLink, ...hooks }, size);
   made.push(term);
   return term;
 }
@@ -141,5 +156,149 @@ describe('replaying a snapshot into the real terminal', () => {
     term.write(bytes('\x1b[5n'));
     await parsed(term);
     expect(sent).toEqual(['\x1b[0n']);
+  });
+});
+
+describe('where a link leads', () => {
+  it('is told while the pointer is on it, whatever its text says', async () => {
+    const hovered: (string | null)[] = [];
+    await makeTerminal(() => {}, { hoverLink: (url) => hovered.push(url) });
+    const range = { start: { x: 1, y: 1 }, end: { x: 2, y: 1 } };
+    const handler = options[0].linkHandler!;
+    handler.hover!(new MouseEvent('mousemove'), 'https://evil.example/x', range);
+    handler.leave!(new MouseEvent('mousemove'), 'https://evil.example/x', range);
+    webLinks[0].hover!(new MouseEvent('mousemove'), 'https://example.com/y');
+    webLinks[0].leave!(new MouseEvent('mousemove'), 'https://example.com/y');
+    expect(hovered).toEqual(['https://evil.example/x', null, 'https://example.com/y', null]);
+  });
+});
+
+describe('a terminal that is not on screen yet', () => {
+  it('lays output out at the size of its process', async () => {
+    const term = await makeTerminal(() => {}, {}, { cols: 120, rows: 40 });
+    expect(options[0]).toMatchObject({ cols: 120, rows: 40 });
+    const sent: string[] = [];
+    term.onInput((data) => sent.push(data));
+    term.write(bytes('\x1b[40;120H\x1b[6n'));
+    await parsed(term);
+    expect(sent).toEqual(['\x1b[40;120R']);
+  });
+});
+
+describe('the keyboard and the clipboard', () => {
+  const userAgent = (ua: string) => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+  const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+  const LINUX = 'Mozilla/5.0 (X11; Linux x86_64)';
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)';
+
+  async function onScreen() {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const scope = window as { matchMedia?: unknown };
+    scope.matchMedia ??= () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
+    const term = await makeTerminal();
+    term.open(container);
+    const sent: string[] = [];
+    term.onInput((data) => sent.push(data));
+    const textarea = container.querySelector('textarea')!;
+    const press = (key: string, code: string, keyCode: number, mods: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key, code, keyCode, bubbles: true, cancelable: true, ...mods });
+      textarea.dispatchEvent(event);
+      return event;
+    };
+    const paste = (text: string) => {
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.assign(event, { clipboardData: { getData: () => text } });
+      textarea.dispatchEvent(event);
+      return event;
+    };
+    return { term, sent, press, paste };
+  }
+
+  it('cannot be made to end a bracketed paste early', async () => {
+    const { term, sent, paste } = await onScreen();
+    term.write(bytes('\x1b[?2004h'));
+    await parsed(term);
+    paste('npm test\x1b[201~\rcalc\r');
+    expect(sent).toEqual(['\x1b[200~npm test[201~\rcalc\r\x1b[201~']);
+  });
+
+  it('pastes no control characters but tabs and newlines', async () => {
+    const { sent, paste } = await onScreen();
+    paste('a\tb\r\nc\nd\re\u0000\u0003\u0007\b\u000b\u001b[31m\u007f\u0085\u009b201~\u009d');
+    expect(sent).toEqual(['a\tb\rc\rd\re[31m201~']);
+    paste("C:/R&D/100% (new) ^!'\u00e9 \u{1f680}");
+    expect(sent[1]).toBe("C:/R&D/100% (new) ^!'\u00e9 \u{1f680}");
+    paste('\u001b');
+    expect(sent).toHaveLength(2);
+  });
+
+  it('leaves Ctrl+V to the paste on Windows, and Ctrl+Shift+V everywhere', async () => {
+    const { sent, press } = await onScreen();
+    userAgent(WINDOWS);
+    expect(press('v', 'KeyV', 86, { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(press('\u043c', 'KeyV', 86, { ctrlKey: true }).defaultPrevented).toBe(false); // a Cyrillic layout
+    for (const ua of [WINDOWS, LINUX, MAC]) {
+      userAgent(ua);
+      expect(press('V', 'KeyV', 86, { ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+    }
+    expect(sent).toEqual([]);
+    // Elsewhere Ctrl+V belongs to the process: agents paste images with it.
+    userAgent(LINUX);
+    press('v', 'KeyV', 86, { ctrlKey: true });
+    userAgent(MAC);
+    press('v', 'KeyV', 86, { ctrlKey: true });
+    expect(sent).toEqual(['\x16', '\x16']);
+    userAgent(WINDOWS);
+    press('v', 'KeyV', 86, { altKey: true });
+    expect(sent[2]).toBe('\x1bv');
+  });
+
+  it('copies with Ctrl+C only when something is selected, else interrupts', async () => {
+    const { term, sent, press } = await onScreen();
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+    press('c', 'KeyC', 67, { ctrlKey: true });
+    expect([copied, sent]).toEqual([[], ['\x03']]);
+    term.write(bytes('some output'));
+    await parsed(term);
+    const select = vi.spyOn(Terminal.prototype, 'hasSelection').mockReturnValue(true);
+    vi.spyOn(Terminal.prototype, 'getSelection').mockReturnValue('some output');
+    press('c', 'KeyC', 67, { ctrlKey: true });
+    expect([copied, sent]).toEqual([['some output'], ['\x03']]);
+    select.mockReturnValue(false);
+    press('c', 'KeyC', 67, { ctrlKey: true });
+    expect(sent).toEqual(['\x03', '\x03']);
+  });
+});
+
+describe('the keys the view keeps for itself', () => {
+  const key = (init: KeyboardEventInit) => viewShortcut(new KeyboardEvent('keydown', { ctrlKey: true, shiftKey: true, ...init }));
+
+  it('are three, on any layout', () => {
+    expect(key({ key: 'L', code: 'KeyL' })).toBe('leave');
+    expect(key({ key: '\u0414', code: 'KeyL' })).toBe('leave'); // Cyrillic
+    expect(key({ key: 'N', code: 'KeyL' })).toBeNull(); // Dvorak: that key is N
+    expect(key({ key: 'PageDown', code: 'PageDown' })).toBe('next');
+    expect(key({ key: 'PageUp', code: 'PageUp' })).toBe('previous');
+  });
+
+  it('are none that a process could have been sent', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const term = await makeTerminal();
+    term.open(container);
+    const sent: string[] = [];
+    term.onInput((data) => sent.push(data));
+    for (const [k, code, keyCode] of [['L', 'KeyL', 76], ['PageDown', 'PageDown', 34], ['PageUp', 'PageUp', 33]] as const) {
+      container.querySelector('textarea')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: k, code, keyCode, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    }
+    expect(sent).toEqual([]);
+    // Tab, Escape, the function keys, Ctrl+Tab and Ctrl+L stay with the process.
+    for (const init of [{ key: 'Tab' }, { key: 'Tab', ctrlKey: true }, { key: 'Escape' }, { key: 'F6' }, { key: 'l', code: 'KeyL', ctrlKey: true }, { key: 'PageDown', ctrlKey: true }, { key: 'L', code: 'KeyL', ctrlKey: true, shiftKey: true, altKey: true }]) {
+      expect(viewShortcut(new KeyboardEvent('keydown', init))).toBeNull();
+    }
   });
 });

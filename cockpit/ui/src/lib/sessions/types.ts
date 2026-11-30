@@ -6,6 +6,7 @@
 //
 // Commands
 //   sessions_scan      { modifiedSinceMs?: number }                 -> SessionSummary[]
+//   sessions_live      {}                                           -> LiveSession[]
 //   session_transcript { storeKey: string, id: string, maxEntries?: number } -> TranscriptEntry[]
 //   pty_spawn          { req: PtySpawnRequest }                     -> PtyInfo
 //   pty_write          { ptyId: string, data: string }              -> void   (data is UTF-8 text)
@@ -74,6 +75,25 @@ export interface SessionSummary {
   /** Input, cache-read and cache-write tokens of the last request: the context size. */
   contextTokens: number | null;
   totalCostUsd: number | null;
+}
+
+export type LiveStatus = 'busy' | 'idle' | 'waiting' | 'unknown';
+
+/**
+ * A session some agent process on this machine is running right now, in this app or outside it,
+ * as that process reports it. Undocumented by the agent, so it is extra: without it (the command
+ * fails, or the list is empty) status comes from the transcripts alone.
+ */
+export interface LiveSession {
+  sessionId: string;
+  status: LiveStatus;
+  /** Since when it has had this status. */
+  statusSinceMs: number | null;
+  cwd: string;
+  /** How it was started: `cli`, `claude-vscode` and so on. */
+  entrypoint: string | null;
+  /** The terminal of this app it runs in, whatever session that terminal was started for. */
+  ptyId: string | null;
 }
 
 export type TranscriptBlock =

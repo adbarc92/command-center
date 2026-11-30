@@ -3,7 +3,7 @@ import { rowReadout } from './cache';
 import { decodeBase64 } from './format';
 import { createMockApi } from './mock';
 import { SessionsStore } from './store.svelte';
-import { FakeClock, memoryConfig, T0 } from './testkit';
+import { FakeClock, memoryConfig, settle, T0 } from './testkit';
 import { RECENT_WINDOW_MS } from './tree';
 
 // The mock is what the view is developed against, so it has to keep showing every state.
@@ -21,6 +21,7 @@ async function startOnMock() {
   const store = new SessionsStore({ api, clock, config: memoryConfig().store });
   stores.push(store);
   await store.start();
+  await settle();
   return { api, store, clock };
 }
 
@@ -45,6 +46,8 @@ describe('the mock backend', () => {
       'working: Active in another window',
       'waiting: Your turn',
       'waiting: May be waiting for your approval',
+      'waiting: Needs your answer, in another window',
+      'waiting: Your turn, in another window',
       'idle: Ended',
       'idle: Not running here',
     ]) {
@@ -141,5 +144,31 @@ describe('the mock backend', () => {
       api.ptySpawn({ ptyId: 'p', cwd: 'C:/Users/dev/code/spike-vector-search', program: 'claude', args: [], cols: 80, rows: 24 }),
     ).rejects.toContain('C:/Users/dev/code/spike-vector-search');
     expect(await api.pickFolder()).toMatch(/^C:\/Users\/dev\/code\//);
+  });
+});
+
+describe('the mock backend: which session is running in a terminal', () => {
+  it('changes on /clear, and a plain terminal has one while an agent started by hand runs in it', async () => {
+    const { api, store, clock } = await startOnMock();
+    const hosted = store.ptys.find((p) => p.sessionId && p.alive)!;
+    const poll = async () => {
+      clock.advance(3000);
+      await settle();
+    };
+    await api.ptyWrite(hosted.ptyId, '/clear\r');
+    await poll();
+    const after = store.ptys.find((p) => p.ptyId === hosted.ptyId)!;
+    expect(after.sessionId).not.toBe(hosted.sessionId);
+    expect(store.provisional.map((s) => s.id)).toEqual([after.sessionId]);
+
+    expect(store.terminals).toHaveLength(1);
+    const plain = store.terminals[0].ptyId;
+    await api.ptyWrite(plain, 'claude\r');
+    await poll();
+    expect(store.terminals).toEqual([]);
+    await api.ptyWrite(plain, 'exit\r');
+    await poll();
+    await poll();
+    expect(store.terminals.map((t) => t.ptyId)).toEqual([plain]);
   });
 });

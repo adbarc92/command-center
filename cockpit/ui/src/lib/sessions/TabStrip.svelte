@@ -4,8 +4,10 @@
   import SquareTerminal from '@lucide/svelte/icons/square-terminal';
   import X from '@lucide/svelte/icons/x';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
+  import { displayText } from './format';
   import { STATUS_WORDS } from './status';
   import type { SessionsStore, TabView } from './store.svelte';
+  import { VIEW_SHORTCUTS_HINT } from './terminal';
 
   interface Props {
     store: SessionsStore;
@@ -20,7 +22,7 @@
   let menu = $state.raw<{ x: number; y: number; tab: TabView } | null>(null);
 
   function tooltip(tab: TabView): string {
-    if (tab.kind === 'terminal') return `${tab.title}\n${tab.pty.cwd}`;
+    if (tab.kind === 'terminal') return `${tab.title}\n${displayText(tab.pty.cwd)}`;
     const status = store.statusOf(tab.sessionId);
     const words = STATUS_WORDS[status.status];
     return `${tab.title}\n${status.reason ? `${words}: ${status.reason}` : words}`;
@@ -85,7 +87,8 @@
           class="tab-main"
           aria-selected={selected}
           tabindex={selected ? 0 : -1}
-          title={tooltip(tab)}
+          title={`${tooltip(tab)}\n\n${VIEW_SHORTCUTS_HINT}`}
+          aria-keyshortcuts="Control+Shift+L Control+Shift+PageDown Control+Shift+PageUp"
           onclick={() => store.selectTab(tab.key)}
         >
           {#if tab.kind === 'terminal'}

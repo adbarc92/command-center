@@ -82,41 +82,68 @@ export class AppConfigStore {
   loaded = $state(false);
   /** The last load or save failure, in words; null when the last one succeeded. */
   error = $state<string | null>(null);
+  /** True while the saved config could not be read. Nothing is written in that state: the
+   *  value in memory is the defaults, and saving it would replace the operator's real config. */
+  readFailed = $state(false);
 
   #backend: ConfigBackend;
   #saveDelayMs: number;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #writes: Promise<void> = Promise.resolve();
   #loading: Promise<void> | null = null;
-  /** True while the saved config could not be read. Nothing is written in that state: the
-   *  value in memory is the defaults, and saving it would replace the operator's real config. */
-  #readFailed = false;
+  /** A read has succeeded, so what is in memory is based on what is saved. */
+  #readOnce = false;
+  #retryDelaysMs: readonly number[];
+  #retries = 0;
+  #retryTimer: ReturnType<typeof setTimeout> | null = null;
+  #recovered = new Set<() => void>();
 
-  constructor(backend?: ConfigBackend, saveDelayMs = 250) {
+  /** A failed read is tried again by itself after each of `retryDelaysMs` in turn. */
+  constructor(backend?: ConfigBackend, saveDelayMs = 250, retryDelaysMs: readonly number[] = [2_000, 5_000, 15_000]) {
     this.#backend = backend ?? (inTauri() ? tauriBackend : browserBackend);
     this.#saveDelayMs = saveDelayMs;
+    this.#retryDelaysMs = retryDelaysMs;
   }
 
   /**
    * Reads the saved config. After a successful read, later calls return the same promise and
-   * do not read again. After a failed read, the next call tries again; if that succeeds, the
-   * saved config replaces whatever was changed in memory in the meantime.
+   * do not read again. After a failed read, the next call tries again, and so does a timer a
+   * few times; once that succeeds, the saved config replaces whatever was changed in memory in
+   * the meantime.
    */
   load(): Promise<void> {
     this.#loading ??= (async () => {
+      if (this.#retryTimer) clearTimeout(this.#retryTimer);
+      this.#retryTimer = null;
       try {
         this.value = normalizeConfig(await this.#backend.get());
-        this.#readFailed = false;
+        const recovered = this.readFailed;
+        this.#readOnce = true;
+        this.readFailed = false;
         this.error = null;
+        if (recovered) for (const call of this.#recovered) call();
       } catch (err) {
-        this.#readFailed = true;
+        this.readFailed = true;
         this.#loading = null;
         this.error = `Could not read the saved settings, so changes will not be saved: ${reason(err)}`;
+        const delay = this.#retryDelaysMs[this.#retries++];
+        if (delay !== undefined) this.#retryTimer = setTimeout(() => void this.load(), delay);
       } finally {
         this.loaded = true;
       }
     })();
     return this.#loading;
+  }
+
+  /** Does what last failed again: the read, else the save. */
+  retry(): Promise<void> {
+    return this.readFailed ? this.load() : this.flush();
+  }
+
+  /** Calls `fn` when the config is read after all, following a failure. Returns the way to stop. */
+  onRecovered(fn: () => void): () => void {
+    this.#recovered.add(fn);
+    return () => this.#recovered.delete(fn);
   }
 
   /**
@@ -138,7 +165,8 @@ export class AppConfigStore {
       clearTimeout(this.#timer);
       this.#timer = null;
     }
-    if (this.#readFailed) return this.#writes;
+    // Failed, or still under way for the first time.
+    if (this.readFailed || (this.#loading && !this.#readOnce)) return this.#writes;
     const snapshot = this.value;
     this.#writes = this.#writes.then(async () => {
       try {
