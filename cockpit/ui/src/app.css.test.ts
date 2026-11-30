@@ -19,6 +19,8 @@ const bySystem = block(":root:not([data-theme='dark'])");
 const byChoice = block(":root[data-theme='light']");
 const themes = { dark, light: { ...dark, ...byChoice } };
 
+const compact = block(":root[data-density='compact']");
+
 function luminance(hex: string): number {
   expect(hex, hex).toMatch(/^#[0-9a-f]{6}$/);
   const [r, g, b] = [1, 3, 5].map((i) => {
@@ -45,7 +47,13 @@ describe('the light theme', () => {
 });
 
 describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
-  const t = (name: string) => tokens[`--${name}`];
+  /** A token's value; one that stands for another has that one's. */
+  const t = (name: string): string => {
+    const value = tokens[`--${name}`];
+    expect(value, name).toBeDefined();
+    const other = /^var\(--([a-z0-9-]+)\)$/.exec(value);
+    return other ? t(other[1]) : value;
+  };
   const SURFACES = ['surface-0', 'surface-1', 'surface-2', 'surface-3', 'surface-4'];
 
   it('text can be read on every surface', () => {
@@ -70,6 +78,32 @@ describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
     }
   });
 
+  it('so can a conversation: on the sheet, a card, the operator’s bubble, an agent’s card, code and a question', () => {
+    for (const ground of ['read-bg', 'card-bg', 'said-bg', 'agent-bg', 'reply-bg', 'code-bg', 'ask-bg']) {
+      for (const text of ['fg', 'fg-muted', 'fg-subtle']) {
+        expect(contrast(t(text), t(ground)), `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    for (const ground of ['card-bg', 'agent-bg', 'read-bg', 'ask-bg']) {
+      for (const text of ['st-waiting', 'st-working', 'st-error']) {
+        expect(contrast(t(text), t(ground)), `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    expect(contrast(t('said-ink'), t('said-bg'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(t('ask-ink'), t('ask-bg'))).toBeGreaterThanOrEqual(4.5);
+    // Where something is typed has an edge that can be seen.
+    expect(contrast(t('reply-border'), t('reply-bg'))).toBeGreaterThanOrEqual(3);
+    expect(contrast(t('reply-border'), t('read-bg'))).toBeGreaterThanOrEqual(3);
+  });
+
+  it('so can what is on a row that is selected, hovered or pressed', () => {
+    for (const ground of ['row-hover', 'row-selected']) {
+      for (const text of ['fg', 'fg-muted', 'fg-subtle', 'st-working', 'st-waiting', 'urgent', 'cold']) {
+        expect(contrast(t(text), t(ground)), `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it('so can text on a fill', () => {
     for (const [ink, fill] of [
       ['urgent-ink', 'urgent'],
@@ -89,6 +123,9 @@ describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
         expect(contrast(t(mark), t(surface)), `${mark} on ${surface}`).toBeGreaterThanOrEqual(3);
       }
     }
+    for (const mark of ['wait-mark', 'urgent']) {
+      expect(contrast(t(mark), t('fuse-track')), `${mark} on fuse-track`).toBeGreaterThanOrEqual(3);
+    }
     for (const surface of ['surface-0', 'surface-1', 'surface-2']) {
       expect(contrast(t('border-strong'), t(surface)), `border-strong on ${surface}`).toBeGreaterThanOrEqual(3);
     }
@@ -99,6 +136,47 @@ describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
       for (const ansi of [`ansi-${name}`, `ansi-bright-${name}`]) {
         expect(contrast(t(ansi), t('surface-0')), ansi).toBeGreaterThanOrEqual(4.5);
       }
+    }
+  });
+});
+
+describe('the compact setting', () => {
+  const px = (value: string) => Number(/^(\d+(?:\.\d+)?)px$/.exec(value)?.[1] ?? NaN);
+
+  it('changes sizes that there are, and no colours', () => {
+    for (const [name, value] of Object.entries(compact)) {
+      expect(dark, name).toHaveProperty(name);
+      expect(value, name).not.toMatch(/#|rgb/);
+    }
+  });
+
+  it('has the sizes from before: none is larger than the comfortable one', () => {
+    expect([compact['--fs-md'], compact['--fs-sm'], compact['--row-tree-h'], compact['--tab-h'], compact['--strip-h']]).toEqual(['13px', '12px', '24px', '32px', '32px']);
+    expect([dark['--fs-md'], dark['--fs-read']]).toEqual(['15px', '15px']);
+    for (const [name, value] of Object.entries(compact)) {
+      if (!Number.isNaN(px(value))) expect(px(value), name).toBeLessThanOrEqual(px(dark[name]));
+    }
+  });
+
+  it('leaves the text of a terminal alone', () => {
+    expect(dark['--fs-terminal']).toBe('13px');
+    for (const name of ['--fs-terminal', '--font-terminal']) expect(compact).not.toHaveProperty(name);
+  });
+
+  it('keeps the head of a group the sum of what is in it', () => {
+    expect(dark['--head-h']).toBe('calc(var(--tab-h) + var(--strip-h) + var(--seam-h) + var(--seam-room))');
+    expect(compact).not.toHaveProperty('--head-h');
+  });
+});
+
+describe('the summary of a turn', () => {
+  it('is larger than what is read before it, and from 16 to 20 px', () => {
+    for (const name of ['--fs-summary', '--fs-summary-title']) {
+      expect(parseFloat(dark[name]), name).toBeGreaterThanOrEqual(16);
+      expect(parseFloat(dark[name]), name).toBeLessThanOrEqual(20);
+    }
+    for (const sizes of [dark, { ...dark, ...compact }]) {
+      expect(parseFloat(sizes['--fs-summary'])).toBeGreaterThan(parseFloat(sizes['--fs-read']));
     }
   });
 });

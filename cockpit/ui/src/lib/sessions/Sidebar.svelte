@@ -161,6 +161,15 @@
 
 <aside class="ui-pane sidebar" aria-label="Sessions" data-testid="explorer">
   <div class="top">
+    <button
+      type="button"
+      class="ui-btn primary new"
+      aria-label="New session"
+      title={`New session (${store.prefs.chord('newSession')})`}
+      onclick={() => onnew()}
+    >
+      <Plus size={16} aria-hidden="true" />New session
+    </button>
     <span class="filter">
       <ListFilter size={14} aria-hidden="true" />
       <input
@@ -176,15 +185,6 @@
         onkeydown={onfilterkey}
       />
     </span>
-    <button
-      type="button"
-      class="ui-btn new"
-      aria-label="New session"
-      title={`New session (${store.prefs.chord('newSession')})`}
-      onclick={() => onnew()}
-    >
-      <Plus size={14} aria-hidden="true" />New
-    </button>
   </div>
 
   {#if store.scanError}
@@ -217,7 +217,7 @@
           <button type="button" class="link" onclick={clearFilter}>Clear filter</button>
         </p>
       {:else if nothing && folders === 0}
-        <p class="note">No sessions yet. Start one with New, or add a folder to keep it here.</p>
+        <p class="note">No sessions yet. Start one with New session, or add a folder to keep it here.</p>
       {:else if tree.filtering && tree.projects.length === 0}
         <p class="note">No past session matches.</p>
       {/if}
@@ -241,12 +241,19 @@
   .top {
     flex: none;
     display: flex;
+    flex-direction: column;
     gap: var(--sp-2);
+    padding: var(--sp-1) calc(var(--row-inset) + var(--sp-1)) var(--sp-2);
+  }
+  :global([data-density='compact']) .top {
+    flex-direction: row;
     padding: var(--sp-2);
+  }
+  :global([data-density='compact']) .filter {
+    flex: 1;
   }
   .filter {
     position: relative;
-    flex: 1;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -254,15 +261,17 @@
   }
   .filter > :global(svg) {
     position: absolute;
-    left: var(--sp-2);
+    left: var(--sp-3);
     pointer-events: none;
   }
   .filter .ui-input {
     flex: 1;
-    padding-left: calc(var(--sp-2) * 2 + var(--glyph));
+    padding-left: calc(var(--sp-3) + var(--sp-2) + var(--glyph));
   }
   .new {
     flex: none;
+    justify-content: flex-start;
+    padding: 0 var(--sp-3);
   }
   .scan-error {
     flex: none;
@@ -270,7 +279,7 @@
     align-items: center;
     gap: var(--sp-1);
     margin: 0;
-    padding: 0 var(--sp-3) var(--sp-1);
+    padding: 0 var(--sp-4) var(--sp-1);
     font-size: var(--fs-sm);
     color: var(--st-error);
   }
@@ -284,13 +293,14 @@
     flex: 0 1 auto;
     min-height: 0;
     overflow: hidden auto;
-    scroll-padding-top: var(--control-h);
-    padding-bottom: var(--sp-1);
+    scroll-padding-top: var(--section-h);
+    padding-bottom: var(--sp-2);
     border-bottom: 1px solid var(--border);
   }
   .note {
     margin: 0;
-    padding: var(--sp-1) var(--sp-3);
+    padding: var(--sp-1) var(--sp-4);
+    font-size: var(--fs-row);
     color: var(--fg-muted);
   }
   .link {

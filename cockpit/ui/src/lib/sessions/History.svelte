@@ -2,6 +2,7 @@
   // Every past session, newest first, with a search and filters by folder and tool. It covers the
   // groups while it is open; the filter is `store.history`. Only the rows in sight are in the page.
   import { tick } from 'svelte';
+  import { density } from '../shell/density.svelte';
   import { glyphOf, stateWords } from './attention';
   import { absoluteTime, displayText, relativeTime, sessionTitle } from './format';
   import { byPointer, isModifier } from './guard';
@@ -68,6 +69,7 @@
   $effect(() => {
     const el = list;
     if (!el) return;
+    void density.choice; // rows of another height
     rowPx = parseFloat(getComputedStyle(el).getPropertyValue('--row-h')) || ROW_PX;
     const measure = () => (heightPx = el.clientHeight);
     measure();
@@ -260,13 +262,11 @@
     align-items: center;
     flex-wrap: wrap;
     gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-1);
+    padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--gutter);
   }
   h2 {
-    margin: 0 var(--sp-1) 0 0;
-    font-size: var(--fs-md);
+    margin: 0 var(--sp-2) 0 0;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   .ui-input {
@@ -284,16 +284,19 @@
   .list {
     flex: 1;
     min-height: 0;
+    border-top: 1px solid var(--border);
     overflow: auto;
   }
   .all {
     position: relative;
+    margin: 0 calc(var(--gutter) - var(--sp-3));
   }
   .date,
   .ui-row {
     position: absolute;
     left: 0;
     right: 0;
+    width: auto;
     height: var(--row-h);
   }
   .date {
@@ -311,14 +314,15 @@
   }
   .name {
     flex: 1 1 auto;
-    font-size: var(--fs-md);
+    font-size: var(--fs-row);
     color: var(--fg);
   }
   .words {
     flex: none;
   }
+  /* A column, as wide as the window leaves room for. */
   .folder {
-    flex: 0 0 160px;
+    flex: 0 0 clamp(160px, 22cqi, 340px);
   }
   .tool {
     flex: 0 0 120px;

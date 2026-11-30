@@ -61,7 +61,8 @@
     gap: var(--sp-3);
     container: status / inline-size;
     height: var(--statusbar-h);
-    background: var(--surface-2);
+    padding: 0 var(--row-inset);
+    background: var(--surface-1);
     border-top: 1px solid var(--border);
     font-size: var(--fs-sm);
     color: var(--fg-muted);
@@ -69,7 +70,8 @@
   }
   .group {
     display: flex;
-    align-items: stretch;
+    align-items: center;
+    gap: 2px;
     min-width: 0;
   }
   .left {
@@ -78,15 +80,16 @@
   /* Where something is gives way before what there is to do. */
   .right {
     flex: 0 100 auto;
-    max-width: 40%;
   }
   .item {
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
+    height: calc(var(--statusbar-h) - 8px);
     padding: 0 var(--sp-2);
     border: 0;
+    border-radius: var(--radius-sm);
     background: transparent;
     white-space: nowrap;
   }

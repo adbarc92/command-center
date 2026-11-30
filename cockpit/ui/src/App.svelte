@@ -11,6 +11,7 @@
   import { Preferences } from './lib/preferences.svelte';
   import { errorText } from './lib/sessions/format';
   import StatusBar from './lib/shell/StatusBarView.svelte';
+  import { density } from './lib/shell/density.svelte';
   import { theme } from './lib/shell/theme.svelte';
   import TopBar, { type NavEntry } from './lib/shell/TopBar.svelte';
   import { workbench, type Destination } from './lib/shell/workbench.svelte';
@@ -36,12 +37,17 @@
     };
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
-  // is while they cannot be read, unless one is chosen meanwhile.
-  const chosen = $derived((appConfig.value.ui.workbench as { theme?: unknown } | undefined)?.theme !== undefined);
+  // is while they cannot be read, unless one is chosen meanwhile. The density likewise.
+  const chosen = $derived((appConfig.value.ui.workbench ?? {}) as { theme?: unknown; density?: unknown });
   $effect(() => {
-    if (!appConfig.loaded || (appConfig.readFailed && !chosen)) return;
+    if (!appConfig.loaded || (appConfig.readFailed && chosen.theme === undefined)) return;
     theme.apply(prefs.theme);
     if (!appConfig.readFailed) theme.remember(prefs.theme);
+  });
+  $effect(() => {
+    if (!appConfig.loaded || (appConfig.readFailed && chosen.density === undefined)) return;
+    density.apply(prefs.density);
+    if (!appConfig.readFailed) density.remember(prefs.density);
   });
 
   let retrying = $state(false);

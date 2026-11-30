@@ -111,6 +111,7 @@
     background: var(--surface-0);
   }
   .bar {
+    padding-right: var(--gutter);
     background: var(--surface-1);
   }
   .title {
@@ -137,7 +138,7 @@
     min-height: 0;
   }
   nav {
-    padding: var(--sp-2) 0;
+    padding: var(--sp-2);
     border-right: 1px solid var(--border);
     background: var(--surface-1);
     overflow: auto;

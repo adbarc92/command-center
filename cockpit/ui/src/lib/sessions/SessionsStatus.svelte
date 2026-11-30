@@ -1,6 +1,6 @@
 <script lang="ts">
-  // What the Sessions view contributes to the shell's status bar. It draws nothing itself; the
-  // items stay while another view is in front. Next and Return are a component of their own.
+  // What the Sessions view contributes to the shell's status bar: the counts, while something waits,
+  // and the folder. It draws nothing itself; the items stay while another view is in front. Next and Return are a component of their own.
   import { untrack } from 'svelte';
   import { statusBar, type StatusItem } from '../shell/statusbar.svelte';
   import { workbench } from '../shell/workbench.svelte';
@@ -41,7 +41,7 @@
         onclick: (by) => openNext(store.sections.waiting, by),
       });
     }
-    if (running.length) {
+    if (waiting.length && running.length) {
       items.push({
         id: 'working',
         text: `${running.length} working`,

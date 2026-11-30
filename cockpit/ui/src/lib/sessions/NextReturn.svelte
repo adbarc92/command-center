@@ -1,6 +1,6 @@
 <script lang="ts">
   // Next and Return, in the status bar. Each always names where it goes; Next also says its place
-  // among all that wait. Where they went is said to screen readers, whichever way they were run.
+  // among all that wait, and that there is no other one, but nothing when nothing waits. Where they went is said to screen readers, whichever way they were run.
   import Undo from '@lucide/svelte/icons/undo-2';
   import { workbench } from '../shell/workbench.svelte';
   import { cacheWords, glyphOf, stateWords } from './attention';
@@ -19,7 +19,6 @@
   /** The session that goes cold next, when nothing else on screen says so. */
   const last = $derived(store.solid?.where === 'status' ? store.standing(store.solid.id) : null);
   const solid = $derived(next !== null && last?.id === next.standing.id);
-  const none = $derived(store.sections.waiting.length ? 'Nothing else is waiting on you' : 'Nothing is waiting on you');
 
   function onlast(event: MouseEvent, id: string) {
     const pointer = byPointer(event);
@@ -63,8 +62,8 @@
     <span class="place ui-num" data-testid="next-place">{next.place} of {next.total}</span>
     <kbd class="ui-kbd">{store.prefs.chord('next')}</kbd>
   </button>
-{:else}
-  <span class="item" data-testid="next-none">{none}</span>
+{:else if store.sections.waiting.length > 0}
+  <span class="item" data-testid="next-none">Nothing else is waiting on you</span>
 {/if}
 {#if last && !solid}
   <button
@@ -103,10 +102,11 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-    max-width: 460px;
+    max-width: 520px;
+    height: calc(var(--statusbar-h) - 8px);
     padding: 0 var(--sp-2);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-sm);
     white-space: nowrap;
   }
   .item:not(.ui-solid) {
@@ -116,7 +116,6 @@
   .back {
     flex-shrink: 3;
     max-width: 340px;
-    border-left: 1px solid var(--border);
   }
   .last {
     flex-shrink: 2;
@@ -129,6 +128,7 @@
   }
   .next:not(.ui-solid) .name {
     color: var(--fg);
+    font-weight: 500;
   }
   .place,
   .ui-kbd,
