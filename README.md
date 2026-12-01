@@ -9,17 +9,17 @@
 > now with its new interface design, called *Workbench*. The owner chose that design on
 > 2026-11-30, and three independent automated verifiers reviewed it; their findings have been
 > addressed. CI (the automated checks that run on each push) passed on 2026-11-30 for
-> `9d768a9`, the commit before the design was merged. CI builds the app on Windows, macOS and
+> `ecf56b5`, which was then merged (#100). CI builds the app on Windows, macOS and
 > Linux, and runs the tests on Linux.
 >
 > On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
 > session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
-> person has operated the new design, and no agent session has run in it.
+> person has operated it. A second script ran one real Claude Code session in it, in which no
+> approval was asked.
 >
-> **No person has operated the app, and no interactive agent session has run inside it. The
-> app has not been run on macOS or Linux, and nothing is merged or released.** `main` still
-> holds an earlier and different application. The next step is a watched run on Windows, in
-> which a person operates the app and each result is recorded.
+> **No person has operated the app. It has not been run on macOS or Linux, and nothing is
+> released.** The next step is a trial on Windows, in which the owner uses it for daily work and
+> each problem is recorded.
 
 ---
 
@@ -54,7 +54,7 @@ Two terms are used throughout:
 
 ## Features and status
 
-### In this build (on `feat/session-organizer`; not merged, not released)
+### In this build (not released)
 
 Each line is a requirement the build was written to, or part of the new design. The marker
 🧪 means the same thing on every line: **built, and checked only by machine, not yet operated

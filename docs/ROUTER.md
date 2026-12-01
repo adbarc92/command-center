@@ -2,7 +2,7 @@
 # command-center — router
 
 A lightweight Tauri/Svelte desktop app that organises coding-agent sessions across project folders.
-On 2026-11-29 the fleet engine, the Projects board and the plugin runtime were removed from this repository. The first build, with the Workbench design (2026-11-30), is on `feat/session-organizer`: reviewed by automated passes, not operated by a person, not merged. What has been checked is in STATUS.md. The watched run on Windows is next. STATUS.md and ROADMAP.md were last updated 2026-11-30.
+On 2026-11-29 the fleet engine, the Projects board and the plugin runtime were removed from this repository. The first build, with the Workbench design (2026-11-30), is merged (#100): reviewed by automated passes, not yet operated by a person. What has been checked is in STATUS.md. A trial on Windows by the owner is next. STATUS.md and ROADMAP.md were last updated 2026-11-30.
 
 Full list: [index](index.md). Carried-over facts: [state](state.md).
 
