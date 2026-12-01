@@ -666,7 +666,7 @@ describe('a session in another window', () => {
     const entry = (n: number) => ({ uuid: `u${n}`, timestampMs: T0, role: 'assistant' as const, model: null, blocks: [{ kind: 'text' as const, text: `m${n}` }] });
     api.transcripts.else = [entry(1)];
     await open('else');
-    const transcript = await screen.findByTestId('transcript');
+    const transcript = await screen.findByTestId('conversation');
     expect(within(transcript).getByText('Read only')).toBeTruthy();
     const follow = within(transcript).getByRole('button', { name: 'Follow' });
     expect(follow.getAttribute('aria-pressed')).toBe('true');
@@ -674,21 +674,28 @@ describe('a session in another window', () => {
     expect(within(transcript).queryByRole('button', { name: 'Resume' })).toBeNull();
     expect(strip().getByRole('button', { name: 'Resume' }).className).not.toContain('primary');
 
-    const list = transcript.querySelector<HTMLElement>('.entries')!;
-    await waitFor(() => expect(within(transcript).getAllByTestId('entry')).toHaveLength(1));
-    const height = () => 500 + 500 * list.querySelectorAll('.entry').length;
+    const list = within(transcript).getByRole('region', { name: 'Conversation' });
+    await waitFor(() => expect(within(transcript).getAllByTestId('prose')).toHaveLength(1));
+    const height = () => 500 + 500 * list.querySelectorAll('[data-testid="prose"]').length;
+    const talk = transcript.querySelector<HTMLElement>('.talk')!;
+    talk.getBoundingClientRect = () => ({ top: -list.scrollTop, bottom: height() - list.scrollTop }) as DOMRect;
     Object.defineProperty(list, 'scrollHeight', { get: height });
     Object.defineProperty(list, 'clientHeight', { get: () => 300 });
+    // Reads are at least two seconds apart.
+    const real = performance.now.bind(performance);
+    let skipped = 0;
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => real() + skipped);
     const grow = async (n: number) => {
+      skipped += 2000;
       api.transcripts.else = [...api.transcripts.else, entry(n)];
       api.sessions = api.sessions.map((s) => (s.id === 'else' ? { ...s, fileMtimeMs: clock.now(), lastActivityMs: clock.now() } : s));
       clock.advance(3000);
-      await waitFor(() => expect(within(transcript).getAllByTestId('entry')).toHaveLength(n));
+      await waitFor(() => expect(within(transcript).getAllByTestId('prose')).toHaveLength(n));
       await settle();
     };
     list.scrollTop = 700;
     await grow(2);
-    expect(list.scrollTop).toBe(height());
+    expect(list.scrollTop).toBe(height() - 300);
 
     // Scrolling away stops it; Follow goes to the end and stays.
     list.scrollTop = 100;
@@ -698,18 +705,18 @@ describe('a session in another window', () => {
     expect(list.scrollTop).toBe(100);
     await click(follow);
     expect(follow.getAttribute('aria-pressed')).toBe('true');
-    expect(list.scrollTop).toBe(height());
-    list.scrollTop = height() - 300;
+    expect(list.scrollTop).toBe(height() - 300);
     await click(follow); // off, at the end: what comes stays below
     const left = list.scrollTop;
     await grow(4);
     expect(list.scrollTop).toBe(left);
+    time.mockRestore();
   });
 
   it('a past one has no Follow', async () => {
     await mount();
     await openKept('past');
-    expect(within(await screen.findByTestId('transcript')).queryByRole('button', { name: 'Follow' })).toBeNull();
+    expect(within(await screen.findByTestId('conversation')).queryByRole('button', { name: 'Follow' })).toBeNull();
   });
 });
 

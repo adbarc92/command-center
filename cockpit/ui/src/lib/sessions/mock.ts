@@ -12,6 +12,7 @@
 
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
+import { mockAgents, mockTranscript, type MockEnding } from './mock-transcript';
 import type {
   LastEntryKind,
   LiveSession,
@@ -150,6 +151,9 @@ const APPROVAL =
   '  \x1b[2mRun the reconnect test 100 times to confirm it is stable\x1b[0m\r\n\r\nDo you want to proceed?\r\n' +
   "\x1b[36m❯ 1. Yes\x1b[0m\r\n  2. Yes, and don't ask again for npm test in this project\r\n  3. No, and say what to do differently\r\n";
 
+/** How the turns of past sessions ended, over and over. */
+const ENDINGS: readonly MockEnding[] = ['finished', 'interrupted', 'finished', 'cut', 'finished', 'failed', 'finished', 'refused', 'stopped'];
+
 export interface MockOptions {
   now?: () => number;
   /** 250 folders and 5,000 sessions. */
@@ -167,6 +171,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
 
   const sessions = new Map<string, SessionSummary>();
   const external = new Set<string>();
+  /** How the last turn of each one ended, or is going. */
+  const endings = new Map<string, MockEnding>();
+  /** What was said in its terminal here. */
+  const extra = new Map<string, TranscriptEntry[]>();
   const live = new Map<string, LiveSession>();
   const ptys = new Map<string, MockPty>();
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
@@ -221,6 +229,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       summary.totalCostUsd = null;
     }
     if (s.external) external.add(summary.id);
+    if (s.asks) endings.set(summary.id, 'approval');
+    else if (s.live === 'waiting') endings.set(summary.id, 'question');
+    else if (s.external || s.here === 'busy') endings.set(summary.id, 'working');
+    else if (s.lastEntry !== 'assistant_text') endings.set(summary.id, 'stopped');
     if (s.live) {
       live.set(summary.id, {
         sessionId: summary.id,
@@ -280,6 +292,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     line: '',
   });
 
+  let ended = 0;
   // The generated rest: idle sessions spread back in time behind each project's newest.
   for (const p of PROJECTS) {
     const scripted = SCRIPTED.filter((s) => s.project === p.name).length;
@@ -287,13 +300,15 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       const lastActivityMs = t0 - p.ageMs - (i + 1) * (3 * HOUR + Math.floor(rand() * 20 * HOUR));
       const title = TITLES[Math.floor(rand() * TITLES.length)];
       const roll = rand();
-      addSession(p.name, {
+      const summary = addSession(p.name, {
         // Mostly titled; some fall back to the last prompt, a few have neither.
         title: roll < 0.75 ? title : null,
         lastPrompt: roll < 0.93 ? title : null,
         lastActivityMs,
         cache: { lastTouchMs: lastActivityMs, ttlSeconds: rand() < 0.5 ? 300 : 3600, cachedTokens: 30_000 + Math.floor(rand() * 120_000) },
       });
+      const ending = ENDINGS[ended++ % ENDINGS.length];
+      if (ending !== 'finished') endings.set(summary.id, ending);
     }
   }
 
@@ -362,17 +377,34 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     sessions.set(id, next);
   }
 
+  function record(pty: MockPty, role: 'user' | 'assistant', text: string): void {
+    const id = sessionIn(pty);
+    if (!id) return;
+    const list = extra.get(id) ?? [];
+    list.push({
+      uuid: `${id}-extra-${list.length}`,
+      timestampMs: now(),
+      role,
+      model: role === 'assistant' ? MODELS[0] : null,
+      blocks: [{ kind: 'text', text }],
+      userKind: role === 'user' ? 'operator' : null,
+      stopReason: role === 'assistant' ? 'end_turn' : null,
+    });
+    extra.set(id, list);
+  }
+
   function say(pty: MockPty, status: LiveSession['status']): void {
     if (pty.status) Object.assign(pty, { status, statusSinceMs: now() });
   }
 
   /** The agent goes on for a while, and then it is the operator's turn. */
-  function goOn(pty: MockPty, ms: number, reply: string): void {
+  function goOn(pty: MockPty, ms: number, reply: string, says?: string): void {
     say(pty, 'busy');
     setTimeout(() => {
       if (!pty.info.alive) return;
       emit(pty, reply);
       say(pty, 'idle');
+      if (says) record(pty, 'assistant', says);
       touchSession(pty, (s) => {
         s.lastEntry = 'assistant_text';
         s.lastStopReason = 'end_turn';
@@ -414,12 +446,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       emit(pty, `mock: ${line}: nothing runs here\r\n${prompt}`);
       return;
     }
+    record(pty, 'user', line);
     touchSession(pty, (s) => {
       s.title ??= line.slice(0, 120);
       s.lastPrompt = line;
       s.lastEntry = 'user';
     });
-    goOn(pty, 2500, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`);
+    goOn(pty, 2500, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`, `I would now work on this.\n\n> ${line}\n\nAnything else?`);
   }
 
   return {
@@ -453,14 +486,18 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return structuredClone([...inside, ...live.values()]);
     },
 
-    async sessionTranscript(_storeKey, id) {
+    async sessionTranscript(_storeKey, id, maxEntries) {
       const s = sessions.get(id);
       if (!s) throw `No transcript found for session ${id}`;
-      return mockTranscript(s);
+      const all = [...(s.storeKey === 'mock-new' ? [] : mockTranscript(s, endings.get(id) ?? 'finished')), ...(extra.get(id) ?? [])];
+      if (maxEntries !== undefined) return all.slice(-maxEntries);
+      return all.slice(Math.max(0, all.findLastIndex((e) => e.userKind === 'operator')));
     },
 
-    async sessionAgents() {
-      return [];
+    async sessionAgents(_storeKey, id) {
+      const s = sessions.get(id);
+      if (!s || s.storeKey === 'mock-new') return [];
+      return mockAgents(s, endings.get(id) ?? 'finished', now());
     },
 
     async ptySpawn(req: PtySpawnRequest) {
@@ -506,7 +543,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
           emit(pty, ch === '3' ? '\r\nWhat should it do instead?\r\n> ' : '\r\nRunning...\r\n');
           touchSession(pty, (s) => (s.lastEntry = 'tool_result'));
           if (ch === '3') say(pty, 'idle');
-          else goOn(pty, 7000, '  100 passed\r\n\r\nStable across 100 runs. Commit it?\r\n> ');
+          else goOn(pty, 7000, '  100 passed\r\n\r\nStable across 100 runs. Commit it?\r\n> ', '100 runs passed.\n\nStable across all of them. Commit it?');
         } else if (ch === '\r' || ch === '\n') {
           emit(pty, '\r\n');
           const line = pty.line;
@@ -572,108 +609,4 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
 
     async ready() {},
   };
-}
-
-/** A plausible conversation: prose, a code block, tool calls with results, an error, thinking. */
-function mockTranscript(s: SessionSummary): TranscriptEntry[] {
-  const start = s.startedAtMs ?? s.lastActivityMs - 20 * MIN;
-  const step = Math.max(1000, Math.floor((s.lastActivityMs - start) / 8));
-  let n = 0;
-  const at = () => start + step * n;
-  const id = () => `${s.id}-${n++}`;
-  const title = s.title ?? s.lastPrompt ?? 'Take a look at the failing test';
-  return [
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [{ kind: 'text', text: `${title}.\n\nStart with \`src/server/limits.ts\` and keep the change small.` }],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        { kind: 'thinking', text: 'The request is narrow. Read the file first, then check who calls it before changing the signature.' },
-        { kind: 'text', text: "I'll read the current implementation and its callers first." },
-        { kind: 'tool_use', name: 'Read', inputPreview: '{ "file_path": "src/server/limits.ts" }' },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [
-        {
-          kind: 'tool_result',
-          isError: false,
-          preview:
-            "export function allow(key: string): boolean {\n  const bucket = buckets.get(key) ?? newBucket();\n  return bucket.take(1);\n}\n// <script>alert('this is file content, shown as text')</script>",
-        },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        { kind: 'tool_use', name: 'Bash', inputPreview: '{ "command": "npm test -- limits" }' },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [
-        {
-          kind: 'tool_result',
-          isError: true,
-          preview: 'FAIL src/server/limits.test.ts\n  ✕ refills after the window (31 ms)\n\nExpected: true\nReceived: false',
-        },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        {
-          kind: 'text',
-          text:
-            'The bucket never refills because the window start is only set once. Two changes:\n\n' +
-            '1. Reset `windowStart` when the window has passed.\n' +
-            '2. Take the clock as a parameter so the test does not sleep.\n\n' +
-            '```ts\nif (now - bucket.windowStart >= WINDOW_MS) {\n  bucket.tokens = LIMIT;\n  bucket.windowStart = now;\n}\n```\n\n' +
-            'Raw HTML in a reply stays text: <img src=x onerror="alert(1)"> and <b>this is not bold</b>.\n\n' +
-            'Background on the algorithm: [token bucket](https://en.wikipedia.org/wiki/Token_bucket).',
-        },
-        { kind: 'tool_use', name: 'Edit', inputPreview: '{ "file_path": "src/server/limits.ts", "old_string": "return bucket.take(1);", "new_string": "refill(bucket, now);\\n  return bucket.take(1);" }' },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [{ kind: 'tool_result', isError: false, preview: 'The file src/server/limits.ts has been updated.' }],
-    },
-    {
-      uuid: id(),
-      timestampMs: s.lastActivityMs,
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        {
-          kind: 'text',
-          text: 'Done. The limiter now refills each window and the test passes without sleeping.\n\n| File | Change |\n| --- | --- |\n| `limits.ts` | refill per window |\n| `limits.test.ts` | inject the clock |\n\nWant me to apply the same pattern to the upload endpoint?',
-        },
-      ],
-    },
-  ];
 }

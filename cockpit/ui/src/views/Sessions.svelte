@@ -10,6 +10,7 @@
   // scrollback. A group's head has a fixed height, so nothing has to be measured for that.
   import { onMount, tick, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
+  import Conversation from '../lib/sessions/Conversation.svelte';
   import CycleList from '../lib/sessions/CycleList.svelte';
   import Divider from '../lib/sessions/Divider.svelte';
   import { displayHost, displayText, errorText } from '../lib/sessions/format';
@@ -37,8 +38,7 @@
   import SwitcherPlace from '../lib/sessions/SwitcherPlace.svelte';
   import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
-  import Transcript from '../lib/sessions/Transcript.svelte';
-  import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
+    import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
   import type { SessionSummary } from '../lib/sessions/types';
   import { workbench } from '../lib/shell/workbench.svelte';
 
@@ -477,9 +477,10 @@
             onpointerdowncapture={(e) => onslotpointer(e, t.group)}
             onfocusin={(e) => onslotfocus(e, t.group)}
           >
-            <Transcript
+            <Conversation
               {store}
               summary={t.summary}
+              pty={null}
               error={store.tabErrors[t.key] ?? null}
               place={placeOf(t.summary.id)}
             />
