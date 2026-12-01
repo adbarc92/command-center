@@ -409,7 +409,9 @@ describe('entries it did not expect', () => {
     const view = mount(list(0));
     await waitFor(() => expect(prose()).toHaveLength(ids.length * 2));
     await reread(view, list(1));
-    expect(prose()).toEqual(list(1).map((e) => (e.blocks[0] as { text: string }).text));
+    // What was read before them may stay.
+    expect(prose().slice(-list(1).length)).toEqual(list(1).map((e) => (e.blocks[0] as { text: string }).text));
+    expect(prose().length).toBeLessThanOrEqual(ids.length * 2);
   });
 
   it.each([1e300, -8.64e15 - 1, Infinity, 'soon'])('shows a message whose time is %s', async (timestampMs) => {

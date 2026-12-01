@@ -205,13 +205,13 @@ describe('it never moves while the operator reads', () => {
     expect(topOf('c')).toBe(-30);
   });
 
-  it('keeps the next part in place when the one at the top drops out too', async () => {
+  it('keeps what is being read in place when the read begins after it', async () => {
     const { scrollTo, scroller, reread, topOf } = await mount(texts('a', 'b', 'c', 'd', 'e', 'f'));
     await scrollTo(130);
     expect(topOf('c')).toBe(70);
     await reread(texts('c', 'd', 'e', 'f', 'g', 'h'));
-    expect(topOf('c')).toBe(0); // as near as it can be: nothing is above it any more
-    scroller.scrollTop = 230;
+    expect(topOf('c')).toBe(70);
+    scroller.scrollTop = 430;
     await reread(texts('e', 'f', 'g', 'h', 'i', 'j'));
     expect(topOf('e')).toBe(-30);
   });
@@ -219,11 +219,11 @@ describe('it never moves while the operator reads', () => {
   it('follows the end only if it is at the end when the new list arrives', async () => {
     const { api, scroller, reread, topOf } = await mount(texts('a', 'b', 'c', 'd', 'e'));
     await reread(texts('b', 'c', 'd', 'e', 'f', 'g'));
-    expect(scroller.scrollTop).toBe(450);
+    expect(scroller.scrollTop).toBe(550);
     const answer = deferred<TranscriptEntry[]>();
     api.sessionTranscript = () => answer.promise;
     await reread([]);
-    scroller.scrollTop = 210; // scrolled up while it was being read: 10 into d
+    scroller.scrollTop = 310; // scrolled up while it was being read: 10 into d
     expect(topOf('d')).toBe(-10);
     answer.resolve(texts('c', 'd', 'e', 'f', 'g', 'h'));
     await settle(5);
@@ -411,13 +411,13 @@ describe('a conversation of very many parts', () => {
     expect(last.textContent).toMatch(/only the beginning/i);
   }, 30_000);
 
-  it('keeps an open fold when the part before it drops out', async () => {
+  it('keeps an open fold when the read begins at it', async () => {
     const turn = (...ids: string[]) => ids.flatMap((id) => [calls({ id, target: `cmd ${id}` }), results(id), agentSays(`text ${id}`)]).map((e, i) => ({ ...e, uuid: `${ids[Math.floor(i / 3)]}${i % 3}` }));
     const { reread } = await mount(turn('a', 'b', 'c'));
     await fireEvent.click(within(screen.getAllByTestId('fold')[1]).getByRole('button'));
     await reread(turn('b', 'c', 'd'));
-    await waitFor(() => expect(screen.getAllByTestId('fold')).toHaveLength(3));
-    expect(within(screen.getAllByTestId('fold')[0]).getByTestId('call').textContent).toContain('cmd b');
+    await waitFor(() => expect(screen.getAllByTestId('fold')).toHaveLength(4));
+    expect(within(screen.getAllByTestId('fold')[1]).getByTestId('call').textContent).toContain('cmd b');
     expect(screen.getAllByTestId('call')).toHaveLength(1);
   });
 });

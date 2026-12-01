@@ -51,7 +51,12 @@ interface Open {
   withoutId: { list: Called[]; at: number };
   /** The prose that is the summary if nothing follows. */
   closing: Prose[];
+  /** The agent has a part in it. */
+  answered: boolean;
 }
+
+/** Stands for entries that were not read, between two that were. Known by itself, and not by what is in it. */
+export const GAP: TranscriptEntry = Object.freeze({ uuid: '', timestampMs: null, role: 'system', model: null, blocks: [] }) as TranscriptEntry;
 
 const MAX_KEY_ID = 200;
 const MAX_NOTE = 300;
@@ -62,15 +67,22 @@ const MAX_CHOICES = 10;
 /** The last moment that a date can hold. */
 const MAX_DATE_MS = 8.64e15;
 
-/** One pass over the entries, oldest first. */
-export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly SessionAgent[] = []): Turn[] {
+/** One pass over the entries, oldest first. `live`: some process runs the session, or may. */
+export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly SessionAgent[] = [], live = true): Turn[] {
   const opened: Open[] = [];
   const agentIdOf = agentFinder(agents);
   /** Calls by id, the newest last. An id may be there more than once. */
   const calls = new Map<string, Called[]>();
   const seen = new Map<string, number>();
+  /** What comes next does not adjoin what there is. */
+  let parted = false;
 
   for (const raw of listOf(entries)) {
+    if (raw === GAP) {
+      parted = opened.length > 0;
+      calls.clear();
+      continue;
+    }
     const entry = fieldsOf(raw);
     const blocks = listOf(entry.blocks).map(fieldsOf);
     // Uuids may repeat or be missing, so each is numbered among its equals. The uuid comes last, so that
@@ -81,12 +93,17 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
     const key = (part: number | 'turn') => `${count}:${part}:${uuid}`;
 
     const start = (said: Turn['said']): Open => {
-      const turn: Turn = { key: key('turn'), said, items: [], ending: null, summary: null, startCut: said === null };
-      const open: Open = { turn, work: null, withId: { list: [], at: 0 }, withoutId: { list: [], at: 0 }, closing: [] };
+      // Where the first one begins changes from read to read, and it is the same turn all the same.
+      const first = said === null && opened.length === 0;
+      const turn: Turn = { key: first ? 'cut' : key('turn'), said, items: [], ending: null, summary: null, startCut: said === null };
+      const open: Open = { turn, work: null, withId: { list: [], at: 0 }, withoutId: { list: [], at: 0 }, closing: [], answered: false };
+      if (parted) opened.at(-1)!.turn.items.push({ kind: 'note', key: `gap:${turn.key}`, text: 'What came after this is not shown', agentId: null });
+      parted = false;
       opened.push(open);
       return open;
     };
-    const current = (): Open => opened.at(-1) ?? start(null);
+    const before = (): Open | undefined => (parted ? undefined : opened.at(-1));
+    const current = (): Open => before() ?? start(null);
     const show = (item: Exclude<TurnItem, Work>) => {
       const open = current();
       open.work = null;
@@ -101,7 +118,7 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
         const isCall = block.kind === 'tool_use';
         if (!isCall && block.kind !== 'thinking' && !text.trim()) continue;
         // Whatever the agent adds after an ending means that it went on.
-        const last = opened.at(-1);
+        const last = before();
         if (last) end(last, null);
         if (isCall) {
           hasCall = true;
@@ -125,6 +142,7 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
           show(item);
         }
       }
+      if (prose.length > 0 || hasCall) current().answered = true;
       const ending = endingOf(entry, prose.length > 0, hasCall);
       if (ending) end(current(), ending, prose);
       continue;
@@ -137,7 +155,7 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
       if (block.kind !== 'tool_result') continue;
       hasResults = true;
       const id = idOf(block.toolUseId);
-      const called = id === null ? nextOf(opened.at(-1)) : newestOf(calls.get(id));
+      const called = id === null ? nextOf(before()) : newestOf(calls.get(id));
       if (!called) continue;
       called.call.result = stringOf(block.preview);
       called.call.isError = block.isError === true;
@@ -152,7 +170,7 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
       case 'queued': {
         if (!words) break;
         // Delivered while the agent works; or after it has ended, when it goes on because of this.
-        const last = opened.at(-1);
+        const last = before();
         if (last && last.turn.ending === null) show({ kind: 'said', key: key(0), text: words });
         else start({ key: key(0), text: words, atMs: timeOf(entry.timestampMs) });
         break;
@@ -160,7 +178,10 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
       case 'command':
       case 'shell': {
         const text = typedOf(words);
-        if (text) show({ kind: 'said', key: key(0), text });
+        if (!text) break;
+        // A skill or a prompt of the operator's own: nothing else begins the turn.
+        if (opened.length === 0) start({ key: key(0), text, atMs: timeOf(entry.timestampMs) });
+        else show({ kind: 'said', key: key(0), text });
         break;
       }
       case 'compaction':
@@ -175,7 +196,9 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
     }
   }
 
-  return opened.map(close);
+  // How far the agent has got: what is before that, it has gone on past.
+  const answered = opened.findLastIndex((open) => open.answered);
+  return opened.map((open, i) => close(open, i < answered || (!live && i < opened.length - 1)));
 }
 
 function end(open: Open, ending: Ending, prose: Prose[] = []) {
@@ -201,15 +224,15 @@ function endingOf(entry: Fields, hasProse: boolean, hasCall: boolean): Ending {
   }
 }
 
-/** What is known only once everything has been read. */
-function close({ turn, closing }: Open): Turn {
+/** What is known only once everything has been read. `past`: what it left open will not go on. */
+function close({ turn, closing }: Open, past: boolean): Turn {
   let pending = false;
   for (const item of turn.items) {
     if (item.kind !== 'work') continue;
     item.label = workLabel(item.calls);
     pending ||= item.calls.some(({ result }) => result === null);
   }
-  if (pending && turn.ending !== 'interrupted' && turn.ending !== 'failed') turn.ending = null;
+  if (pending && !(past && turn.ending === 'finished') && turn.ending !== 'interrupted' && turn.ending !== 'failed') turn.ending = null;
   if (turn.ending === 'finished') {
     const summed = new Set<TurnItem>(closing);
     turn.items = turn.items.filter((item) => !summed.has(item));
@@ -238,25 +261,37 @@ function newestOf(same: Called[] | undefined): Called | undefined {
   return undefined;
 }
 
-const LABELS: readonly (readonly [ToolKind, verb: string, one: string, many: string])[] = [
-  ['command', 'ran', 'command', 'commands'],
-  ['read', 'read', 'file', 'files'],
-  ['edit', 'edited', 'file', 'files'],
-  ['search', 'ran', 'search', 'searches'],
-  ['web', 'opened', 'web page', 'web pages'],
-  ['agent', 'started', 'agent', 'agents'],
-  ['question', 'asked', 'question', 'questions'],
-  ['other', 'used', 'other tool', 'other tools'],
+const LABELS: readonly (readonly [ToolKind, verb: string, one: string, many: string, now: string])[] = [
+  ['command', 'ran', 'command', 'commands', 'running'],
+  ['read', 'read', 'file', 'files', 'reading'],
+  ['edit', 'edited', 'file', 'files', 'editing'],
+  ['search', 'ran', 'search', 'searches', 'running'],
+  ['web', 'opened', 'web page', 'web pages', 'opening'],
+  ['agent', 'started', 'agent', 'agents', 'starting'],
+  ['question', 'asked', 'question', 'questions', 'asking'],
+  ['other', 'used', 'other tool', 'other tools', 'using'],
 ];
 
 /** What a fold says while it is closed: "Ran 2 commands, read 3 files, started 1 agent". */
-export function workLabel(calls: readonly ToolCall[]): string {
-  const counts = new Map<ToolKind, number>();
-  for (const { tool } of calls) counts.set(tool, (counts.get(tool) ?? 0) + 1);
-  const label = LABELS.flatMap(([kind, verb, one, many]) => {
-    const count = counts.get(kind);
-    return count ? `${verb} ${count} ${count === 1 ? one : many}` : [];
-  }).join(', ');
+export function workLabel(calls: readonly ToolCall[]): string;
+/** The same for a turn that may go on: `working` tells whether calls without a result are being made now. */
+export function workLabel(calls: readonly ToolCall[], working: boolean): string;
+export function workLabel(calls: readonly ToolCall[], working?: boolean): string {
+  const done = new Map<ToolKind, number>();
+  const open = new Map<ToolKind, number>();
+  for (const { tool, result } of calls) {
+    const counts = working !== undefined && result === null ? open : done;
+    counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  }
+  const say = (counts: Map<ToolKind, number>, words: (verb: string, what: string, now: string, kind: ToolKind) => string) =>
+    LABELS.flatMap(([kind, verb, one, many, now]) => {
+      const count = counts.get(kind);
+      return count ? words(verb, `${count} ${count === 1 ? one : many}`, now, kind) : [];
+    });
+  const label = [
+    ...say(done, (verb, what) => `${verb} ${what}`),
+    ...say(open, (_, what, now, kind) => (working || kind === 'question' ? `${now} ${what}` : `${what} without a result`)),
+  ].join(', ');
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 

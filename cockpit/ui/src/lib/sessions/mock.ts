@@ -537,7 +537,8 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     async ptyWrite(ptyId, data) {
       const pty = ptys.get(ptyId);
       if (!pty?.info.alive) return;
-      for (const ch of data) {
+      // Without the marks around what is pasted.
+      for (const ch of data.replace(/\x1b\[20[01]~/g, '')) {
         if (pty.asks && /[123]/.test(ch)) {
           pty.asks = false;
           emit(pty, ch === '3' ? '\r\nWhat should it do instead?\r\n> ' : '\r\nRunning...\r\n');

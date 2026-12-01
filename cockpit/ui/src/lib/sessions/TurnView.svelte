@@ -16,10 +16,11 @@
     last: boolean;
     /** It is the operator's turn. */
     yours: boolean;
-    /** How many of its agents still work. */
-    working: number;
+    /** How many agents still work, and how many of them have not been heard of for long. */
+    working?: number;
+    silent?: number;
   }
-  let { turn, view, last, yours, working }: Props = $props();
+  let { turn, view, last, yours, working = 0, silent = 0 }: Props = $props();
 
   const LONG_CHARS = 1200;
   const LONG_LINES = 14;
@@ -111,7 +112,7 @@
         {#if item.kind === 'prose'}
           <div class="prose md" data-testid="prose" data-anchor={item.key}><MarkdownBlock text={item.text} {whenNear} {keepPlace} /></div>
         {:else if item.kind === 'work'}
-          <div data-anchor={item.key}><WorkFold {item} {view} /></div>
+          <div data-anchor={item.key}><WorkFold {item} {view} going={last && view.working} open={last && turn.ending === null} /></div>
         {:else if item.kind === 'said'}
           {@render said(item, isTyped(item.text) ? null : 'Sent while it worked', null)}
         {:else}
@@ -131,7 +132,7 @@
     {#if turn.summary}
       {@const summary = turn.summary}
       <svelte:boundary onerror={(err, reset) => view.failed(summary.key, err, reset)}>
-        <SummaryCard {summary} {view} {last} {yours} {working} />
+        <SummaryCard {summary} {view} {last} {yours} {working} {silent} />
         {#snippet failed(err)}{@render broken(summary.key, err)}{/snippet}
       </svelte:boundary>
     {/if}

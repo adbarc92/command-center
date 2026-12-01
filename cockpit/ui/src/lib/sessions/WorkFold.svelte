@@ -5,14 +5,18 @@
   import CopyButton from './CopyButton.svelte';
   import { displayText } from './display';
   import { firstLine, UNIT_PARTS, type TalkView } from './talk';
-  import type { ToolCall, TurnItem } from './turns';
+  import { workLabel, type ToolCall, type TurnItem } from './turns';
   import type { ToolKind } from './types';
 
   interface Props {
     item: Extract<TurnItem, { kind: 'work' }>;
     view: TalkView;
+    /** Its turn goes on, so that a call may still get its result. */
+    open: boolean;
+    /** The agent works on it now. */
+    going: boolean;
   }
-  let { item, view }: Props = $props();
+  let { item, view, open: ongoing, going }: Props = $props();
 
   const MAX_TEXT = 20_000;
   const MAX_ANSWER = 600;
@@ -24,9 +28,19 @@
 
   const key = $derived(`f:${item.key}`);
   const open = $derived(view.open(key));
+  const label = $derived(ongoing && item.calls.some(({ result }) => result === null) ? workLabel(item.calls, going) : item.label);
   const count = $derived(view.shown(key, item.calls.length));
   const hidden = $derived(item.calls.length - count);
   const shown = $derived(open ? item.calls.slice(-count) : []);
+  const keys = $derived.by(() => {
+    const seen = new Map<string, number>();
+    return shown.map(({ id }, at) => {
+      const name = id ?? `#${hidden + at}`;
+      const n = seen.get(name) ?? 0;
+      seen.set(name, n + 1);
+      return `${n}:${name}`;
+    });
+  });
   const asked = $derived(
     item.calls.slice(-UNIT_PARTS).filter((c) => c.tool === 'question' && c.questions.length > 0 && (c.result !== null || !view.asking)),
   );
@@ -43,7 +57,8 @@
       return call.input !== '';
     }
   }
-  const detailKey = (i: number) => `c:${i}:${item.key}`;
+  /** By its own id, as the fold's first calls may drop out. */
+  const detailKey = (i: number) => (item.calls[i].id === null ? `c:${i}:${item.key}` : `c::${item.calls[i].id}`);
   /** One alone needs no second click. */
   const isOpen = (i: number) => view.open(detailKey(i)) !== (item.calls.length === 1);
 </script>
@@ -59,7 +74,7 @@
 <div class="work" data-testid="fold">
   <button type="button" class="line" aria-expanded={open} onclick={() => view.toggle(key)}>
     <span class="chevron" class:open><ChevronRight size={14} aria-hidden="true" /></span>
-    <span>{item.label}</span>
+    <span>{label}</span>
     {#if item.failed > 0}<span class="failed">{item.failed} failed</span>{/if}
   </button>
 
@@ -70,7 +85,7 @@
           Show {Math.min(hidden, UNIT_PARTS)} more of the {hidden.toLocaleString('en')} before these
         </button>
       {/if}
-      {#each shown as call, at (hidden + at)}
+      {#each shown as call, at (keys[at])}
         {@const i = hidden + at}
         {@const expanded = isOpen(i)}
         <div class="call" data-testid="call">

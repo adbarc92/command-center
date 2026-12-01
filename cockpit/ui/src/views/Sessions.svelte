@@ -535,6 +535,7 @@
         {/each}
 
         {#each transcripts as t (t.key)}
+          {@const pty = store.viewOf(t.key)?.pty ?? null}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="slot"
@@ -559,10 +560,10 @@
               {store}
               summary={t.summary}
               key={t.key}
-              pty={store.viewOf(t.key)?.pty ?? null}
+              {pty}
               error={store.tabErrors[t.key] ?? null}
               place={placeOf(t.summary.id)}
-              onterminal={(by) => showView(t.key, 'terminal', by)}
+              onterminal={pty ? (by) => showView(t.key, 'terminal', by) : undefined}
             />
           </div>
         {/each}

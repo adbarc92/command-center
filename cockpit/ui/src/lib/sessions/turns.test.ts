@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentsOf, groupTurns, workLabel, type ToolCall, type Turn, type TurnItem } from './turns';
+import { agentsOf, GAP, groupTurns, workLabel, type ToolCall, type Turn, type TurnItem } from './turns';
 import type { SessionAgent, ToolKind, TranscriptBlock, TranscriptEntry, UserLineKind } from './types';
 
 type Work = Extract<TurnItem, { kind: 'work' }>;
@@ -925,5 +925,110 @@ describe('what reviews look for', () => {
     expect(folds(only(entries))[0].calls[0].result).toBe(huge);
     expect(only(entries).ending).toBe('finished');
     expect(quickest(() => groupTurns(entries))).toBeLessThan(50);
+  });
+});
+
+describe('a read that begins inside a turn', () => {
+  it('gives the turn the same key wherever it begins', () => {
+    const list = Array.from({ length: 30 }, (_, i) => agent(text(`t${i}`)));
+    const keys = [0, 1, 7, 20].map((from) => groupTurns(list.slice(from))[0].key);
+    expect(new Set(keys).size).toBe(1);
+    expect(groupTurns([...list, operator('Next'), ends('Done')]).map((turn) => turn.key)[0]).toBe(keys[0]);
+  });
+
+  it('is not one when it begins with a command that began the turn', () => {
+    const skill = line('command', '<command-name>/review</command-name>\n<command-args>the diff</command-args>');
+    const [turn] = groupTurns([skill, agent(text('Reviewing.')), ends('Done.')]);
+    expect(turn.said?.text).toBe('/review the diff');
+    expect(turn.startCut).toBe(false);
+    expect(turn.ending).toBe('finished');
+    expect(shape(turn)).toEqual(['prose: Reviewing.']);
+    expect(groupTurns([line('shell', '<bash-input>ls</bash-input>')])[0].said?.text).toBe('! ls');
+  });
+
+  it('shows later commands where they were, and what a command printed not at all', () => {
+    const [turn, ...more] = groupTurns([
+      line('command', '<local-command-stdout>x</local-command-stdout>'),
+      line('command', '<command-name>/clear</command-name>'),
+      line('command', '<command-name>/review</command-name>'),
+      ends('Done.'),
+    ]);
+    expect(more).toEqual([]);
+    expect(turn.said?.text).toBe('/clear');
+    expect(shape(turn)).toEqual(['said: /review']);
+  });
+});
+
+describe('a gap between two reads', () => {
+  it('is said, and nothing after it belongs to what is before it', () => {
+    const turns = groupTurns([operator('One'), agent(call('a')), GAP, results(result('a')), agent(text('In the middle.')), operator('Two')]);
+    expect(turns.map((turn) => [turn.said?.text ?? null, turn.startCut, turn.ending])).toEqual([['One', false, null], [null, true, null], ['Two', false, null]]);
+    expect(shape(turns[0]).at(-1)).toMatch(/note: .*not shown/);
+    expect(folds(turns[0])[0].calls[0].result).toBeNull();
+    expect(new Set(turns.map((turn) => turn.key)).size).toBe(3);
+  });
+
+  it('does not say of a turn before it that it was interrupted or went on', () => {
+    const turns = groupTurns([operator('One'), ends('Done.'), GAP, line('interruption', 'x'), operator('Two')]);
+    expect(turns[0].ending).toBe('finished');
+    expect(turns[0].summary?.text).toBe('Done.');
+  });
+
+  it('is nothing before everything else, and cannot be written in a transcript', () => {
+    expect(groupTurns([GAP, operator('One')]).map((turn) => turn.said?.text)).toEqual(['One']);
+    expect(groupTurns([operator('One'), structuredClone(GAP), agent(text('On it.'))])).toHaveLength(1);
+  });
+});
+
+describe('a turn that ended though a call in it has no result', () => {
+  const ended = [operator('One'), agent(call('a')), ends('Done.')];
+
+  it('is still going while it is the last, whatever else is known', () => {
+    expect(groupTurns(ended)[0].ending).toBeNull();
+    expect(groupTurns(ended, [], false)[0].ending).toBeNull();
+  });
+
+  it('has finished once the agent has answered something later', () => {
+    const turns = groupTurns([...ended, operator('Two'), agent(text('On it.'))]);
+    expect(turns[0].ending).toBe('finished');
+    expect(turns[0].summary?.text).toBe('Done.');
+    expect(shape(turns[0])).toEqual(['work: Ran 1 command']);
+    expect(turns[1].ending).toBeNull();
+  });
+
+  it('has finished when another began after it and the session is not live', () => {
+    const list = [...ended, operator('Two')];
+    expect(groupTurns(list)[0].ending).toBeNull();
+    expect(groupTurns(list, [], false)[0].ending).toBe('finished');
+  });
+
+  it('has not when it did not say that it had', () => {
+    const turns = groupTurns([operator('One'), agent(text('Well.')), agent(call('a')), operator('Two'), ends('Done.')], [], false);
+    expect(turns[0].ending).toBeNull();
+    expect(turns[0].summary).toBeNull();
+  });
+});
+
+describe('the label while calls have no result', () => {
+  const calls = (...list: [ToolKind, boolean][]): ToolCall[] =>
+    list.map(([tool, hasResult]) => ({ ...made(tool)[0], result: hasResult ? 'ok' : null }));
+
+  it('says what is being done while the agent works', () => {
+    expect(workLabel(calls(['command', false]), true)).toBe('Running 1 command');
+    expect(workLabel(calls(['command', true], ['command', true], ['command', false]), true)).toBe('Ran 2 commands, running 1 command');
+    expect(workLabel(calls(['read', true], ['edit', false], ['agent', false], ['question', false]), true)).toBe(
+      'Read 1 file, editing 1 file, starting 1 agent, asking 1 question',
+    );
+  });
+
+  it('does not say that it was done, nor that it is, when the agent does not work', () => {
+    expect(workLabel(calls(['command', false]), false)).toBe('1 command without a result');
+    expect(workLabel(calls(['command', true], ['read', false], ['read', false]), false)).toBe('Ran 1 command, 2 files without a result');
+    expect(workLabel(calls(['question', false]), false)).toBe('Asking 1 question');
+  });
+
+  it('is as ever when every call has one, or when nothing is said of it', () => {
+    expect(workLabel(calls(['command', true]), true)).toBe('Ran 1 command');
+    expect(workLabel(calls(['command', false]))).toBe('Ran 1 command');
   });
 });

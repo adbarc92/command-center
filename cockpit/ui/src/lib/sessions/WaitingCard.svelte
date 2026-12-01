@@ -1,10 +1,9 @@
 <script lang="ts">
   // The agent itself says that it waits for an answer. What it asks is shown when the transcript has
-  // it whole; it is answered in its terminal, and nowhere else.
+  // it whole; it is answered in its terminal, and nowhere else. The way there is in the reply box's
+  // place, which is always in sight.
   import { displayText } from './display';
-  import { byPointer } from './guard';
   import StateGlyph from './StateGlyph.svelte';
-  import type { ByPointer } from './store.svelte';
   import type { ToolCall } from './turns';
 
   interface Props {
@@ -12,10 +11,8 @@
     pending: readonly ToolCall[];
     /** It runs in another window. */
     elsewhere: boolean;
-    /** Goes to its terminal. Without it there is none to go to. */
-    onterminal?: (by: ByPointer) => void;
   }
-  let { pending, elsewhere, onterminal }: Props = $props();
+  let { pending, elsewhere }: Props = $props();
 
   const questions = $derived(pending.findLast((call) => call.questions.length > 0)?.questions ?? []);
   /** It could be any of several. */
@@ -35,11 +32,6 @@
   {#if call && (call.target || call.name)}
     <p class="call">Its last step has no result yet:</p>
     <pre>{displayText(call.target ?? call.name)}</pre>
-  {/if}
-  {#if onterminal}
-    <div>
-      <button type="button" class="ui-btn primary" onclick={(e) => onterminal({ pointer: byPointer(e) })}>Answer in terminal</button>
-    </div>
   {/if}
 </section>
 

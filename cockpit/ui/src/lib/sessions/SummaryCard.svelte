@@ -11,12 +11,14 @@
     last: boolean;
     /** It is the operator's turn. */
     yours: boolean;
-    /** How many of the turn's agents still work. */
+    /** How many agents still work, and how many of them have not been heard of for long. */
     working: number;
+    silent: number;
   }
-  let { summary, view, last, yours, working }: Props = $props();
+  let { summary, view, last, yours, working, silent }: Props = $props();
 
   const parts = $derived(splitSummary(summary.text));
+  const agents = $derived(working === 1 ? '1 agent' : `${working} agents`);
   const { whenNear, keepPlace } = $derived(view);
 </script>
 
@@ -28,7 +30,7 @@
     <div class="rest md"><MarkdownBlock text={parts.body} {whenNear} {keepPlace} /></div>
   {/if}
   {#if working > 0}
-    <p class="working"><StateGlyph glyph="working" /> {working} {working === 1 ? 'agent' : 'agents'} still working</p>
+    <p class="working"><StateGlyph glyph="working" /> {#if silent === working}{agents} not finished, with no word for a while{:else}{agents} still working{#if silent > 0}, {silent} of them with no word for a while{/if}{/if}</p>
   {/if}
   {#if parts.ask !== null}
     <div class="ask" data-yours={yours}>

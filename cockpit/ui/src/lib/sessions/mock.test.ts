@@ -142,7 +142,8 @@ describe('the mock backend', () => {
     await wait(60);
     expect(output).toContain('Mock terminal');
 
-    await api.ptyWrite('p', 'hello\r');
+    await api.ptyWrite('p', '\x1b[200~hello\x1b[201~\r');
+    expect(output).not.toContain('20');
     expect(output).toContain('hello\r\n');
     const snapshot = await api.ptySnapshot('p');
     expect(decodeBase64(snapshot.dataB64).length).toBeGreaterThan(0);

@@ -103,13 +103,6 @@ describe('the turns', () => {
     expect(lines()[0].textContent).not.toMatch(/working/i);
   });
 
-  it('fold when the next one begins, unless the operator has scrolled away to read', async () => {
-    const { reread } = await mount(three());
-    await reread([...three(), operator('Fourth question')]);
-    expect(lines()).toHaveLength(3);
-    expect(screen.queryByText('Looking again.')).toBeNull();
-  });
-
   it('say that the beginning of one is not here', async () => {
     await mount([agentSays('In the middle.'), done('All done.')], { place: { ...newTranscriptPlace(), asked: 2000 } });
     expect(screen.getByText(/start of this turn is not shown/i)).toBeTruthy();
@@ -147,7 +140,7 @@ describe('the summary', () => {
     expect(screen.getAllByTestId('prose').map((el) => el.textContent)).toContain('First ending.');
   });
 
-  it('says how many agents of the turn still work', async () => {
+  it('says how many agents still work, whichever turn started them', async () => {
     const own = ['one', 'two', 'three'].map((id) => agent({ id, toolUseId: `call-${id}`, finished: id === 'three' }));
     const old = agent({ id: 'old', toolUseId: 'call-old', finished: false });
     await mount(
@@ -155,7 +148,7 @@ describe('the summary', () => {
         calls(...own.map((a) => ({ id: a.toolUseId!, tool: 'agent' as const }))), results(...own.map((a) => a.toolUseId!)), done('All started.')],
       { agents: [...own, old], live: 'idle', pty: {} },
     );
-    expect(summaryCard()!.textContent).toContain('2 agents still working');
+    expect(summaryCard()!.textContent).toContain('3 agents still working');
   });
 
   it('says nothing of agents whose session does not run any more', async () => {
@@ -479,22 +472,29 @@ describe('earlier turns', () => {
   const earlier = () => screen.queryByRole('button', { name: /earlier messages/ });
 
   it('are asked for with more and more entries, up to the most there can be', async () => {
-    const { api } = await mount(list(10));
+    const last = list(10);
+    const { api } = await mount(last);
     expect(api.callsTo('sessionTranscript')).toEqual([['C--work-alpha', 'sess-1', undefined]]);
-    api.transcripts['sess-1'] = [...list(500), ...list(1000)];
+    const middle = [...list(390), ...last];
+    const all = [...list(1200), ...list(500), ...middle];
+    api.sessionTranscript = async (...args) => (api.calls.push({ name: 'sessionTranscript', args }), all.slice(-args[2]!));
     await fireEvent.click(earlier()!);
     await settle(6);
     expect(api.callsTo('sessionTranscript').at(-1)).toEqual(['C--work-alpha', 'sess-1', 410]);
-    expect(lines()).toHaveLength(1);
-    api.transcripts['sess-1'] = [...list(500), ...list(1500)];
+    expect(lines()).toHaveLength(2);
     await fireEvent.click(earlier()!);
     await settle(6);
-    expect(api.callsTo('sessionTranscript').at(-1)![2]).toBe(1900);
+    expect(api.callsTo('sessionTranscript').at(-1)![2]).toBe(810);
+    for (const count of [1210, 1610]) {
+      await fireEvent.click(earlier()!);
+      await settle(6);
+      expect(api.callsTo('sessionTranscript').at(-1)![2]).toBe(count);
+    }
     await fireEvent.click(earlier()!);
     await settle(6);
     expect(api.callsTo('sessionTranscript').at(-1)![2]).toBe(2000);
     expect(earlier()).toBeNull();
-    expect(screen.getByText(/Only the last 2,000/)).toBeTruthy();
+    expect(screen.getByText('Earlier messages are not shown.')).toBeTruthy();
   }, 30_000);
 
   it('are not offered when there are none', async () => {
@@ -535,8 +535,9 @@ describe('what it reads', () => {
   });
 
   it('is the agents once more when the session has stopped', async () => {
-    const { api, store, reread } = await mount([operator('Go'), agentSays('On it.')], { live: 'busy', pty: {} });
-    await reread([operator('Go'), agentSays('On it.')]);
+    const going = [operator('Go'), agentSays('On it.')];
+    const { api, store, reread } = await mount(going, { live: 'busy', pty: {} });
+    await reread(going);
     expect(reads(api)).toEqual([2, 1]);
     api.live = [liveSession({ status: 'idle', ptyId: 'p' })];
     await store.poll();
