@@ -145,13 +145,13 @@ describe('the switcher: with the keyboard', () => {
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
   });
 
-  it('puts the keyboard on the tab of a past session, not in the terminal it came from', async () => {
+  it('puts the keyboard on the conversation of a past session, not in the terminal it came from', async () => {
     await mount();
     await openSwitcher();
     await type('long ago');
     await press('Enter');
     await waitFor(() => expect(workbench.store!.inFront).toBe('s:past'));
-    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
+    await waitFor(() => expect(document.activeElement?.matches('[data-shown="true"] [data-conversation-scroll]')).toBe(true));
     expect(document.activeElement!.textContent).toContain('Long ago');
     expect(workbench.store!.previewTab).toBe('s:past');
   });
@@ -262,14 +262,14 @@ describe('most-recent switching', () => {
     expect(api.callsTo('ptyWrite')).toEqual([]);
   });
 
-  it('puts the keyboard on the tab of a past session when Ctrl is let go', async () => {
+  it('puts the keyboard on the conversation of a past session when Ctrl is let go', async () => {
     await mount(CYCLING);
     await click(rowButton('past'));
     await click(rowButton('turn'));
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
     await ctrlTab();
     await fireEvent.keyUp(document.activeElement!, { key: 'Control' });
-    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
+    await waitFor(() => expect(document.activeElement?.matches('[data-shown="true"] [data-conversation-scroll]')).toBe(true));
     expect(workbench.store!.inFront).toBe('s:past');
   });
 
