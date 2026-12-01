@@ -522,8 +522,8 @@ describe('arriving at a conversation', () => {
   it('reply goes to its box, where there is one', async () => {
     await mount();
     await click(rowButton('turn'));
-    expect(workbench.can('reply')).toBe(false);
-    const { reply } = furnish('turn');
+    const reply = talk('turn')!.querySelector('[data-reply]');
+    expect(reply).not.toBeNull();
     expect(workbench.can('reply')).toBe(true);
     await chord('M', 'KeyM');
     expect(document.activeElement).toBe(reply);

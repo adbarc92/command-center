@@ -232,8 +232,9 @@ describe('the card that says the agent waits', () => {
     expect(card.querySelector('b')).toBeNull();
     expect(within(card).getAllByRole('listitem').map((el) => el.textContent)).toEqual(['The first', 'The second']);
     expect(screen.queryByTestId('state-line')).toBeNull();
-    await fireEvent.click(within(card).getByRole('button', { name: 'Answer in terminal' }), { detail: 1 });
-    await fireEvent.click(within(card).getByRole('button', { name: 'Answer in terminal' }), { detail: 0 });
+    // Once, in the reply box's place, which is always in sight.
+    await fireEvent.click(screen.getByRole('button', { name: 'Answer in terminal' }), { detail: 1 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Answer in terminal' }), { detail: 0 });
     expect(came).toEqual([{ pointer: true }, { pointer: false }]);
   });
 

@@ -728,7 +728,8 @@
       {/if}
 
       {#if entries !== null && asks}
-        <WaitingCard {pending} elsewhere={!standing.here} {onterminal} />
+        <!-- The way to the terminal is in the reply box's place, which is always in sight. -->
+        <WaitingCard {pending} elsewhere={!standing.here} onterminal={pty ? undefined : onterminal} />
       {:else if entries !== null && stateLine}
         <p class="state" data-testid="state-line">
           {#if isWorking}<StateGlyph glyph="working" />{/if}<span class="ui-truncate">{stateLine}</span>
