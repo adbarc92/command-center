@@ -152,7 +152,7 @@ describe('the switcher: with the keyboard', () => {
     await press('Enter');
     await waitFor(() => expect(workbench.store!.inFront).toBe('s:past'));
     await waitFor(() => expect(document.activeElement?.matches('[data-shown="true"] [data-conversation-scroll]')).toBe(true));
-    expect(document.activeElement!.textContent).toContain('Long ago');
+    expect(document.activeElement!.closest('[data-conversation]')!.getAttribute('aria-label')).toContain('Long ago');
     expect(workbench.store!.previewTab).toBe('s:past');
   });
 
