@@ -43,8 +43,9 @@ approval was asked.
 
 **No person has operated the app. It has not been run on macOS or Linux** (there CI builds it, and on Linux
 runs the tests). Nothing is released. **The next step is the owner's trial on Windows (O2):** they use it in
-place of their editor windows for a while, and what breaks is fixed before any new feature. Wanted after
-that, and not built: the conversation view and a softer look (O7, design drafted, not approved), metrics and
+place of their editor windows for a while, and what breaks is fixed before any new feature. The trial uses the
+conversation view and the softer look (O7), built on `feat/conversation-view` at the owner's request and not
+merged. Wanted after that, and not built: metrics and
 benchmarks (O8), model providers (O9), the session hooks built in (O10), and a new name for the project.
 
 **What the first build (roadmap O1), with the Workbench design (D), contains:**

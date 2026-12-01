@@ -235,7 +235,7 @@ and can be added at any time. A session source is code, and the first task for a
 out what session history it keeps on disk and whether it can be read. This is the organizer's route to
 agent breadth.
 
-### O7. Turn view  ·  💡 requested by the owner 2026-11-30, design under discussion  ·  lane: product
+### O7. Turn view  ·  🛠️ built 2026-11-30 on `feat/conversation-view`, not merged, not used by a person  ·  lane: product
 
 When a session's turn comes back to the operator, the context for answering it is at hand. Partial
 responses written between tool calls are not buried; commands and their output are folded away and can be

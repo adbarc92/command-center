@@ -1,6 +1,6 @@
 # Conversation view and a softer look: design
 
-**Status:** draft for the owner's approval, 2026-11-30. Nothing is built. Roadmap O7 and part of D.
+**Status:** built on 2026-11-30 at the owner's word ("build A+ before the trial"). Roadmap O7 and part of D.
 **Marks:** *(owner)* is the owner's decision; *(call)* is the author's, open to correction.
 
 ## Intent
