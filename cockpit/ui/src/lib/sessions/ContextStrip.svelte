@@ -10,14 +10,19 @@
   import CircleStop from '@lucide/svelte/icons/circle-stop';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import Info from '@lucide/svelte/icons/info';
+  import MessagesSquare from '@lucide/svelte/icons/messages-square';
   import Play from '@lucide/svelte/icons/play';
   import Snowflake from '@lucide/svelte/icons/snowflake';
+  import SquareTerminal from '@lucide/svelte/icons/square-terminal';
+  import X from '@lucide/svelte/icons/x';
   import { cacheWords, glyphOf, stateWords } from './attention';
   import { lifetimeLabel } from './cache';
   import { displayText, formatCost, formatTokens } from './format';
+  import { byPointer } from './guard';
   import ProfileBadge from './ProfileBadge.svelte';
   import StateGlyph from './StateGlyph.svelte';
   import type { SessionsStore, TabView } from './store.svelte';
+  import { goTo } from './switcher-go';
 
   interface Props {
     store: SessionsStore;
@@ -40,6 +45,22 @@
   const solid = $derived(standing !== null && store.solid?.id === standing.id && store.solid.where === 'strip');
   const detailsOpen = $derived(store.detailsFor === tab.key);
 
+  const view = $derived(store.shownView(tab.key));
+  /** It has both. */
+  const switches = $derived(tab.kind === 'session' && tab.pty !== null && (view === 'conversation' || store.canConverse(tab.key)));
+  const offered = $derived(store.offersConversation(tab.key));
+  /** Its terminal, which says so itself, is covered. */
+  const endedUnseen = $derived(view === 'conversation' && tab.pty?.alive === false);
+
+  function switchView(event: MouseEvent) {
+    const by = { pointer: byPointer(event) };
+    void goTo(store, by, () => store.setView(tab.key, view === 'terminal' ? 'conversation' : 'terminal', by));
+  }
+  function close(event: MouseEvent) {
+    const by = { pointer: byPointer(event) };
+    void goTo(store, by, () => store.closeTab(tab.key, by));
+  }
+
   const words = $derived(standing ? stateWords(standing) : tab.pty?.alive ? 'Plain terminal' : 'Plain terminal, ended');
   const urgent = $derived(standing !== null && standing.phase === 'last' && standing.burning);
   const ended = $derived(standing === null ? !tab.pty?.alive : false);
@@ -61,6 +82,22 @@
         {/if}
       </span>
       <span class="actions">
+        {#if switches}
+          {@const label = view === 'terminal' ? 'Show conversation' : 'Show terminal'}
+          <button
+            type="button"
+            class="ui-btn small"
+            class:ghost={!offered}
+            class:primary={offered}
+            title={`${label} (${store.prefs.chord('toggleView')})`}
+            onclick={switchView}
+          >
+            <span class="icon">
+              {#if view === 'terminal'}<MessagesSquare size={15} aria-hidden="true" />{:else}<SquareTerminal size={15} aria-hidden="true" />{/if}
+            </span>
+            <span class="text">{label}</span>
+          </button>
+        {/if}
         {#if standing && (standing.section === 'waiting' || standing.aside)}
           {@const label = standing.aside ? 'Bring back' : 'Set aside'}
           <button
@@ -101,6 +138,12 @@
           >
             <span class="icon"><Play size={15} aria-hidden="true" /></span>
             <span class="text">Resume</span>
+          </button>
+        {/if}
+        {#if endedUnseen}
+          <button type="button" class="ui-btn small ghost" title="Close. The process has ended, and its output goes." onclick={close}>
+            <span class="icon"><X size={15} aria-hidden="true" /></span>
+            <span class="text">Close</span>
           </button>
         {/if}
       </span>

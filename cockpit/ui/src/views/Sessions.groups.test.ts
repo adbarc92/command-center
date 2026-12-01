@@ -170,7 +170,8 @@ describe('Sessions view: tabs and the main area', () => {
       profileId: 'claude',
     });
 
-    await waitFor(() => expect(screen.queryByTestId('transcript')).toBeNull());
+    // What was chosen for it is its terminal; the conversation is kept out of sight.
+    await waitFor(() => expect(transcript.closest<HTMLElement>('[data-conversation]')!.dataset.shown).toBe('false'));
     expect(tabs()).toHaveLength(1);
     expect(pane(req.ptyId as string)!.dataset.visible).toBe('true');
     await waitFor(() => expect(terminals.made.some((t) => t.container?.closest(`[data-pty-id="${req.ptyId}"]`))).toBe(true));

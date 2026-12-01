@@ -27,6 +27,8 @@ export type CommandId =
   | 'resume'
   | 'setAside'
   | 'details'
+  | 'toggleView'
+  | 'reply'
   | 'history'
   | 'split'
   | 'otherGroup'
@@ -82,6 +84,8 @@ export const COMMANDS: readonly Command[] = [
   { id: 'resume', label: 'Resume this session', scope: 'sessions', chord: shifted('R') },
   { id: 'setAside', label: 'Set aside, or bring back', scope: 'sessions', chord: shifted('S') },
   { id: 'details', label: 'Show or hide details', scope: 'sessions', chord: shifted('D') },
+  { id: 'toggleView', label: 'Show the terminal, or the conversation', scope: 'sessions', chord: shifted('T') },
+  { id: 'reply', label: 'Write a reply', scope: 'sessions', chord: shifted('M') },
   { id: 'history', label: 'Search all history', scope: 'app', chord: shifted('Y') },
   { id: 'split', label: 'Split, or join', scope: 'sessions', chord: { mac: 'Meta+Backslash', other: 'Ctrl+Shift+Backslash' } },
   { id: 'otherGroup', label: 'Go to the next group', scope: 'sessions', chord: shifted('G') },

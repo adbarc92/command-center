@@ -125,9 +125,9 @@ describe('the context strip and the seam', () => {
     await mount();
     await open('ask');
     const names = strip().getAllByRole('button').map((b) => [b.textContent!.replace(/\s+/g, ' ').trim(), b.title]);
-    expect(names.map(([n]) => n)).toEqual(['Set aside', 'Details', 'End session']);
+    expect(names.map(([n]) => n)).toEqual(['Show conversation', 'Set aside', 'Details', 'End session']);
     for (const [, title] of names) expect(title).not.toBe('');
-    expect(names[1][1]).toBe(`Details (${store().prefs.chord('details')})`);
+    expect(names[2][1]).toBe(`Details (${store().prefs.chord('details')})`);
   });
 
   it('show a hostile branch, model and profile with nothing hidden in them', async () => {
