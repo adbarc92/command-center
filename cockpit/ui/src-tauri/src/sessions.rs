@@ -19,11 +19,13 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+use crate::agents::{read_agents, SessionAgent};
 
 /// The `source` of every session [`ClaudeCodeSource`] returns.
 pub const CLAUDE_CODE: &str = "claude-code";
@@ -58,6 +60,8 @@ const REPLY_MAX_BLOCKS: usize = 2000;
 /// JSON values in the content of one transcript line. Each costs up to 600 bytes of memory, which
 /// makes a window full of tiny ones cost gigabytes; a line past this is skipped as malformed.
 const LINE_MAX_VALUES: usize = 500_000;
+/// The same for a line that is read only for the tool results it holds.
+const SHALLOW_MAX_VALUES: usize = 20_000;
 
 const TITLE_MAX_CHARS: usize = 120;
 const PREVIEW_MAX_CHARS: usize = 2000;
@@ -65,18 +69,21 @@ const PREVIEW_MAX_CHARS: usize = 2000;
 const TEXT_MAX_CHARS: usize = 64 * 1024;
 /// How a cut text or thinking block ends.
 const TRUNCATED_MARKER: &str = "\n[… truncated]";
+/// What a tool call is about, in one line.
+const TARGET_MAX_CHARS: usize = 120;
+/// Questions in one call, and choices in one question.
+const QUESTIONS_MAX: usize = 10;
 /// Short values shown as they are: branch, model, permission mode, stop reason, tool name, uuid.
-const LABEL_MAX_CHARS: usize = 256;
+pub(crate) const LABEL_MAX_CHARS: usize = 256;
 /// A working directory longer than any system's path limit is not one. It is never cut: a cut
 /// path names a different folder.
 const DIR_MAX_BYTES: usize = 32 * 1024;
 /// A session id is handed to the agent CLI as an argument.
 const ID_MAX_CHARS: usize = 128;
 /// The furthest a JavaScript `Date` reaches either side of the epoch, in milliseconds.
-const DATE_MAX_MS: i64 = 8_640_000_000_000_000;
+pub(crate) const DATE_MAX_MS: i64 = 8_640_000_000_000_000;
 /// JavaScript's `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-const DEFAULT_TRANSCRIPT_ENTRIES: usize = 400;
 /// Every entry has a block, so no reply could hold more.
 const MAX_TRANSCRIPT_ENTRIES: usize = REPLY_MAX_BLOCKS;
 
@@ -91,11 +98,21 @@ const COMMAND_CAVEAT: &str = "<local-command-caveat>";
 /// How the output of a `!` command begins. Unless a caveat came before the command, the agent is
 /// asked to respond to it.
 const BASH_OUTPUT: [&str; 2] = ["<bash-stdout>", "<bash-stderr>"];
+/// How the `user` line that records a slash command that is itself a prompt begins.
+const COMMAND_MESSAGE: &str = "<command-message>";
+/// How the output of a slash command begins.
+const COMMAND_OUTPUT: [&str; 2] = ["<local-command-stdout>", "<local-command-stderr>"];
+/// How a `!` command begins.
+const BASH_INPUT: &str = "<bash-input>";
+/// How the `user` line begins that says a task the agent started has ended, or has news.
+const TASK_NOTIFICATION: &str = "<task-notification>";
+/// How the injected lines begin that carry what another agent or session says.
+const FROM_OTHERS: [&str; 2] = ["Another Claude session sent a message:", "[Cross-session "];
 /// How every `user` line that records a command run beside the conversation begins.
 const LOCAL_COMMAND: [&str; 5] = [
     COMMAND_NAME,
     "<local-command-",
-    "<bash-input>",
+    BASH_INPUT,
     BASH_OUTPUT[0],
     BASH_OUTPUT[1],
 ];
@@ -156,14 +173,55 @@ pub enum TranscriptBlock {
     },
     #[serde(rename_all = "camelCase")]
     ToolUse {
+        id: Option<String>,
         name: String,
         input_preview: String,
+        tool: ToolKind,
+        /// What it is about: a file's name, the first line of a command, a pattern.
+        target: Option<String>,
+        /// What the agent asks the operator: all of it, or nothing.
+        questions: Vec<ToolQuestion>,
     },
     #[serde(rename_all = "camelCase")]
     ToolResult {
+        tool_use_id: Option<String>,
         preview: String,
         is_error: bool,
     },
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Command,
+    Read,
+    Edit,
+    Search,
+    Web,
+    Agent,
+    Question,
+    Other,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ToolQuestion {
+    pub text: String,
+    pub choices: Vec<String>,
+}
+
+/// Whose words a user line is. Only an `Operator` one starts a turn.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UserLineKind {
+    Operator,
+    /// The operator's too, sent while the agent was busy.
+    Queued,
+    Command,
+    Shell,
+    Compaction,
+    Interruption,
+    Notification,
+    Other,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -171,10 +229,17 @@ pub enum TranscriptBlock {
 pub struct TranscriptEntry {
     pub uuid: String,
     pub timestamp_ms: Option<i64>,
-    /// `user`, `assistant`, or `system` for a user-role line the harness injected (`isMeta`).
+    /// `user`, `assistant`, or `system` for a user-role line the harness injected (`isMeta`) and
+    /// for a command that is recorded on a line of type `system`.
     pub role: &'static str,
     pub model: Option<String>,
     pub blocks: Vec<TranscriptBlock>,
+    /// Why the agent stopped here, as it says.
+    pub stop_reason: Option<String>,
+    /// For a user or system line.
+    pub user_kind: Option<UserLineKind>,
+    /// The agent's program wrote this in place of an answer.
+    pub api_error: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -195,6 +260,10 @@ pub trait SessionSource: Send + Sync {
         id: &str,
         max_entries: usize,
     ) -> Result<Vec<TranscriptEntry>, String>;
+    /// One session's conversation from the last line the operator began a turn with.
+    fn last_turn(&self, store_key: &str, id: &str) -> Result<Vec<TranscriptEntry>, String>;
+    /// The agents that one session's own agent started, and theirs.
+    fn agents(&self, store_key: &str, id: &str) -> Result<Vec<SessionAgent>, String>;
 }
 
 /// Tauri-managed: the sources the commands read from.
@@ -221,6 +290,16 @@ impl SessionIndex {
             .collect();
         sort_by_activity(&mut all);
         all
+    }
+
+    /// The contract names no source, and today there is one. A second source will need the
+    /// commands to say which they mean.
+    fn only_source(&self) -> Result<&dyn SessionSource, String> {
+        self.sources
+            .iter()
+            .find(|source| source.id() == CLAUDE_CODE)
+            .map(Arc::as_ref)
+            .ok_or_else(|| "no session source is configured".to_string())
     }
 }
 
@@ -274,21 +353,29 @@ pub async fn session_transcript(
     max_entries: Option<usize>,
 ) -> Result<Vec<TranscriptEntry>, String> {
     let index = Arc::clone(index.inner());
-    let max = max_entries
-        .unwrap_or(DEFAULT_TRANSCRIPT_ENTRIES)
-        .clamp(1, MAX_TRANSCRIPT_ENTRIES);
+    let max = max_entries.map(|max| max.clamp(1, MAX_TRANSCRIPT_ENTRIES));
     tauri::async_runtime::spawn_blocking(move || {
-        // The contract names no source, and today there is one. A second source will need the
-        // command to say which it means.
-        let source = index
-            .sources
-            .iter()
-            .find(|source| source.id() == CLAUDE_CODE)
-            .ok_or_else(|| "no session source is configured".to_string())?;
-        source.transcript(&store_key, &id, max)
+        let source = index.only_source()?;
+        match max {
+            Some(max) => source.transcript(&store_key, &id, max),
+            None => source.last_turn(&store_key, &id),
+        }
     })
     .await
     .map_err(|e| format!("transcript read failed: {e}"))?
+}
+
+/// `session_agents { storeKey, id } -> SessionAgent[]`, newest activity first.
+#[tauri::command]
+pub async fn session_agents(
+    index: tauri::State<'_, Arc<SessionIndex>>,
+    store_key: String,
+    id: String,
+) -> Result<Vec<SessionAgent>, String> {
+    let index = Arc::clone(index.inner());
+    tauri::async_runtime::spawn_blocking(move || index.only_source()?.agents(&store_key, &id))
+        .await
+        .map_err(|e| format!("agents read failed: {e}"))?
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,7 +566,18 @@ impl SessionSource for ClaudeCodeSource {
         max_entries: usize,
     ) -> Result<Vec<TranscriptEntry>, String> {
         let path = self.transcript_path(store_key, id)?;
-        read_transcript(&path, max_entries)
+        read_transcript(&path, Some(max_entries))
+    }
+
+    fn last_turn(&self, store_key: &str, id: &str) -> Result<Vec<TranscriptEntry>, String> {
+        let path = self.transcript_path(store_key, id)?;
+        read_transcript(&path, None)
+    }
+
+    fn agents(&self, store_key: &str, id: &str) -> Result<Vec<SessionAgent>, String> {
+        let transcript = self.transcript_path(store_key, id)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        read_agents(&transcript.with_extension(""), now.map_or(0, date_ms))
     }
 }
 
@@ -526,7 +624,7 @@ fn validate_component(value: &str, what: &str) -> Result<(), String> {
 
 /// `^[0-9A-Za-z][0-9A-Za-z_-]*$`: an id reaches the agent CLI's command line, so a file named
 /// like an option (`--dangerously-skip-permissions.jsonl`) is not a session.
-fn is_session_id(id: &str) -> bool {
+pub(crate) fn is_session_id(id: &str) -> bool {
     id.len() <= ID_MAX_CHARS
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id
@@ -534,7 +632,7 @@ fn is_session_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
-fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -543,7 +641,7 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 
 /// Milliseconds since the epoch, or 0 when a JavaScript `Date` cannot hold them. Some Unix file
 /// systems can record such a time; Windows cannot.
-fn date_ms(since_epoch: Duration) -> i64 {
+pub(crate) fn date_ms(since_epoch: Duration) -> i64 {
     i64::try_from(since_epoch.as_millis())
         .ok()
         .filter(|ms| *ms <= DATE_MAX_MS)
@@ -596,7 +694,7 @@ struct RawCompact {
     trigger: Option<String>,
 }
 
-enum RawTimestamp {
+pub(crate) enum RawTimestamp {
     Iso(String),
     EpochMs(f64),
 }
@@ -628,7 +726,7 @@ impl<'de> Deserialize<'de> for RawTimestamp {
 }
 
 impl RawTimestamp {
-    fn ms(&self) -> Option<i64> {
+    pub(crate) fn ms(&self) -> Option<i64> {
         match self {
             RawTimestamp::Iso(s) => parse_iso8601_ms(s),
             // NaN compares false, so it is dropped with everything out of range.
@@ -864,7 +962,7 @@ enum LocalCommand {
     Named,
 }
 
-fn is_interrupt_marker(text: &str) -> bool {
+pub(crate) fn is_interrupt_marker(text: &str) -> bool {
     text.strip_prefix(INTERRUPTED)
         .and_then(|rest| rest.strip_suffix(']'))
         .is_some_and(|rest| !rest.contains(']'))
@@ -1174,7 +1272,7 @@ fn read_head(file: &mut File, want: u64, size: u64) -> std::io::Result<Vec<u8>> 
 
 /// Hand over the lines from the start of the file one by one, for as long as `more` wants them. A
 /// line that goes past the first `max` bytes is left out.
-fn read_first_lines(
+pub(crate) fn read_first_lines(
     file: &mut File,
     max: u64,
     mut more: impl FnMut(&[u8]) -> bool,
@@ -1193,7 +1291,7 @@ fn read_first_lines(
 }
 
 /// The last `want` bytes, starting at the first complete line.
-fn read_tail(file: &mut File, want: u64, size: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_tail(file: &mut File, want: u64, size: u64) -> std::io::Result<Vec<u8>> {
     if want >= size {
         return read_range(file, 0, size);
     }
@@ -1216,7 +1314,7 @@ fn read_range(file: &mut File, start: u64, len: u64) -> std::io::Result<Vec<u8>>
     Ok(bytes)
 }
 
-fn non_empty_lines(bytes: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+pub(crate) fn non_empty_lines(bytes: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
     bytes
         .split(|b| *b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -1262,7 +1360,7 @@ fn cut_title(text: &str, max: usize) -> String {
 }
 
 /// At most `max` characters; a cut string ends in `…` so the reader can tell.
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         None => text.to_owned(),
         Some(_) => {
@@ -1275,7 +1373,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 /// `2026-11-30T00:02:08.146Z` → Unix epoch milliseconds. Accepts a space for the `T`, any
 /// number of fractional digits, and `Z`, `±HH:MM`, `±HHMM` or no zone (read as UTC).
-fn parse_iso8601_ms(text: &str) -> Option<i64> {
+pub(crate) fn parse_iso8601_ms(text: &str) -> Option<i64> {
     let b = text.trim().as_bytes();
     if b.len() < 19 {
         return None;
@@ -1372,12 +1470,22 @@ struct TranscriptLine {
     is_sidechain: Option<bool>,
     is_meta: Option<bool>,
     message: Option<TranscriptMessage>,
+    // Whatever these turn out to be, the line is still shown.
+    is_compact_summary: Option<Content>,
+    is_api_error_message: Option<Content>,
+    prompt_source: Option<Content>,
+    origin: Option<Content>,
+    // Of a line that is no message.
+    subtype: Option<Content>,
+    content: Option<Content>,
+    attachment: Option<Content>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct TranscriptMessage {
     model: Option<String>,
+    stop_reason: Option<Content>,
     content: Option<Content>,
 }
 
@@ -1386,7 +1494,7 @@ struct TranscriptMessage {
 /// Not `Value`'s own `Deserialize`: with serde_json's `raw_value` feature, which Tauri turns on,
 /// that parses the string in `{"$serde_json::private::RawValue":"…"}` as more JSON, with a fresh
 /// recursion limit.
-struct Content(Value);
+pub(crate) struct Content(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for Content {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1448,11 +1556,149 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
     }
 }
 
-/// The last `max_entries` main-chain user/assistant entries, oldest first.
+/// What is left of a line that did not parse (odd, nested too deep, or too much in it): the tool
+/// results it holds, without what they say. A call without its result would look as if it ran on.
+fn only_results(line: &[u8]) -> Option<TranscriptLine> {
+    let line: ShallowLine = serde_json::from_slice(line).ok()?;
+    let mut content = line.message?.content?.0;
+    let blocks = content.as_array_mut()?;
+    blocks.retain(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"));
+    for block in blocks.iter_mut() {
+        block["content"] = Value::from(TRUNCATED_MARKER.trim());
+    }
+    Some(TranscriptLine {
+        kind: line.kind,
+        uuid: line.uuid,
+        timestamp: line.timestamp,
+        is_sidechain: line.is_sidechain,
+        message: Some(TranscriptMessage {
+            content: Some(Content(content)),
+            ..TranscriptMessage::default()
+        }),
+        ..TranscriptLine::default()
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ShallowLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    uuid: Option<String>,
+    timestamp: Option<RawTimestamp>,
+    is_sidechain: Option<bool>,
+    message: Option<ShallowMessage>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ShallowMessage {
+    content: Option<ShallowContent>,
+}
+
+/// A line's content: a list of blocks, with only the plain fields of each, and no more of them
+/// than [`SHALLOW_MAX_VALUES`]. Whatever else there is, is passed over.
+struct ShallowContent(Value);
+
+impl<'de> Deserialize<'de> for ShallowContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let left = Cell::new(SHALLOW_MAX_VALUES);
+        let seed = ShallowSeed {
+            left: &left,
+            depth: 2,
+        };
+        seed.deserialize(deserializer).map(ShallowContent)
+    }
+}
+
+/// Builds a value with `depth` levels of lists and objects, while any of the values allowed are
+/// left; `null` stands for the rest.
+#[derive(Clone, Copy)]
+struct ShallowSeed<'a> {
+    left: &'a Cell<usize>,
+    depth: usize,
+}
+
+impl ShallowSeed<'_> {
+    fn inner(self) -> Self {
+        let depth = self.depth - 1;
+        Self { depth, ..self }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ShallowSeed<'_> {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        let Some(left) = self.left.get().checked_sub(1) else {
+            return IgnoredAny::deserialize(deserializer).map(|_| Value::Null);
+        };
+        self.left.set(left);
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ShallowSeed<'_> {
+    type Value = Value;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        // An id or a kind; text is not wanted.
+        Ok(match value.len() <= LABEL_MAX_CHARS {
+            true => Value::from(value),
+            false => Value::Null,
+        })
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while self.depth > 0 && self.left.get() > 0 {
+            match seq.next_element_seed(self.inner())? {
+                Some(item) => items.push(item),
+                None => return Ok(Value::Array(items)),
+            }
+        }
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = serde_json::Map::new();
+        while self.depth > 0 && self.left.get() > 0 {
+            match map.next_key::<String>()? {
+                Some(key) => fields.insert(key, map.next_value_seed(self.inner())?),
+                None => return Ok(Value::Object(fields)),
+            };
+        }
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(Value::Object(fields))
+    }
+}
+
+/// The last `max_entries` main-chain entries, oldest first. Without a number, those from the last
+/// line that the operator began a turn with, if that is within the limits.
 ///
 /// Read backwards from the end in growing windows, so a 50 MB transcript costs what its last
 /// few hundred entries cost.
-fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntry>, String> {
+fn read_transcript(
+    path: &Path,
+    max_entries: Option<usize>,
+) -> Result<Vec<TranscriptEntry>, String> {
+    let last_turn = max_entries.is_none();
+    let max_entries = max_entries.unwrap_or(MAX_TRANSCRIPT_ENTRIES);
     let mut file = File::open(path).map_err(|e| format!("cannot open transcript: {e}"))?;
     let size = file
         .metadata()
@@ -1470,7 +1716,11 @@ fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntr
         let mut full = false;
         for entry in non_empty_lines(&bytes)
             .rev()
-            .filter_map(|line| serde_json::from_slice::<TranscriptLine>(line).ok())
+            .filter_map(|line| {
+                serde_json::from_slice::<TranscriptLine>(line)
+                    .ok()
+                    .or_else(|| only_results(line))
+            })
             .filter_map(transcript_entry)
         {
             reply_bytes += json_len(&entry) + 1; // and a comma
@@ -1481,7 +1731,11 @@ fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntr
             if full {
                 break;
             }
+            full = last_turn && entry.user_kind == Some(UserLineKind::Operator);
             entries.push(entry);
+            if full {
+                break;
+            }
         }
         if full
             || entries.len() >= max_entries
@@ -1496,7 +1750,7 @@ fn read_transcript(path: &Path, max_entries: usize) -> Result<Vec<TranscriptEntr
 }
 
 /// How many bytes `value` takes as JSON.
-fn json_len<T: Serialize>(value: &T) -> usize {
+pub(crate) fn json_len<T: Serialize>(value: &T) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -1544,28 +1798,178 @@ fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
     if line.is_sidechain == Some(true) {
         return None;
     }
-    let role = match line.kind.as_deref()? {
-        "user" if line.is_meta == Some(true) => "system",
-        "user" => "user",
-        "assistant" => "assistant",
+    let is_meta = line.is_meta == Some(true);
+    let is_assistant = line.kind.as_deref() == Some("assistant");
+    let message = line.message.unwrap_or_default();
+    let (content, role, user_kind) = match line.kind.as_deref()? {
+        "assistant" => (message.content?.0, "assistant", None),
+        "user" => {
+            let content = message.content?.0;
+            let kind = user_kind(
+                &content,
+                &UserLine {
+                    is_meta,
+                    is_compact_summary: is_true(&line.is_compact_summary),
+                    from_program: text_of_field(&line.prompt_source) == Some("system"),
+                    origin: origin_kind(line.origin.as_ref().map(|origin| &origin.0)),
+                },
+            );
+            let role = if is_meta { "system" } else { "user" };
+            (content, role, Some(kind))
+        }
+        // Newer versions keep some slash commands and their output so.
+        "system" if text_of_field(&line.subtype) == Some("local_command") => {
+            (line.content?.0, "system", Some(UserLineKind::Command))
+        }
+        "attachment" => {
+            let (content, kind) = queued_command(line.attachment?.0)?;
+            (content, "user", Some(kind))
+        }
         _ => return None,
     };
-    let message = line.message?;
-    let blocks = limit_blocks(transcript_blocks(&message.content?.0));
+    let blocks = limit_blocks(transcript_blocks(&content));
     // An assistant line that holds only a redacted (empty) thinking block has nothing to show.
     if blocks.is_empty() {
         return None;
     }
+    let label = |text: &str| truncate_chars(text, LABEL_MAX_CHARS);
     Some(TranscriptEntry {
-        uuid: truncate_chars(&line.uuid.unwrap_or_default(), LABEL_MAX_CHARS),
+        uuid: label(&line.uuid.unwrap_or_default()),
         timestamp_ms: line.timestamp.as_ref().and_then(RawTimestamp::ms),
         role,
         model: message
             .model
-            .filter(|_| role == "assistant")
-            .map(|model| truncate_chars(&model, LABEL_MAX_CHARS)),
+            .filter(|_| is_assistant)
+            .map(|model| label(&model)),
         blocks,
+        stop_reason: text_of_field(&message.stop_reason)
+            .filter(|_| is_assistant)
+            .map(label),
+        user_kind,
+        api_error: is_assistant && is_true(&line.is_api_error_message),
     })
+}
+
+pub(crate) fn is_true(field: &Option<Content>) -> bool {
+    field
+        .as_ref()
+        .is_some_and(|value| value.0 == Value::Bool(true))
+}
+
+pub(crate) fn text_of_field(field: &Option<Content>) -> Option<&str> {
+    field.as_ref()?.0.as_str()
+}
+
+/// Who a line is from, where it says so: `{"kind":"human"}` and so on.
+pub(crate) fn origin_kind(origin: Option<&Value>) -> Option<&str> {
+    origin?.get("kind")?.as_str()
+}
+
+pub(crate) fn has_block(content: &Value, kind: &str) -> bool {
+    let is_kind = |block: &Value| block.get("type").and_then(Value::as_str) == Some(kind);
+    content
+        .as_array()
+        .is_some_and(|all| all.iter().any(is_kind))
+}
+
+/// The text of a line's content, or of each of its text blocks, trimmed. Blank ones are left out.
+pub(crate) fn texts_of(content: &Value) -> Vec<&str> {
+    let texts: Vec<&str> = match content {
+        Value::String(text) => vec![text],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text")?.as_str())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let trimmed = texts.into_iter().map(str::trim);
+    trimmed.filter(|text| !text.is_empty()).collect()
+}
+
+/// What a `user` line says of itself beside its content.
+struct UserLine<'a> {
+    is_meta: bool,
+    is_compact_summary: bool,
+    from_program: bool,
+    origin: Option<&'a str>,
+}
+
+/// Whose words a `user` line is. Older versions mark less, so its text has a say; a line that
+/// cannot be told is `Other`, because only the operator may start a turn.
+fn user_kind(content: &Value, line: &UserLine) -> UserLineKind {
+    let texts = texts_of(content);
+    let all_begin = |tags: &[&str]| {
+        let begins = |text: &&str| tags.iter().any(|tag| text.starts_with(tag));
+        !texts.is_empty() && texts.iter().all(begins)
+    };
+    if line.is_compact_summary {
+        return UserLineKind::Compaction;
+    }
+    if texts.iter().any(|text| is_interrupt_marker(text)) {
+        return UserLineKind::Interruption;
+    }
+    if has_block(content, "tool_result") {
+        return UserLineKind::Other;
+    }
+    if is_from_others(line.origin) {
+        return UserLineKind::Notification;
+    }
+    if line.is_meta {
+        return match line.origin {
+            None if all_begin(&FROM_OTHERS) => UserLineKind::Notification,
+            _ => UserLineKind::Other,
+        };
+    }
+    if all_begin(&[BASH_INPUT, BASH_OUTPUT[0], BASH_OUTPUT[1]]) {
+        return UserLineKind::Shell;
+    }
+    if all_begin(&[
+        COMMAND_NAME,
+        COMMAND_MESSAGE,
+        COMMAND_OUTPUT[0],
+        COMMAND_OUTPUT[1],
+    ]) {
+        return UserLineKind::Command;
+    }
+    match line.origin {
+        Some("human") => return UserLineKind::Operator,
+        Some(_) => return UserLineKind::Other,
+        None if all_begin(&[TASK_NOTIFICATION]) => return UserLineKind::Notification,
+        None => {}
+    }
+    let attached = has_block(content, "image") || has_block(content, "document");
+    let wrote = match texts.is_empty() {
+        true => attached,
+        false => texts.iter().any(|text| !text.starts_with('<')),
+    };
+    if wrote && !line.from_program {
+        UserLineKind::Operator
+    } else {
+        UserLineKind::Other
+    }
+}
+
+/// A line of this origin is a task's news, or what another agent or session says.
+fn is_from_others(origin: Option<&str>) -> bool {
+    matches!(origin, Some("task-notification" | "peer" | "coordinator"))
+}
+
+/// What was delivered while the agent worked: the attachment is the only line of it there is. It
+/// starts no turn, and only what says that it is the operator's is.
+fn queued_command(mut attachment: Value) -> Option<(Value, UserLineKind)> {
+    if attachment.get("type")?.as_str() != Some("queued_command") {
+        return None;
+    }
+    let kind = match origin_kind(attachment.get("origin")) {
+        Some("human") => UserLineKind::Queued,
+        _ => UserLineKind::Notification,
+    };
+    let mut prompt = attachment.get_mut("prompt")?.take();
+    if let Value::Array(blocks) = &mut prompt {
+        blocks.retain(|block| block.get("type").and_then(Value::as_str) == Some("text"));
+    }
+    Some((prompt, kind))
 }
 
 fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
@@ -1588,20 +1992,30 @@ fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
                             text: cut_text(text),
                         })
                     }
-                    "tool_use" => Some(TranscriptBlock::ToolUse {
-                        name: truncate_chars(
-                            str_field("name").unwrap_or_default(),
-                            LABEL_MAX_CHARS,
-                        ),
-                        input_preview: truncate_chars(
-                            &block
-                                .get("input")
-                                .map(|input| input.to_string())
-                                .unwrap_or_default(),
-                            PREVIEW_MAX_CHARS,
-                        ),
-                    }),
+                    "tool_use" => {
+                        let name = str_field("name").unwrap_or_default();
+                        let input = block.get("input").unwrap_or(&Value::Null);
+                        let tool = tool_kind(name);
+                        Some(TranscriptBlock::ToolUse {
+                            id: whole_id(str_field("id")),
+                            name: truncate_chars(name, LABEL_MAX_CHARS),
+                            input_preview: truncate_chars(
+                                &block
+                                    .get("input")
+                                    .map(|input| input.to_string())
+                                    .unwrap_or_default(),
+                                PREVIEW_MAX_CHARS,
+                            ),
+                            tool,
+                            target: tool_target(name, tool, input),
+                            questions: match tool {
+                                ToolKind::Question => questions(input).unwrap_or_default(),
+                                _ => Vec::new(),
+                            },
+                        })
+                    }
                     "tool_result" => Some(TranscriptBlock::ToolResult {
+                        tool_use_id: whole_id(str_field("tool_use_id")),
                         preview: truncate_chars(
                             &tool_result_text(block.get("content")),
                             PREVIEW_MAX_CHARS,
@@ -1620,8 +2034,86 @@ fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
     }
 }
 
+/// An id, if it is one that can be passed on whole: cut, it could be the same as another's.
+pub(crate) fn whole_id(id: Option<&str>) -> Option<String> {
+    id.filter(|id| !id.is_empty() && id.len() <= LABEL_MAX_CHARS)
+        .map(str::to_owned)
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "Bash" | "PowerShell" | "Monitor" => ToolKind::Command,
+        "Read" | "NotebookRead" => ToolKind::Read,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolKind::Edit,
+        "Grep" | "Glob" | "LS" => ToolKind::Search,
+        "WebFetch" | "WebSearch" => ToolKind::Web,
+        "Agent" | "Task" => ToolKind::Agent,
+        "AskUserQuestion" => ToolKind::Question,
+        _ => ToolKind::Other,
+    }
+}
+
+/// What a tool call is about, in one line: a file's name, the first line of a command, a pattern.
+fn tool_target(name: &str, tool: ToolKind, input: &Value) -> Option<String> {
+    let field = |key: &str| input.get(key).and_then(Value::as_str);
+    let line = |text: &str| {
+        let plain = |c: char| if c.is_control() { ' ' } else { c };
+        let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+        let cut = truncate_chars(line, TARGET_MAX_CHARS);
+        Some(cut.chars().map(plain).collect())
+    };
+    let file_name = |path: &str| {
+        let path = normalise_dir(path);
+        let name = path.trim_end_matches('/').rsplit('/').next();
+        name.and_then(line)
+    };
+    match tool {
+        ToolKind::Command => field("command").and_then(line),
+        ToolKind::Read | ToolKind::Edit => field("file_path")
+            .or(field("notebook_path"))
+            .and_then(file_name),
+        ToolKind::Search => field("pattern")
+            .and_then(line)
+            .or_else(|| field("path").and_then(file_name)),
+        ToolKind::Web => field("query").or(field("url")).and_then(line),
+        ToolKind::Agent => field("description").and_then(line),
+        ToolKind::Question => {
+            let first = input.get("questions")?.get(0)?;
+            first.get("question")?.as_str().and_then(line)
+        }
+        ToolKind::Other if name == "Skill" => field("skill").and_then(line),
+        ToolKind::Other => None,
+    }
+}
+
+fn few(list: &Value) -> Option<&Vec<Value>> {
+    list.as_array().filter(|list| list.len() <= QUESTIONS_MAX)
+}
+
+/// What a call asks the operator. All of it, or nothing: half a question could be answered as if
+/// it were the whole.
+fn questions(input: &Value) -> Option<Vec<ToolQuestion>> {
+    let whole = |text: &Value| {
+        let text = text.as_str()?;
+        let fits = text.char_indices().nth(PREVIEW_MAX_CHARS).is_none();
+        (fits && !text.trim().is_empty()).then(|| text.to_owned())
+    };
+    few(input.get("questions")?)?
+        .iter()
+        .map(|question| {
+            Some(ToolQuestion {
+                text: whole(question.get("question")?)?,
+                choices: few(question.get("options")?)?
+                    .iter()
+                    .map(|choice| whole(choice.get("label")?))
+                    .collect::<Option<_>>()?,
+            })
+        })
+        .collect()
+}
+
 /// A tool result's content is a string or a list of parts; non-text parts become `[kind]`.
-fn tool_result_text(content: Option<&Value>) -> String {
+pub(crate) fn tool_result_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(parts)) => parts
@@ -2353,9 +2845,17 @@ mod tests {
         );
         match &all[3].blocks[..] {
             [TranscriptBlock::ToolUse {
+                id,
                 name,
                 input_preview,
+                tool,
+                target,
+                questions,
             }] => {
+                assert_eq!(id.as_deref(), Some("t1"));
+                assert_eq!(*tool, ToolKind::Command);
+                assert_eq!(target.as_ref().unwrap().chars().count(), 120);
+                assert!(questions.is_empty());
                 assert_eq!(name, "Bash");
                 assert_eq!(input_preview.chars().count(), 2000);
                 assert!(input_preview.starts_with(r#"{"command":"iii"#));
@@ -2364,7 +2864,12 @@ mod tests {
             other => panic!("expected one tool_use block, got {other:?}"),
         }
         match &all[4].blocks[..] {
-            [TranscriptBlock::ToolResult { preview, is_error }] => {
+            [TranscriptBlock::ToolResult {
+                tool_use_id,
+                preview,
+                is_error,
+            }] => {
+                assert_eq!(tool_use_id.as_deref(), Some("t1"));
                 assert!(*is_error);
                 assert_eq!(preview.chars().count(), 2000);
                 assert!(preview.starts_with("ooo"));
@@ -2375,6 +2880,7 @@ mod tests {
             all[5].blocks,
             [
                 TranscriptBlock::ToolResult {
+                    tool_use_id: Some("t2".into()),
                     preview: "plain".into(),
                     is_error: false
                 },
@@ -2402,14 +2908,25 @@ mod tests {
                 TranscriptBlock::Text { text: "a".into() },
                 TranscriptBlock::Thinking { text: "b".into() },
                 TranscriptBlock::ToolUse {
+                    id: Some("t1".into()),
                     name: "Bash".into(),
                     input_preview: "{}".into(),
+                    tool: ToolKind::Command,
+                    target: Some("ls".into()),
+                    questions: vec![ToolQuestion {
+                        text: "Which?".into(),
+                        choices: vec!["This".into()],
+                    }],
                 },
                 TranscriptBlock::ToolResult {
+                    tool_use_id: None,
                     preview: "ok".into(),
                     is_error: false,
                 },
             ],
+            stop_reason: Some("end_turn".into()),
+            user_kind: None,
+            api_error: false,
         };
         assert_eq!(
             serde_json::to_value(entry).unwrap(),
@@ -2421,11 +2938,825 @@ mod tests {
                 "blocks": [
                     { "kind": "text", "text": "a" },
                     { "kind": "thinking", "text": "b" },
-                    { "kind": "tool_use", "name": "Bash", "inputPreview": "{}" },
-                    { "kind": "tool_result", "preview": "ok", "isError": false },
+                    {
+                        "kind": "tool_use",
+                        "id": "t1",
+                        "name": "Bash",
+                        "inputPreview": "{}",
+                        "tool": "command",
+                        "target": "ls",
+                        "questions": [{ "text": "Which?", "choices": ["This"] }],
+                    },
+                    { "kind": "tool_result", "toolUseId": null, "preview": "ok", "isError": false },
                 ],
+                "stopReason": "end_turn",
+                "userKind": null,
+                "apiError": false,
             })
         );
+        use UserLineKind::*;
+        assert_eq!(
+            serde_json::json!([
+                Operator,
+                Queued,
+                Command,
+                Shell,
+                Compaction,
+                Interruption,
+                Notification,
+                Other
+            ]),
+            serde_json::json!([
+                "operator",
+                "queued",
+                "command",
+                "shell",
+                "compaction",
+                "interruption",
+                "notification",
+                "other"
+            ])
+        );
+        use ToolKind as T;
+        assert_eq!(
+            serde_json::json!([
+                T::Command,
+                T::Read,
+                T::Edit,
+                T::Search,
+                T::Web,
+                T::Agent,
+                T::Question,
+                T::Other
+            ]),
+            serde_json::json!([
+                "command", "read", "edit", "search", "web", "agent", "question", "other"
+            ])
+        );
+    }
+
+    /// The only entry of a transcript that holds only `line`, if it is shown at all.
+    fn shown(line: &str) -> Option<TranscriptEntry> {
+        let (source, _) = store_with(&[line]);
+        let mut all = source.transcript("d--proj", ID, 400).unwrap();
+        assert!(all.len() <= 1);
+        all.pop()
+    }
+
+    /// A `user` line with `fields` beside its content.
+    fn user_with(fields: &str, content: &str) -> String {
+        user("2026-01-01T10:00:01Z", content)
+            .replace(r#""type":"user""#, &format!(r#""type":"user"{fields}"#))
+    }
+
+    /// Each line of `(fields, content)` is shown with this role and is of this kind.
+    fn assert_user_lines(lines: &[(&str, &str)], role: &'static str, kind: UserLineKind) {
+        for (fields, content) in lines {
+            let entry = shown(&user_with(fields, content)).expect("the line is shown");
+            let found = (entry.role, entry.user_kind);
+            assert_eq!(found, (role, Some(kind)), "{fields} {content}");
+        }
+    }
+
+    const HUMAN: &str = r#","origin":{"kind":"human"},"promptSource":"sdk""#;
+    const META: &str = r#","isMeta":true"#;
+
+    #[test]
+    fn what_the_operator_wrote_starts_a_turn() {
+        assert_user_lines(
+            &[
+                (HUMAN, r#"[{"type":"text","text":"Fix the gate"}]"#),
+                (HUMAN, r#""Fix the gate""#),
+                // Older versions say nothing of where a line is from.
+                ("", r#""Fix the gate""#),
+                (r#","promptSource":"typed""#, r#""Fix the gate""#),
+                (
+                    r#","promptSource":"sdk","turnOrigin":"sdk""#,
+                    r#""Fix the gate""#,
+                ),
+                // What an editor or a browser adds is in a block of its own before it.
+                (
+                    HUMAN,
+                    r#"[{"type":"text","text":"<ide_opened_file>a.rs</ide_opened_file>"},{"type":"text","text":"Fix it"}]"#,
+                ),
+                (
+                    "",
+                    r#"[{"type":"text","text":"<ide_selection>x</ide_selection>"},{"type":"text","text":"Fix it"}]"#,
+                ),
+                // A picture alone, and prose that only looks like markup or like the harness.
+                (HUMAN, r#"[{"type":"image","source":{}}]"#),
+                ("", r#"[{"type":"image","source":{}}]"#),
+                (HUMAN, r#""<div> is not closed in the footer""#),
+                (HUMAN, r#""<task-notification> is what I see, why?""#),
+                // Not a shape known here.
+                (r#","origin":"human","promptSource":7"#, r#""Fix the gate""#),
+                (
+                    r#","origin":{"kind":[]},"isCompactSummary":"no""#,
+                    r#""Fix the gate""#,
+                ),
+            ],
+            "user",
+            UserLineKind::Operator,
+        );
+    }
+
+    #[test]
+    fn a_slash_command_and_its_output_are_a_command() {
+        let lines = [
+            r#""<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>""#,
+            r#""<command-message>tidy</command-message>\n<command-name>/tidy</command-name>""#,
+            r#""<local-command-stdout>Set model</local-command-stdout>""#,
+            r#"[{"type":"text","text":"<local-command-stderr>No</local-command-stderr>"}]"#,
+        ];
+        for fields in ["", HUMAN] {
+            let lines = lines.map(|line| (fields, line));
+            assert_user_lines(&lines, "user", UserLineKind::Command);
+        }
+        // Newer versions keep some of them on lines of their own type.
+        let local = |subtype: &str, content: &str| {
+            shown(&format!(
+                r#"{{"isSidechain":false,"type":"system","subtype":"{subtype}","content":{content},"isMeta":false,"level":"info","uuid":"s1","timestamp":"2026-01-01T10:00:09Z"}}"#
+            ))
+        };
+        for content in [
+            r#""<command-name>/cost</command-name>""#,
+            r#""<local-command-stdout>$1</local-command-stdout>""#,
+            r#""/cost""#,
+        ] {
+            let entry = local("local_command", content).expect("the command is shown");
+            assert_eq!(entry.role, "system");
+            assert_eq!(entry.user_kind, Some(UserLineKind::Command));
+            assert_eq!(entry.uuid, "s1");
+            assert!(entry.timestamp_ms.is_some());
+        }
+        assert_eq!(local("local_command", "7"), None);
+        assert_eq!(local("informational", r#""a remark""#), None);
+        assert_eq!(local("compact_boundary", r#""Compacted""#), None);
+    }
+
+    #[test]
+    fn a_bang_command_and_its_output_are_of_the_shell() {
+        assert_user_lines(
+            &[
+                ("", r#""<bash-input>git status</bash-input>""#),
+                (HUMAN, r#""<bash-input>git status</bash-input>""#),
+                (
+                    "",
+                    r#""<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>""#,
+                ),
+                ("", r#""<bash-stderr>no</bash-stderr>""#),
+            ],
+            "user",
+            UserLineKind::Shell,
+        );
+    }
+
+    #[test]
+    fn a_compaction_and_an_interruption_are_told() {
+        assert_user_lines(
+            &[(
+                r#","isCompactSummary":true,"isVisibleInTranscriptOnly":true"#,
+                r#""This session is being continued from one that ran out of context.""#,
+            )],
+            "user",
+            UserLineKind::Compaction,
+        );
+        assert_user_lines(
+            &[
+                (
+                    "",
+                    r#"[{"type":"text","text":"[Request interrupted by user]"}]"#,
+                ),
+                (
+                    "",
+                    r#"[{"type":"text","text":"[Request interrupted by user for tool use]"}]"#,
+                ),
+                (
+                    r#","interruptedByShutdown":true"#,
+                    r#""[Request interrupted by user]""#,
+                ),
+            ],
+            "user",
+            UserLineKind::Interruption,
+        );
+    }
+
+    #[test]
+    fn what_other_agents_and_tasks_report_is_a_notification() {
+        let task = r#""<task-notification>\n<task-id>a1b2</task-id>\n<tool-use-id>t9</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Look\" finished</summary>\n</task-notification>""#;
+        assert_user_lines(
+            &[
+                (
+                    r#","origin":{"kind":"task-notification"},"promptSource":"sdk""#,
+                    task,
+                ),
+                (
+                    r#","origin":{"kind":"task-notification","producer":"session-task"},"promptSource":"system","turnOrigin":"task_notification""#,
+                    task,
+                ),
+                ("", task),
+                (r#","thinkingMetadata":{},"todos":[]"#, task),
+            ],
+            "user",
+            UserLineKind::Notification,
+        );
+        let peer = r#""Another Claude session sent a message:\n<agent-message from=\"a1b2\">done</agent-message>""#;
+        assert_user_lines(
+            &[
+                (
+                    r#","isMeta":true,"origin":{"kind":"peer","from":"a1b2","handback":true,"body":"done"},"promptSource":"system""#,
+                    peer,
+                ),
+                (
+                    r#","isMeta":true,"origin":{"kind":"coordinator"}"#,
+                    r#""Look again""#,
+                ),
+                (META, peer),
+                (
+                    r#","isMeta":true,"promptSource":"system""#,
+                    r#""[Cross-session idle notice] \"elm\", which you asked to look, is idle""#,
+                ),
+            ],
+            "system",
+            UserLineKind::Notification,
+        );
+    }
+
+    #[test]
+    fn what_the_harness_injects_starts_no_turn() {
+        let wrapped = r#""<system-reminder>remember</system-reminder>""#;
+        assert_user_lines(
+            &[
+                (
+                    "",
+                    r#""<local-command-caveat>Caveat</local-command-caveat>""#,
+                ),
+                (r#","promptSource":"queued""#, wrapped),
+                (r#","promptSource":"system""#, r#""Look in""#),
+                (r#","origin":{"kind":"something-new"}"#, r#""Look in""#),
+                ("", r#""<some-new-wrapper>x</some-new-wrapper>""#),
+            ],
+            "user",
+            UserLineKind::Other,
+        );
+        assert_user_lines(
+            &[
+                (
+                    META,
+                    r#"[{"type":"text","text":"Base directory for this skill: /s"}]"#,
+                ),
+                (r#","isMeta":true,"sourceToolUseID":"t1""#, r#""Use it so""#),
+                (META, r#""Continue from where you left off.""#),
+                (
+                    META,
+                    r#""<local-command-caveat>Caveat</local-command-caveat>""#,
+                ),
+                (META, r#""<command-message>tidy</command-message>""#),
+                (META, r#""[Image: 10x10]""#),
+                (
+                    r#","isMeta":true,"promptSource":"system","turnOrigin":"scheduled""#,
+                    r#""Look in""#,
+                ),
+                (META, wrapped),
+            ],
+            "system",
+            UserLineKind::Other,
+        );
+        // A tool's result is not anybody's words, whatever comes with it.
+        assert_user_lines(
+            &[
+                (
+                    "",
+                    r#"[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]"#,
+                ),
+                (
+                    HUMAN,
+                    r#"[{"type":"tool_result","tool_use_id":"t1","content":"ok"},{"type":"text","text":"and"}]"#,
+                ),
+            ],
+            "user",
+            UserLineKind::Other,
+        );
+    }
+
+    /// What is written when something arrives while the agent works. There is no other line of it.
+    fn queued(fields: &str, prompt: &str) -> String {
+        format!(
+            r#"{{"isSidechain":false,"type":"attachment","attachment":{{"type":"queued_command"{fields},"prompt":{prompt}}},"uuid":"q1","timestamp":"2026-01-01T10:00:09Z"}}"#
+        )
+    }
+
+    #[test]
+    fn what_arrived_while_the_agent_worked_is_shown_and_starts_no_turn() {
+        use UserLineKind::*;
+        let human = r#","commandMode":"prompt","humanTurn":true,"origin":{"kind":"human"}"#;
+        let blocks = r#"[{"type":"text","text":"And the docs"}]"#;
+        let task = r#""<task-notification><status>completed</status></task-notification>""#;
+        for (fields, prompt, kind) in [
+            (human, r#""And the docs""#, Queued),
+            (human, blocks, Queued),
+            (r#","origin":{"kind":"human"}"#, r#""And the docs""#, Queued),
+            (
+                r#","commandMode":"task-notification","origin":{"kind":"task-notification"}"#,
+                task,
+                Notification,
+            ),
+            (r#","commandMode":"task-notification""#, task, Notification),
+            (
+                r#","commandMode":"prompt","isMeta":true,"origin":{"kind":"peer"},"handbackReportText":"x","handbackToolUseId":"t1""#,
+                r#""I am done""#,
+                Notification,
+            ),
+            // Whose it is is not known.
+            (r#","commandMode":"prompt""#, blocks, Notification),
+            (
+                r#","origin":{"kind":"something-new"}"#,
+                blocks,
+                Notification,
+            ),
+            (r#","origin":"human""#, blocks, Notification),
+            (r#","humanTurn":true"#, blocks, Notification),
+        ] {
+            let entry = shown(&queued(fields, prompt)).expect("it is shown");
+            let found = (entry.role, entry.user_kind);
+            assert_eq!(found, ("user", Some(kind)), "{fields} {prompt}");
+            assert_eq!(entry.uuid, "q1");
+            assert!(entry.timestamp_ms.is_some() && entry.model.is_none());
+        }
+        // Only its text, bounded like any other.
+        let long = "x".repeat(100_000);
+        let mixed = format!(
+            r#"[{{"type":"text","text":"{long}"}},{{"type":"tool_use","name":"Bash"}},7,{{"type":"text","text":"b"}}]"#
+        );
+        let blocks = shown(&queued(human, &mixed)).unwrap().blocks;
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(text_of(&blocks[0]).chars().count(), TEXT_MAX_CHARS);
+        assert_eq!(text_of(&blocks[1]), "b");
+
+        // Another agent's, with nothing to show, or no such thing at all.
+        let mut lines = vec![
+            queued(human, r#""x""#).replace(r#""isSidechain":false"#, r#""isSidechain":true"#),
+            queued(human, r#""x""#).replace("queued_command", "todo_reminder"),
+            r#"{"type":"attachment","attachment":"queued_command"}"#.to_owned(),
+            r#"{"type":"attachment","attachment":{"type":"queued_command"}}"#.to_owned(),
+            r#"{"type":"attachment"}"#.to_owned(),
+        ];
+        for prompt in [
+            "7",
+            "null",
+            r#""  ""#,
+            "[]",
+            r#"{"type":"text","text":"x"}"#,
+            r#"[{"type":"image","source":{}}]"#,
+            r#"["x"]"#,
+        ] {
+            lines.push(queued(human, prompt));
+        }
+        for line in lines {
+            assert_eq!(shown(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_tool_s_result_is_never_lost() {
+        let result = |id: &str, content: &str| {
+            format!(r#"{{"type":"tool_result","tool_use_id":"{id}","content":{content}}}"#)
+        };
+        let of = |line: &str| -> Vec<(Option<String>, bool)> {
+            let entry = shown(line).expect("the result is shown");
+            assert_eq!(entry.role, "user");
+            assert_eq!(entry.user_kind, Some(UserLineKind::Other));
+            assert!(!entry.uuid.is_empty() && entry.timestamp_ms.is_some());
+            let id_of = |block: &TranscriptBlock| match block {
+                TranscriptBlock::ToolResult {
+                    tool_use_id,
+                    preview,
+                    is_error,
+                } => {
+                    assert!(preview.chars().count() <= 2000);
+                    (tool_use_id.clone(), *is_error)
+                }
+                other => panic!("expected a result, got {other:?}"),
+            };
+            entry.blocks.iter().map(id_of).collect()
+        };
+        let deep = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
+        let many = format!("[{}]", vec![r#"{"":0}"#; 600_000].join(","));
+        let long = format!(r#""{}""#, "x".repeat(3 * 1024 * 1024));
+        let parts = vec![r#"{"type":"text","text":"x"}"#; 5000].join(",");
+        let parts = format!("[{parts}]");
+        for content in [
+            "null",
+            "7",
+            "true",
+            "{}",
+            "[]",
+            "[[]]",
+            "[7,null]",
+            r#"[{"type":7}]"#,
+            r#""""#,
+            r#"[{"type":"text"}]"#,
+            r#"{"type":"text","text":"x"}"#,
+            &deep,
+            &many,
+            &long,
+            &parts,
+        ] {
+            let line = user_with("", &format!("[{}]", result("t1", content)));
+            assert_eq!(of(&line), [(Some("t1".into()), false)], "{content:.40}");
+        }
+        // With no content, or an odd mark of an error.
+        for block in [
+            r#"{"type":"tool_result","tool_use_id":"t1"}"#,
+            r#"{"type":"tool_result","tool_use_id":"t1","is_error":"true"}"#,
+        ] {
+            let found = of(&user_with("", &format!("[{block}]")));
+            assert_eq!(found, [(Some("t1".into()), false)]);
+        }
+        // Each of those on a line that is too much, and whether it failed.
+        for too_much in [&deep, &many] {
+            let failed =
+                result("t2", too_much).replace(r#""content""#, r#""is_error":true,"content""#);
+            let both = format!("[{},{failed},7]", result("t1", r#""ok""#));
+            let expected = [(Some("t1".into()), false), (Some("t2".into()), true)];
+            assert_eq!(of(&user_with("", &both)), expected);
+        }
+        // What the line says of itself has no say.
+        let content = format!("[{}]", result("t1", r#""ok""#));
+        let line = user_with(r#","origin":7"#, &content).replace("null", "{}");
+        assert_eq!(of(&line), [(Some("t1".into()), false)]);
+        let line = user_with(r#","isMeta":"no""#, &content);
+        assert_eq!(of(&line), [(Some("t1".into()), false)]);
+
+        // Not of another agent, and nothing else of such a line.
+        let line = user_with("", &format!("[{}]", result("t1", &deep)));
+        let sidechain = line.replace(r#""isSidechain":false"#, r#""isSidechain":true"#);
+        assert_eq!(shown(&sidechain), None);
+        let other = format!(r#"[{{"type":"text","text":"x"}},{deep}]"#);
+        assert_eq!(shown(&user_with("", &other)), None);
+        assert_eq!(shown(&line[..line.len() - 5]), None, "half a line");
+    }
+
+    #[test]
+    fn a_session_s_agents_are_read_from_its_own_folder() {
+        let (source, path) = store_with(&[&user("2026-01-01T10:00:01Z", r#""go""#)]);
+        assert!(source.agents("d--proj", ID).unwrap().is_empty());
+        // The folder need not have a transcript beside it.
+        assert!(source.agents("d--proj", "missing").unwrap().is_empty());
+        let dir = path.with_extension("").join("subagents");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("agent-a1.jsonl"),
+            assistant("2026-01-01T10:00:02Z", TEXT, "end_turn", USAGE_1H),
+        )
+        .unwrap();
+        let agents = source.agents("d--proj", ID).unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].report.as_deref(), Some("done"));
+
+        for bad in ["", ".", "..", "../d--proj", "a/b", "a\\b", "c:", "a\0"] {
+            assert!(source.agents(bad, ID).is_err(), "{bad:?}");
+            assert!(source.agents("d--proj", bad).is_err(), "{bad:?}");
+            assert!(source.last_turn(bad, ID).is_err(), "{bad:?}");
+            assert!(source.last_turn("d--proj", bad).is_err(), "{bad:?}");
+        }
+        for bad in ["-x", "a b", "a.b"] {
+            assert!(source.agents("d--proj", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn countless_results_on_one_line_stay_bounded() {
+        let block = r#"{"type":"tool_result","tool_use_id":"t","content":[{"":0},{"":0}]}"#;
+        let line = user_with("", &format!("[{}]", vec![block; 200_000].join(",")));
+        let entry = shown(&line).expect("the first of them are shown");
+        assert!(entry.blocks.len() <= ENTRY_MAX_BLOCKS + 1);
+        assert!(json_bytes(&entry) <= ENTRY_MAX_BYTES + 1024);
+    }
+
+    #[test]
+    fn why_the_agent_stopped_is_passed_on_as_it_is_written() {
+        for stop in [
+            "end_turn",
+            "tool_use",
+            "max_tokens",
+            "refusal",
+            "something_new",
+        ] {
+            let entry = shown(&assistant("2026-01-01T10:00:01Z", TEXT, stop, USAGE_1H)).unwrap();
+            assert_eq!(entry.stop_reason.as_deref(), Some(stop));
+            assert_eq!(entry.user_kind, None);
+        }
+        let with = |stop: &str| {
+            let line = assistant("2026-01-01T10:00:01Z", TEXT, "end_turn", USAGE_1H);
+            let entry = shown(&line.replace(r#""end_turn""#, stop)).expect("the line is shown");
+            entry.stop_reason
+        };
+        assert_eq!(with("null"), None);
+        assert_eq!(with("7"), None);
+        let long = with(&format!(r#""{}""#, "s".repeat(1000))).unwrap();
+        assert_eq!(long.chars().count(), 256);
+        // It is the agent's own: a user line has none.
+        let line = user("2026-01-01T10:00:01Z", r#""a","stop_reason":"end_turn""#);
+        assert_eq!(shown(&line).unwrap().stop_reason, None);
+    }
+
+    #[test]
+    fn a_line_in_place_of_an_answer_is_an_api_error() {
+        let line = assistant("2026-01-01T10:00:01Z", TEXT, "stop_sequence", USAGE_1H);
+        let with = |fields: &str| {
+            let fields = format!(r#""type":"assistant"{fields}"#);
+            let line = line.replace(r#""type":"assistant""#, &fields);
+            shown(&line).expect("the line is shown").api_error
+        };
+        assert!(with(r#","isApiErrorMessage":true,"error":"rate_limit""#));
+        for fields in [
+            "",
+            r#","isApiErrorMessage":false"#,
+            r#","isApiErrorMessage":null"#,
+            r#","isApiErrorMessage":"true""#,
+            r#","error":"rate_limit""#,
+        ] {
+            assert!(!with(fields), "{fields}");
+        }
+        let line = user_with(r#","isApiErrorMessage":true"#, r#""a""#);
+        assert!(!shown(&line).unwrap().api_error);
+    }
+
+    /// The id, kind, target and questions of the only tool call in a transcript.
+    fn call(block: &str) -> (Option<String>, ToolKind, Option<String>, Vec<ToolQuestion>) {
+        let line = assistant("2026-01-01T10:00:01Z", block, "tool_use", USAGE_1H);
+        match shown(&line).expect("the call is shown").blocks.remove(0) {
+            TranscriptBlock::ToolUse {
+                id,
+                tool,
+                target,
+                questions,
+                ..
+            } => (id, tool, target, questions),
+            other => panic!("expected a call, got {other:?}"),
+        }
+    }
+
+    fn call_of(name: &str, input: &str) -> (ToolKind, Option<String>) {
+        let block = format!(r#"{{"type":"tool_use","id":"t1","name":"{name}","input":{input}}}"#);
+        let (_, tool, target, _) = call(&block);
+        (tool, target)
+    }
+
+    #[test]
+    fn a_tool_call_says_what_it_is_and_what_it_is_about() {
+        use ToolKind::*;
+        let path = r#"{"file_path":"/w/a.rs","content":"x"}"#;
+        let look = r#"{"description":"Look for others","prompt":"p"}"#;
+        for (name, input, tool, target) in [
+            (
+                "Bash",
+                r#"{"command":"cargo test","description":"d"}"#,
+                Command,
+                Some("cargo test"),
+            ),
+            (
+                "PowerShell",
+                r#"{"command":"\n  ls -Force \r\nrm x"}"#,
+                Command,
+                Some("ls -Force"),
+            ),
+            ("Monitor", r#"{"command":"tail"}"#, Command, Some("tail")),
+            ("Read", path, Read, Some("a.rs")),
+            (
+                "Read",
+                r#"{"file_path":"D:\\w\\src\\gate.rs"}"#,
+                Read,
+                Some("gate.rs"),
+            ),
+            (
+                "Read",
+                r#"{"file_path":"/w/odd\\name.rs"}"#,
+                Read,
+                Some("odd\\name.rs"),
+            ),
+            ("Read", r#"{"file_path":"gate.rs"}"#, Read, Some("gate.rs")),
+            ("Read", r#"{"file_path":"/w/src/"}"#, Read, Some("src")),
+            ("Edit", path, Edit, Some("a.rs")),
+            ("MultiEdit", path, Edit, Some("a.rs")),
+            ("Write", path, Edit, Some("a.rs")),
+            (
+                "NotebookEdit",
+                r#"{"notebook_path":"/w/n.ipynb"}"#,
+                Edit,
+                Some("n.ipynb"),
+            ),
+            (
+                "Grep",
+                r#"{"pattern":"fn \\w+","path":"/w/src"}"#,
+                Search,
+                Some("fn \\w+"),
+            ),
+            ("Glob", r#"{"pattern":"*.rs"}"#, Search, Some("*.rs")),
+            ("LS", r#"{"path":"/w/src"}"#, Search, Some("src")),
+            ("WebSearch", r#"{"query":"tides"}"#, Web, Some("tides")),
+            (
+                "WebFetch",
+                r#"{"url":"https://example.com/a","prompt":"p"}"#,
+                Web,
+                Some("https://example.com/a"),
+            ),
+            ("Agent", look, Agent, Some("Look for others")),
+            ("Task", look, Agent, Some("Look for others")),
+            (
+                "AskUserQuestion",
+                r#"{"questions":[{"question":"Which gate?","options":[]}]}"#,
+                Question,
+                Some("Which gate?"),
+            ),
+            ("Skill", r#"{"skill":"tidy"}"#, Other, Some("tidy")),
+            ("TodoWrite", r#"{"todos":[]}"#, Other, None),
+            ("mcp__elm__Read", path, Other, None),
+            ("", "{}", Other, None),
+            // Nothing in it, or nothing usable: the call is still shown.
+            ("Bash", r#"{"command":" \n "}"#, Command, None),
+            ("Bash", r#"{"command":["ls"]}"#, Command, None),
+            ("Bash", r#"{"__unparsedToolInput":"{"}"#, Command, None),
+            ("Bash", r#""ls""#, Command, None),
+            ("Read", r#"{"file_path":"/"}"#, Read, None),
+            ("Read", "null", Read, None),
+            ("AskUserQuestion", r#"{"questions":7}"#, Question, None),
+            // One line of plain text.
+            ("Grep", r#"{"pattern":"a\u0007b\nc"}"#, Search, Some("a b")),
+        ] {
+            let found = call_of(name, input);
+            assert_eq!(found, (tool, target.map(str::to_owned)), "{name} {input}");
+        }
+        let (_, target) = call_of("Bash", &format!(r#"{{"command":"{}"}}"#, "é".repeat(500)));
+        let target = target.unwrap();
+        assert_eq!(target.chars().count(), 120);
+        assert!(target.ends_with("é…"));
+    }
+
+    #[test]
+    fn a_call_and_its_result_have_the_same_id_or_none() {
+        let id_of = |id: &str| {
+            let block = format!(r#"{{"type":"tool_use"{id},"name":"Bash","input":{{}}}}"#);
+            call(&block).0
+        };
+        assert_eq!(id_of(r#","id":"t1""#).as_deref(), Some("t1"));
+        assert_eq!(id_of(""), None);
+        assert_eq!(id_of(r#","id":7"#), None);
+        assert_eq!(id_of(r#","id":"""#), None);
+        // Cut, it could be the same as another's.
+        assert_eq!(id_of(&format!(r#","id":"{}""#, "i".repeat(257))), None);
+
+        let of_result = |id: &str| {
+            let content = format!(r#"[{{"type":"tool_result"{id},"content":"ok"}}]"#);
+            let line = user("2026-01-01T10:00:01Z", &content);
+            match shown(&line).expect("the result is shown").blocks.remove(0) {
+                TranscriptBlock::ToolResult { tool_use_id, .. } => tool_use_id,
+                other => panic!("expected a result, got {other:?}"),
+            }
+        };
+        assert_eq!(of_result(r#","tool_use_id":"t1""#).as_deref(), Some("t1"));
+        assert_eq!(of_result(""), None);
+        assert_eq!(of_result(r#","tool_use_id":{}"#), None);
+    }
+
+    fn questions_of(questions: &str) -> Vec<ToolQuestion> {
+        let block = format!(
+            r#"{{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{{"questions":{questions}}}}}"#
+        );
+        call(&block).3
+    }
+
+    #[test]
+    fn a_question_comes_whole_with_its_choices() {
+        let two = r#"[{"question":"Which gate?","header":"Gate","multiSelect":false,"options":[{"label":"North","description":"d"},{"label":"South"}]},{"question":"When?","options":[{"label":"Now"}]}]"#;
+        assert_eq!(
+            questions_of(two),
+            [
+                ToolQuestion {
+                    text: "Which gate?".into(),
+                    choices: vec!["North".into(), "South".into()],
+                },
+                ToolQuestion {
+                    text: "When?".into(),
+                    choices: vec!["Now".into()],
+                },
+            ]
+        );
+        // From the whole input, not from the preview that is cut.
+        let long = "q".repeat(2000);
+        let asked = format!(
+            r#"[{{"question":"{long}","options":[{{"label":"{long}"}}]}},{{"question":"{long}","options":[]}}]"#
+        );
+        let found = questions_of(&asked);
+        assert_eq!(found[1].text, long);
+        assert_eq!(found[0].choices, [long]);
+        // Only of the call that asks.
+        let block = format!(
+            r#"{{"type":"tool_use","id":"t1","name":"mcp__elm__ask","input":{{"questions":{two}}}}}"#
+        );
+        assert!(call(&block).3.is_empty());
+    }
+
+    #[test]
+    fn a_question_that_is_not_whole_is_absent() {
+        let question =
+            |text: &str, options: &str| format!(r#"{{"question":{text},"options":{options}}}"#);
+        let list = |n: usize, item: &str| format!("[{}]", vec![item; n].join(","));
+        let choice = r#"{"label":"This"}"#;
+        let good = question(r#""Which?""#, &list(1, choice));
+        assert_eq!(questions_of(&list(10, &good)).len(), 10);
+        let ten = question(r#""Which?""#, &list(10, choice));
+        assert_eq!(questions_of(&list(1, &ten))[0].choices.len(), 10);
+
+        let too_long = format!(r#""{}""#, "x".repeat(2001));
+        let with = |bad: &str| format!("[{good},{bad}]");
+        for asked in [
+            list(11, &good),
+            with(&question(r#""Which?""#, &list(11, choice))),
+            with(&question(&too_long, "[]")),
+            with(&question(
+                r#""Which?""#,
+                &format!(r#"[{{"label":{too_long}}}]"#),
+            )),
+            with(&question("7", "[]")),
+            with(&question(r#""  ""#, "[]")),
+            with(&question(r#""Which?""#, r#"["This"]"#)),
+            with(&question(r#""Which?""#, r#"[{"label":7}]"#)),
+            with(&question(r#""Which?""#, r#"{"label":"This"}"#)),
+            with(r#"{"question":"Which?"}"#),
+            with(r#""Which?""#),
+            "{}".to_owned(),
+            r#""[]""#.to_owned(),
+            "[]".to_owned(),
+        ] {
+            assert!(questions_of(&asked).is_empty(), "{asked:.100}");
+        }
+    }
+
+    #[test]
+    fn without_a_number_of_entries_the_last_turn_is_read_back_to_its_start() {
+        // Further back than the first window, and more entries than the old default.
+        let mut lines = vec![
+            user_with(HUMAN, r#""the turn before""#),
+            assistant("2026-01-01T10:00:02Z", TEXT, "end_turn", USAGE_1H),
+            user_with(HUMAN, r#""the last turn""#),
+        ];
+        let result = format!(
+            r#"[{{"type":"tool_result","tool_use_id":"t1","content":"ok"}},{{"type":"text","text":"{}"}}]"#,
+            "z".repeat(10_000)
+        );
+        for i in 0..300 {
+            lines.push(assistant(&i.to_string(), TOOL_USE, "tool_use", USAGE_1H));
+            lines.push(user(&i.to_string(), &result));
+        }
+        // None of these starts a turn.
+        lines.push(queued(r#","origin":{"kind":"human"}"#, r#""and the docs""#));
+        lines.push(user_with("", r#""<bash-input>ls</bash-input>""#));
+        lines.push(user_with("", r#""<task-notification>x""#));
+        lines.push(assistant("last", TEXT, "end_turn", USAGE_1H));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (source, path) = store_with(&refs);
+        assert!(fs::metadata(&path).unwrap().len() > TRANSCRIPT_WINDOW_BYTES);
+
+        let turn = source.last_turn("d--proj", ID).unwrap();
+        assert_eq!(turn.len(), 1 + 600 + 4);
+        assert_eq!(text_of(&turn[0].blocks[0]), "the last turn");
+        assert_eq!(turn[0].user_kind, Some(UserLineKind::Operator));
+        assert_eq!(turn[604].uuid, "a-last");
+        // A number is kept to, as before.
+        assert_eq!(source.transcript("d--proj", ID, 400).unwrap().len(), 400);
+
+        assert!(source.last_turn("../x", ID).is_err());
+        assert!(source.last_turn("d--proj", "missing").is_err());
+    }
+
+    #[test]
+    fn a_last_turn_whose_start_is_out_of_reach_stops_at_the_limits() {
+        // More blocks than a reply holds.
+        let mut lines = vec![user_with(HUMAN, r#""too far back""#)];
+        lines.extend((0..2500).map(|i| assistant(&i.to_string(), TEXT, "tool_use", USAGE_1H)));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (source, _) = store_with(&refs);
+        let turn = source.last_turn("d--proj", ID).unwrap();
+        assert_eq!(turn.len(), REPLY_MAX_BLOCKS);
+        assert_eq!(turn[0].uuid, "a-500");
+        assert_eq!(turn[1999].uuid, "a-2499");
+
+        // More bytes than a reply holds.
+        let big = format!(r#"{{"type":"text","text":"{}"}}"#, "x".repeat(60_000));
+        let mut lines = vec![user_with(HUMAN, r#""too far back""#)];
+        lines.extend((0..400).map(|i| assistant(&i.to_string(), &big, "tool_use", USAGE_1H)));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (source, _) = store_with(&refs);
+        let turn = source.last_turn("d--proj", ID).unwrap();
+        assert!(turn.len() > 200);
+        assert!(json_bytes(&turn) <= TRANSCRIPT_REPLY_MAX_BYTES);
+        assert_eq!(turn.last().unwrap().uuid, "a-399");
+
+        // No line of the operator's at all: all there is.
+        let (source, _) = store_with(&[&assistant("1", TEXT, "end_turn", USAGE_1H)]);
+        assert_eq!(source.last_turn("d--proj", ID).unwrap().len(), 1);
     }
 
     #[test]
@@ -2665,8 +3996,12 @@ mod tests {
             all[0].blocks,
             [
                 TranscriptBlock::ToolUse {
+                    id: None,
                     name: "Bash".into(),
                     input_preview: hidden,
+                    tool: ToolKind::Command,
+                    target: None,
+                    questions: vec![],
                 },
                 TranscriptBlock::Text {
                     text: "done".into()
@@ -3602,6 +4937,34 @@ mod tests {
         let blocks: usize = all.iter().map(|e| e.blocks.len()).sum();
         assert_eq!((all.len(), blocks), (6, 1800));
         assert_eq!(all[5].uuid, "a-2026-01-01T10:01:39Z");
+    }
+
+    /// Reads the last turns of the real store's newest sessions and prints counts only.
+    #[test]
+    #[ignore = "reads this machine's real Claude Code store"]
+    fn real_store_last_turns_counts_and_timing() {
+        let source = ClaudeCodeSource::new(default_claude_projects_dir());
+        let mut kinds = HashMap::<String, usize>::new();
+        let (mut turns, mut whole, mut longest, mut slowest) = (0, 0, 0, 0);
+        for session in source.scan(None).iter().take(500) {
+            let t = std::time::Instant::now();
+            let Ok(turn) = source.last_turn(&session.store_key, &session.id) else {
+                continue;
+            };
+            slowest = slowest.max(t.elapsed().as_millis());
+            turns += 1;
+            longest = longest.max(turn.len());
+            let starts = turn.first().and_then(|entry| entry.user_kind);
+            whole += usize::from(starts == Some(UserLineKind::Operator));
+            for entry in turn {
+                let kind = format!("{} {:?}", entry.role, entry.user_kind);
+                *kinds.entry(kind).or_default() += 1;
+            }
+        }
+        println!(
+            "{turns} turns, {whole} with their start, longest {longest}, slowest {slowest} ms"
+        );
+        println!("{kinds:#?}");
     }
 
     /// Scans the real `~/.claude/projects` and prints counts and timing. Not part of the
