@@ -3,7 +3,8 @@
   "identifier": "default",
   "description": "What the main window's page may call besides the app's own commands: event subscriptions (terminal output and exits), the debug build's devtools shortcut, and the updater.",
   "windows": [
-    "main"
+    "main",
+    "main-*"
   ],
   "permissions": [
     "core:event:allow-listen",
