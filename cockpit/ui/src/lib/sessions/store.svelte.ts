@@ -528,6 +528,10 @@ export class SessionsStore {
     this.dataNow = this.now;
   }
 
+  get clock(): Clock {
+    return this.#clock;
+  }
+
   // ── derived ────────────────────────────────────────────────────────────────
 
   readonly config = $derived.by(() => this.#config.value);
@@ -1425,6 +1429,24 @@ export class SessionsStore {
     return true;
   }
 
+  /**
+   * For what must not come late or go unnoticed: sent at once or, when something else is being sent,
+   * keys are held or the process has ended, not at all ('refused'). Says once the terminal has it.
+   */
+  async writeNow(ptyId: string, data: string): Promise<'sent' | 'refused' | 'failed'> {
+    if (!this.#alive(ptyId) || this.guards.has(ptyId) || this.#calls.has(ptyId)) return 'refused';
+    return new Promise((resolve) => {
+      this.#inOrder(ptyId, async () => {
+        try {
+          await this.api.ptyWrite(ptyId, data);
+          resolve('sent');
+        } catch {
+          resolve('failed');
+        }
+      });
+    });
+  }
+
   /** A terminal widget was measured. Remembered as the size the next pty starts with. */
   resize(ptyId: string, cols: number, rows: number): void {
     this.#lastSize = { cols, rows };
@@ -1977,6 +1999,11 @@ export class SessionsStore {
     if (guard) guards.set(ptyId, guard);
     else guards.delete(ptyId);
     this.guards = guards;
+  }
+
+  /** Holds its keys, whatever is chosen for jumps: it comes to the front when nobody asked for it. */
+  holdKeys(ptyId: string): void {
+    if (this.#alive(ptyId)) this.#setGuard(ptyId, hold(this.#clock.now()));
   }
 
   /** Set while the keys of a terminal are held. */
