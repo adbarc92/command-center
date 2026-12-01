@@ -26,9 +26,11 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 
 // SESSION ORGANIZER: the contract in `src/lib/sessions/types.ts`.
 //  - `sessions`: every coding-agent session on the machine, read from the agents' transcripts.
+//  - `agents`: the agents a session started, read from the files beside its transcript.
 //  - `pty`: the terminals those agents run in.
 //  - `config`: persisted app config (`config_get` / `config_set`) and the folder picker.
 //  - `tray`: closing the window hides it behind a tray icon while sessions are live.
+mod agents;
 mod config;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
@@ -109,6 +111,7 @@ pub fn run() {
             // SESSION ORGANIZER (contract: src/lib/sessions/types.ts).
             sessions::sessions_scan,
             sessions::session_transcript,
+            sessions::session_agents,
             live::sessions_live,
             pty::pty_spawn,
             pty::pty_write,
