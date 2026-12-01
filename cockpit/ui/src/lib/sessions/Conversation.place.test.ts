@@ -2,10 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Conversation from './Conversation.svelte';
 import { SessionsStore } from './store.svelte';
-import { agentSays, calls, entry, notice, operator, queued, results } from './talk-testkit';
+import { agent, agentSays, calls, entry, notice, operator, queued, results } from './talk-testkit';
 import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, settle, summary, T0 } from './testkit';
 import { newTranscriptPlace, type TranscriptPlace } from './transcript-place';
-import type { TranscriptBlock, TranscriptEntry } from './types';
+import type { LiveStatus, TranscriptBlock, TranscriptEntry } from './types';
 
 // Where the conversation is scrolled to, what is open in it, and how much of it is shown.
 
@@ -56,12 +56,12 @@ afterEach(() => {
 });
 
 let mtime = T0;
-async function mount(entries: TranscriptEntry[], { place, shown = false }: { place?: TranscriptPlace; shown?: boolean } = {}) {
+async function mount(entries: TranscriptEntry[], { place, shown = false, live = 'idle' }: { place?: TranscriptPlace; shown?: boolean; live?: LiveStatus } = {}) {
   const api = fakeApi({ sessions: [summary({ id: 'past' })] });
   api.transcripts.past = entries;
   const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
   if (shown) {
-    api.live = [liveSession({ sessionId: 'past', status: 'idle' })];
+    api.live = [liveSession({ sessionId: 'past', status: live })];
     await store.start();
     store.openSession('past');
   }
@@ -146,6 +146,31 @@ describe('it never moves while the operator reads', () => {
     await reread([...turn, notice('x', 'Agent ended'), ...texts('c', 'd'), done('Second ending.')]);
     expect(topOf('First ending.')).toBe(before);
     expect(pill()!.textContent).toMatch(/summary/);
+  });
+
+  it('the end of a long summary, whatever changes around it', async () => {
+    summaryHeight = 900;
+    const turn = [operator('Go', { uuid: 'o' }), ...texts('a', 'b'), done('It is done.')];
+    const { api, scrollTo, scroller, reread, topOf } = await mount(turn, { shown: true });
+    await scrollTo(scroller.scrollHeight);
+    const before = topOf('It is done.');
+    expect(before).toBe(-750);
+    api.agents.past = [agent({ id: 'x' })];
+    await reread([...turn, notice('x', 'Agent ended')]);
+    expect(topOf('It is done.')).toBe(before);
+    await reread([...turn, notice('x', 'Agent ended'), operator('Next', { uuid: 'n' })]);
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight - VIEW);
+  });
+
+  it('but goes to the card that says the agent waits, when it was at the end', async () => {
+    const turn = [operator('Go', { uuid: 'o' }), ...texts('a', 'b'), calls({ id: 'c' })];
+    const { api, scroller, store } = await mount(turn, { shown: true, live: 'busy' });
+    const before = scroller.scrollTop;
+    api.live = [liveSession({ sessionId: 'past', status: 'waiting' })];
+    await store.poll();
+    await settle();
+    expect(screen.getByTestId('waiting-card').getBoundingClientRect().top).toBe(50);
+    expect(scroller.scrollTop).toBe(before + 100);
   });
 
   it('but goes to the newer summary when nobody was there to read the first', async () => {

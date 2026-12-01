@@ -308,6 +308,16 @@ describe('commands', () => {
     expect(Array.from(call.querySelectorAll('pre')).map((pre) => pre.textContent)).toEqual(['{ "in": 1 }', 'FAIL one\nsecond line']);
   });
 
+  it('do not repeat a command that is on its line whole', async () => {
+    const call = calls({ id: 'a', target: 'npm test' }, { id: 'b', target: 'npm' }, { id: 'c', target: 'npm test' });
+    const inputs = ['{"command":"npm test"}', '{"command":"npm test"}', '{"command":"npm test","timeout":5}'];
+    call.blocks.forEach((b, i) => b.kind === 'tool_use' && (b.inputPreview = inputs[i]));
+    await mount([operator('Go'), call, results('a', 'b', 'c'), done('Done.')]);
+    await fireEvent.click(within(screen.getByTestId('fold')).getByRole('button'));
+    for (const el of screen.getAllByTestId('call')) await fireEvent.click(el.querySelector('button[aria-expanded]')!);
+    expect(screen.getAllByTestId('call').map((el) => el.querySelectorAll('pre').length)).toEqual([1, 2, 2]);
+  });
+
   it('can be copied, but not when that could run something', async () => {
     const written: string[] = [];
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t: string) => void written.push(t) } });
@@ -586,6 +596,22 @@ describe('what it reads', () => {
     vi.advanceTimersByTime(20_000);
     await settle();
     expect(reads(busy.api)).toEqual([1, 1]);
+  });
+
+  it('goes on after something in the view has failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { api, reread } = await mount(turn);
+    const own = Element.prototype.querySelectorAll;
+    const spy = vi.spyOn(Element.prototype, 'querySelectorAll').mockImplementation(function (this: Element, selector: string) {
+      if (selector === '[data-anchor]') throw new Error('odd');
+      return own.call(this, selector);
+    });
+    await reread(turn);
+    spy.mockRestore();
+    const before = reads(api)[0];
+    await reread([...turn, operator('More'), done('More is done.')]);
+    expect(reads(api)[0]).toBe(before + 1);
+    expect(screen.getByText('More is done.')).toBeTruthy();
   });
 
   it('is nothing more once it is gone', async () => {

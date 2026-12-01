@@ -107,15 +107,21 @@ export function agentState(
 }
 
 const MAX_PREVIEW = 240;
+const ENOUGH = 30;
 
 /** The first words of a report, as plain text. */
 export function reportPreview(report: string): string {
   if (typeof report !== 'string') return '';
-  const lines = report
-    .slice(0, 4000)
-    .split(/\r\n|\r|\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !/^(?:`{3}|~{3}|[-=*_|:\s]+$)/.test(line));
+  const lines: string[] = [];
+  let length = 0;
+  for (const raw of report.slice(0, 4000).split(/\r\n|\r|\n/)) {
+    const line = raw.trim();
+    // A paragraph that says enough is enough.
+    if (!line && length >= ENOUGH) break;
+    if (!line || /^(?:`{3}|~{3}|[-=*_|:\s]+$)/.test(line)) continue;
+    lines.push(line);
+    if (!/^#{1,6}\s/.test(line)) length += line.length;
+  }
   const text = lines.filter((line) => !/^#{1,6}\s/.test(line));
   const plain = (text.length ? text : lines)
     .map((line) => line.replace(/^(?:#{1,6}|[-*+>]|\d+[.)])\s+/, '').replace(/\*\*|__|`/g, ''))

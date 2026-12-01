@@ -135,6 +135,8 @@
   let busy = false;
   let gone = false;
   let reading = $state(false);
+  /** A read is being put on screen, and then scrolled to its place. */
+  let showing = false;
   let readAt = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** The last read had fewer entries than were asked for, so there are no more. */
@@ -169,26 +171,31 @@
   async function pump() {
     if (busy || gone) return;
     busy = true;
-    while (!gone && (want.entries || want.agents)) {
-      const wait = want.entries && !want.now ? Math.min(REREAD_MS, readAt + REREAD_MS - performance.now()) : 0;
-      if (wait > 0 && !want.agents) {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => void pump(), wait);
-        break;
+    try {
+      while (!gone && (want.entries || want.agents)) {
+        const wait = want.entries && !want.now ? Math.min(REREAD_MS, readAt + REREAD_MS - performance.now()) : 0;
+        if (wait > 0 && !want.agents) {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => void pump(), wait);
+          break;
+        }
+        if (want.entries && wait <= 0) {
+          if (timer) clearTimeout(timer);
+          want.entries = want.now = false;
+          want.agents = true;
+          readAt = performance.now();
+          await readEntries();
+        }
+        if (want.agents && !gone) {
+          want.agents = false;
+          await readAgents();
+        }
       }
-      if (want.entries && wait <= 0) {
-        if (timer) clearTimeout(timer);
-        want.entries = want.now = false;
-        want.agents = true;
-        readAt = performance.now();
-        await readEntries();
-      }
-      if (want.agents && !gone) {
-        want.agents = false;
-        await readAgents();
-      }
+    } catch (err) {
+      console.error('A conversation could not be shown', err);
+    } finally {
+      busy = false;
     }
-    busy = false;
   }
 
   async function readEntries() {
@@ -210,7 +217,12 @@
     loadError = failure;
     if (failure !== null) return;
     exhausted = count !== null && (list as unknown[]).length < count;
-    await show(list as TranscriptEntry[]);
+    showing = true;
+    try {
+      await show(list as TranscriptEntry[]);
+    } finally {
+      showing = false;
+    }
     // A turn that has grown past what was asked for: its start is worth the rest.
     if (count !== null && asked === count && count < MAX_ENTRIES && turns.length === 1 && turns[0].startCut && !exhausted) {
       asked = MAX_ENTRIES;
@@ -222,12 +234,12 @@
     try {
       const list: unknown = await store.api.sessionAgents(summary.storeKey, summary.id);
       if (gone || !Array.isArray(list)) return;
-      const follow = entries !== null && following && isFollowing();
+      const from = entries !== null && following ? spotNow() : null;
       const found = list.filter((a): a is SessionAgent => typeof a === 'object' && a !== null && typeof a.id === 'string' && a.id !== '');
       if (found.length === agents.length && found.every((agent, i) => isSame(agent, agents[i]))) return;
       agents = found;
       await tick();
-      if (follow && !gone) land();
+      if (from === 'landing' && !gone) land();
     } catch {
       // The rest works without them, and with those that were read before.
     }
@@ -284,14 +296,14 @@
   async function show(list: TranscriptEntry[]) {
     const first = entries === null;
     const before = last;
-    const follow = first || (following && isFollowing());
+    const from = first ? 'landing' : following ? spotNow() : null;
     const places = placesInView();
     const stay = above;
     above = false;
 
     entries = list;
     // The turn that is read stays as it is when another one begins under it.
-    if (before && !follow && last?.key !== before.key) open(`t:${before.key}`);
+    if (before && from === null && last?.key !== before.key) open(`t:${before.key}`);
     const all = units();
     shown = partsShown(all, shown, sizes, at.shown);
     sizes = Object.fromEntries(all.map(({ key, size }) => [key, size]));
@@ -309,7 +321,10 @@
     if (focused && !scroller.contains(focused.link)) focused = null;
 
     // Nobody who reads a summary is moved on from it because the agent goes on by itself.
-    const wentOn = !!before?.summary && last?.key === before.key && last.summary?.key !== before.summary.key;
+    const sameTurn = last?.key === before?.key;
+    const sameSummary = last?.summary?.key === before?.summary?.key;
+    const wentOn = !!before?.summary && sameTurn && !sameSummary;
+    const follow = from === 'landing' || (from === 'end' && !(sameTurn && sameSummary));
     if (first && !at.atEnd) goBack();
     else if (first || (follow && !stay && !(wentOn && isRead()))) land();
     else if (!stay) {
@@ -376,24 +391,31 @@
   /** Something new is further down than what is in view. */
   let below = $state(false);
 
-  /** The end of the conversation, with what is under it out of sight. */
+  /** The end of the conversation, and the line for its agents where that is under it. */
   function endTop(): number {
-    const top = talk.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
-    return Math.max(0, top + scroller.scrollTop - scroller.clientHeight);
+    const under = scroller.querySelector('.side .under')?.getBoundingClientRect();
+    const bottom = under && under.height > 0 ? under.bottom + OVER_LANDING : talk.getBoundingClientRect().bottom;
+    return Math.max(0, bottom - scroller.getBoundingClientRect().top + scroller.scrollTop - scroller.clientHeight);
   }
 
-  /** The top of the summary in sight, and as much before it as fits. The end, without one. */
+  /** The card that a turn ends with, or that says what the agent waits for. */
+  const card = () => Array.from(talk.querySelectorAll('[data-landing]')).at(-1);
+
+  /** The top of the card in sight, and as much before it as fits. The end, without one. */
   function landing(): number {
-    const el = Array.from(talk.querySelectorAll('[data-landing]')).at(-1);
+    const el = card();
     if (!el) return endTop();
     const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - OVER_LANDING;
     return Math.max(0, Math.min(endTop(), top));
   }
 
-  function isFollowing(): boolean {
-    if (!scroller) return true;
+  /** Where it opens, or at the end of a summary that is longer than what is in view, or neither. */
+  type Spot = 'landing' | 'end' | null;
+  let spot: Spot = 'landing';
+  function spotNow(): Spot {
     const top = scroller.scrollTop;
-    return Math.abs(top - landing()) < NEAR || Math.abs(top - endTop()) < NEAR;
+    if (Math.abs(top - landing()) < NEAR) return 'landing';
+    return Math.abs(top - endTop()) < NEAR ? 'end' : null;
   }
 
   function land() {
@@ -426,11 +448,15 @@
 
   function notePlace() {
     if (gone || !scroller || !entries) return;
-    at.atEnd = isFollowing();
+    spot = spotNow();
+    at.atEnd = spot !== null;
     at.scrollTop = scroller.scrollTop;
     at.anchor = null;
     below = !at.atEnd && landing() - scroller.scrollTop > NEAR;
     const edge = scroller.getBoundingClientRect().top;
+    const cardTop = card()?.getBoundingClientRect().top ?? Infinity;
+    // Not over a card that is already being looked at.
+    if (cardTop - edge < scroller.clientHeight / 2) below = false;
     for (const el of anchors()) {
       const { top, bottom } = el.getBoundingClientRect();
       if (bottom <= edge) continue;
@@ -458,11 +484,12 @@
 
   /** Markdown changes height when it is rendered. What is being read stays where it is. */
   function keepPlace(el: Element, change: () => void) {
-    const follow = isFollowing();
+    const from = spotNow();
     const before = el.getBoundingClientRect();
     const isAbove = before.top < scroller.getBoundingClientRect().top;
     change();
-    if (follow) scroller.scrollTop = landing();
+    if (from === 'landing') scroller.scrollTop = landing();
+    else if (from === 'end') scroller.scrollTop = endTop();
     else if (isAbove) scroller.scrollTop += el.getBoundingClientRect().height - before.height;
   }
 
@@ -470,10 +497,23 @@
   $effect(() => {
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (entries && at.atEnd && scroller.clientHeight > 0) land();
+      if (!entries || scroller.clientHeight === 0) return;
+      if (spot === 'landing') land();
+      else if (spot === 'end') scroller.scrollTop = endTop();
     });
     observer.observe(scroller);
     return () => observer.disconnect();
+  });
+
+  // What is said under the last turn comes and goes without a read.
+  $effect(() => {
+    void asks;
+    void stateLine;
+    untrack(() => {
+      if (!entries || showing) return;
+      if (spot === 'landing' && following && !(last?.summary && isRead())) land();
+      else notePlace();
+    });
   });
 
   // ── who sees it ────────────────────────────────────────────────────────────

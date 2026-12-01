@@ -110,18 +110,6 @@
   .agents[data-open='false'] .lists {
     display: none;
   }
-  @container talk (min-width: 1000px) {
-    .beside {
-      display: block;
-    }
-    .under {
-      display: none;
-    }
-    .agents[data-open] .lists {
-      display: grid;
-      margin-top: 0;
-    }
-  }
   .line {
     display: inline-flex;
     justify-self: start;
@@ -225,5 +213,17 @@
   .cut {
     font-size: var(--fs-sm);
     color: var(--fg-subtle);
+  }
+  @container talk (min-width: 1000px) {
+    .beside {
+      display: block;
+    }
+    .under {
+      display: none;
+    }
+    .agents[data-open] .lists {
+      display: grid;
+      margin-top: 0;
+    }
   }
 </style>

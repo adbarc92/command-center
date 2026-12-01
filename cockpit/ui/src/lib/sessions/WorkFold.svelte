@@ -32,6 +32,17 @@
   );
 
   const verb = (call: ToolCall) => VERBS[call.tool] ?? (displayText(call.name) || 'Tool');
+  /** The command is on its line already. */
+  function saysMore(call: ToolCall): boolean {
+    if (call.tool !== 'command' || call.target === null) return call.input !== '';
+    try {
+      const input: unknown = JSON.parse(call.input);
+      const values = typeof input === 'object' && input !== null ? Object.values(input) : [];
+      return values.length !== 1 || values[0] !== call.target;
+    } catch {
+      return call.input !== '';
+    }
+  }
   const detailKey = (i: number) => `c:${i}:${item.key}`;
   /** One alone needs no second click. */
   const isOpen = (i: number) => view.open(detailKey(i)) !== (item.calls.length === 1);
@@ -77,7 +88,7 @@
           </div>
           {#if expanded}
             <div class="detail">
-              {#if call.input}{@render text(call.input, 'Input')}{/if}
+              {#if saysMore(call)}{@render text(call.input, 'Input')}{/if}
               {#if call.result}{@render text(call.result, 'Output')}{/if}
             </div>
           {:else if call.result && firstLine(call.result)}

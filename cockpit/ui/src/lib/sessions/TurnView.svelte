@@ -145,6 +145,9 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--talk-gap);
   }
+  .turn.open[data-last='false'] {
+    padding-bottom: var(--talk-gap);
+  }
   .line {
     display: flex;
     align-items: center;

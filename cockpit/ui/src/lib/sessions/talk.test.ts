@@ -100,6 +100,7 @@ describe('the first lines of a report', () => {
   it('are its words without their marks, and not its headings', () => {
     expect(reportPreview('## Findings\n\n**One** more `test` has\nthe same problem.\n- a')).toBe('One more test has the same problem. a');
     expect(reportPreview('# All fine')).toBe('All fine');
+    expect(reportPreview('Fine.\n\nThere is no other problem in this file.\n\nRan it 40 times.')).toBe('Fine. There is no other problem in this file.');
   });
 
   it('are bounded, and empty without any', () => {
