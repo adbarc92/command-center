@@ -19,9 +19,9 @@
   import { describeTarget } from './markdown-links';
   import StateGlyph from './StateGlyph.svelte';
   import { sessionTab, type ByPointer, type SessionsStore } from './store.svelte';
-  import { agentState, numberOf, partsShown, reason, shownError, UNIT_PARTS, type TalkView, type Unit } from './talk';
+  import { agentState, boundEntries, isWhole, mergeEntries, numberOf, partsShown, reason, shownError, UNIT_PARTS, type TalkView, type Unit } from './talk';
   import { newTranscriptPlace, type TranscriptPlace } from './transcript-place';
-  import { agentsOf, groupTurns, type ToolCall, type Turn } from './turns';
+  import { agentsOf, GAP, groupTurns, type ToolCall, type Turn } from './turns';
   import TurnView from './TurnView.svelte';
   import type { PtyInfo, SessionAgent, SessionSummary, TranscriptEntry } from './types';
   import ReplyBox from './ReplyBox.svelte';
@@ -47,19 +47,21 @@
   const MORE_ENTRIES = 400;
   const REREAD_MS = 2000;
   const AGENTS_MS = 10_000;
+  /** After so long it is looked whether there is anything before what is shown. */
+  const LOOK_BACK_MS = 1000;
   /** What is left over the summary when it does not fit whole. */
   const OVER_LANDING = 16;
   const NEAR = 40;
 
   // Read once: it belongs to this session, whatever is selected by the time it is destroyed.
   // svelte-ignore state_referenced_locally
-  const at = place ?? newTranscriptPlace();
+  let at = place ?? newTranscriptPlace();
 
   let root: HTMLDivElement;
   let scroller: HTMLDivElement;
   let talk: HTMLDivElement;
 
-  let entries = $state.raw<TranscriptEntry[] | null>(null);
+  let entries = $state.raw<readonly TranscriptEntry[] | null>(null);
   let agents = $state.raw<SessionAgent[]>([]);
   let loadError = $state<string | null>(null);
   let notice = $state<string | null>(null);
@@ -72,7 +74,7 @@
   // ── what there is ──────────────────────────────────────────────────────────
   const grouped = $derived.by((): { turns: Turn[]; error: string | null } => {
     try {
-      return { turns: groupTurns(entries ?? [], agents), error: null };
+      return { turns: groupTurns(entries ?? [], agents, running), error: null };
     } catch (err) {
       return { turns: [], error: reason(err) };
     }
@@ -104,12 +106,15 @@
     return 'The last turn did not finish.';
   });
 
+  // By itself: the rest of it changes every second.
+  const running = $derived(standing.here || (standing.elsewhere && standing.section !== null));
   const session = $derived({
-    running: standing.here || (standing.elsewhere && standing.section !== null),
+    running,
     sinceMs: pty?.alive ? pty.startedAtMs : null,
     nowMs: store.now,
   });
-  const agentsHere = $derived.by(() => {
+  /** By the turn that started them. */
+  const agentsByTurn = $derived.by(() => {
     if (!last || agents.length === 0) return { current: [], earlier: agents };
     const own = agentsOf(last, agents);
     const listedIds = new Set(own);
@@ -129,14 +134,27 @@
     rest.sort((a, b) => (numberOf(b.startedMs) ?? 0) - (numberOf(a.startedMs) ?? 0));
     return { current: own, earlier: [...earlier, ...rest] };
   });
-  const agentsWorking = $derived(agentsHere.current.filter((agent) => agentState(agent, session).working).length);
+  const goingIds = $derived(agents.map((agent) => agentState(agent, session)).map(({ going }, i) => (going ? i : -1)).filter((i) => i >= 0).join(' '));
+  /** Those of earlier turns that still work are with those of this one. */
+  const agentsHere = $derived.by(() => {
+    const going = new Set(goingIds === '' ? [] : goingIds.split(' ').map((i) => agents[Number(i)]));
+    const { current, earlier } = agentsByTurn;
+    if (!earlier.some((agent) => going.has(agent))) return { current, earlier };
+    return { current: [...current, ...earlier.filter((agent) => going.has(agent))], earlier: earlier.filter((agent) => !going.has(agent)) };
+  });
+  const agentsGoing = $derived(agentsHere.current.map((agent) => agentState(agent, session)).filter(({ going }) => going));
+  /** Some agent may still work, whatever the session's own does. */
+  const agentsMayGo = $derived(
+    session.running &&
+      agents.some((agent) => agent.finished !== true && (session.sinceMs === null || (numberOf(agent.lastMs) ?? Infinity) >= session.sinceMs)),
+  );
 
   // ── reading ────────────────────────────────────────────────────────────────
   // One read of each kind at a time. The transcript at most every two seconds, unless the operator
   // asks; the agents after it, and now and then while the session works. They can take seconds, so
-  // the transcript does not wait for them, and while it works they are read for a tenth of the time
-  // at most.
-  const want = { entries: false, agents: false, now: false };
+  // the transcript does not wait for them, and while it or any of them works they are read for a
+  // tenth of the time at most.
+  const want = { entries: false, agents: false, now: false, back: false };
   let busy = false;
   let gone = false;
   let reading = $state(false);
@@ -146,15 +164,27 @@
   let readAt = -Infinity;
   let agentsDue = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  /** The last read had fewer entries than were asked for, so there are no more. */
-  let exhausted = $state(false);
-  let asked = $state(at.asked);
+  /** How many entries the next read is to have. Null: the last turn's. */
+  let count: number | null = at.asked;
+  /** What there is before what is shown: nothing, what can be asked for, or what a limit keeps out. */
+  let rest = $state<'none' | 'unknown' | 'limited'>('unknown');
+  let lookedBack = false;
+  let lookBack: ReturnType<typeof setTimeout> | null = null;
   /** Put what comes in above what is there. */
   let above = false;
   let asking = $state(false);
 
   // A string, so it is read again when the file changes and not on every re-render.
-  const loadKey = $derived(`${summary.storeKey}\n${summary.id}\n${summary.fileMtimeMs}`);
+  const identity = $derived(`${summary.storeKey}\n${summary.id}`);
+  const loadKey = $derived(`${identity}\n${summary.fileMtimeMs}`);
+  // svelte-ignore state_referenced_locally
+  let shownOf = identity;
+  $effect(() => {
+    const now = identity;
+    untrack(() => {
+      if (now !== shownOf) startOver(now);
+    });
+  });
   $effect(() => {
     void loadKey;
     untrack(() => {
@@ -163,7 +193,7 @@
     });
   });
   $effect(() => {
-    if (!isWorking) {
+    if (!isWorking && !agentsMayGo) {
       // What was put off while it worked.
       void untrack(pump);
       return;
@@ -178,17 +208,23 @@
   onDestroy(() => {
     gone = true;
     if (timer) clearTimeout(timer);
+    if (lookBack) clearTimeout(lookBack);
   });
 
   async function pump() {
     if (busy || gone) return;
     busy = true;
     try {
-      while (!gone && (want.entries || want.agents)) {
+      while (!gone && (want.entries || want.agents || want.back)) {
         if (timer) clearTimeout(timer);
         const now = performance.now();
         const wait = !want.entries ? Infinity : want.now ? 0 : Math.min(REREAD_MS, readAt + REREAD_MS - now);
-        const agentsWait = !want.agents || readingAgents ? Infinity : isWorking ? agentsDue - now : 0;
+        const agentsWait = !want.agents || readingAgents ? Infinity : isWorking || agentsMayGo ? agentsDue - now : 0;
+        if (wait > 0 && want.back) {
+          want.back = false;
+          await readBack();
+          continue;
+        }
         if (wait > 0 && agentsWait > 0) {
           const next = Math.min(wait, agentsWait);
           if (next < Infinity) timer = setTimeout(() => void pump(), next);
@@ -211,47 +247,129 @@
     }
   }
 
+  /** Another session is shown in this place now. */
+  function startOver(now: string) {
+    shownOf = now;
+    at = newTranscriptPlace();
+    entries = null;
+    agents = [];
+    loadError = notice = null;
+    folds.clear();
+    autoOpen.clear();
+    shown = {};
+    sizes = {};
+    lines = UNIT_PARTS;
+    count = null;
+    rest = 'unknown';
+    lookedBack = above = asking = false;
+    want.back = want.agents = false;
+    following = true;
+    below = false;
+  }
+
+  async function ask(number: number | null): Promise<TranscriptEntry[]> {
+    const list: unknown = await (number === null
+      ? store.api.sessionTranscript(summary.storeKey, summary.id)
+      : store.api.sessionTranscript(summary.storeKey, summary.id, number));
+    if (!Array.isArray(list)) throw new Error('The answer was not a list of entries.');
+    return list;
+  }
+
   async function readEntries() {
-    const read = loadKey;
-    const count = asked;
+    const read = identity;
+    const asked = count;
     reading = true;
-    let list: unknown;
+    let list: TranscriptEntry[] = [];
+    let all: readonly TranscriptEntry[] | null = null;
+    let number = asked;
+    let given: TranscriptEntry[] = [];
     let failure: string | null = null;
     try {
-      list = await (count === null
-        ? store.api.sessionTranscript(summary.storeKey, summary.id)
-        : store.api.sessionTranscript(summary.storeKey, summary.id, count));
-      if (!Array.isArray(list)) failure = 'The answer was not a list of entries.';
+      given = list = await ask(asked);
+      all = mergeEntries(entries ?? [], list);
+      // Something was written between the two reads: enough is read for them to meet.
+      for (const more of [list.length + MORE_ENTRIES, MAX_ENTRIES]) {
+        if (all || gone || read !== identity || (number !== null && more <= number) || more > MAX_ENTRIES) continue;
+        number = more;
+        try {
+          list = await ask(more);
+        } catch {
+          break; // What there is, is shown, with the gap.
+        }
+        all = mergeEntries(entries ?? [], list);
+        // All there is, and nothing of what was shown is in it.
+        if (!all && isWhole(list, more, summary.fileSizeBytes)) all = list;
+      }
     } catch (err) {
       failure = reason(err);
     }
     reading = asking = false;
-    if (gone || read.slice(0, read.lastIndexOf('\n')) !== loadKey.slice(0, loadKey.lastIndexOf('\n'))) return;
+    if (gone || read !== identity) return;
     loadError = failure;
     if (failure !== null) return;
-    exhausted = count !== null && (list as unknown[]).length < count;
-    showing = show(list as TranscriptEntry[]);
+    count = null;
+    const first = entries === null;
+    if (!all) {
+      // They do not meet. What is shown stays, and what is between is said to be missing.
+      list = given;
+      number = asked;
+    }
+    const before = all ?? [...(entries ?? []), GAP, ...list];
+    const kept = boundEntries(before, list.length);
+    // What was read tells what is before it only if it is what is shown first.
+    if (number !== null && kept[0] === list[0]) {
+      const room = list.length >= number && number < MAX_ENTRIES;
+      rest = isWhole(list, number, summary.fileSizeBytes) ? 'none' : room ? 'unknown' : 'limited';
+    } else if (number !== null && asked === number && rest !== 'none') rest = 'limited';
+    if (kept.length < before.length) rest = 'limited';
+    showing = show(kept);
     try {
       await showing;
     } finally {
       showing = null;
     }
-    // A turn that has grown past what was asked for: its start is worth the rest.
-    if (count !== null && asked === count && count < MAX_ENTRIES && turns.length === 1 && turns[0].startCut && !exhausted) {
-      asked = MAX_ENTRIES;
+    if (gone || read !== identity) return;
+    if (turns.length > 1) at.asked = Math.max(at.asked ?? 0, Math.min(MAX_ENTRIES, kept.length));
+    if (first && asked !== null && asked < MAX_ENTRIES && turns.length === 1 && turns[0].startCut && rest === 'unknown') {
+      // A turn that has grown past what was asked for: its start is worth the rest.
+      count = MAX_ENTRIES;
       want.entries = true;
+    } else if (first && asked === null) lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+  }
+
+  /** The first read ends where the last turn begins. Whether the session does too is to be known. */
+  function wantBack() {
+    if (gone || lookedBack || !canAsk || !isVisible()) return;
+    lookedBack = true;
+    want.back = true;
+    void pump();
+  }
+
+  async function readBack() {
+    const read = identity;
+    const number = (entries?.length ?? 0) + 20;
+    if (number >= MAX_ENTRIES) return;
+    try {
+      const list = await ask(number);
+      if (gone || read !== identity || rest !== 'unknown') return;
+      if (isWhole(list, number, summary.fileSizeBytes) && mergeEntries(entries ?? [], list)?.length === list.length) {
+        const begin = (entries ?? []).find((entry) => entry !== GAP);
+        if (list[0]?.uuid === begin?.uuid) rest = 'none';
+      }
+    } catch {
+      // It stays unknown.
     }
   }
 
   async function readAgents() {
     readingAgents = true;
     const started = performance.now();
-    const read = `${summary.storeKey}\n${summary.id}`;
+    const read = identity;
     try {
       const list: unknown = await store.api.sessionAgents(summary.storeKey, summary.id);
       // What is being put on screen is put in its place first.
       await showing;
-      if (gone || !Array.isArray(list) || read !== `${summary.storeKey}\n${summary.id}`) return;
+      if (gone || !Array.isArray(list) || read !== identity) return;
       const from = entries !== null && following ? spotNow() : null;
       const found = list.filter((a): a is SessionAgent => typeof a === 'object' && a !== null && typeof a.id === 'string' && a.id !== '');
       if (found.length === agents.length && found.every((agent, i) => isSame(agent, agents[i]))) return;
@@ -286,7 +404,7 @@
     const first = numberOf(entries?.[0]?.timestampMs);
     return first !== null && summary.startedAtMs !== null && first <= summary.startedAtMs + 2000 && !turns[0]?.startCut;
   });
-  const canAsk = $derived(entries !== null && entries.length > 0 && !begins && (asked === null || (!exhausted && asked < MAX_ENTRIES)));
+  const canAsk = $derived(entries !== null && entries.length > 0 && entries.length < MAX_ENTRIES && !begins && rest === 'unknown');
 
   function showEarlier() {
     if (hiddenLines > 0) {
@@ -295,7 +413,7 @@
       return;
     }
     if (reading || want.now || !entries) return;
-    asked = at.asked = Math.min(MAX_ENTRIES, Math.max(MORE_ENTRIES, entries.length + MORE_ENTRIES));
+    count = at.asked = Math.min(MAX_ENTRIES, Math.max(MORE_ENTRIES, entries.length + MORE_ENTRIES));
     above = true;
     asking = true;
     want.entries = want.now = true;
@@ -317,7 +435,62 @@
     return list;
   }
 
-  async function show(list: TranscriptEntry[]) {
+  /** Turns that were left open because they were the last one. */
+  const autoOpen = new Set<string>();
+
+  /** The parts of each open turn and fold that are on screen: the first of them and the last one. */
+  function partsHeld(): Map<string, { first: string; last: string }> {
+    const held = new Map<string, { first: string; last: string }>();
+    for (const { key, parts } of unitParts()) {
+      const count = view.shown(key, parts.length);
+      if (count > 0) held.set(key, { first: parts[parts.length - count], last: parts[parts.length - 1] });
+    }
+    return held;
+  }
+
+  /** What is open, the newest first, and its parts by name. */
+  function unitParts(): { key: string; parts: string[] }[] {
+    const list: { key: string; parts: string[] }[] = [];
+    for (const turn of [...listed].reverse()) {
+      const key = `t:${turn.key}`;
+      if (turn !== last && !folds.has(key)) continue;
+      list.push({ key, parts: turn.items.map((item) => item.key) });
+      for (const item of [...turn.items].reverse()) {
+        if (item.kind !== 'work' || !folds.has(`f:${item.key}`)) continue;
+        list.push({ key: `f:${item.key}`, parts: item.calls.map((call, i) => call.id ?? `#${i}`) });
+      }
+    }
+    return list;
+  }
+
+  /** Those stay on screen, though parts before them have dropped out, and with them the names of their folds. */
+  function holdParts(held: Map<string, { first: string; last: string }>) {
+    const names = new Set(turns.flatMap(({ items }) => items.map(({ key }) => `f:${key}`)));
+    for (const [key, { last: call }] of held) {
+      if (!key.startsWith('f:') || names.has(key)) continue;
+      const item = turns.flatMap(({ items }) => items).find((one) => one.kind === 'work' && one.calls.some(({ id }) => id === call));
+      if (!item) continue;
+      const now = `f:${item.key}`;
+      folds.delete(key);
+      at.folds.delete(key);
+      open(now);
+      held.set(now, held.get(key)!);
+      if (key in at.shown) at.shown[now] = at.shown[key];
+      delete at.shown[key];
+    }
+    shown = { ...shown };
+    for (const { key, parts } of unitParts()) {
+      const before = held.get(key);
+      const from = before ? parts.indexOf(before.first) : -1;
+      const to = before ? parts.lastIndexOf(before.last) : -1;
+      // One that has grown at its end has its last part elsewhere, or is another one now.
+      if (to < 0) continue;
+      shown[key] = to - Math.max(from, 0) + 1;
+      sizes[key] = to + 1;
+    }
+  }
+
+  async function show(list: readonly TranscriptEntry[]) {
     const first = entries === null;
     const before = last;
     const from = first ? 'landing' : following ? spotNow() : null;
@@ -325,9 +498,19 @@
     const stay = above;
     above = false;
 
+    const held = partsHeld();
     entries = list;
-    // The turn that is read stays as it is when another one begins under it.
-    if (before && from === null && last?.key !== before.key) open(`t:${before.key}`);
+    holdParts(held);
+    // The last turn stays open when another one begins under it, and those before it while something is read.
+    if (before && last?.key !== before.key && turns.some(({ key }) => key === before.key)) {
+      if (from !== null) {
+        for (const key of autoOpen) folds.delete(key);
+        autoOpen.clear();
+      }
+      const key = `t:${before.key}`;
+      if (!folds.has(key)) autoOpen.add(key);
+      folds.add(key);
+    }
     const all = units();
     shown = partsShown(all, shown, sizes, at.shown);
     sizes = Object.fromEntries(all.map(({ key, size }) => [key, size]));
@@ -369,6 +552,7 @@
     toggle(key) {
       if (folds.has(key)) {
         folds.delete(key);
+        autoOpen.delete(key);
         at.folds.delete(key);
       } else open(key);
       void tick().then(notePlace);
@@ -383,6 +567,9 @@
     agent: (id) => (agents.some((agent) => agent.id === id) ? () => void showAgent(id) : null),
     get asking() {
       return asks;
+    },
+    get working() {
+      return isWorking;
     },
     get nowMs() {
       return store.now;
@@ -710,26 +897,25 @@
 
       {#if hiddenLines > 0 || canAsk}
         <button type="button" class="earlier" onclick={showEarlier}>{asking ? 'Reading earlier messages…' : 'Show earlier messages'}</button>
-      {:else if entries !== null && asked === MAX_ENTRIES && entries.length >= MAX_ENTRIES}
-        <p class="earlier">Only the last {MAX_ENTRIES.toLocaleString('en')} entries are shown.</p>
+      {:else if entries !== null && entries.length > 0 && !begins && rest !== 'none'}
+        <p class="earlier">Earlier messages are not shown.</p>
       {/if}
 
       {#if turns.length > 1}
         <div class="lines">
           {#each listed.slice(0, -1) as turn (turn.key)}
-            <TurnView {turn} {view} last={false} yours={false} working={0} />
+            <TurnView {turn} {view} last={false} yours={false} />
           {/each}
         </div>
       {/if}
       {#if last}
         {#key last.key}
-          <TurnView turn={last} {view} last {yours} working={agentsWorking} />
+          <TurnView turn={last} {view} last {yours} working={agentsGoing.length} silent={agentsGoing.filter(({ silent }) => silent).length} />
         {/key}
       {/if}
 
       {#if entries !== null && asks}
-        <!-- The way to the terminal is in the reply box's place, which is always in sight. -->
-        <WaitingCard {pending} elsewhere={!standing.here} onterminal={pty ? undefined : onterminal} />
+        <WaitingCard {pending} elsewhere={!standing.here} />
       {:else if entries !== null && stateLine}
         <p class="state" data-testid="state-line">
           {#if isWorking}<StateGlyph glyph="working" />{/if}<span class="ui-truncate">{stateLine}</span>
@@ -816,6 +1002,13 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, var(--talk-w)) minmax(0, 1fr);
     align-content: start;
+  }
+  .body:focus-visible {
+    outline: 1px solid var(--border-strong);
+    outline-offset: -1px;
+  }
+  .body:focus:not(:focus-visible) {
+    outline: none;
   }
   .talk {
     grid-column: 2;

@@ -8,7 +8,7 @@
   import type { SessionAgent } from './types';
 
   interface Props {
-    /** Of the current turn, newest first, each followed by its own. */
+    /** Of the current turn, newest first, each followed by its own; and any other that still works. */
     current: readonly SessionAgent[];
     earlier: readonly SessionAgent[];
     session: { running: boolean; sinceMs: number | null; nowMs: number };
@@ -23,7 +23,7 @@
   const keepPlace = (_el: Element, change: () => void) => change();
 
   const all = $derived(current.length + earlier.length);
-  const working = $derived(current.filter((agent) => agentState(agent, session).working).length);
+  const working = $derived(current.filter((agent) => agentState(agent, session).going).length);
 
   /** With keys, as ids may be there more than once. */
   function rows(list: readonly SessionAgent[]): { key: string; agent: SessionAgent; nested: boolean }[] {
@@ -50,7 +50,7 @@
       {@const expanded = report !== '' && view.open(fold)}
       {#snippet top()}
         <span class="name">{nameOf(agent)}</span>
-        {#if state.words}<span class="state" class:working={state.working}>{state.words}</span>{/if}
+        {#if state.words}<span class="state" class:working={state.going && !state.silent}>{state.words}</span>{/if}
         {#if report && !expanded}<span class="say">{displayText(reportPreview(report))}</span>{/if}
       {/snippet}
       <li class="agent" class:nested data-testid="agent" data-nested={nested} data-agent-id={agent.id}>

@@ -117,6 +117,19 @@ describe('the card that says an agent waits', () => {
   });
 });
 
+describe('a session that waits in another window', () => {
+  it('has no way to a terminal that is not here', async () => {
+    const { api, clock } = await mount();
+    api.transcripts.past = [{ uuid: 'a', timestampMs: T0, role: 'user', model: null, userKind: 'operator', blocks: [{ kind: 'text', text: 'Go' }] }];
+    api.live = [...api.live, liveSession({ sessionId: 'past', ptyId: null, status: 'waiting' })];
+    clock.advance(3000);
+    await settle();
+    await click(rowButton('past'));
+    expect((await screen.findByTestId('waiting-card')).textContent).toContain('in another window');
+    expect(screen.queryByRole('button', { name: 'Answer in terminal' })).toBeNull();
+  });
+});
+
 describe('the place of a session that runs here', () => {
   it('has the conversation over the terminal, which is laid out at its size and cannot be reached', async () => {
     const { term, api } = await mount();

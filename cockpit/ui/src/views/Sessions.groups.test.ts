@@ -541,7 +541,7 @@ describe('Sessions view: coming back to a conversation', () => {
     const first = shown()!;
     const scroller = within(first).getByRole('region', { name: 'Conversation' });
     scroller.scrollTop = 321;
-    await fireEvent.click(within(first).getByRole('button', { name: /Ran|Used/ }));
+    await fireEvent.click(within(first).getByRole('button', { name: /without a result/ }));
 
     await fireEvent.click(rowButton('other'));
     await waitFor(() => expect(shown()).not.toBe(first));

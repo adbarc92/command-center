@@ -190,8 +190,9 @@ export function mockAgents(s: SessionSummary, ending: MockEnding, nowMs: number)
       finished: going ? false : null, report: '812 of 1,208 tests passed so far.',
     }),
     agent({
-      id: 'agent-tests', description: 'Check the limiter tests', startedMs: nowMs - 90 * MIN, lastMs: nowMs - 80 * MIN,
-      report: `## Findings\n\nThe tests sleep for real, 4.1 seconds in all.\n\n${'Each wait was measured and compared with the delay it stands for. '.repeat(12)}`, reportCut: true,
+      id: 'agent-tests', description: 'Check the limiter tests', startedMs: nowMs - 90 * MIN, lastMs: nowMs - (ending === 'working' ? 21 : 80) * MIN,
+      finished: ending !== 'working',
+      report: ending === 'working' ? null : `## Findings\n\nThe tests sleep for real, 4.1 seconds in all.\n\n${'Each wait was measured and compared with the delay it stands for. '.repeat(12)}`, reportCut: true,
     }),
   ];
 }
