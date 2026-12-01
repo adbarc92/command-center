@@ -404,6 +404,7 @@ describe('agents that go on by themselves', () => {
     expect(screen.getByTestId('summary').textContent).toMatch(/1 agent not finished, with no word for a while/);
     cleanup();
     await mount(turn, { live: 'idle', agents: [{ ...going, lastMs: T0 - 1_260_000 }, agent({ id: 'b', toolUseId: 'c', finished: false })] });
+    expect(screen.getByRole('button', { name: /^Agents/ }).textContent).toMatch(/1 working\s+1 silent/);
     expect(screen.getByTestId('summary').textContent).toMatch(/2 agents still working, 1 of them with no word for a while/);
   });
 

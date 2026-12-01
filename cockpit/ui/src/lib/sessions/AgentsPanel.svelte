@@ -23,7 +23,9 @@
   const keepPlace = (_el: Element, change: () => void) => change();
 
   const all = $derived(current.length + earlier.length);
-  const working = $derived(current.filter((agent) => agentState(agent, session).going).length);
+  const going = $derived(current.map((agent) => agentState(agent, session)).filter((state) => state.going));
+  const silent = $derived(going.filter((state) => state.silent).length);
+  const working = $derived(going.length - silent);
 
   /** With keys, as ids may be there more than once. */
   function rows(list: readonly SessionAgent[]): { key: string; agent: SessionAgent; nested: boolean }[] {
@@ -76,6 +78,7 @@
     <span class="chevron" class:open><ChevronRight size={14} aria-hidden="true" /></span>
     Agents <span class="count ui-num">{all}</span>
     {#if working > 0}<span class="count">{working} working</span>{/if}
+    {#if silent > 0}<span class="count">{silent} silent</span>{/if}
   </button>
   <div class="lists">
     {#if current.length > 0}{@render list(current)}{/if}
