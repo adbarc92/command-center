@@ -5,6 +5,7 @@ import {
   DRAFTS_MAX,
   draftsOf,
   placeOf,
+  promptAfter,
   READ_AGAIN_MS,
   READ_MS,
   replyText,
@@ -16,7 +17,7 @@ import {
   WRITE_MS,
   type Outcome,
 } from './reply';
-import { SessionsStore } from './store.svelte';
+import { POLL_MS, SessionsStore } from './store.svelte';
 import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
 import type { LiveSession } from './types';
 
@@ -272,7 +273,7 @@ describe('the paste', () => {
   it('is not sent behind something that is still being written', async () => {
     const w = await world();
     w.api.writeImpl = never;
-    w.store.write('p', 'x');
+    w.store.write('p', '\x1b[I');
     w.api.calls.length = 0;
     await w.send();
     nothing(w, 'kept', 'terminal');
@@ -550,7 +551,7 @@ describe('the status in a terminal', () => {
 
 describe('what stands at the foot of a conversation', () => {
   const pty = ptyInfo({ ptyId: 'p', sessionId: 'a' });
-  const place = (over: Partial<Parameters<typeof placeOf>[0]> = {}) => placeOf({ pty, held: false, live: [at()], ...over });
+  const place = (over: Partial<Parameters<typeof placeOf>[0]> = {}) => placeOf({ pty, own: true, held: false, live: [at()], ...over });
 
   it('is nothing without a running terminal here', () => {
     expect(place({ pty: null })).toBe('none');
@@ -566,6 +567,261 @@ describe('what stands at the foot of a conversation', () => {
     expect(place({ held: true })).toBe('held');
     expect(place({ held: true, live: [at({ status: 'busy' })] })).toBe('held');
     expect(place({ held: true, live: [at({ status: 'waiting' })] })).toBe('waiting');
+  });
+
+  it('is the way to the terminal when the agent is not what the terminal was started for', () => {
+    expect(place({ own: false })).toBe('unknown');
+    expect(place({ own: false, held: true, live: [at({ status: 'busy' })] })).toBe('unknown');
+    expect(place({ own: false, live: [at({ status: 'waiting' })] })).toBe('waiting');
+  });
+});
+
+describe('what may be in the prompt', () => {
+  const after = (data: string[], status: 'idle' | 'busy' = 'idle') =>
+    data.reduce<ReturnType<typeof promptAfter>>((p, d) => promptAfter(p, d, { nowMs: T0, status }), null) !== null;
+
+  it.each<[string, string[], boolean]>([
+    ['nothing', [], false],
+    ['a letter', ['x'], true],
+    ['a paste', [paste('x')], true],
+    ['a key that moves or brings something back', ['\x1b[A'], true],
+    ['Escape', ['\x1b'], true],
+    ['what the terminal answers by itself', ['\x1b[?1;2c', '\x1b[I', '\x1b[5;1R'], false],
+    ['mouse reports', ['\x1b[<0;1;1M'], false],
+    ['a letter and Enter', ['x', '\r'], false],
+    ['a letter and Ctrl+C', ['x', '\x03'], false],
+    ['a letter and Ctrl+U', ['x', '\x15'], false],
+    ['Enter, Ctrl+C and Ctrl+U alone', ['\r', '\x03', '\x15'], false],
+    ['a letter and a new line by Shift+Enter', ['x', '\\\r\n'], true],
+    ['only a new line by Shift+Enter', ['\\\r\n'], true],
+    ['a letter after Enter', ['x', '\r', '!'], true],
+    ['text that came with an Enter in it', ['!ls\r'], true],
+    ['Enter after a backslash, which begins a line', ['!ls \\', '\r'], true],
+    ['Enter twice after a backslash', ['x\\', '\r', '\r'], false],
+    ['Enter at a name, which takes a suggestion', ['!cat @sr', '\r'], true],
+    ['Enter at one that was chosen with an arrow key', ['/mo', '\x1b[B', '\r'], true],
+    ['Enter after one that was taken', ['!cat @sr', '\r', '\r'], false],
+    ['Enter at a name that was taken back', ['@s', '\x7f', '\x7f', 'x', '\r'], false],
+    ['Ctrl+U where there are more lines', ['!ls', '\\\r\n', 'x', '\x15'], true],
+    ['Ctrl+U in a paste of more lines', [paste('!ls\nx'), '\x15'], true],
+    ['Ctrl+U after something was brought back', ['\x1b[A', '\x15'], true],
+    ['Ctrl+C there', ['\x1b[A', '\x03'], false],
+  ])('is told after %s', (_, data, dirty) => {
+    expect(after(data)).toBe(dirty);
+  });
+
+  it('may be a message that Ctrl+C takes back from an agent at work', () => {
+    expect(after(['\x03'], 'busy')).toBe(true);
+  });
+
+  it('keeps Send from sending anything, until it has been sent or cleared', async () => {
+    for (const clear of ['\r', '\x03', '\x15']) {
+      const w = await world();
+      w.store.write('p', '!');
+      await settle();
+      w.api.calls.length = 0;
+      await w.send();
+      nothing(w, 'kept', 'unsent');
+      expect(w.api.callsTo('sessionsLive')).toEqual([]);
+      w.store.write('p', clear);
+      await settle();
+      w.api.calls.length = 0;
+      await w.send();
+      await w.wait();
+      expect(w.outcome()).toEqual({ kind: 'sent' });
+    }
+  });
+
+  it('is looked at again right before the paste', async () => {
+    const w = await world();
+    w.api.liveImpl = async () => {
+      w.store.write('p', '!');
+      return [at()];
+    };
+    await w.send();
+    expect(w.written()).toEqual(['!']);
+    expect(w.outcome()).toEqual({ kind: 'kept', why: 'unsent' });
+  });
+
+  it.each(['during the wait', 'during the second look'])('has no Enter after it that something was added to %s', async (when) => {
+    const w = await world();
+    await w.send();
+    if (when === 'during the wait') w.store.write('p', '!');
+    else {
+      w.api.liveImpl = async () => {
+        w.store.write('p', '!');
+        return [at()];
+      };
+    }
+    await w.wait();
+    expect(w.written()).toEqual([paste('hello'), '!']);
+    expect(w.outcome()).toMatchObject({ kind: 'stranded' });
+  });
+
+  it('is nothing after a reply was sent, and the reply itself when Enter was not pressed', async () => {
+    const w = await world();
+    await w.send();
+    expect(w.store.unsentOf('p')).not.toBeNull();
+    await w.wait();
+    expect(w.store.unsentOf('p')).toBeNull();
+    await w.send();
+    await w.sees([at({ statusSinceMs: SINCE + 1 })]);
+    expect(w.store.unsentOf('p')).not.toBeNull();
+    w.api.calls.length = 0;
+    await w.send();
+    nothing(w, 'kept', 'unsent');
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    ['fails', fails],
+    ['is never taken', never],
+  ])('is still there when the Enter for it %s', async (_, impl) => {
+    const w = await world();
+    w.store.write('p', '!');
+    await settle();
+    w.api.writeImpl = impl;
+    w.store.write('p', '\r');
+    await settle();
+    expect(w.store.unsentOf('p')).not.toBeNull();
+  });
+
+  it('is what was typed while an Enter was on its way', async () => {
+    const w = await world();
+    w.store.write('p', 'x');
+    w.store.write('p', '\r');
+    w.store.write('p', '!');
+    await settle();
+    expect(w.store.unsentOf('p')).not.toBeNull();
+  });
+
+  it('is nothing that never went out: keys that are held, or of a process that has ended', async () => {
+    const w = await world();
+    w.store.holdKeys('p');
+    w.store.write('p', '!');
+    expect(w.store.unsentOf('p')).toBeNull();
+    w.store.releaseGuard('p');
+    w.store.write('p', '!');
+    w.api.emitExit('p', 0);
+    expect(w.store.unsentOf('p')).toBeNull();
+    w.store.write('p', '!');
+    expect(w.store.unsentOf('p')).toBeNull();
+  });
+
+  it('is known of each terminal by itself, and kept nowhere', async () => {
+    const w = await world();
+    w.store.write('p', '!');
+    expect(w.store.unsentOf('q')).toBeNull();
+    const again = new SessionsStore({ api: w.api, clock: w.clock, config: memoryConfig().store });
+    stores.push(again);
+    await again.start();
+    expect(again.unsentOf('p')).toBeNull();
+  });
+
+  describe('by what the agent does', () => {
+    const says = async (w: World, over: Partial<LiveSession>) => {
+      w.api.live = [at(over)];
+      w.clock.advance(POLL_MS);
+      await settle();
+    };
+
+    it('is nothing once the agent has gone to work after it: an answer given by a key alone', async () => {
+      const w = await world();
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() });
+      w.store.write('p', '1');
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() + 10 });
+      expect(w.store.unsentOf('p')).toBeNull();
+      await says(w, { status: 'waiting', statusSinceMs: w.clock.now() });
+      w.store.write('p', '1');
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() + 10 });
+      expect(w.store.unsentOf('p')).toBeNull();
+    });
+
+    it('is still there when the agent was at work before it, or it is not known since when', async () => {
+      const w = await world();
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() - 10 });
+      const since = w.clock.now() - 10;
+      w.store.write('p', '!');
+      await says(w, { status: 'busy', statusSinceMs: since });
+      expect(w.store.unsentOf('p')).not.toBeNull();
+      await says(w, { status: 'busy', statusSinceMs: null });
+      expect(w.store.unsentOf('p')).not.toBeNull();
+    });
+
+    it('is still there when an idle agent goes to work without an Enter: a background agent has ended', async () => {
+      const w = await world();
+      w.store.write('p', '!ls');
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() + 10 });
+      expect(w.store.unsentOf('p')).not.toBeNull();
+    });
+
+    it('is still there when an agent became idle with it, and went on', async () => {
+      const w = await world();
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() - 10 });
+      w.store.write('p', '!ls');
+      await says(w, { statusSinceMs: w.clock.now() + 10 });
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() + 10 });
+      expect(w.store.unsentOf('p')).not.toBeNull();
+    });
+
+    it('is what was typed after such an Enter', async () => {
+      const w = await world();
+      for (const data of ['see @src', '\r', '!']) w.store.write('p', data);
+      await settle();
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() + 10 });
+      expect(w.store.unsentOf('p')).not.toBeNull();
+    });
+
+    it('is nothing when an idle agent goes to work after an Enter that may have taken a suggestion', async () => {
+      const w = await world();
+      w.store.write('p', 'see @src');
+      w.store.write('p', '\r');
+      await settle();
+      expect(w.store.unsentOf('p')).not.toBeNull();
+      await says(w, { status: 'busy', statusSinceMs: w.clock.now() + 10 });
+      expect(w.store.unsentOf('p')).toBeNull();
+    });
+  });
+});
+
+describe('a terminal that was not started for an agent', () => {
+  it.each<[string, (w: World) => unknown]>([
+    ['was started as a shell', (w) => (w.store.ptys = w.store.ptys.map((p) => ({ ...p, profileId: 'shell' })))],
+    ['was started by no known profile', (w) => (w.store.ptys = w.store.ptys.map((p) => ({ ...p, profileId: 'gone' })))],
+    ['was started by none', (w) => (w.store.ptys = w.store.ptys.map((p) => ({ ...p, profileId: null })))],
+  ])('is sent nothing when it %s', async (_, change) => {
+    const w = await world();
+    change(w);
+    await w.send();
+    nothing(w, 'kept', 'unknown');
+  });
+
+  it('is told also when its profile has been given an agent since', async () => {
+    const clock = new FakeClock();
+    const api = fakeApi({ ptys: [ptyInfo({ ptyId: 'p', sessionId: null })], now: () => clock.now() });
+    api.live = [at()];
+    const store = new SessionsStore({ api, clock, config: memoryConfig().store });
+    stores.push(store);
+    await store.start();
+    await settle();
+    expect(store.hostBySession.get('a')?.ptyId).toBe('p');
+    expect(store.runsOwnAgent('p')).toBe(false);
+    const again = new SessionsStore({ api, clock, config: memoryConfig().store });
+    stores.push(again);
+    await again.start();
+    await settle();
+    expect(again.hostBySession.get('a')?.ptyId).toBe('p');
+    expect(again.runsOwnAgent('p')).toBe(false);
+  });
+
+  it('is not one that has moved to another session', async () => {
+    const w = await world();
+    w.api.live = [at({ sessionId: 'b' })];
+    for (let i = 0; i < 3; i++) {
+      w.clock.advance(POLL_MS);
+      await settle();
+    }
+    expect(w.store.hostBySession.get('b')?.ptyId).toBe('p');
+    expect(w.store.runsOwnAgent('p')).toBe(true);
   });
 });
 
@@ -627,6 +883,21 @@ describe('drafts', () => {
     expect(d.text('s:a')).toBe('one');
     d.sent('s:a', 'one');
     expect(d.text('s:a')).toBe('');
+  });
+
+  it('keep what was added meanwhile to what was sent, and only that', () => {
+    const d = new Drafts();
+    for (const [now, left] of [
+      ['one and two', ' and two'],
+      ['zero one', 'zero '],
+      ['o-n-e', 'o-n-e'],
+    ]) {
+      d.write('s:a', 'p', now);
+      d.note('s:a', { text: 'In the prompt.', keeps: true });
+      d.sent('s:a', 'one');
+      expect(d.text('s:a')).toBe(left);
+      expect(d.noteOf('s:a')).toBeNull();
+    }
   });
 
   it('belong to one store, and are not saved anywhere', async () => {

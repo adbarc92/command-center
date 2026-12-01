@@ -4,6 +4,7 @@
   // gone once Enter was written. Whatever goes wrong after the text went to the prompt brings up the
   // terminal with its keys held, so an Enter pressed once more cannot answer what is asked there.
   import { onDestroy, tick, untrack } from 'svelte';
+  import { workbench } from '../shell/workbench.svelte';
   import { truncate } from './format';
   import { byPointer } from './guard';
   import { draftsOf, placeOf, replyText, sendReply, TEXT_MAX, textProblem, type Why } from './reply';
@@ -34,11 +35,16 @@
   /** As the store knows it now. */
   const host = $derived(store.ptys.find((p) => p.ptyId === ptyId) ?? null);
   const held = $derived(ptyId !== null && store.guardOf(ptyId) !== null);
-  const place = $derived(placeOf({ pty: host, held, live: [...store.live.values()] }));
+  const own = $derived(ptyId !== null && store.runsOwnAgent(ptyId));
+  const unsent = $derived(ptyId !== null && store.unsentOf(ptyId) !== null);
+  const place = $derived(placeOf({ pty: host, own, held, live: [...store.live.values()] }));
   const asks = $derived(place === 'waiting' || place === 'unknown');
 
   const text = $derived(drafts.text(key));
-  const note = $derived(drafts.noteOf(key));
+  const note = $derived.by(() => {
+    const saved = drafts.noteOf(key);
+    return saved?.unsent && !unsent ? null : saved;
+  });
   const problem = $derived(textProblem(text));
   const sending = $derived(ptyId !== null && drafts.sending.has(ptyId));
   const canSend = $derived(place === 'idle' && !problem && !sending);
@@ -63,6 +69,7 @@
     }
     if (place === 'busy') return 'You can send this when the agent has finished.';
     if (place === 'waiting') return 'The agent waits for an answer in its terminal.';
+    if (place === 'unknown' && !own) return 'This agent was started by hand in a shell, so it is answered there.';
     if (place === 'unknown') return 'What the agent is doing is not known here.';
     return null;
   });
@@ -75,15 +82,23 @@
     waiting: 'The agent waits for an answer in its terminal.',
     unknown: 'What the agent is doing is not known.',
     held: 'The keys of the terminal are held.',
+    unsent: 'Something else went to its prompt in between.',
     late: 'It could not be found out in time what the agent is doing.',
     changed: 'The agent has been at work in between.',
     terminal: 'The terminal is still taking something else.',
     write: 'The terminal did not take the text in time.',
   };
+  const UNSENT = "There may be unsent text in the terminal's prompt. Send or clear it there first.";
   const IN_PROMPT = 'The text is in the terminal’s prompt, unless it has been sent there, and kept here; sent again from here it may be there twice.';
 
+  /** The button is out of use while it is sent, and would leave the keyboard nowhere. */
+  function sendFromButton() {
+    void send();
+    field?.focus();
+  }
+
   const isShown = (of: string) =>
-    !store.history && store.tabGroups.some((g) => g.selected?.key === of) && store.shownView(of) === 'conversation';
+    store.active && !store.history && store.tabGroups.some((g) => g.selected?.key === of) && store.shownView(of) === 'conversation';
   const shown = $derived(isShown(key));
   /** Counts changes of what is on screen here: who has left and come back has left. */
   let changes = 0;
@@ -108,7 +123,8 @@
     } else if (outcome.kind === 'kept') {
       if (outcome.why === 'under-way') return;
       const keeps = noteKeeps(from.key);
-      drafts.note(from.key, { text: `Not sent. ${KEPT[outcome.why] ?? ''} ${keeps ? IN_PROMPT : 'Your text is kept.'}`, keeps });
+      const why = outcome.why === 'unsent' ? UNSENT : `Not sent. ${KEPT[outcome.why] ?? ''}`;
+      drafts.note(from.key, { text: `${why} ${keeps ? IN_PROMPT : 'Your text is kept.'}`, keeps, unsent: outcome.why === 'unsent' && !keeps });
     } else if (outcome.kind === 'gone') {
       const alive = store.ptys.some((p) => p.ptyId === from.ptyId && p.alive);
       if (outcome.pasted && alive) {
@@ -128,9 +144,12 @@
       if (!still()) return;
       // Nobody chose to come here, not even with the mouse: the next key is not meant for what is here.
       store.holdKeys(from.ptyId);
-      onterminal({ pointer: false });
+      if (!isFloating()) onterminal({ pointer: false });
     }
   }
+
+  /** Something is open over the view, and has the keyboard. */
+  const isFloating = () => workbench.blocked || document.querySelector('[role="dialog"], [role="menu"]') !== null;
 
   const noteKeeps = (of: string) => drafts.noteOf(of)?.keeps ?? false;
 
@@ -227,6 +246,11 @@
     {#if note}
       <div class="line">
         <p data-testid="reply-note">{note.text}</p>
+        {#if !asks && (unsent || place === 'held')}
+          <button type="button" class="ui-btn small" onkeydown={onbuttonkey} onclick={(e) => onterminal({ pointer: byPointer(e) })}>
+            Show terminal
+          </button>
+        {/if}
         {#if note.keeps && !asks}
           <button type="button" class="ui-btn ghost small" disabled={sending} onclick={clear}>Clear the draft</button>
         {/if}
@@ -256,11 +280,10 @@
           spellcheck="true"
           value={text}
           disabled={place === 'held'}
-          readonly={sending}
           oninput={(e) => write(e.currentTarget.value)}
           {onkeydown}
         ></textarea>
-        <button type="button" class="ui-btn primary" disabled={!canSend} onkeydown={onbuttonkey} onclick={() => void send()}>
+        <button type="button" class="ui-btn primary" disabled={!canSend} onkeydown={onbuttonkey} onclick={sendFromButton}>
           {sending ? 'Sending…' : 'Send'}
         </button>
       </div>
@@ -321,8 +344,7 @@
   textarea::placeholder {
     color: var(--fg-muted);
   }
-  textarea:disabled,
-  textarea:read-only {
+  textarea:disabled {
     color: var(--fg-muted);
   }
   .kept {

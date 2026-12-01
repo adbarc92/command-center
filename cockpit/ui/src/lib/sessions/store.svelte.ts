@@ -82,6 +82,7 @@ import {
   type Stage,
 } from './groups';
 import { dropInput, hold, isMouseReport, isTerminalReply, pressKey, shouldHold, type GuardKey, type GuardState } from './guard';
+import { promptAfter, promptSeen, statusHere, type Unsent } from './reply';
 import { anyHistory, buildSearch, matchesWords, queryWords, sessionMatches, type HistoryFilter, type SearchIndex } from './search';
 import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, writtenElsewhere, type HostState, type StatusInfo } from './status';
 import type { TerminalSize } from './terminal';
@@ -475,6 +476,8 @@ export class SessionsStore {
   #terminalFirst = $state.raw<ReadonlySet<string>>(new Set());
   /** Terminals whose session is new and has not ended its first turn. */
   #firstTurn = $state.raw<ReadonlySet<string>>(new Set());
+  /** What may be in the prompts of terminals, by pty id. Never saved. */
+  #unsent = $state.raw<ReadonlyMap<string, Unsent>>(new Map());
   #networkPrompts = $state.raw<NetworkPrompt[]>([]);
   #resumePrompts = $state.raw<ResumePrompt[]>([]);
   /** When the last terminal here that ran a session ended, or moved on to another session. */
@@ -530,6 +533,11 @@ export class SessionsStore {
 
   get clock(): Clock {
     return this.#clock;
+  }
+
+  /** The Sessions view is in front, and not another one. */
+  get active(): boolean {
+    return this.#active;
   }
 
   // ── derived ────────────────────────────────────────────────────────────────
@@ -1102,6 +1110,7 @@ export class SessionsStore {
     const live = new Map((list ?? []).map((r) => [r.sessionId, r]));
     if (JSON.stringify([...live]) !== JSON.stringify([...this.live])) this.live = live;
     if (list) this.#followLive(list);
+    for (const [ptyId, unsent] of this.#unsent) this.#setUnsent(ptyId, promptSeen(unsent, this.#statusIn(ptyId)));
     this.#settleTurns();
   }
 
@@ -1286,6 +1295,7 @@ export class SessionsStore {
       p.ptyId === event.ptyId ? { ...p, alive: false, exitCode: event.exitCode } : p,
     );
     this.#setGuard(event.ptyId, null);
+    this.#setUnsent(event.ptyId, null);
   }
 
   /** A pty as the backend described it, ended if its exit has been announced since. */
@@ -1425,8 +1435,44 @@ export class SessionsStore {
       if (!isMouseReport(data)) this.#setGuard(ptyId, dropInput(guard, this.#clock.now()));
       return false;
     }
-    this.#inOrder(ptyId, () => this.api.ptyWrite(ptyId, data));
+    this.#inOrder(ptyId, this.#input(ptyId, data));
     return true;
+  }
+
+  /** The call for what goes to a terminal. What it may leave in the prompt is there from now on. */
+  #input(ptyId: string, data: string): () => Promise<void> {
+    const before = this.unsentOf(ptyId);
+    const after = promptAfter(before, data, { nowMs: this.#clock.now(), status: this.#statusIn(ptyId).status });
+    if (after) this.#setUnsent(ptyId, after);
+    return async () => {
+      await this.api.ptyWrite(ptyId, data);
+      // What empties it has only once it has got there, and not of what has been typed since.
+      if (!after && this.unsentOf(ptyId) === before) this.#setUnsent(ptyId, null);
+    };
+  }
+
+  #statusIn(ptyId: string): ReturnType<typeof statusHere> {
+    const sessionId = this.ptys.find((p) => p.ptyId === ptyId)?.sessionId ?? null;
+    return statusHere([...this.live.values()], { ptyId, sessionId });
+  }
+
+  #setUnsent(ptyId: string, unsent: Unsent | null): void {
+    if (this.unsentOf(ptyId) === unsent) return;
+    const all = new Map(this.#unsent);
+    if (unsent) all.set(ptyId, unsent);
+    else all.delete(ptyId);
+    this.#unsent = all;
+  }
+
+  /** What may be in a terminal's prompt; null as well where that is not known, as after a reload of the window. */
+  unsentOf(ptyId: string): Unsent | null {
+    return this.#unsent.get(ptyId) ?? null;
+  }
+
+  /** Whether a terminal was started for an agent, and is not a shell in which one was started by hand. */
+  runsOwnAgent(ptyId: string): boolean {
+    const pty = this.ptys.find((p) => p.ptyId === ptyId);
+    return !!this.profile(pty?.profileId)?.source && !this.#follows.get(ptyId)?.plain;
   }
 
   /**
@@ -1435,10 +1481,11 @@ export class SessionsStore {
    */
   async writeNow(ptyId: string, data: string): Promise<'sent' | 'refused' | 'failed'> {
     if (!this.#alive(ptyId) || this.guards.has(ptyId) || this.#calls.has(ptyId)) return 'refused';
+    const input = this.#input(ptyId, data);
     return new Promise((resolve) => {
       this.#inOrder(ptyId, async () => {
         try {
-          await this.api.ptyWrite(ptyId, data);
+          await input();
           resolve('sent');
         } catch {
           resolve('failed');

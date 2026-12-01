@@ -6,9 +6,13 @@ import ReplyBox from './ReplyBox.svelte';
 import { POLL_MS, SessionsStore, type ByPointer } from './store.svelte';
 import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
 import type { LiveSession, PtyInfo } from './types';
+import { workbench } from '../shell/workbench.svelte';
 
 const stores: SessionsStore[] = [];
-beforeEach(() => sessionStorage.clear());
+beforeEach(() => {
+  sessionStorage.clear();
+  workbench.reset();
+});
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
@@ -192,7 +196,7 @@ describe('sending', () => {
     expect(await press()).toBe(false);
     expect(w.written()).toEqual([paste('hello')]);
     expect(box()!.value).toBe('hello'); // until Enter was written
-    expect(box()!.readOnly).toBe(true);
+    expect(box()!.readOnly).toBe(false);
     expect(sendButton()!.disabled).toBe(true);
     await w.wait();
     expect(w.written()).toEqual([paste('hello'), '\r']);
@@ -276,7 +280,6 @@ describe('sending', () => {
     await press();
     await w.wait(READ_MS);
     expect(said()).toContain('Not sent');
-    expect(box()!.readOnly).toBe(false);
     w.api.liveImpl = impl;
     await press();
     await w.wait();
@@ -329,6 +332,11 @@ describe('when the agent asks in between', () => {
     expect(said()).toContain('prompt');
     await type('hello there');
     expect(said()).toContain('prompt');
+    await press();
+    expect(said()).toContain('There may be unsent text');
+    expect(said()).toContain('twice');
+    w.store.write('p-a', '\x03');
+    await settle();
     w.api.live = [rec('a', { status: 'busy' })];
     await press();
     expect(said()).toContain('gone to work');
@@ -337,6 +345,148 @@ describe('when the agent asks in between', () => {
     expect(box()!.value).toBe('');
     expect(said()).toBe('');
     expect(document.activeElement).toBe(box());
+  });
+});
+
+describe('unsent text in the terminal', () => {
+  const UNSENT = "There may be unsent text in the terminal's prompt. Send or clear it there first.";
+
+  it('keeps Send from sending, says so with a way there, and keeps the draft', async () => {
+    const w = await world();
+    const { went } = mount(w);
+    w.store.write('p-a', '!rm ');
+    await settle();
+    w.api.calls.length = 0;
+    await type('hello');
+    await press();
+    await w.wait();
+    expect(w.written()).toEqual([]);
+    expect(said()).toContain(UNSENT);
+    expect(box()!.value).toBe('hello');
+    const way = screen.getByRole('button', { name: 'Show terminal' });
+    await fireEvent.click(way, { detail: 1 });
+    await fireEvent.click(way);
+    expect(went).toEqual([{ pointer: true }, { pointer: false }]);
+  });
+
+  it('is not spoken of any more once it has been sent or cleared, and Send sends', async () => {
+    const w = await world();
+    mount(w);
+    w.store.write('p-a', 'x');
+    await type('hello');
+    await press();
+    expect(said()).toContain(UNSENT);
+    w.store.write('p-a', '\r');
+    await settle();
+    await tick();
+    expect(said()).toBe('');
+    expect(screen.queryByRole('button', { name: 'Show terminal' })).toBeNull();
+    await press();
+    await w.wait();
+    expect(w.written().slice(-2)).toEqual([paste('hello'), '\r']);
+  });
+
+  it('is not spoken of before Send is pressed', async () => {
+    const w = await world();
+    mount(w);
+    w.store.write('p-a', 'x');
+    await type('hello');
+    expect(said()).toBe('');
+    expect(screen.queryByRole('button', { name: 'Show terminal' })).toBeNull();
+  });
+});
+
+describe('an agent started by hand in a shell', () => {
+  it('is answered in its terminal, which is said, with the draft kept', async () => {
+    const w = await world();
+    mount(w);
+    await type('hello');
+    w.store.ptys = w.store.ptys.map((p) => (p.ptyId === 'p-a' ? { ...p, profileId: 'shell' } : p));
+    await tick();
+    expect(box()).toBeNull();
+    expect(answer()).not.toBeNull();
+    expect(screen.getByTestId('reply-kept').textContent).toContain('hello');
+    expect(screen.getByTestId('reply-box').textContent).toContain('started by hand');
+  });
+});
+
+describe('with something floating over the view', () => {
+  const floats: [string, () => unknown][] = [
+    ['the switcher', () => (workbench.switcher = { query: '' })],
+    ['a question', () => (workbench.asking = true)],
+    ...['dialog', 'menu'].map((role): [string, () => unknown] => [
+      `a ${role}`,
+      () => {
+        const el = document.createElement('div');
+        el.setAttribute('role', role);
+        document.body.append(el);
+      },
+    ]),
+  ];
+
+  it.each(floats)('a reply that got no Enter holds the keys and says so, and leaves the keyboard to %s', async (_, float) => {
+    const w = await world();
+    const { went } = mount(w);
+    await type('hello');
+    await press();
+    float();
+    const field = document.createElement('input');
+    document.body.append(field);
+    field.focus();
+    const ticks = w.store.focusTick;
+    w.api.live = [rec('a', { status: 'waiting', statusSinceMs: T0 }), rec('b')];
+    await w.wait();
+    expect(w.written()).toEqual([paste('hello')]);
+    expect(went).toEqual([]);
+    expect(w.store.shownView('s:a')).toBe('conversation');
+    expect(w.store.focusTick).toBe(ticks);
+    expect(document.activeElement).toBe(field);
+    expect(w.store.guardOf('p-a')).not.toBeNull();
+    expect(draftsOf(w.store).noteOf('s:a')?.text).toContain('Enter was not pressed');
+    expect(screen.queryAllByRole('button', { name: 'Show terminal' })).toHaveLength(1);
+  });
+});
+
+describe('what is typed while one is being sent', () => {
+  it('is not lost: it is the next draft', async () => {
+    const w = await world();
+    mount(w);
+    box()!.focus();
+    await type('hello');
+    await press();
+    await type('hello and more');
+    expect(await press()).toBe(false);
+    await w.wait();
+    expect(w.written()).toEqual([paste('hello'), '\r']);
+    expect(box()!.value).toBe(' and more');
+    expect(document.activeElement).toBe(box());
+  });
+
+  it('stays with the rest when it was not sent', async () => {
+    const w = await world();
+    mount(w);
+    await type('hello');
+    await press();
+    await type('hello and more');
+    w.api.live = [rec('a', { status: 'waiting' })];
+    await w.wait();
+    expect(draftsOf(w.store).text('s:a')).toBe('hello and more');
+  });
+
+  it('goes to the box also when it was sent with the button, by mouse or key', async () => {
+    const w = await world();
+    mount(w);
+    for (const detail of [1, 0]) {
+      await type('hello');
+      sendButton()!.focus();
+      await fireEvent.click(sendButton()!, { detail });
+      await tick();
+      expect(document.activeElement).toBe(box());
+      await settle();
+      await w.wait();
+      expect(document.activeElement).toBe(box());
+      expect(box()!.value).toBe('');
+    }
   });
 });
 
@@ -350,6 +500,7 @@ describe('leaving in between', () => {
     ['the box is given another session', (w, m) => m.rerender({ key: 's:b', pty: w.store.hostBySession.get('b') })],
     ['the box is given another tab alone', (_, m) => m.rerender({ key: 's:b' })],
     ['the box is given another terminal', (w, m) => m.rerender({ pty: w.store.hostBySession.get('b') })],
+    ['the Sessions view is left for another', (w) => w.store.setActive(false)],
     ['the process ends', (w) => w.api.emitExit('p-a', 0)],
     ['the session moves on in its terminal', (w) => (w.store.ptys = w.store.ptys.map((p) => (p.ptyId === 'p-a' ? { ...p, sessionId: 'c' } : p)))],
   ];
@@ -415,6 +566,7 @@ describe('leaving in between', () => {
   it.each<[string, (w: World) => unknown]>([
     ['another tab', (w) => w.store.openSession('b')],
     ['History', (w) => w.store.openHistory()],
+    ['Settings', (w) => w.store.setActive(false)],
     ['the terminal', (w) => w.store.setView('s:a', 'terminal', { pointer: true })],
   ])('to %s and coming back during the wait is leaving all the same', async (_, leave) => {
     const w = await world();
@@ -424,6 +576,7 @@ describe('leaving in between', () => {
     leave(w);
     await settle();
     w.store.closeHistory();
+    w.store.setActive(true);
     w.store.openSession('a');
     w.store.setView('s:a', 'conversation');
     await settle();
@@ -445,6 +598,18 @@ describe('leaving in between', () => {
     expect(draftsOf(w.store).noteOf('s:a')?.text).toContain('may be in its prompt');
   });
 
+  it('for Settings is not undone by a paste that is not taken, and the note says where the text is', async () => {
+    const w = await world();
+    const { went } = mount(w);
+    await type('hello');
+    await press();
+    w.store.setActive(false);
+    await w.wait();
+    expect(went).toEqual([]);
+    expect(w.store.shownView('s:a')).toBe('conversation');
+    expect(draftsOf(w.store).noteOf('s:a')?.text).toContain('in the terminal’s prompt');
+  });
+
   it('a box that comes back during it does not send a second time', async () => {
     const w = await world();
     const { unmount } = mount(w);
@@ -452,12 +617,12 @@ describe('leaving in between', () => {
     await press();
     unmount();
     mount(w);
-    expect(box()!.readOnly).toBe(true);
+    expect(sendButton()!.textContent).toContain('Sending');
     await press();
     expect(w.written()).toEqual([paste('hello')]);
     await w.wait();
     expect(w.written()).toEqual([paste('hello')]);
-    expect(box()!.readOnly).toBe(false);
+    expect(sendButton()!.textContent?.trim()).toBe('Send');
   });
 });
 
