@@ -24,6 +24,7 @@
   import { agentsOf, groupTurns, type ToolCall, type Turn } from './turns';
   import TurnView from './TurnView.svelte';
   import type { PtyInfo, SessionAgent, SessionSummary, TranscriptEntry } from './types';
+  import ReplyBox from './ReplyBox.svelte';
   import WaitingCard from './WaitingCard.svelte';
 
   interface Props {
@@ -131,15 +132,17 @@
   const agentsWorking = $derived(agentsHere.current.filter((agent) => agentState(agent, session).working).length);
 
   // ── reading ────────────────────────────────────────────────────────────────
-  // One read at a time, whatever it is. The transcript at most every two seconds, unless the
-  // operator asks; the agents after it, and now and then while the session works. They can take
-  // seconds, so while it works they are read for a tenth of the time at most.
+  // One read of each kind at a time. The transcript at most every two seconds, unless the operator
+  // asks; the agents after it, and now and then while the session works. They can take seconds, so
+  // the transcript does not wait for them, and while it works they are read for a tenth of the time
+  // at most.
   const want = { entries: false, agents: false, now: false };
   let busy = false;
   let gone = false;
   let reading = $state(false);
   /** A read is being put on screen, and then scrolled to its place. */
-  let showing = false;
+  let showing: Promise<void> | null = null;
+  let readingAgents = false;
   let readAt = -Infinity;
   let agentsDue = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -185,9 +188,10 @@
         if (timer) clearTimeout(timer);
         const now = performance.now();
         const wait = !want.entries ? Infinity : want.now ? 0 : Math.min(REREAD_MS, readAt + REREAD_MS - now);
-        const agentsWait = !want.agents ? Infinity : isWorking ? agentsDue - now : 0;
+        const agentsWait = !want.agents || readingAgents ? Infinity : isWorking ? agentsDue - now : 0;
         if (wait > 0 && agentsWait > 0) {
-          timer = setTimeout(() => void pump(), Math.min(wait, agentsWait));
+          const next = Math.min(wait, agentsWait);
+          if (next < Infinity) timer = setTimeout(() => void pump(), next);
           break;
         }
         if (wait <= 0) {
@@ -197,10 +201,7 @@
           await readEntries();
         } else {
           want.agents = false;
-          const started = performance.now();
-          await readAgents();
-          const ended = performance.now();
-          agentsDue = ended + Math.max(AGENTS_MS, 10 * (ended - started));
+          void readAgents();
         }
       }
     } catch (err) {
@@ -229,11 +230,11 @@
     loadError = failure;
     if (failure !== null) return;
     exhausted = count !== null && (list as unknown[]).length < count;
-    showing = true;
+    showing = show(list as TranscriptEntry[]);
     try {
-      await show(list as TranscriptEntry[]);
+      await showing;
     } finally {
-      showing = false;
+      showing = null;
     }
     // A turn that has grown past what was asked for: its start is worth the rest.
     if (count !== null && asked === count && count < MAX_ENTRIES && turns.length === 1 && turns[0].startCut && !exhausted) {
@@ -243,9 +244,14 @@
   }
 
   async function readAgents() {
+    readingAgents = true;
+    const started = performance.now();
+    const read = `${summary.storeKey}\n${summary.id}`;
     try {
       const list: unknown = await store.api.sessionAgents(summary.storeKey, summary.id);
-      if (gone || !Array.isArray(list)) return;
+      // What is being put on screen is put in its place first.
+      await showing;
+      if (gone || !Array.isArray(list) || read !== `${summary.storeKey}\n${summary.id}`) return;
       const from = entries !== null && following ? spotNow() : null;
       const found = list.filter((a): a is SessionAgent => typeof a === 'object' && a !== null && typeof a.id === 'string' && a.id !== '');
       if (found.length === agents.length && found.every((agent, i) => isSame(agent, agents[i]))) return;
@@ -254,6 +260,11 @@
       if (from === 'landing' && !gone) land();
     } catch {
       // The rest works without them, and with those that were read before.
+    } finally {
+      readingAgents = false;
+      const ended = performance.now();
+      agentsDue = ended + Math.max(AGENTS_MS, 10 * (ended - started));
+      void pump();
     }
   }
 
@@ -769,8 +780,11 @@
     </p>
   {/if}
 
-  <!-- The reply box goes in here, under the conversation and as wide. -->
-  <div class="dock"></div>
+  <div class="dock">
+    {#if pty && onterminal}
+      <ReplyBox {store} {key} {pty} {onterminal} />
+    {/if}
+  </div>
 
   {#if target}
     <p class="target" data-testid="link-target">

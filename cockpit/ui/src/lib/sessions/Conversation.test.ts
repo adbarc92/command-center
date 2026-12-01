@@ -560,16 +560,30 @@ describe('what it reads', () => {
     expect(reads(api)[0]).toBe(2);
   });
 
-  it('is never more than one thing at a time', async () => {
+  it('is the transcript while a read of the agents takes its time', async () => {
+    const { api, reread } = await mount(turn);
+    const agents = deferred<SessionAgent[]>();
+    api.sessionAgents = () => agents.promise;
+    await reread([operator('Go'), done('First.')]);
+    await reread([operator('Go'), done('Second.')]);
+    expect(screen.getByTestId('summary').textContent).toContain('Second.');
+    agents.resolve([]);
+    await settle();
+    expect(screen.getByTestId('summary').textContent).toContain('Second.');
+  });
+
+  it('is never more than one of each at a time', async () => {
     const { api, rerender, reread } = await mount(turn);
-    let out = 0;
     let most = 0;
     const answers: (() => void)[] = [];
-    const slow = <T>(value: T) => async () => {
-      most = Math.max(most, ++out);
-      await new Promise<void>((r) => answers.push(r));
-      out--;
-      return value;
+    const slow = <T>(value: T) => {
+      let out = 0;
+      return async () => {
+        most = Math.max(most, ++out);
+        await new Promise<void>((r) => answers.push(r));
+        out--;
+        return value;
+      };
     };
     api.sessionTranscript = slow(turn);
     api.sessionAgents = slow([]);
