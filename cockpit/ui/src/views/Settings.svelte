@@ -4,9 +4,11 @@
   // Its sections read `appConfig.value` and change it only through `appConfig.update`, which saves
   // shortly after each change, so there is no Save button.
   import { onMount } from 'svelte';
+  import { version } from '../../package.json';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from '../lib/config.svelte';
   import { Preferences } from '../lib/preferences.svelte';
+  import { workbench } from '../lib/shell/workbench.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
@@ -46,6 +48,15 @@
     pickedAt = scroller.scrollTop;
   }
 
+  /** Back to Sessions, except from where Escape means something else. */
+  function onkeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || workbench.blocked) return;
+    const at = event.target as Element;
+    if (at.closest?.('[role="dialog"], [role="menu"], input:not([type="radio"], [type="checkbox"]), textarea, select')) return;
+    event.preventDefault();
+    workbench.show('sessions');
+  }
+
   /** The section being read: the last one whose heading has come near the top. */
   function onscroll(): void {
     if (scroller.scrollTop === pickedAt) return;
@@ -55,6 +66,8 @@
     current = (read.at(-1) ?? SECTIONS[0]).id;
   }
 </script>
+
+<svelte:window {onkeydown} />
 
 <section class="settings" data-testid="settings-view" aria-labelledby="set-title">
   <header class="ui-pane-header bar">
@@ -85,6 +98,7 @@
           {s.label}
         </button>
       {/each}
+      <p class="version ui-num" data-testid="settings-version">Version {version}</p>
     </nav>
 
     <div class="scroll" bind:this={scroller} {onscroll}>
@@ -108,15 +122,15 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--surface-0);
+    background: var(--surface-1);
   }
   .bar {
     padding-right: var(--gutter);
-    background: var(--surface-1);
+    border-bottom: 0;
   }
   .title {
     margin: 0;
-    font-size: var(--fs-md);
+    font-size: var(--fs-lg);
     font-weight: 600;
     color: var(--fg);
   }
@@ -138,12 +152,24 @@
     min-height: 0;
   }
   nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     padding: var(--sp-2);
-    border-right: 1px solid var(--border);
-    background: var(--surface-1);
     overflow: auto;
   }
+  .version {
+    margin: auto 0 0;
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  /* The sheet. */
   .scroll {
+    border: solid var(--border);
+    border-width: 1px 0 1px 1px;
+    border-radius: var(--radius-sheet) 0 0 var(--radius-sheet);
+    background: var(--surface-0);
     overflow: auto;
   }
   .page {

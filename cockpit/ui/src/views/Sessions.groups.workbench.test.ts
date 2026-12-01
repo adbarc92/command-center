@@ -66,12 +66,13 @@ describe('the context strip and the seam', () => {
     expect(count.className).toContain('ui-solid');
     expect(document.querySelectorAll('.ui-solid')).toHaveLength(1);
     const line = document.querySelector('[data-testid="context-strip"]')!;
-    expect(line.textContent).toContain('of 5 minutes, estimated');
-    expect(line.textContent).toContain('claude-test');
+    // What explains it, and what does not change, is in tooltips and in Details.
+    expect(line.textContent).not.toMatch(/of 5 minutes|estimated|claude-test|Claude Code/);
+    expect(count.parentElement!.title).toMatch(/^Of 5 minutes\. An estimate/);
+    expect(strip().getByTestId('strip-facts').title).toBe('Model: claude-test\nProfile: Claude Code');
     expect(line.textContent).toContain('50k context');
     expect(line.textContent).toContain('$1.25');
     expect([seam().dataset.kind, seam().dataset.phase]).toEqual(['burn', 'last']);
-    expect(seam().querySelectorAll('u')).toHaveLength(4); // minutes
   });
 
   it('do not count down a session that is working, and say so quietly', async () => {
@@ -86,13 +87,13 @@ describe('the context strip and the seam', () => {
     expect(strip().queryByRole('button', { name: 'Set aside' })).toBeNull();
   });
 
-  it('dash the seam of a cold one, and say what the next message re-sends', async () => {
+  it('dash the seam of a cold one, and say what the next message re-sends in its tooltip', async () => {
     await mount();
     await open('cold');
     expect(seam().dataset.kind).toBe('cold');
     const text = document.querySelector('[data-testid="context-strip"]')!.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('cold 30 min ago');
-    expect(text).toContain('next message re-sends 80k tokens at full price');
+    expect(text).not.toContain('re-sends');
     expect(strip().getByTestId('strip-cache').parentElement!.title).toContain('The next message re-sends 80k tokens at full price.');
   });
 
@@ -101,8 +102,7 @@ describe('the context strip and the seam', () => {
     await open('else');
     const text = document.querySelector('[data-testid="context-strip"]')!.textContent!;
     expect(text).toContain('Working, in another window');
-    expect(text).toContain('No cache data');
-    expect(text).not.toMatch(/\$|null|NaN/);
+    expect(text).not.toMatch(/\$|null|NaN|cache/i);
     expect(strip().queryByTestId('strip-cache')).toBeNull();
     expect(strip().queryByRole('button', { name: /^End/ })).toBeNull(); // not ours to end
     await open('past');
@@ -137,7 +137,8 @@ describe('the context strip and the seam', () => {
     const line = document.querySelector('[data-testid="context-strip"]')!;
     const seen = [line, ...line.querySelectorAll('*')].flatMap((el) => [el.textContent, el.getAttribute('title')]).join('|');
     expect(seen).not.toContain('\u202e');
-    expect(line.textContent!.split('a\\u{202e}b')).toHaveLength(4);
+    expect(line.textContent!.split('a\\u{202e}b')).toHaveLength(3); // the folder and the branch
+    expect(strip().getByTestId('strip-facts').title).toContain('Model: a\\u{202e}b');
   });
 });
 

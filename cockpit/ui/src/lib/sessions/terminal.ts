@@ -110,7 +110,7 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
     background: token('--surface-0', 'black'),
     foreground: token('--fg', 'white'),
     cursor: token('--fg', 'white'),
-    selection: token('--accent-wash', 'gray'),
+    selection: token('--terminal-selection', 'gray'),
     fontFamily: token('--font-terminal', 'monospace'),
     fontSize: parseFloat(token('--fs-terminal', '13')) || 13,
     ansi: Object.fromEntries(

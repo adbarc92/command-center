@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
+import { workbench } from '../lib/shell/workbench.svelte';
 import Settings from './Settings.svelte';
 import { AppConfigStore, appConfig, defaultConfig } from '../lib/config.svelte';
 import { COMMANDS } from '../lib/sessions/keys';
@@ -75,6 +76,21 @@ describe('Settings: getting around', () => {
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
     expect(document.activeElement).toBe(getByRole('heading', { name: 'Keyboard' }));
+  });
+
+  it('is left with Escape, but not from a field that has a use for it', async () => {
+    const { getByTestId, getAllByTestId } = render(Settings);
+    workbench.show('settings');
+    await fireEvent.click(getAllByTestId('profile-edit')[0]);
+    await fireEvent.keyDown(getByTestId('profile-name'), { key: 'Escape' });
+    expect(workbench.view).toBe('settings');
+    await fireEvent.keyDown(getByTestId('settings-nav').querySelector('button')!, { key: 'Escape' });
+    expect(workbench.view).toBe('sessions');
+  });
+
+  it('says which version this is', () => {
+    const { getByTestId } = render(Settings);
+    expect(getByTestId('settings-version').textContent).toMatch(/^\s*Version \d+\.\d+\.\d+\s*$/);
   });
 
   it('takes the keyboard when what had it is gone, and not otherwise', async () => {
@@ -357,6 +373,24 @@ describe('Settings: appearance and holding keys', () => {
     expect(appConfig.value.ui.workbench).toMatchObject({ theme: 'light' });
     expect(choice(group, 'light').checked).toBe(true);
     expect(within(group).getByRole('radio', { name: 'Light' })).toBe(choice(group, 'light'));
+  });
+
+  it('has the colours, each with a sample of its own, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('palette');
+    expect(group.tagName).toBe('FIELDSET');
+    const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
+    expect(radios.map((r) => r.value)).toEqual(['ink', 'graphite', 'mono', 'midnight', 'plum', 'slate', 'teal']);
+    expect(new Set(radios.map((r) => r.name)).size).toBe(1); // one choice: arrow keys go through them
+    expect(choice(group, 'ink').checked).toBe(true);
+    const samples = [...group.querySelectorAll<HTMLElement>('[data-palette]')];
+    expect(samples.map((s) => s.dataset.palette)).toEqual(radios.map((r) => r.value));
+    for (const s of samples) expect(s.getAttribute('aria-hidden')).toBe('true');
+    expect(within(group).getByRole('radio', { name: 'Plum and rose' })).toBe(choice(group, 'plum'));
+    expect(choice(group, 'plum').getAttribute('aria-describedby')).toBeTruthy();
+    await fireEvent.click(choice(group, 'plum'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ palette: 'plum' });
+    expect(choice(group, 'plum').checked).toBe(true);
   });
 
   it('is comfortable unless told otherwise, and keeps the choice', async () => {

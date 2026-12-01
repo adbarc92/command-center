@@ -9,7 +9,6 @@ import { setMarkdownRenderer } from '../../lib/sessions/markdown-renderer';
 import { FakeClock, fakeApi, fakeTerminals, FakeTerminal, memoryConfig, ptyInfo, settle, summary, T0 } from '../../lib/sessions/testkit';
 import type { SessionView } from '../../lib/sessions/store.svelte';
 import type { AppConfig, LiveSession, PtyInfo, SessionSummary } from '../../lib/sessions/types';
-import { statusBar } from '../../lib/shell/statusbar.svelte';
 import { workbench } from '../../lib/shell/workbench.svelte';
 
 /** Call once per test file. */
@@ -23,7 +22,6 @@ export function setupSessionsTests(): void {
   afterEach(() => {
     cleanup();
     setMarkdownRenderer(null);
-    statusBar.clear('sessions');
   });
 }
 

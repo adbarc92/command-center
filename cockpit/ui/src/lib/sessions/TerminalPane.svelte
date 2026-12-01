@@ -6,6 +6,7 @@
   // by its session's conversation is laid out and fitted as ever, but nothing the operator does
   // reaches it: the view hides it and makes it inert, and what came on its way before that stops here.
   import { onMount, untrack } from 'svelte';
+  import { palette } from '../shell/palette.svelte';
   import { theme } from '../shell/theme.svelte';
   import { openExternal } from './api';
   import { displayLink, errorText } from './format';
@@ -228,11 +229,13 @@
     term?.scroll?.(event);
   }
 
-  // A theme chosen while it runs. The tokens are read once they are in effect.
-  let themed = theme.resolved;
+  // A theme or other colours chosen while it runs. The tokens are read once they are in effect.
+  const look = $derived(`${theme.resolved} ${palette.choice}`);
+  // svelte-ignore state_referenced_locally
+  let themed = look;
   $effect(() => {
-    if (!term || theme.resolved === themed) return;
-    themed = theme.resolved;
+    if (!term || look === themed) return;
+    themed = look;
     term.setTheme?.(readTerminalTheme(host));
   });
 

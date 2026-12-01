@@ -100,7 +100,7 @@
     display: none;
     margin: 0 0 var(--sp-3);
     font-size: var(--fs-md);
-    font-weight: 600;
+    font-weight: 500;
   }
   .lists {
     display: grid;
@@ -132,7 +132,7 @@
     color: var(--fg);
   }
   .under {
-    font-weight: 600;
+    font-weight: 500;
     color: var(--fg);
   }
   .count {
@@ -188,7 +188,7 @@
     background: var(--surface-2);
   }
   .name {
-    font-weight: 600;
+    font-weight: 500;
   }
   .state {
     font-size: var(--fs-sm);

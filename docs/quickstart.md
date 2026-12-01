@@ -59,8 +59,8 @@ Nothing is read from your disk.
 
 A window titled "Command Center", opened on the Sessions view:
 
-- **The top bar**: a button that shows or hides the explorer; the two views, Sessions and
-  Settings; Back and Forward; and the field "Go to a session, folder or command".
+- **The top bar**: a button that shows or hides the explorer; Back and Forward; and the field "Go to a
+  session, folder or command".
 - **The explorer**, the list on the left. Its upper part is what is running, in up to three
   sections: "Waiting on you" (most urgent first), "Running" and "Idle". A section with nothing in
   it is left out. Below, under "Folders", are your project folders with their past sessions. They
@@ -69,19 +69,18 @@ A window titled "Command Center", opened on the Sessions view:
   session listed in the upper part is not listed again under its folder. Each open folder shows
   its five most recent past sessions; "Show all" with a number lists the rest in History. Folders
   with no activity in the last 14 days are behind one row, such as "12 older folders". The last
-  row, "All history", opens every past session. The "Filter" box at the top looks at titles,
+  row, "All history", opens every past session. A click on the "Folders" heading minimizes the folders. The "Filter" box at the top looks at titles,
   folders, branches and models.
 - **The main area**, which says "No session open" until you open one. When more than one
   session or terminal is open, each has a tab. Above what is in front is the *context strip*: the
   title, the folder and branch, the state, the time the cache has left, the context, the cost where
-  it is known, and the buttons, with a line that runs down with the cache. Below it is the
+  it is known, and the buttons, with a line that runs down with the cache. Point at one for more. Below it is the
   session's conversation or its terminal.
-- **The status bar** along the bottom: on the left Next and Return (section 4), then the number of
-  sessions waiting on you and working; on the right the folder of what is in front, and the
-  version.
+- **Settings**, the gear at the bottom left, also when the explorer is hidden.
+- **The status bar** along the bottom: Next and Return (section 4), when there is somewhere to go.
 
 If Claude Code has never been used on this machine, the explorer says "No sessions yet. Start
-one with New, or add a folder to keep it here."
+one with New session, or add a folder to keep it here."
 
 ## 4. First things to do
 
@@ -181,11 +180,10 @@ and beside Next in the status bar.
 - `cold 22 min ago`, with a snowflake, means the cache has expired. A past session shows its
   cache time only while the cache is warm and for an hour after; otherwise its row shows when
   something last happened in it.
-- When a session has stopped with its cache still warm, the time is counted down in colour. A
-  line under its row in the explorer, and a broader one under the context strip, shorten as the
-  time runs out. Near the end (the last minute of a 5-minute cache, the last 5 minutes of a
-  1-hour one) they change colour, and the session that goes cold next gets the only solid
-  highlight in the window.
+- When a session has stopped with its cache still warm, a line in its row in the explorer, and a
+  broader one under the context strip, shorten as the time runs out. Near the end (the last minute of
+  a 5-minute cache, the last 5 minutes of a 1-hour one) they and the time change colour, and the
+  session that goes cold next gets the only solid highlight in the window.
 
 The cache lifetime is 5 minutes or 1 hour depending on the session, and the app reads which
 one applies from the transcript. The figure is an estimate: it is worked out from
@@ -238,8 +236,9 @@ hosts. Transcripts are kept, so those sessions can be resumed.
 
 ## 7. Settings and keys
 
-Settings is beside Sessions in the top bar. There is no Save button: "Changes are saved
-automatically." It has four sections.
+Settings is the gear at the bottom left. The arrow in the same place, Escape, or Back goes back to your
+sessions. There is no Save button: "Changes are saved automatically." It also says which version this is, and
+has four sections.
 
 - **Launch profiles.** Each profile has a name, a badge, a program, arguments for a new session,
   arguments to resume a session, and a session source. The *badge* is a mark of two characters on
@@ -249,8 +248,8 @@ automatically." It has four sections.
   starts with two profiles: "Claude Code" and "Terminal" (a blank program, meaning your default
   shell). The radio button picks the profile that new sessions start with. Another agent
   command-line tool can be added as a profile without a code change.
-- **Appearance.** The theme, also of the terminals: "Same as the system", "Dark" or "Light"; and the
-  density, "Comfortable" or "Compact".
+- **Appearance.** The theme, also of the terminals: "Same as the system", "Dark" or "Light"; the colours,
+  seven to choose from, "Ink and iris" unless you choose another; and the density, "Comfortable" or "Compact".
 - **Holding keys.** Which keyboard jumps hold keys: "Into a session that needs your answer" (the
   default), "Into any terminal", or "Never".
 - **Keyboard.** The keys below, each with a switch, "Send to terminal instead", that gives it back

@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Next and Return, in the status bar. Each always names where it goes; Next also says its place
-  // among all that wait, and that there is no other one, but nothing when nothing waits. Where they went is said to screen readers, whichever way they were run.
+  // Next and Return, in the status bar, where there is somewhere to go. Each names it; Next also says
+  // its place among all that wait. Where they went is said to screen readers, whichever way they were run.
   import Undo from '@lucide/svelte/icons/undo-2';
   import { workbench } from '../shell/workbench.svelte';
   import { cacheWords, glyphOf, stateWords } from './attention';
@@ -62,8 +62,6 @@
     <span class="place ui-num" data-testid="next-place">{next.place} of {next.total}</span>
     <kbd class="ui-kbd">{store.prefs.chord('next')}</kbd>
   </button>
-{:else if store.sections.waiting.length > 0}
-  <span class="item" data-testid="next-none">Nothing else is waiting on you</span>
 {/if}
 {#if last && !solid}
   <button
@@ -128,7 +126,6 @@
   }
   .next:not(.ui-solid) .name {
     color: var(--fg);
-    font-weight: 500;
   }
   .place,
   .ui-kbd,

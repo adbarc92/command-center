@@ -7,7 +7,7 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
-  import { countOf, folderBlocks, folderKeys, liveKeys, liveSections } from './explorer';
+  import { countOf, folderBlocks, folderKeys, FOLDERS_KEY, FOLDERS_SECTION, liveKeys, liveSections } from './explorer';
   import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
   import { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerFolders from './ExplorerFolders.svelte';
@@ -34,6 +34,8 @@
   let menu = $state.raw<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
   /** Folders folded while filtering. */
   let folded = $state.raw<ReadonlySet<string>>(new Set());
+  /** All of them, while filtering: what is found in them is shown also where they are minimized. */
+  let hiddenMatches = $state(false);
 
   const tree = $derived(store.folders);
   const words = $derived(queryWords(store.filter));
@@ -55,7 +57,8 @@
       history: store.sessions.length > 0,
     }),
   );
-  const keys: string[] = $derived([...liveKeys(live), ...folderKeys(blocks)]);
+  const foldersOpen = $derived(tree.filtering ? !hiddenMatches : !store.collapsedSections.has(FOLDERS_SECTION));
+  const keys: string[] = $derived([...liveKeys(live), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
   const folders = $derived(tree.projects.length + tree.olderCount);
   const found = $derived(live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0));
   const nothing = $derived(live.length === 0 && tree.projects.length === 0);
@@ -63,6 +66,7 @@
   $effect(() => {
     void store.filter;
     folded = new Set();
+    hiddenMatches = false;
   });
 
   // A row that moves to another place in the page, or leaves it, would take the keyboard with it.
@@ -91,6 +95,11 @@
     if (open) next.add(node.key);
     else next.delete(node.key);
     folded = next;
+  }
+
+  function toggleFolders() {
+    if (tree.filtering) hiddenMatches = !hiddenMatches;
+    else store.toggleSection(FOLDERS_SECTION);
   }
 
   // ── menus ──────────────────────────────────────────────────────────────────
@@ -163,7 +172,7 @@
   <div class="top">
     <button
       type="button"
-      class="ui-btn primary new"
+      class="ui-btn new"
       aria-label="New session"
       title={`New session (${store.prefs.chord('newSession')})`}
       onclick={() => onnew()}
@@ -196,14 +205,14 @@
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
-    <div class="live" data-testid="live">
+    <div class="live" class:alone={!foldersOpen} data-testid="live">
       {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
         <p class="note">Nothing is waiting on you.</p>
       {/if}
       <LiveSections {store} {nav} sections={live} onmenu={menuUnder} />
     </div>
 
-    <ExplorerFolders {store} {nav} {blocks} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
+    <ExplorerFolders {store} {nav} {blocks} open={foldersOpen} onopen={toggleFolders} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
       {#snippet heading()}
         <button type="button" class="ui-icon-btn" aria-label="Add folder" title="Add folder" onclick={onaddfolder}>
           <FolderPlus size={15} aria-hidden="true" />
@@ -267,6 +276,15 @@
   .filter .ui-input {
     flex: 1;
     padding-left: calc(var(--sp-3) + var(--sp-2) + var(--glyph));
+    border-color: transparent;
+    background: transparent;
+  }
+  .filter .ui-input:hover {
+    background: var(--row-hover);
+  }
+  .filter .ui-input:focus-visible {
+    border-color: var(--accent);
+    background: var(--surface-0);
   }
   .new {
     flex: none;
@@ -295,7 +313,10 @@
     overflow: hidden auto;
     scroll-padding-top: var(--section-h);
     padding-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--border);
+  }
+  /* With the folders minimized it has their room. */
+  .live.alone {
+    flex: 1 1 auto;
   }
   .note {
     margin: 0;

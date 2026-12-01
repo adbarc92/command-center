@@ -114,7 +114,7 @@
     margin: 0;
     background: var(--surface-1);
     font-size: var(--fs-sm);
-    font-weight: 600;
+    font-weight: 400;
   }
   .head {
     display: flex;
@@ -127,23 +127,17 @@
     background: transparent;
     text-align: left;
     font-weight: inherit;
-    color: var(--fg-muted);
+    color: var(--fg-subtle);
     cursor: pointer;
   }
   .head:hover {
     color: var(--fg);
-  }
-  [data-section='waiting'] h2 .head {
-    color: var(--st-waiting);
   }
   .head :global(.chev) {
     flex: none;
   }
   .head[aria-expanded='true'] :global(.chev) {
     transform: rotate(90deg);
-  }
-  .count {
-    font-weight: 400;
   }
   .cold .head {
     height: var(--row-tree-h);
@@ -179,7 +173,6 @@
   .selected .main,
   .selected:hover .main {
     background: var(--row-selected);
-    box-shadow: inset 0 0 0 1px var(--row-edge);
   }
   .mark {
     flex: none;
@@ -198,6 +191,9 @@
   .title {
     line-height: var(--lh-row);
     font-size: var(--fs-row);
+    color: var(--fg-muted);
+  }
+  .selected .title {
     color: var(--fg);
   }
   .second {
@@ -207,9 +203,6 @@
     line-height: var(--lh-row-sm);
     font-size: var(--fs-row-sm);
     color: var(--fg-muted);
-  }
-  .selected .second {
-    color: var(--fg);
   }
   .end {
     flex: none;

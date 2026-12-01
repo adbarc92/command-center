@@ -31,7 +31,7 @@
   const place = $derived(store.nameOfFolder(store.folderOf(s.id)));
   const badge = $derived(store.badgeOf(s.id));
   const profile = $derived(badge && displayText(store.profileOf(s.id)?.label ?? ''));
-  const words = $derived(rowWords(s, profile));
+  const words = $derived(rowWords(s, null)); // its badge says the profile
   const waiting = $derived(s.section === 'waiting');
   const urgent = $derived(s.burning && s.phase === 'last');
   const cold = $derived(waiting && s.phase === 'cold');
@@ -76,7 +76,6 @@
   class="live"
   class:waiting
   class:urgent
-  class:approval={waiting && s.need === 'approval'}
   class:cold
   class:selected
   data-row={key}
@@ -156,7 +155,6 @@
   .selected .main,
   .selected:hover .main {
     background: var(--row-selected);
-    box-shadow: inset 0 0 0 1px var(--row-edge);
   }
   .mark {
     flex: none;
@@ -192,8 +190,8 @@
     flex: 1;
     color: var(--fg);
   }
-  .waiting .title {
-    font-weight: 600;
+  .live:not(.waiting, .selected) .title {
+    color: var(--fg-muted);
   }
   .second,
   .time {
@@ -207,20 +205,15 @@
     display: grid;
     grid-auto-flow: column;
     grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+    column-gap: 0.35em;
     justify-content: start;
   }
   .second:has(.why) {
     grid-template-columns: auto minmax(0, 1fr);
   }
-  .why {
-    color: var(--fg);
-  }
-  .approval .why {
-    font-weight: 600;
-  }
-  .selected .second,
-  .urgent .second {
-    color: var(--fg);
+  .why::after,
+  .place:has(+ .extra)::after {
+    content: ',';
   }
   .time {
     display: flex;
@@ -239,10 +232,6 @@
   .count.ui-solid {
     line-height: var(--lh-row-sm);
   }
-  .waiting.cold .count,
-  .count.quiet {
-    font-weight: 400;
-  }
   .count.quiet {
     color: inherit;
   }
@@ -250,13 +239,12 @@
     flex: 1;
     height: 3px;
     border-radius: 3px;
-    background: var(--fuse-track);
+    background: var(--bar-track);
     overflow: hidden;
   }
   .dashes {
     flex: 1;
-    border-top: 2px dashed var(--cold);
-    opacity: 0.5;
+    border-top: 1px dashed var(--border-strong);
   }
   @media (forced-colors: active) {
     .fuse {
@@ -268,7 +256,7 @@
     display: block;
     height: 100%;
     border-radius: inherit;
-    background: var(--wait-mark);
+    background: var(--bar);
     transform: scaleX(var(--fuse));
     transform-origin: left;
     transition: transform 1s linear;

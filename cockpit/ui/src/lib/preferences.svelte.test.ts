@@ -17,15 +17,16 @@ async function prefsOver(ui: Record<string, unknown> = {}) {
 
 describe('preferences', () => {
   it('have defaults, also where what was saved is not one', async () => {
-    for (const workbench of [undefined, null, 'x', [], { theme: 'pink', density: 'tiny', guard: 1, keys: 'x' }]) {
+    for (const workbench of [undefined, null, 'x', [], { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x' }]) {
       const { prefs } = await prefsOver({ workbench });
-      expect([prefs.theme, prefs.density, prefs.guard, prefs.keyPrefs]).toEqual(['system', 'comfortable', 'approval', {}]);
+      expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs]).toEqual(['system', 'ink', 'comfortable', 'approval', {}]);
     }
   });
 
   it('are saved under config.ui.workbench, each without the others, and leave the rest of the config alone', async () => {
     const { prefs, store, saved } = await prefsOver({ other: 1, workbench: { later: true } });
     prefs.setTheme('light');
+    prefs.setPalette('plum');
     prefs.setDensity('compact');
     prefs.setGuard('every');
     prefs.setKey('switcher', { terminal: true });
@@ -33,9 +34,9 @@ describe('preferences', () => {
     await store.flush();
     expect(saved().ui).toEqual({
       other: 1,
-      workbench: { later: true, theme: 'light', density: 'compact', guard: 'every', keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } } },
+      workbench: { later: true, theme: 'light', palette: 'plum', density: 'compact', guard: 'every', keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } } },
     });
-    expect([prefs.theme, prefs.density, prefs.guard, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual(['light', 'compact', 'every', 'Ctrl+Shift+K', true]);
+    expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual(['light', 'plum', 'compact', 'every', 'Ctrl+Shift+K', true]);
   });
 
   it('are the same however many look at one config', async () => {

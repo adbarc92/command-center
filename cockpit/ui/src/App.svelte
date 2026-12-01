@@ -12,9 +12,10 @@
   import { errorText } from './lib/sessions/format';
   import StatusBar from './lib/shell/StatusBarView.svelte';
   import { density } from './lib/shell/density.svelte';
+  import { palette } from './lib/shell/palette.svelte';
   import { theme } from './lib/shell/theme.svelte';
-  import TopBar, { type NavEntry } from './lib/shell/TopBar.svelte';
-  import { workbench, type Destination } from './lib/shell/workbench.svelte';
+  import TopBar from './lib/shell/TopBar.svelte';
+  import { workbench } from './lib/shell/workbench.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
@@ -22,27 +23,28 @@
   workbench.show('sessions');
   const view = $derived(workbench.view);
 
-  const entries: NavEntry[] = $derived([
-    { id: 'sessions', label: 'Sessions' },
-    { id: 'settings', label: 'Settings', chord: prefs.chord('settings') },
-  ]);
-
   onMount(() => {
     void appConfig.load();
     const unwatch = theme.watch();
-    const unregister = workbench.register({ settings: { run: () => workbench.show('settings') } });
+    const unregister = workbench.register({ settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) } });
     return () => {
       unwatch();
       unregister();
     };
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
-  // is while they cannot be read, unless one is chosen meanwhile. The density likewise.
-  const chosen = $derived((appConfig.value.ui.workbench ?? {}) as { theme?: unknown; density?: unknown });
+  // is while they cannot be read, unless one is chosen meanwhile. The colours and the density
+  // likewise.
+  const chosen = $derived((appConfig.value.ui.workbench ?? {}) as { theme?: unknown; palette?: unknown; density?: unknown });
   $effect(() => {
     if (!appConfig.loaded || (appConfig.readFailed && chosen.theme === undefined)) return;
     theme.apply(prefs.theme);
     if (!appConfig.readFailed) theme.remember(prefs.theme);
+  });
+  $effect(() => {
+    if (!appConfig.loaded || (appConfig.readFailed && chosen.palette === undefined)) return;
+    palette.apply(prefs.palette);
+    if (!appConfig.readFailed) palette.remember(prefs.palette);
   });
   $effect(() => {
     if (!appConfig.loaded || (appConfig.readFailed && chosen.density === undefined)) return;
@@ -59,7 +61,7 @@
 </script>
 
 <div class="workbench">
-  <TopBar {entries} active={view} onselect={(id, by) => workbench.show(id as Destination, by)} />
+  <TopBar />
   {#if appConfig.error}
     <!-- Above every view: while it shows, what the operator changes is not being kept. -->
     <div class="config-error" role="alert" data-testid="config-error">
@@ -99,12 +101,7 @@
     {/if}
   </main>
 
-  <StatusBar
-    onactivate={(owner, by) => {
-      // A click on a session count opens that session; put its view in front too.
-      if (owner === 'sessions') workbench.show('sessions', by);
-    }}
-  />
+  <StatusBar />
 </div>
 
 <style>
@@ -115,7 +112,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--surface-0);
+    background: var(--surface-1);
   }
   .config-error {
     flex: none;

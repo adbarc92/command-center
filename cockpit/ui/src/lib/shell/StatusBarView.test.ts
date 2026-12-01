@@ -1,93 +1,67 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
+import { defaultConfig } from '../config.svelte';
+import { Preferences } from '../preferences.svelte';
+import type { SessionsStore } from '../sessions/store.svelte';
 import StatusBarView from './StatusBarView.svelte';
-import { statusBar } from './statusbar.svelte';
+import { workbench } from './workbench.svelte';
 
-// The shell renders what views contribute through the `statusBar` store, then its own item,
-// the app version.
+// The bottom bar: Settings at its left, where the explorer's foot is, and Next and Return, which are
+// Sessions' own (NextReturn.test.ts). The counts, the folder and the version it used to have are in
+// the explorer, over the session and in Settings.
 
 afterEach(() => {
   cleanup();
-  statusBar.clear('sessions');
-  statusBar.clear('other');
+  workbench.reset();
 });
 
 describe('StatusBarView.svelte', () => {
-  it('renders contributed items in their group: left by default, right when asked', () => {
-    statusBar.set('sessions', [
-      { id: 'waiting', text: '2 waiting' },
-      { id: 'cache', text: 'Cache 4:10', side: 'right' },
-    ]);
-    statusBar.set('other', [{ id: 'x', text: 'From another view', side: 'left' }]);
-    const { getByTestId } = render(StatusBarView);
-
-    const left = [...getByTestId('status-left').querySelectorAll('[data-testid="status-item"]')];
-    expect(left.map((el) => el.textContent?.trim())).toEqual(['2 waiting', 'From another view']);
-    const right = [...getByTestId('status-right').querySelectorAll('[data-testid="status-item"]')];
-    expect(right.map((el) => el.textContent?.trim())).toEqual(['Cache 4:10']);
+  it('has Settings at its left, with its name and key, whether the explorer is there or not', async () => {
+    const config = { value: defaultConfig(), update: () => {} };
+    const prefs = new Preferences(config, 'other');
+    for (const explorerOpen of [true, false]) {
+      workbench.store = { prefs, explorerOpen, sidebarWidth: 300, next: null, returnPlace: null, solid: null } as unknown as SessionsStore;
+      const run = vi.fn();
+      workbench.register({ settings: { run } });
+      const { getByTestId, queryByTestId, unmount } = render(StatusBarView);
+      const gear = getByTestId('nav-settings');
+      expect(getByTestId('status-bar').querySelector('button')).toBe(gear);
+      expect([gear.getAttribute('aria-label'), gear.title, gear.getAttribute('aria-keyshortcuts')]).toEqual(['Settings', 'Settings (Ctrl+,)', 'Control+,']);
+      expect(queryByTestId('nav-sessions')).toBeNull();
+      await fireEvent.click(gear, { detail: 1 });
+      expect(run).toHaveBeenLastCalledWith({ pointer: true });
+      await fireEvent.click(gear); // as Enter does
+      expect(run).toHaveBeenLastCalledWith({ pointer: false });
+      unmount();
+    }
   });
 
-  it('gives an item with a state a leading mark of that state, and a plain item none', () => {
-    statusBar.set('sessions', [
-      { id: 'a', text: 'Working', glyph: 'working' },
-      { id: 'b', text: 'Plain' },
-    ]);
-    const { getByTestId } = render(StatusBarView);
-    const [toned, plain] = getByTestId('status-left').querySelectorAll('[data-testid="status-item"]');
-    const mark = toned.querySelector('.ui-state');
-    expect(mark?.getAttribute('data-state')).toBe('working');
-    expect(toned.firstElementChild).toBe(mark); // the mark leads
-    expect(plain.querySelector('.ui-state')).toBeNull();
-  });
-
-  it('tells the shell whose item was clicked before running the item’s own handler', async () => {
-    const calls: string[] = [];
-    statusBar.set('sessions', [{ id: 'waiting', text: '2 waiting', onclick: () => calls.push('item') }]);
-    const { getByTestId } = render(StatusBarView, {
-      props: { onactivate: (owner: string) => calls.push(`activate ${owner}`) },
-    });
-
-    await fireEvent.click(getByTestId('status-left').querySelector('button')!);
-    // The shell brings the owner's view to the front first, so the item's handler (which
-    // selects a session) acts on a visible view.
-    expect(calls).toEqual(['activate sessions', 'item']);
-  });
-
-  it('makes an item with onclick a button that calls it; other items are not buttons', async () => {
-    const onclick = vi.fn();
-    statusBar.set('sessions', [
-      { id: 'go', text: 'Open', title: 'Opens something', onclick },
-      { id: 'text', text: 'Just text' },
-    ]);
-    const { getByTestId } = render(StatusBarView);
-    const [button, text] = getByTestId('status-left').querySelectorAll('[data-testid="status-item"]');
-    expect(button.tagName).toBe('BUTTON');
-    expect(button.getAttribute('title')).toBe('Opens something');
-    expect(text.tagName).not.toBe('BUTTON');
-    await fireEvent.click(button, { detail: 1 });
-    expect(onclick.mock.calls).toEqual([[{ pointer: true }]]);
-    await fireEvent.click(button); // as Enter does
-    expect(onclick.mock.calls[1]).toEqual([{ pointer: false }]);
-  });
-
-  it('follows the store: a changed or cleared contribution updates the bar', () => {
-    statusBar.set('sessions', [{ id: 'a', text: 'One' }]);
-    const { getByTestId } = render(StatusBarView);
-    expect(getByTestId('status-left').textContent).toContain('One');
-    statusBar.set('sessions', [{ id: 'a', text: 'Two' }]);
+  it('goes back to Sessions from the same place', async () => {
+    const { getByTestId, queryByTestId } = render(StatusBarView);
+    workbench.show('settings');
     flushSync();
-    expect(getByTestId('status-left').textContent).toContain('Two');
-    statusBar.clear('sessions');
-    flushSync();
-    expect(getByTestId('status-left').querySelector('[data-testid="status-item"]')).toBeNull();
+    expect(queryByTestId('nav-settings')).toBeNull();
+    const back = getByTestId('nav-sessions');
+    expect(getByTestId('status-bar').querySelector('button')).toBe(back);
+    expect(back.getAttribute('aria-label')).toBe('Back to sessions');
+    expect(back.title).toBe('Back to sessions (Escape)');
+    await fireEvent.click(back, { detail: 1 });
+    expect([workbench.view, workbench.byPointer]).toEqual(['sessions', true]);
   });
 
-  it('shows the app version on the right, after contributed items', () => {
-    statusBar.set('sessions', [{ id: 'r', text: 'Right item', side: 'right' }]);
+  it('keeps the keyboard on that button when it is what was pressed', async () => {
     const { getByTestId } = render(StatusBarView);
-    const version = getByTestId('status-version');
-    expect(version.textContent).toMatch(/^v\d+\.\d+\.\d+/);
-    expect(getByTestId('status-right').lastElementChild).toBe(version);
+    workbench.register({ settings: { run: () => workbench.show('settings') } });
+    flushSync();
+    getByTestId('nav-settings').focus();
+    await fireEvent.click(getByTestId('nav-settings'));
+    flushSync();
+    expect(document.activeElement).toBe(getByTestId('nav-sessions'));
+  });
+
+  it('has nothing else of its own', () => {
+    const { getByTestId } = render(StatusBarView);
+    expect(getByTestId('status-bar').textContent!.trim()).toBe('');
   });
 });

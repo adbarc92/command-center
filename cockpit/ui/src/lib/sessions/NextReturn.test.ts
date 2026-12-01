@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import StatusBarView from '../shell/StatusBarView.svelte';
-import { statusBar } from '../shell/statusbar.svelte';
 import { workbench } from '../shell/workbench.svelte';
 import { chord, focusedPane, mountView, rowButton, setupSessionsTests, typingTerminals } from '../../views/testing/sessions-world';
 import { liveSession, ptyInfo, settle, summary, T0 } from './testkit';
 
-// Next, Return and the counts, in the status bar under the Sessions view.
+// Next and Return, in the status bar under the Sessions view.
 setupSessionsTests();
 
 const MIN = 60_000;
@@ -27,7 +26,7 @@ const world = (firstLeftMs = 30 * MIN) => ({
 });
 async function mount(init = world()) {
   const mounted = await mountView({ ...init, terminals: typingTerminals() });
-  render(StatusBarView, { props: { onactivate: () => workbench.show('sessions') } });
+  render(StatusBarView);
   return mounted;
 }
 const click = (el: HTMLElement) => fireEvent.click(el, { detail: 1 });
@@ -73,15 +72,15 @@ describe('Next', () => {
     expect(went()).toBe('');
   });
 
-  // The bar names Next and the counts only while something waits.
-  it('says that nothing else is waiting, and nothing at all when nothing is', async () => {
+  // The bar is quiet unless there is somewhere to go.
+  it('is not there when nothing else is waiting, or nothing at all', async () => {
     const w = world();
     await mount({ ...w, sessions: w.sessions.slice(1), ptys: w.ptys.slice(1), live: w.live.slice(1) });
     await click(rowButton('turn'));
-    expect(screen.getByTestId('next-none').textContent).toContain('Nothing else is waiting on you');
+    expect(screen.queryByTestId('next')).toBeNull();
+    expect(screen.getByTestId('status-left').textContent!.trim()).toBe('');
     workbench.store!.setAside('turn', true);
     await settle();
-    expect(screen.queryByTestId('next-none')).toBeNull();
     expect(screen.queryByTestId('next')).toBeNull();
     workbench.store!.setAside('turn', false);
     // Behind Settings, it is not where the operator is.
@@ -137,47 +136,5 @@ describe('the one solid fill', () => {
     await click(last);
     await waitFor(() => expect(workbench.store!.inFront).toBe('s:ask'));
     expect(screen.queryByTestId('last-stretch')).toBeNull(); // the strip over it shows it now
-  });
-});
-
-describe('the counts and the folder', () => {
-  const item = (id: string) => screen.queryAllByTestId('status-item').find((i) => i.dataset.key === `sessions:${id}`);
-
-  it('a click on a count is no keyboard jump, and pressing it with a key is one', async () => {
-    await mount();
-    await click(rowButton('past'));
-    await click(item('waiting')!);
-    await waitFor(() => expect(focusedPane()).toBe('p-ask'));
-    expect(screen.queryByTestId('guard')).toBeNull();
-    await click(rowButton('past'));
-    await fireEvent.click(item('waiting')!);
-    await waitFor(() => expect(screen.getByTestId('guard')).toBeTruthy());
-  });
-
-  it('are there only while something waits', async () => {
-    const w = world();
-    await mount({
-      ...w,
-      ptys: [...w.ptys, ptyInfo({ ptyId: 'p-past', sessionId: 'past', startedAtMs: START })],
-      live: [...w.live, liveSession({ sessionId: 'past', ptyId: 'p-past', status: 'busy' })],
-    });
-    await settle();
-    expect(item('waiting')!.textContent).toContain('2 waiting on you');
-    expect(item('working')!.textContent).toContain('1 working');
-    for (const id of ['ask', 'turn']) workbench.store!.setAside(id, true);
-    await settle();
-    expect([item('waiting'), item('working')]).toEqual([undefined, undefined]);
-  });
-
-  it('the folder of what is in front is on the right, with nothing hidden in it', async () => {
-    await mount();
-    await settle();
-    expect(item('folder')).toBeUndefined();
-    await click(rowButton('past'));
-    await settle();
-    const folder = within(screen.getByTestId('status-right')).getAllByTestId('status-item')[0];
-    expect(folder.textContent?.trim()).toBe('C:/work/\\u{202e}gamma');
-    expect(folder.title).not.toContain('\u202e');
-    expect(statusBar.items.find((i) => i.id === 'folder')?.side).toBe('right');
   });
 });

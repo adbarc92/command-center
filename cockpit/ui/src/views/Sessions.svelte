@@ -21,7 +21,6 @@
   import History from '../lib/sessions/History.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
-  import SessionsStatus from '../lib/sessions/SessionsStatus.svelte';
   import Sidebar from '../lib/sessions/Sidebar.svelte';
   import {
     SessionsStore,
@@ -312,7 +311,13 @@
     commands: { can: ready, run: ({ event }) => openSwitcher('>', event) },
     next: { can: () => !!store?.next, run: ({ pointer }) => void go({ pointer }, (s) => s.goNext({ pointer })) },
     return: { can: () => !!store?.returnPlace, run: ({ pointer }) => void go({ pointer }, (s) => s.goReturn({ pointer })) },
-    back: { can: () => !!store?.canGoBack, run: ({ pointer }) => void go({ pointer }, (s) => s.goAlong(-1, { pointer })) },
+    back: {
+      can: () => workbench.view === 'settings' || !!store?.canGoBack,
+      run: ({ pointer }) => {
+        if (workbench.view === 'settings') workbench.show('sessions', { pointer });
+        else void go({ pointer }, (s) => s.goAlong(-1, { pointer }));
+      },
+    },
     forward: { can: () => !!store?.canGoForward, run: ({ pointer }) => void go({ pointer }, (s) => s.goAlong(1, { pointer })) },
     recent: { can: ready, run: () => store?.cycle(1) },
     recentBack: { can: ready, run: () => store?.cycle(-1) },
@@ -457,7 +462,6 @@
 
 <div class="sessions" data-testid="sessions-view" data-active={active} bind:this={root}>
   {#if store}
-    <SessionsStatus {store} />
     {#if store.explorerOpen}
       <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
         <Sidebar
@@ -738,8 +742,8 @@
     display: flex;
     flex-direction: column;
     border: solid var(--border);
-    border-width: 1px 0 0 1px;
-    border-top-left-radius: var(--radius-sheet);
+    border-width: 1px 0 1px 1px;
+    border-radius: var(--radius-sheet) 0 0 var(--radius-sheet);
     background: var(--surface-0);
     overflow: clip; /* nothing scrolls it, focus included */
   }

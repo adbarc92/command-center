@@ -42,13 +42,13 @@
     gap: 0.75em;
     min-width: 0;
     padding: var(--card-pad);
-    border: 1px solid var(--card-border);
+    border: 1px solid var(--ask-border);
     border-radius: var(--card-radius);
-    background: var(--ask-bg);
+    background: var(--card-bg);
     box-shadow: var(--card-shadow);
     font-size: var(--fs-summary);
     line-height: var(--lh-summary);
-    color: var(--ask-ink);
+    color: var(--fg);
     overflow-wrap: anywhere;
   }
   h3 {

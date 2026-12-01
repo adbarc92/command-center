@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { deferred, liveSession, ptyInfo, settle, summary, T0, type FakeTerminal } from '../lib/sessions/testkit';
 import type { TerminalAdapter, TerminalTheme } from '../lib/sessions/terminal';
+import { palette } from '../lib/shell/palette.svelte';
 import { theme } from '../lib/shell/theme.svelte';
 import { workbench } from '../lib/shell/workbench.svelte';
 import { chord, focusedPane, mountView, openKept, pane, rowButton, setupSessionsTests, strip, typingTerminals } from './testing/sessions-world';
@@ -34,6 +35,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   theme.apply('system');
+  palette.apply('ink');
 });
 
 type Sized = FakeTerminal & Pick<TerminalAdapter, 'setTheme'> & { changes: number; themes: TerminalTheme[] };
@@ -199,6 +201,17 @@ describe('the place of a session that runs here', () => {
     await click(rowButton('turn'));
     await settle();
     theme.apply(theme.resolved === 'dark' ? 'light' : 'dark');
+    await settle();
+    expect(term('p-turn').themes).toHaveLength(1);
+    await toggle();
+    expect(term('p-turn').themes).toHaveLength(1);
+  });
+
+  it('follows the palette as well, covered or not, once', async () => {
+    const { term } = await mount();
+    await click(rowButton('turn'));
+    await settle();
+    palette.apply('plum');
     await settle();
     expect(term('p-turn').themes).toHaveLength(1);
     await toggle();

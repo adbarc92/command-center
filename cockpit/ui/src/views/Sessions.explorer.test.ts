@@ -86,7 +86,6 @@ describe('the explorer: what is listed', () => {
 
     // And what is running in a folder.
     expect(projects.map((p) => p.querySelector('.meta')!.textContent!.trim())).toEqual(['1 working', '1 waiting']);
-    expect(within(projects[1]).getAllByTestId('state-glyph')[0].dataset.state).toBe('turn');
   });
 
   it('counts the readout down as the clock ticks', async () => {
@@ -349,7 +348,7 @@ describe('the explorer: keys', () => {
   it('walks everything, from what runs into the folders, and opens and closes', async () => {
     await mountView();
     nav('sec:waiting').focus();
-    const order = ['s:live', 'sec:running', 's:other', 'f:c:/work/beta', 'f:c:/work/alpha', 's:past', 'history'];
+    const order = ['s:live', 'sec:running', 's:other', 'sec:folders', 'f:c:/work/beta', 'f:c:/work/alpha', 's:past', 'history'];
     for (const next of order) {
       await key('ArrowDown');
       expect(focusedNav()).toBe(next);
@@ -502,6 +501,66 @@ describe('the explorer: menus and buttons', () => {
     await choose('Remove from the list');
     expect(screen.queryByTestId('terminal-row')).toBeNull();
     expect(api.callsTo('ptyForget')).toEqual([['t']]);
+  });
+});
+
+describe('the explorer: folders minimized', () => {
+  const heading = () => within(screen.getByTestId('folders')).getByRole('button', { name: /^Folders/ });
+
+  it('by their heading, which keeps the count and Add folder, and is remembered', async () => {
+    const { config } = await mountView();
+    expect(heading().getAttribute('aria-expanded')).toBe('true');
+    expect(heading().textContent!.replace(/\s+/g, ' ').trim()).toBe('Folders 2');
+    await fireEvent.click(heading());
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    expect(heading().textContent!.replace(/\s+/g, ' ').trim()).toBe('Folders 2');
+    expect(screen.queryAllByTestId('project')).toEqual([]);
+    expect(screen.queryByText(/All history/)).toBeNull();
+    expect(within(screen.getByTestId('folders')).getByRole('button', { name: 'Add folder' })).toBeTruthy();
+    expect(rowsIn(section('waiting'))).toEqual(['live']); // what runs is as it was
+    await config.store.flush();
+    expect(JSON.stringify(config.saved())).toContain('"folders"');
+    await fireEvent.click(heading());
+    expect(screen.getAllByTestId('project')).toHaveLength(2);
+  });
+
+  it('with the arrow keys as well, which then pass them by', async () => {
+    await mountView();
+    heading().focus();
+    await key('ArrowLeft');
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(heading());
+    await key('ArrowDown');
+    expect(document.activeElement).toBe(heading()); // there is nothing after it
+    await key('End');
+    expect(document.activeElement).toBe(heading());
+    await key('ArrowRight');
+    expect(heading().getAttribute('aria-expanded')).toBe('true');
+    await key('ArrowRight');
+    expect(focusedNav()).toBe('f:c:/work/beta');
+    await key('ArrowLeft');
+    await key('ArrowLeft');
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it('shows what a filter finds in them all the same, until that is folded', async () => {
+    await mountView();
+    await fireEvent.click(heading());
+    await filter('login');
+    expect(heading().getAttribute('aria-expanded')).toBe('true');
+    expect(rowsIn(screen.getByTestId('folders'))).toEqual(['past']);
+    await fireEvent.click(heading());
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    await filter('logi');
+    expect(rowsIn(screen.getByTestId('folders'))).toEqual(['past']);
+    await filter('');
+    expect(heading().getAttribute('aria-expanded')).toBe('false'); // as it was left
+  });
+
+  it('opens minimized where it was left so', async () => {
+    await mountView({ ...world(), config: { ui: { sessions: { collapsedSections: ['folders'] } } } });
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryAllByTestId('project')).toEqual([]);
   });
 });
 

@@ -8,13 +8,12 @@
   import Pin from '@lucide/svelte/icons/pin';
   import Plus from '@lucide/svelte/icons/plus';
   import { onMount, untrack, type Snippet } from 'svelte';
-  import { allKey, blocksInView, countOf, folderMeta, OLDER_META, totalRows, type Block } from './explorer';
+  import { allKey, blocksInView, countOf, folderMeta, FOLDERS_KEY, OLDER_META, totalRows, type Block } from './explorer';
   import type { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerActions, { type RowAction } from './ExplorerActions.svelte';
   import { density } from '../shell/density.svelte';
   import { displayText } from './format';
   import SessionRow from './SessionRow.svelte';
-  import StateGlyph from './StateGlyph.svelte';
   import type { SessionsStore } from './store.svelte';
   import type { ProjectNode } from './tree';
 
@@ -24,6 +23,9 @@
     blocks: Block[];
     /** How many folders there are. */
     count: string;
+    /** Not minimized. */
+    open: boolean;
+    onopen: () => void;
     onnew: (folder?: string) => void;
     onresume: (sessionId: string) => void;
     /** Open a row's menu under one of its buttons. */
@@ -34,7 +36,7 @@
     children?: Snippet;
     heading: Snippet;
   }
-  let { store, nav, blocks, count, onnew, onresume, onmenu, ontoggle, children, heading }: Props = $props();
+  let { store, nav, blocks, count, open: unfolded, onopen, onnew, onresume, onmenu, ontoggle, children, heading }: Props = $props();
 
   /** Drawn beyond what is in view, so that scrolling shows no gap. */
   const AROUND = 8;
@@ -67,9 +69,10 @@
     return () => observer.disconnect();
   });
 
-  // Rows of another height.
+  // Rows of another height, or the list is there again.
   $effect(() => {
     void density.choice;
+    void unfolded;
     untrack(() => {
       measure();
       onscroll();
@@ -122,8 +125,7 @@
       {#if node.pinned}<span class="sign" title="Pinned"><Pin size={11} aria-hidden="true" /><span class="ui-sr">Pinned.</span></span>{/if}
       {#if node.hidden}<span class="sign" title="Hidden"><EyeOff size={11} aria-hidden="true" /><span class="ui-sr">Hidden.</span></span>{/if}
       <span class="ui-spacer"></span>
-      <span class="meta" class:waits={!!live?.waiting}>
-        {#if live?.waiting}<StateGlyph glyph={live.approvals ? 'approval' : 'turn'} size={12} />{/if}
+      <span class="meta">
         <span class="ui-truncate">{folderMeta(live, node.lastActivityMs, store.now)}</span>
       </span>
     </button>
@@ -155,65 +157,82 @@
   {/if}
 {/snippet}
 
-<section class="folders" aria-label="Folders" data-testid="folders" bind:this={scroller} {onscroll}>
-  <h2>
-    <span>Folders</span>
-    <span class="ui-num count">{count}</span>
-    <span class="ui-spacer"></span>
-    {@render heading()}
-  </h2>
-  {@render children?.()}
-  <ul class="list" bind:this={list} style:--rows={totalRows(blocks)}>
-    {#each drawn as block (block.key)}
-      <li
-        class="block"
-        style:--at={block.top}
-        aria-setsize={blocks.length}
-        aria-posinset={positions.get(block.key)}
-        data-testid={block.kind === 'folder' ? 'project' : undefined}
-        data-project-key={block.kind === 'folder' ? block.node.key : undefined}
+<section class="folders" class:unfolded aria-label="Folders" data-testid="folders" bind:this={scroller} {onscroll}>
+  <div class="top" data-row={FOLDERS_KEY}>
+    <h2>
+      <button
+        type="button"
+        class="head"
+        data-nav={FOLDERS_KEY}
+        tabindex={nav.stop === FOLDERS_KEY ? 0 : -1}
+        aria-expanded={unfolded}
+        onclick={onopen}
       >
-        {#if block.kind === 'folder'}
-          {@render folder(block)}
-        {:else if block.kind === 'older'}
-          <div class="row older" data-row={block.key}>
-            <button
-              type="button"
-              class="main"
-              data-nav={block.key}
-              tabindex={nav.stop === block.key ? 0 : -1}
-              aria-expanded={block.open}
-              onclick={() => (store.showOlder = !store.showOlder)}
-            >
-              <ChevronRight class="chev" size={14} aria-hidden="true" />
-              <span class="ui-truncate name ui-num">{countOf(block.count, 'older folder')}</span>
-              <span class="ui-spacer"></span>
-              <span class="meta">{OLDER_META}</span>
-            </button>
-          </div>
-        {:else}
-          <div class="row" data-row={block.key}>
-            <button
-              type="button"
-              class="main indented"
-              data-nav={block.key}
-              tabindex={nav.stop === block.key ? 0 : -1}
-              onclick={() => store.openHistory({ query })}
-            >
-              <span class="link ui-truncate ui-num">
-                {query ? `Search all history for “${displayText(query)}”` : `All history, ${countOf(store.sessions.length, 'session')}`}
-              </span>
-            </button>
-          </div>
-        {/if}
-      </li>
-    {/each}
-  </ul>
+        <ChevronRight class="chev" size={14} aria-hidden="true" />
+        <span>Folders</span>
+        <span class="ui-num">{count}</span>
+      </button>
+    </h2>
+    {@render heading()}
+  </div>
+  {#if unfolded}
+    {@render children?.()}
+    <ul class="list" bind:this={list} style:--rows={totalRows(blocks)}>
+      {#each drawn as block (block.key)}
+        <li
+          class="block"
+          style:--at={block.top}
+          aria-setsize={blocks.length}
+          aria-posinset={positions.get(block.key)}
+          data-testid={block.kind === 'folder' ? 'project' : undefined}
+          data-project-key={block.kind === 'folder' ? block.node.key : undefined}
+        >
+          {#if block.kind === 'folder'}
+            {@render folder(block)}
+          {:else if block.kind === 'older'}
+            <div class="row older" data-row={block.key}>
+              <button
+                type="button"
+                class="main"
+                data-nav={block.key}
+                tabindex={nav.stop === block.key ? 0 : -1}
+                aria-expanded={block.open}
+                onclick={() => (store.showOlder = !store.showOlder)}
+              >
+                <ChevronRight class="chev" size={14} aria-hidden="true" />
+                <span class="ui-truncate name ui-num">{countOf(block.count, 'older folder')}</span>
+                <span class="ui-spacer"></span>
+                <span class="meta">{OLDER_META}</span>
+              </button>
+            </div>
+          {:else}
+            <div class="row" data-row={block.key}>
+              <button
+                type="button"
+                class="main indented"
+                data-nav={block.key}
+                tabindex={nav.stop === block.key ? 0 : -1}
+                onclick={() => store.openHistory({ query })}
+              >
+                <span class="link ui-truncate ui-num">
+                  {query ? `Search all history for “${displayText(query)}”` : `All history, ${countOf(store.sessions.length, 'session')}`}
+                </span>
+              </button>
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
 </section>
 
 <style>
   .folders {
     position: relative; /* the list is measured from here */
+    flex: none;
+    border-top: 1px solid var(--border);
+  }
+  .folders.unfolded {
     flex: 1 1 0;
     /* Some of it is always there, however much is running. */
     min-height: calc(var(--section-h) + var(--row-tree-h) * 3.5);
@@ -221,23 +240,44 @@
     scroll-padding-top: var(--section-h);
     padding-bottom: var(--sp-2);
   }
-  h2 {
+  .top {
     position: sticky;
     top: 0;
     z-index: 1;
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
     height: var(--section-h);
-    margin: 0;
-    padding: 0 var(--row-inset) 0 calc(var(--row-inset) + var(--row-pad) + var(--glyph) + var(--sp-2));
+    padding-right: var(--row-inset);
     background: var(--surface-1);
-    font-size: var(--fs-sm);
-    font-weight: 600;
-    color: var(--fg-muted);
   }
-  .count {
+  h2 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--fs-sm);
     font-weight: 400;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    height: var(--section-h);
+    padding: 0 calc(var(--row-inset) + var(--row-pad));
+    border: 0;
+    background: transparent;
+    text-align: left;
+    color: var(--fg-subtle);
+    cursor: pointer;
+  }
+  .head:hover {
+    color: var(--fg);
+  }
+  .head :global(.chev) {
+    flex: none;
+  }
+  .head[aria-expanded='true'] :global(.chev) {
+    transform: rotate(90deg);
   }
   ul {
     list-style: none;
@@ -286,13 +326,9 @@
   }
   .name {
     flex: 0 1 auto;
-    font-weight: 500;
   }
   .older .main {
     color: var(--fg-muted);
-  }
-  .older .name {
-    font-weight: 400;
   }
   .sign {
     flex: none;
@@ -316,9 +352,6 @@
   .folder:hover .meta,
   .folder:has(:focus-visible) .meta {
     opacity: 0;
-  }
-  .meta.waits {
-    color: var(--fg);
   }
   .link {
     text-decoration: underline;

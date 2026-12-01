@@ -80,11 +80,6 @@ export function lastStretchMs(ttlSeconds: number): number {
   return ttlSeconds <= 300 ? ms / 5 : Math.min(300_000, ms / 12);
 }
 
-/** How many parts the seam is marked off in. */
-export function seamTicks(ttlSeconds: number): number {
-  return ttlSeconds <= 300 ? 5 : 6;
-}
-
 function needOf(input: StandingInput): Need | null {
   if (input.status.status !== 'waiting') return null;
   if (input.live?.status === 'waiting') return 'approval';

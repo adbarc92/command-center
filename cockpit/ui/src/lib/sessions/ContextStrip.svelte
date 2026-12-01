@@ -1,10 +1,11 @@
 <script lang="ts">
   // Over a terminal or transcript: where it is and what can be done with it; what it wants, the time
   // its cache has left, and what it has used. Under tabs it starts with the title. It is two lines, or
-  // one where things are compact, and its height never changes. Static facts are behind Details.
-  // With less room it gives way in order: the branch, what explains the countdown, the facts from the
-  // last one on, the words on the buttons, the folder, the words of the state. The countdown and the
-  // buttons always stay. A fact is there whole or not at all, by whether there is room for it.
+  // one where things are compact, and its height never changes. What does not change while one works,
+  // and what explains, is in Details and in tooltips.
+  // With less room it gives way in order: the branch, the facts from the last one on, the words on the
+  // buttons that have any, the folder, the words of the state. The countdown and the buttons always
+  // stay. A fact is there whole or not at all, by whether there is room for it.
   import Archive from '@lucide/svelte/icons/archive';
   import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import CircleStop from '@lucide/svelte/icons/circle-stop';
@@ -19,7 +20,6 @@
   import { lifetimeLabel } from './cache';
   import { displayText, formatCost, formatTokens } from './format';
   import { byPointer } from './guard';
-  import ProfileBadge from './ProfileBadge.svelte';
   import StateGlyph from './StateGlyph.svelte';
   import type { SessionsStore, TabView } from './store.svelte';
   import { goTo } from './switcher-go';
@@ -40,7 +40,6 @@
   const folder = $derived(tab.kind === 'session' ? store.folderOf(tab.sessionId) : tab.pty.cwd);
   const name = $derived(store.nameOfFolder(folder));
   const profile = $derived(tab.kind === 'session' ? store.profileOf(tab.sessionId) : null);
-  const badge = $derived(tab.kind === 'session' ? store.badgeOf(tab.sessionId) : null);
   const canResume = $derived(!tab.pty?.alive && summary !== null && store.resumeProfile(summary) !== null);
   const solid = $derived(standing !== null && store.solid?.id === standing.id && store.solid.where === 'strip');
   const detailsOpen = $derived(store.detailsFor === tab.key);
@@ -68,6 +67,9 @@
   const quiet = $derived(standing !== null && !standing.burning && standing.phase !== 'cold');
   const cold = $derived(standing !== null && standing.phase === 'cold' && standing.section !== null);
   const resends = $derived(standing?.atStake == null ? 'everything' : `${formatTokens(standing.atStake)} tokens`);
+  const about = $derived(
+    [summary?.model && `Model: ${displayText(summary.model)}`, profile && `Profile: ${displayText(profile.label)}`].filter(Boolean).join('\n'),
+  );
   const ttl = $derived(standing?.ttlSeconds ? lifetimeLabel(standing.ttlSeconds) : null);
 </script>
 
@@ -102,7 +104,7 @@
           {@const label = standing.aside ? 'Bring back' : 'Set aside'}
           <button
             type="button"
-            class="ui-btn small ghost"
+            class="ui-btn small ghost sign"
             title={`${label} (${store.prefs.chord('setAside')})`}
             onclick={() => store.setAside(standing.id, !standing.aside)}
           >
@@ -112,7 +114,7 @@
         {/if}
         <button
           type="button"
-          class="ui-btn small ghost"
+          class="ui-btn small ghost sign"
           aria-expanded={detailsOpen}
           data-details-button
           title={`Details (${store.prefs.chord('details')})`}
@@ -123,7 +125,7 @@
         </button>
         {#if tab.pty?.alive}
           {@const what = tab.kind === 'session' ? 'session' : 'terminal'}
-          <button type="button" class="ui-btn small ghost" title={`End ${what}. You are asked first.`} onclick={() => onend(tab)}>
+          <button type="button" class="ui-btn small ghost sign" title={`End ${what}. You are asked first.`} onclick={() => onend(tab)}>
             <span class="icon"><CircleStop size={15} aria-hidden="true" /></span>
             <span class="text">End<span class="ui-sr">{` ${what}`}</span></span>
           </button>
@@ -149,43 +151,32 @@
       </span>
     </div>
     <div class="about">
-      <span class="say" class:urgent class:ui-pill={standing?.section === 'waiting'} title={standing ? `${words}. ${standing.reason}` : words}>
+      <span class="say" class:ui-pill={standing?.section === 'waiting'} title={standing ? `${words}. ${standing.reason}` : words}>
         <StateGlyph glyph={standing ? glyphOf(standing) : 'terminal'} {urgent} />
         <span class="ui-truncate words" class:stopped={standing?.section === 'waiting'} data-testid="strip-state">{words}</span>
       </span>
 
       {#if standing && standing.phase !== 'none'}
-        <span class="cache" class:cold={standing.phase === 'cold'} title={`${cold ? `The next message re-sends ${resends} at full price. ` : ''}An estimate, from the transcript. The provider does not report the cache's state.`}>
-          {#if quiet}<span class="label">Cache</span>{/if}
+        <span
+          class="cache"
+          title={[
+            standing.burning && ttl ? `Of ${ttl}.` : '',
+            cold ? `The next message re-sends ${resends} at full price.` : '',
+            "An estimate, from the transcript. The provider does not report the cache's state.",
+          ].filter(Boolean).join(' ')}
+        >
           {#if standing.phase === 'cold'}<Snowflake size={13} aria-hidden="true" />{/if}
           <span class="ui-count" class:ui-solid={solid} class:quiet data-phase={standing.phase} data-testid="strip-cache">
             {cacheWords(standing, store.now)}
           </span>
-          {#if standing.burning && ttl}
-            <span class="explain">of {ttl}, estimated</span>
-          {/if}
           <span class="ui-sr">(estimate)</span>
         </span>
       {/if}
 
-      <span class="facts">
+      <span class="facts" title={about || undefined} data-testid="strip-facts">
         <span class="start"></span>
-        {#if cold}
-          <span class="fact cold" data-testid="strip-resends"><span class="explain">next message</span> re-sends {resends} <span class="explain">at full price</span></span>
-        {:else if standing && standing.phase === 'none' && summary && standing.section !== null && summary.cache === null}
-          <span class="fact">No cache data</span>
-        {/if}
-        {#if summary && summary.contextTokens !== null && !cold}
-          <span class="fact ui-num"><b>{formatTokens(summary.contextTokens)}</b> context</span>
-        {/if}
-        {#if summary && summary.totalCostUsd !== null}<span class="fact ui-num"><b>{formatCost(summary.totalCostUsd)}</b></span>{/if}
-        {#if summary?.model && !cold}<span class="fact ui-truncate">{displayText(summary.model)}</span>{/if}
-        {#if profile}
-          <span class="fact tool">
-            {#if badge}<ProfileBadge {badge} name={displayText(profile.label)} />{/if}
-            <span class="ui-truncate" aria-hidden={badge ? true : undefined}>{displayText(profile.label)}</span>
-          </span>
-        {/if}
+        {#if summary && summary.contextTokens !== null}<span class="fact ui-num">{formatTokens(summary.contextTokens)} context</span>{/if}
+        {#if summary && summary.totalCostUsd !== null}<span class="fact ui-num">{formatCost(summary.totalCostUsd)}</span>{/if}
       </span>
     </div>
     {#if ended}<span class="ui-sr">This terminal has ended.</span>{/if}
@@ -232,8 +223,7 @@
   .say,
   .cache,
   .crumb,
-  .branch,
-  .tool {
+  .branch {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -251,7 +241,7 @@
   .title {
     flex: 0 1 auto;
     font-size: var(--fs-lg);
-    font-weight: 600;
+    font-weight: 500;
     color: var(--fg);
   }
   .crumb {
@@ -267,37 +257,20 @@
     max-width: 50%;
     color: var(--fg-muted);
   }
-  .folder {
-    font-weight: 500;
-  }
 
   .say,
   .cache {
     flex: none;
   }
   .words.stopped {
-    font-weight: 600;
+    font-weight: 500;
   }
   .say.ui-pill :global(.ui-state) {
     color: inherit;
   }
-  .say.ui-pill.urgent {
-    background: var(--urgent-wash);
-    color: var(--urgent);
-  }
-  .urgent .words {
-    color: var(--urgent);
-  }
-  .cache.cold {
-    color: var(--cold);
-  }
   .ui-count.ui-solid {
     padding: 0 10px;
     line-height: 22px;
-  }
-  .ui-count.quiet,
-  .ui-count[data-phase='cold'] {
-    font-weight: 400;
   }
   .ui-count.quiet {
     color: inherit;
@@ -324,14 +297,6 @@
     margin-left: var(--gap);
     line-height: var(--strip-facts-h);
   }
-  .fact b {
-    font-weight: 600;
-    color: var(--fg);
-  }
-  .fact.cold {
-    max-width: none;
-    color: var(--cold);
-  }
   .actions {
     flex: none;
     display: flex;
@@ -344,6 +309,22 @@
   }
   .icon {
     display: none;
+  }
+  /* A sign says it: its name is for screen readers and in its tooltip. */
+  .sign .icon {
+    display: inline-flex;
+  }
+  .actions .sign {
+    position: relative;
+    width: var(--control-sm-h);
+    padding: 0;
+  }
+  .sign .text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   /* One line, the state first. The title is on the tab. */
@@ -376,7 +357,7 @@
     color: var(--fg);
   }
   :global([data-density='compact']) .folder {
-    font-weight: 600;
+    font-weight: 500;
   }
   :global([data-density='compact']) .facts {
     order: 4;
@@ -385,14 +366,11 @@
   :global([data-density='compact']) .actions {
     order: 5;
   }
-  :global([data-density='compact']) .ui-count:not(.quiet, [data-phase='cold']) {
+  :global([data-density='compact']) .ui-count[data-phase='last'] {
     font-size: var(--fs-count);
   }
   :global([data-density='compact']) .cache {
     color: var(--fg-muted);
-  }
-  :global([data-density='compact']) .cache.cold {
-    color: var(--cold);
   }
 
   @container (max-width: 1060px) {
@@ -403,18 +381,13 @@
       gap: 0;
     }
   }
-  @container (max-width: 860px) {
-    :global([data-density='compact']) :is(.explain, .label) {
-      display: none;
-    }
-  }
   @container (max-width: 640px) {
     .icon {
       display: inline-flex;
     }
     .actions .ui-btn {
       position: relative;
-      width: var(--control-h);
+      width: var(--control-sm-h);
       padding: 0;
     }
     .actions .text {
@@ -437,10 +410,6 @@
     }
   }
   @container (max-width: 520px) {
-    .explain,
-    .label {
-      display: none;
-    }
     .strip {
       --gap: var(--sp-3);
     }
@@ -452,13 +421,6 @@
     }
   }
   @container (max-width: 300px) {
-    .cache.cold,
-    .cache.cold .ui-count {
-      flex: 0 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
     .words {
       position: absolute;
       width: 1px;

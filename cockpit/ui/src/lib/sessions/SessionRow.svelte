@@ -111,7 +111,6 @@
   .selected .main,
   .selected:hover .main {
     background: var(--row-selected);
-    box-shadow: inset 0 0 0 1px var(--row-edge);
     color: var(--fg);
   }
   .title {
@@ -131,11 +130,5 @@
   .past:hover .meta,
   .past:has(:focus-visible) .meta {
     opacity: 0;
-  }
-  .meta.ice {
-    color: var(--cold);
-  }
-  .selected .meta:not(.ice) {
-    color: var(--fg);
   }
 </style>

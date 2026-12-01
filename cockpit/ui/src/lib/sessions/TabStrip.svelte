@@ -459,7 +459,7 @@
     max-width: none;
     background: transparent;
     font-size: var(--fs-title);
-    font-weight: 600;
+    font-weight: 500;
   }
   .single .ui-tab .tab-main {
     padding-right: calc(var(--control-sm-h) + var(--sp-2));

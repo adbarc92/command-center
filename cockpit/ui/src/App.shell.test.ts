@@ -10,8 +10,8 @@ import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import App from './App.svelte';
 import { appConfig } from './lib/config.svelte';
-import { statusBar } from './lib/shell/statusbar.svelte';
 import { density } from './lib/shell/density.svelte';
+import { palette } from './lib/shell/palette.svelte';
 import { theme } from './lib/shell/theme.svelte';
 import { workbench } from './lib/shell/workbench.svelte';
 
@@ -24,26 +24,18 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  statusBar.clear('test');
-  statusBar.clear('sessions');
 });
 
 describe('App shell: frame', () => {
   it('opens on Sessions, with a top bar, one view in front and a status bar', async () => {
     const { getByTestId, queryByTestId } = render(App);
-    expect(getByTestId('nav-sessions').getAttribute('aria-current')).toBe('page');
+    expect(queryByTestId('nav-sessions')).toBeNull(); // it is in front
     expect(getByTestId('sessions-view').getAttribute('data-active')).toBe('true');
     expect(getByTestId('view-sessions').hidden).toBe(false);
     expect(getByTestId('status-bar')).not.toBeNull();
     expect(getByTestId('sessions-view').closest('main')).not.toBeNull();
     // Nothing else is mounted until it is opened.
     expect(queryByTestId('view-settings')).toBeNull();
-  });
-
-  it('lists Sessions, then Settings, and nothing else', async () => {
-    const { getByTestId } = render(App);
-    const ids = [...getByTestId('nav').querySelectorAll('button')].map((b) => b.getAttribute('data-testid'));
-    expect(ids).toEqual(['nav-sessions', 'nav-settings']);
   });
 
   it('has a top bar with the go-to field, no window buttons of its own, and none of the old HUD wording', async () => {
@@ -60,15 +52,6 @@ describe('App shell: frame', () => {
     await fireEvent.click(getByTestId('nav-sessions')); // as Enter does
     expect([workbench.view, workbench.byPointer]).toEqual(['sessions', false]);
   });
-
-  it('renders status items a view contributes, and they outlive a view switch', async () => {
-    const { getByTestId } = render(App);
-    statusBar.set('test', [{ id: 'a', text: '2 sessions waiting', glyph: 'turn' }]);
-    await waitFor(() => expect(getByTestId('status-left').textContent).toContain('2 sessions waiting'));
-    await fireEvent.click(getByTestId('nav-settings'));
-    await waitFor(() => expect(getByTestId('view-settings')).not.toBeNull());
-    expect(getByTestId('status-left').textContent).toContain('2 sessions waiting');
-  });
 });
 
 describe('App shell: switching views', () => {
@@ -77,12 +60,11 @@ describe('App shell: switching views', () => {
     const sessions = getByTestId('sessions-view'); // the very node; it must survive every switch
 
     await fireEvent.click(getByTestId('nav-settings'));
-    await waitFor(() => expect(getByTestId('nav-settings').getAttribute('aria-current')).toBe('page'));
+    await waitFor(() => expect(getByTestId('view-settings')).not.toBeNull());
     expect(getByTestId('sessions-view')).toBe(sessions);
     expect(sessions.isConnected).toBe(true);
     expect(sessions.getAttribute('data-active')).toBe('false');
     expect(getByTestId('view-sessions').hidden).toBe(true);
-    expect(getByTestId('nav-sessions').hasAttribute('aria-current')).toBe(false);
 
     await fireEvent.click(getByTestId('nav-sessions'));
     await waitFor(() => expect(sessions.getAttribute('data-active')).toBe('true'));
@@ -101,8 +83,6 @@ describe('App shell: switching views', () => {
 
     await fireEvent.click(getByTestId('nav-settings'));
     await waitFor(() => expect(inFront()).toEqual(['view-settings']));
-    const current = [...getByTestId('nav').querySelectorAll('[aria-current]')];
-    expect(current.map((b) => b.getAttribute('data-testid'))).toEqual(['nav-settings']);
 
     await fireEvent.click(getByTestId('nav-sessions'));
     await waitFor(() => expect(inFront()).toEqual(['view-sessions']));
@@ -112,19 +92,6 @@ describe('App shell: switching views', () => {
     const { getByTestId } = render(App);
     await fireEvent.click(getByTestId('nav-settings'));
     await waitFor(() => expect(getByTestId('profiles')).not.toBeNull());
-  });
-
-  it('puts Sessions in front when one of its status items is clicked', async () => {
-    const { getByTestId } = render(App);
-    await fireEvent.click(getByTestId('nav-settings'));
-    await waitFor(() => expect(getByTestId('view-sessions').hidden).toBe(true));
-
-    const onclick = vi.fn();
-    statusBar.set('sessions', [{ id: 'waiting', text: '2 waiting', onclick }]);
-    await waitFor(() => expect(getByTestId('status-left').querySelector('button')).not.toBeNull());
-    await fireEvent.click(getByTestId('status-left').querySelector('button')!);
-    await waitFor(() => expect(getByTestId('view-sessions').hidden).toBe(false));
-    expect(onclick).toHaveBeenCalledOnce();
   });
 });
 
@@ -222,6 +189,44 @@ describe('App shell: the density', () => {
     render(App);
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe('dark'));
     expect(chosen()).toBe('compact');
+  });
+});
+
+describe('App shell: the palette', () => {
+  const chosen = () => document.documentElement.dataset.palette;
+  const choose = (value: string) => {
+    appConfig.value = { ...appConfig.value, ui: { workbench: { palette: value } } };
+  };
+  afterEach(() => {
+    choose('ink');
+    appConfig.loaded = true;
+    appConfig.readFailed = false;
+    palette.apply('ink');
+  });
+
+  it('is the one in Settings, and is remembered for the next time the window opens', async () => {
+    render(App);
+    await appConfig.load();
+    choose('slate');
+    await waitFor(() => expect(chosen()).toBe('slate'));
+    expect(localStorage.getItem('command-center.palette')).toBe('slate');
+    choose('no such thing');
+    await waitFor(() => expect(chosen()).toBeUndefined());
+    expect(localStorage.getItem('command-center.palette')).toBe('ink');
+  });
+
+  it('stays the remembered one until the settings have been read, and while they cannot be', async () => {
+    palette.remember('plum');
+    palette.restore();
+    appConfig.value = { ...appConfig.value, ui: {} };
+    appConfig.loaded = false;
+    render(App);
+    await tick();
+    expect(chosen()).toBe('plum');
+    appConfig.readFailed = true;
+    appConfig.loaded = true;
+    await tick();
+    expect(chosen()).toBe('plum');
   });
 });
 

@@ -1,54 +1,56 @@
 <script lang="ts">
-  // The shell's bottom bar. Views contribute items through the `statusBar` store; the shell
-  // adds the app version on the right.
-  import { version } from '../../../package.json';
+  // The bottom bar: Settings at its left, at the foot of the explorer whether that is there or not, or
+  // the way back from it in the same place; and Next and Return, over the sheet. Its space is always
+  // there, whatever it has to say.
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import SettingsIcon from '@lucide/svelte/icons/settings';
+  import { tick } from 'svelte';
   import { byPointer } from '../sessions/guard';
   import NextReturn from '../sessions/NextReturn.svelte';
-  import StateGlyph from '../sessions/StateGlyph.svelte';
   import { workbench } from './workbench.svelte';
-  import { statusBar, type StatusItem } from './statusbar.svelte';
 
-  interface Props {
-    /** Called with a contributed item's owner just before its own click handler runs, so
-     *  the shell can bring that owner's view to the front. */
-    onactivate?: (owner: string, by: { pointer: boolean }) => void;
-  }
+  const inSettings = $derived(workbench.view === 'settings');
+  const chord = $derived(workbench.store?.prefs.chord('settings') ?? '');
+  /** What is over it begins there. */
+  const left = $derived.by(() => {
+    if (inSettings) return 'var(--settings-nav-w)';
+    return workbench.store?.explorerOpen ? `min(${workbench.store.sidebarWidth}px, 60%)` : '0px';
+  });
 
-  let { onactivate }: Props = $props();
+  let bar: HTMLElement;
 
-  /** The owner is the part of the key before the first colon (see `statusBar.items`). */
-  function activate(event: MouseEvent, i: StatusItem & { key: string }) {
+  async function onclick(event: MouseEvent) {
     const by = { pointer: byPointer(event) };
-    onactivate?.(i.key.slice(0, i.key.indexOf(':')), by);
-    i.onclick?.(by);
+    if (inSettings) return workbench.show('sessions', by);
+    workbench.run('settings', by);
+    const had = bar.contains(document.activeElement);
+    await tick();
+    if (had) bar.querySelector<HTMLElement>('.gear')?.focus();
   }
-
-  const left = $derived(statusBar.items.filter((i) => i.side !== 'right'));
-  const right = $derived(statusBar.items.filter((i) => i.side === 'right'));
 </script>
 
-{#snippet item(i: StatusItem & { key: string })}
-  {#if i.onclick}
-    <button type="button" class="item" title={i.title} data-testid="status-item" data-key={i.key} onclick={(e) => activate(e, i)}>
-      {#if i.glyph}<StateGlyph glyph={i.glyph} size={12} />{/if}
-      <span class="ui-truncate">{i.text}</span>
-    </button>
-  {:else}
-    <span class="item" class:mono={i.mono} title={i.title} data-testid="status-item" data-key={i.key}>
-      {#if i.glyph}<StateGlyph glyph={i.glyph} size={12} />{/if}
-      <span class="ui-truncate">{i.text}</span>
-    </span>
-  {/if}
-{/snippet}
-
-<footer class="statusbar ui-num" aria-label="Status bar" data-testid="status-bar">
-  <div class="group left" data-testid="status-left">
-    {#if workbench.store}<NextReturn store={workbench.store} />{/if}
-    {#each left as i (i.key)}{@render item(i)}{/each}
+<footer class="statusbar ui-num" aria-label="Status bar" data-testid="status-bar" bind:this={bar}>
+  <div class="foot" style:min-width={left}>
+    {#if inSettings}
+      <button type="button" class="ui-icon-btn gear" data-testid="nav-sessions" aria-label="Back to sessions" title="Back to sessions (Escape)" {onclick}>
+        <ArrowLeft size={17} aria-hidden="true" />
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="ui-icon-btn gear"
+        data-testid="nav-settings"
+        aria-label="Settings"
+        aria-keyshortcuts={workbench.store?.prefs.binding('settings').aria || undefined}
+        title={chord ? `Settings (${chord})` : 'Settings'}
+        {onclick}
+      >
+        <SettingsIcon size={17} aria-hidden="true" />
+      </button>
+    {/if}
   </div>
-  <div class="group right" data-testid="status-right">
-    {#each right as i (i.key)}{@render item(i)}{/each}
-    <span class="item version" title="Command Center {version}" data-testid="status-version">v{version}</span>
+  <div class="group" data-testid="status-left">
+    {#if workbench.store}<NextReturn store={workbench.store} />{/if}
   </div>
 </footer>
 
@@ -56,63 +58,25 @@
   .statusbar {
     flex: none;
     display: flex;
-    align-items: stretch;
-    justify-content: space-between;
-    gap: var(--sp-3);
+    align-items: center;
     container: status / inline-size;
     height: var(--statusbar-h);
-    padding: 0 var(--row-inset);
     background: var(--surface-1);
-    border-top: 1px solid var(--border);
     font-size: var(--fs-sm);
     color: var(--fg-muted);
     overflow: hidden;
   }
+  .foot {
+    flex: none;
+    display: flex;
+    padding: 0 calc(var(--row-inset) + var(--row-pad) - 7px);
+  }
   .group {
+    flex: 0 1 auto;
     display: flex;
     align-items: center;
     gap: 2px;
     min-width: 0;
-  }
-  .left {
-    flex: 0 1 auto;
-  }
-  /* Where something is gives way before what there is to do. */
-  .right {
-    flex: 0 100 auto;
-  }
-  .item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    height: calc(var(--statusbar-h) - 8px);
-    padding: 0 var(--sp-2);
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    white-space: nowrap;
-  }
-  .left .item {
-    flex: none;
-  }
-  button.item {
-    cursor: pointer;
-  }
-  button.item:hover {
-    background: var(--surface-3);
-    color: var(--fg);
-  }
-  .item.mono {
-    font-family: var(--font-mono);
-  }
-  .version {
-    flex: none;
-    color: var(--fg-subtle);
-  }
-  @container status (max-width: 1000px) {
-    .right .item:not(.version) {
-      display: none;
-    }
+    padding: 0 calc(var(--gutter) - var(--sp-2));
   }
 </style>
