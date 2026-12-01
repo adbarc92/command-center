@@ -717,7 +717,7 @@
     min-width: 0;
     min-height: 0;
     background: var(--surface-1);
-    overflow: hidden;
+    overflow: clip; /* nothing scrolls it, focus included */
   }
   .sidebar-col {
     flex: none;
@@ -740,7 +740,7 @@
     border-width: 1px 0 0 1px;
     border-top-left-radius: var(--radius-sheet);
     background: var(--surface-0);
-    overflow: hidden;
+    overflow: clip; /* nothing scrolls it, focus included */
   }
   .stage {
     position: relative;
