@@ -69,7 +69,9 @@ export async function mountView(
   const api = fakeApi({ sessions: init.sessions, ptys: init.ptys, now: () => clock.now() });
   Object.assign(api.snapshots, init.snapshots);
   api.live = init.live ?? [];
-  const ids = [...(init.sessions ?? []).map((s) => s.id), ...(init.ptys ?? []).map((p) => p.sessionId)];
+  const running = (init.ptys ?? []).map((p) => p.sessionId);
+  // Only so many are kept, and those that run here are the ones it matters for.
+  const ids = [...(init.sessions ?? []).map((s) => s.id).filter((id) => !running.includes(id)), ...running];
   const views = init.views ?? Object.fromEntries(ids.flatMap((id) => (id ? [[id, 'terminal']] : [])));
   const ui = init.config?.ui ?? {};
   const saved = (ui.sessions ?? {}) as { views?: object };
