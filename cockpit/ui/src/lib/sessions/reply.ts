@@ -6,6 +6,7 @@
 // found, or cannot be found out in time, Enter is not sent and the text stays in the prompt.
 
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import { isMouseReport, isTerminalReply } from './guard';
 import type { Clock, SessionsStore } from './store.svelte';
 import { pasteText } from './terminal';
 import type { LiveSession, LiveStatus, PtyInfo } from './types';
@@ -30,11 +31,13 @@ export const DRAFT_CHARS_MAX = 1_000_000;
 
 // ── the text ─────────────────────────────────────────────────────────────────
 
+/** What Enter does not send at the end of a prompt: after a backslash it begins a line, at a name being typed it takes a suggestion. */
+const GOES_ON = /(?:\\|(?:^|\s)[@/#]\S*)$/;
+
 /** What the agent is given for a text: one message, whatever it ends with. */
 export function replyText(text: string): string {
   const clean = pasteText(text).trimEnd();
-  // After a backslash Enter would begin a line, and at a name being typed take a suggestion.
-  return /(?:\\|(?:^|\s)[@/#]\S*)$/.test(clean) ? `${clean} ` : clean;
+  return GOES_ON.test(clean) ? `${clean} ` : clean;
 }
 
 export type TextProblem = 'empty' | 'command' | 'long';
@@ -69,13 +72,87 @@ export function statusHere(
   return { status: 'unknown', sinceMs: null };
 }
 
+/**
+ * The same, for a reply. An agent that was started by hand in a shell may have been put aside there:
+ * what it would be sent, the shell would run.
+ */
+function statusFor(live: readonly LiveSession[], pty: PtyInfo, own: boolean): LiveStatus {
+  const { status } = statusHere(live, pty);
+  return own || status === 'waiting' ? status : 'unknown';
+}
+
 export type Place = 'none' | 'held' | LiveStatus;
 
 /** What stands at the foot of a conversation. Where an answer is due, that is said before anything else. */
-export function placeOf({ pty, held, live }: { pty: PtyInfo | null; held: boolean; live: readonly LiveSession[] }): Place {
+export function placeOf({
+  pty,
+  own,
+  held,
+  live,
+}: {
+  pty: PtyInfo | null;
+  /** The terminal was started for an agent. */
+  own: boolean;
+  held: boolean;
+  live: readonly LiveSession[];
+}): Place {
   if (!pty?.alive || pty.sessionId === null) return 'none';
-  const { status } = statusHere(live, pty);
+  const status = statusFor(live, pty, own);
   return held && (status === 'idle' || status === 'busy') ? 'held' : status;
+}
+
+// ── the prompt ───────────────────────────────────────────────────────────────
+// A reply joins what is in the terminal's prompt, and that is not to be seen from here. After a `!` it
+// would be run in a shell. So what goes out to a terminal is followed, and what may be left there is
+// taken to be there.
+
+/** What has gone to a prompt and may not have been sent. */
+export interface Unsent {
+  /** When the last of it went. */
+  readonly lastMs: number;
+  /** The end of what was typed, as far as that is known. */
+  readonly tail: string;
+  /** All of it is on one line. */
+  readonly plain: boolean;
+  /** Enter has been pressed after it, and may have done something else than send it. */
+  readonly entered: boolean;
+  /** The agent has been idle, or may have been, while it was there. */
+  readonly sawIdle: boolean;
+}
+
+/** What may be in a prompt once this has gone to it. Null: nothing that is known of. */
+export function promptAfter(prompt: Unsent | null, data: string, { nowMs, status }: { nowMs: number; status: LiveStatus }): Unsent | null {
+  if (data === '' || isTerminalReply(data) || isMouseReport(data)) return prompt;
+  if (data === '\r') return prompt && GOES_ON.test(prompt.tail) ? { ...prompt, lastMs: nowMs, tail: '', plain: false, entered: true } : null;
+  // An agent at work is interrupted by Ctrl+C, and may put back what it was given.
+  if (data === '\x03' && status !== 'busy') return null;
+  // Ctrl+U takes away a line.
+  if (data === '\x15' && (!prompt || prompt.plain)) return null;
+
+  const text = data.replace(/\x1b\[20[01]~/g, '');
+  const before = prompt?.tail ?? '';
+  let tail = before;
+  if (text === '\x7f' || text === '\b') tail = before.slice(0, -1);
+  else if (!text.startsWith('\x1b')) tail = (before + text).slice(-200);
+  return {
+    lastMs: nowMs,
+    tail,
+    plain: (prompt?.plain ?? true) && !/[\x00-\x07\x09-\x1f]/.test(text),
+    entered: false,
+    sawIdle: (prompt?.sawIdle ?? false) || (status !== 'busy' && status !== 'waiting'),
+  };
+}
+
+/**
+ * What may still be there with the agent like this. One that has gone to work since was sent it, or
+ * answered by it; but not one that had nothing to do and no Enter: that went on by itself.
+ */
+export function promptSeen(prompt: Unsent, { status, sinceMs }: ReturnType<typeof statusHere>): Unsent | null {
+  if (status === 'busy') {
+    const since = typeof sinceMs === 'number' && sinceMs > prompt.lastMs;
+    return since && (prompt.entered || !prompt.sawIdle) ? null : prompt;
+  }
+  return status === 'waiting' || prompt.sawIdle ? prompt : { ...prompt, sawIdle: true };
 }
 
 // ── sending ──────────────────────────────────────────────────────────────────
@@ -86,6 +163,8 @@ export type Why =
   /** Another one is being sent. */
   | 'under-way'
   | 'held'
+  /** Something may be in the prompt that the reply would join. */
+  | 'unsent'
   /** The agent could not be looked at, or not in time. */
   | 'late'
   /** It is idle again: in between it was not. */
@@ -105,7 +184,7 @@ export type Outcome =
   /** The operator, the session or the process has gone. No Enter. */
   | { kind: 'gone'; pasted: boolean };
 
-type Port = Pick<SessionsStore, 'api' | 'clock' | 'ptys' | 'live' | 'guardOf' | 'writeNow'>;
+type Port = Pick<SessionsStore, 'api' | 'clock' | 'ptys' | 'live' | 'guardOf' | 'unsentOf' | 'runsOwnAgent' | 'writeNow'>;
 
 export interface Reply {
   ptyId: string;
@@ -135,15 +214,18 @@ async function steps(port: Port, reply: Reply): Promise<Outcome> {
 
   let now = standing(port, reply);
   if (now !== 'idle') return stop(now, false);
+  if (port.unsentOf(ptyId)) return { kind: 'kept', why: 'unsent' };
   const before = await look(port, reply, READ_MS);
   now = standing(port, reply);
   if (now !== 'idle') return stop(now, false);
   if (before === null) return { kind: 'kept', why: 'late' };
   if (before.status !== 'idle') return { kind: 'kept', why: before.status };
+  if (port.unsentOf(ptyId)) return { kind: 'kept', why: 'unsent' };
 
   const pasted = await within(port.clock, WRITE_MS, () => port.writeNow(ptyId, `\x1b[200~${replyText(text)}\x1b[201~`));
   if (pasted === 'refused') return { kind: 'kept', why: 'terminal' };
   if (pasted !== 'sent') return { kind: 'stranded', why: 'write' };
+  const prompt = port.unsentOf(ptyId);
   await wait(port.clock, SETTLE_MS);
 
   now = standing(port, reply);
@@ -154,6 +236,8 @@ async function steps(port: Port, reply: Reply): Promise<Outcome> {
   if (after === null) return { kind: 'stranded', why: 'late' };
   if (after.status !== 'idle') return { kind: 'stranded', why: after.status };
   if (after.sinceMs !== before.sinceMs) return { kind: 'stranded', why: 'changed' };
+  // Something has been added to it.
+  if (port.unsentOf(ptyId) !== prompt) return { kind: 'stranded', why: 'unsent' };
 
   // Nothing is awaited between the last look at it all and this.
   const entered = await within(port.clock, WRITE_MS, () => port.writeNow(ptyId, '\r'));
@@ -168,7 +252,7 @@ function standing(port: Port, { ptyId, sessionId, still }: Reply): Standing {
   const pty = port.ptys.find((p) => p.ptyId === ptyId);
   if (!still() || !pty?.alive || pty.sessionId !== sessionId) return 'gone';
   if (port.guardOf(ptyId)) return 'held';
-  return statusHere([...port.live.values()], pty).status;
+  return statusFor([...port.live.values()], pty, port.runsOwnAgent(ptyId));
 }
 
 /** Reads the live record afresh. Null when that fails, or takes so long that what it says may be over. */
@@ -206,6 +290,8 @@ function wait(clock: Clock, ms: number): Promise<void> {
 export interface DraftNote {
   readonly text: string;
   readonly keeps: boolean;
+  /** It is about unsent text in the prompt, and nothing else. */
+  readonly unsent?: boolean;
 }
 
 interface Draft {
@@ -253,10 +339,14 @@ export class Drafts {
     if (draft) this.#drafts.set(key, { ...draft, note });
   }
 
-  /** It went to the agent. What has been written since stays. */
+  /** It went to the agent. What has been added since is the next one. */
   sent(key: string, text: string): void {
-    if (this.text(key) === text) this.#drafts.delete(key);
-    else this.note(key, null);
+    const draft = this.#drafts.get(key);
+    if (!draft) return;
+    const now = draft.text;
+    const left = now.startsWith(text) ? now.slice(text.length) : now.endsWith(text) ? now.slice(0, -text.length) : now;
+    if (left === '') this.#drafts.delete(key);
+    else this.#drafts.set(key, { ...draft, text: left, note: null });
   }
 
   /** A terminal has gone on with another session: what was written for it comes along. */
