@@ -2,12 +2,14 @@
   // One terminal for one pty. The view mounts a pane for every pty in the store and keeps it
   // mounted while its tab is hidden or the whole view is in the background, so the terminal
   // and its scrollback survive. A hidden pane has no size, so it is never fitted: fitting
-  // happens when the pane becomes visible and when its container changes size.
+  // happens when the pane becomes visible and when its container changes size. One that is covered
+  // by its session's conversation is laid out and fitted as ever, but nothing the operator does
+  // reaches it: the view hides it and makes it inert, and what came on its way before that stops here.
   import { onMount, untrack } from 'svelte';
   import { theme } from '../shell/theme.svelte';
   import { openExternal } from './api';
   import { displayLink, errorText } from './format';
-  import { byPointer, isModifier } from './guard';
+  import { byPointer, isModifier, isTerminalReply } from './guard';
   import GuardOverlay from './GuardOverlay.svelte';
   import { commandFor } from './keys';
   import type { ByPointer, SessionsStore } from './store.svelte';
@@ -19,6 +21,8 @@
     pty: PtyInfo;
     /** Its tab is in front in a group, and the view is in front. */
     visible: boolean;
+    /** Its session's conversation is over it. */
+    covered?: boolean;
     /** Its group has the operator's attention: the keyboard goes to this terminal. */
     focused?: boolean;
     /** A dialog is open over the view. The terminal takes the keyboard once it has closed. */
@@ -30,7 +34,7 @@
     /** Why the last resume failed, if it did. */
     error?: string | null;
   }
-  let { store, pty, visible, focused = true, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
+  let { store, pty, visible, covered = false, focused = true, blocked = false, factory, onresume, onclose, error = null }: Props = $props();
 
   const RESIZE_DEBOUNCE_MS = 80;
 
@@ -44,7 +48,8 @@
   // A plain boolean of its own, so the effect below re-runs when visibility flips and not
   // whenever the expression the parent computes it from is re-evaluated.
   const shown = $derived(visible);
-  const wanted = $derived(visible && focused);
+  const bare = $derived(visible && !covered);
+  const wanted = $derived(bare && focused);
   const guard = $derived(store.guardOf(pty.ptyId));
   /** What is said over the terminal is at the end of it that is further from the cursor. */
   let place = $state<'top' | 'bottom'>('top');
@@ -91,7 +96,11 @@
           ptyId,
           (bytes, parsed) => t.write(bytes, parsed),
           () => {
-            if (!disposed) offInput = t.onInput((data) => store.write(ptyId, data));
+            if (disposed) return;
+            // What a covered terminal answers by itself goes on. Anything else is too late.
+            offInput = t.onInput((data) => {
+              if (!covered || isTerminalReply(data)) store.write(ptyId, data);
+            });
           },
         );
         term = t;
@@ -110,7 +119,9 @@
     observer?.observe(host);
 
     // Something started earlier must not come to the front over a terminal that is in use.
-    const onuse = () => store.noteUse(ptyId);
+    const onuse = () => {
+      if (!covered) store.noteUse(ptyId);
+    };
     for (const type of ['focusin', 'keydown', 'pointerdown', 'paste']) host.addEventListener(type, onuse, true);
     // Held keys never get as far as the widget, nor does text that comes without any. (What gets
     // past that, such as what is pasted, the store drops.)
@@ -140,7 +151,7 @@
   function onheldkey(event: KeyboardEvent) {
     const key = keyName(event);
     const composing = event.isComposing || event.keyCode === 229;
-    const held = store.guardOf(pty.ptyId) !== null;
+    const held = covered || store.guardOf(pty.ptyId) !== null;
     const own = !held && (presses.get(key) ?? (!event.repeat || isModifier(event.key) || !key));
     // macOS says nothing of a key let go of while Command is down.
     if (key && !event.metaKey && !isModifier(event.key)) presses.set(key, own);
@@ -148,7 +159,7 @@
     if (own && !(composing && composition === 'held')) return;
     event.preventDefault();
     event.stopPropagation();
-    if (held) store.guardKey(pty.ptyId, { key: event.key, repeat: event.repeat, composing });
+    if (held && !covered) store.guardKey(pty.ptyId, { key: event.key, repeat: event.repeat, composing });
   }
 
   function onkeyup(event: KeyboardEvent) {
@@ -163,16 +174,16 @@
   function oncomposition(event: CompositionEvent) {
     if (event.type === 'compositionstart') {
       clearTimeout(settling);
-      composition = guard ? 'held' : 'free';
+      composition = guard || covered ? 'held' : 'free';
     }
-    const held = composition === 'held' || (composition === null && guard !== null);
+    const held = composition === 'held' || (composition === null && (guard !== null || covered));
     if (held) event.stopPropagation();
     if (event.type !== 'compositionend') return;
     if (!held) {
       composition = null;
       return;
     }
-    if (event.data) store.guardDrop(pty.ptyId);
+    if (event.data && !covered) store.guardDrop(pty.ptyId);
     // Its text may be put into the field only after this.
     settling = setTimeout(() => {
       composition = null;
@@ -182,7 +193,7 @@
 
   function onheldinput(event: Event) {
     const composed = composition === 'held';
-    if (composition === 'free' || (!composed && !guard)) return;
+    if (composition === 'free' || (!composed && !guard && !covered)) return;
     event.stopPropagation();
     if (composed) return;
     if (event.type === 'input') {
@@ -190,8 +201,17 @@
       return;
     }
     event.preventDefault();
-    store.guardDrop(pty.ptyId);
+    if (!covered) store.guardDrop(pty.ptyId);
   }
+
+  // Covered while something is composed in it, or while it has the keyboard: both end here.
+  $effect(() => {
+    if (!covered) return;
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && host.contains(field)) field.blur();
+    if (composition === 'free') composition = 'held';
+    term?.clearInput?.();
+  });
 
   // Whatever the field was given meanwhile would be sent with the next thing composed.
   let wasHeld = false;
@@ -219,7 +239,7 @@
   /** Not while the operator is typing into something else, which a terminal must not cut short. */
   function mayTakeFocus(): boolean {
     const el = document.activeElement;
-    if (!el || el === document.body || el.closest('[data-testid="terminal-pane"]')) return true;
+    if (!el || el === document.body || el.closest('[data-testid="terminal-pane"], [data-shown="false"]')) return true;
     return !el.closest('[role="dialog"], [role="menu"], input, textarea, select, [contenteditable]');
   }
 
@@ -227,7 +247,7 @@
   // What `fit` reads along the way is untracked, or a change elsewhere in the store would
   // re-run this and pull focus back into the terminal.
   $effect(() => {
-    if (!shown) link = null; // the pointer cannot leave a link that is out of sight
+    if (!bare) link = null; // the pointer cannot leave a link that is out of sight
   });
 
   let focusWanted = false;
@@ -245,7 +265,7 @@
   });
   // Once it has its size.
   $effect(() => {
-    if (shown) findPlace();
+    if (bare) findPlace();
   });
   $effect(() => {
     const withheld = store.focusTick === store.focusWithheld;
@@ -267,8 +287,8 @@
 <!-- A key let go of while the window is not in front is not heard of. -->
 <svelte:window onkeyupcapture={onkeyup} onblur={() => presses.clear()} />
 
-<div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={visible}>
-  <div class="wrap" {onwheel}>
+<div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={bare}>
+  <div class="wrap" class:held={guard !== null} {onwheel}>
     <div class="host" bind:this={host}></div>
     {#if guard}
       <GuardOverlay {store} ptyId={pty.ptyId} {guard} {place} />
@@ -377,7 +397,8 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    padding: var(--sp-2) 0 var(--sp-2) var(--sp-3);
+    /* What a terminal says lines up with what is over it. */
+    padding: var(--sp-2) 0 var(--sp-2) var(--gutter);
   }
   .link {
     position: absolute;
@@ -404,8 +425,13 @@
   .wrap:has(.host:focus-within)::after {
     content: '';
     position: absolute;
-    inset: 0;
+    /* Round as the sheet is. */
+    inset: 0 4px 4px;
     border: 1px solid var(--accent);
+    border-radius: var(--radius-sm);
     pointer-events: none;
+  }
+  .wrap.held:has(.host:focus-within)::after {
+    border-color: transparent; /* the keys go nowhere */
   }
 </style>

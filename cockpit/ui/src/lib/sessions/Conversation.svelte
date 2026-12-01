@@ -29,6 +29,8 @@
   interface Props {
     store: SessionsStore;
     summary: SessionSummary;
+    /** Its tab. */
+    key?: string;
     /** The terminal it runs in here. Null for a past session, and one that runs elsewhere. */
     pty: PtyInfo | null;
     /** Why the last resume failed, if it did. */
@@ -38,7 +40,7 @@
     /** Goes to its terminal. */
     onterminal?: (by: ByPointer) => void;
   }
-  let { store, summary, pty, error = null, place, onterminal }: Props = $props();
+  let { store, summary, key = sessionTab(summary.id), pty, error = null, place, onterminal }: Props = $props();
 
   const MAX_ENTRIES = 2000;
   const MORE_ENTRIES = 400;
@@ -130,7 +132,8 @@
 
   // ── reading ────────────────────────────────────────────────────────────────
   // One read at a time, whatever it is. The transcript at most every two seconds, unless the
-  // operator asks; the agents after it, and now and then while the session works.
+  // operator asks; the agents after it, and now and then while the session works. They can take
+  // seconds, so while it works they are read for a tenth of the time at most.
   const want = { entries: false, agents: false, now: false };
   let busy = false;
   let gone = false;
@@ -138,12 +141,14 @@
   /** A read is being put on screen, and then scrolled to its place. */
   let showing = false;
   let readAt = -Infinity;
+  let agentsDue = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** The last read had fewer entries than were asked for, so there are no more. */
   let exhausted = $state(false);
   let asked = $state(at.asked);
   /** Put what comes in above what is there. */
   let above = false;
+  let asking = $state(false);
 
   // A string, so it is read again when the file changes and not on every re-render.
   const loadKey = $derived(`${summary.storeKey}\n${summary.id}\n${summary.fileMtimeMs}`);
@@ -155,7 +160,11 @@
     });
   });
   $effect(() => {
-    if (!isWorking) return;
+    if (!isWorking) {
+      // What was put off while it worked.
+      void untrack(pump);
+      return;
+    }
     const handle = setInterval(() => {
       if (!isVisible()) return;
       want.agents = true;
@@ -173,22 +182,25 @@
     busy = true;
     try {
       while (!gone && (want.entries || want.agents)) {
-        const wait = want.entries && !want.now ? Math.min(REREAD_MS, readAt + REREAD_MS - performance.now()) : 0;
-        if (wait > 0 && !want.agents) {
-          if (timer) clearTimeout(timer);
-          timer = setTimeout(() => void pump(), wait);
+        if (timer) clearTimeout(timer);
+        const now = performance.now();
+        const wait = !want.entries ? Infinity : want.now ? 0 : Math.min(REREAD_MS, readAt + REREAD_MS - now);
+        const agentsWait = !want.agents ? Infinity : isWorking ? agentsDue - now : 0;
+        if (wait > 0 && agentsWait > 0) {
+          timer = setTimeout(() => void pump(), Math.min(wait, agentsWait));
           break;
         }
-        if (want.entries && wait <= 0) {
-          if (timer) clearTimeout(timer);
+        if (wait <= 0) {
           want.entries = want.now = false;
           want.agents = true;
           readAt = performance.now();
           await readEntries();
-        }
-        if (want.agents && !gone) {
+        } else {
           want.agents = false;
+          const started = performance.now();
           await readAgents();
+          const ended = performance.now();
+          agentsDue = ended + Math.max(AGENTS_MS, 10 * (ended - started));
         }
       }
     } catch (err) {
@@ -199,7 +211,7 @@
   }
 
   async function readEntries() {
-    const key = loadKey;
+    const read = loadKey;
     const count = asked;
     reading = true;
     let list: unknown;
@@ -212,8 +224,8 @@
     } catch (err) {
       failure = reason(err);
     }
-    reading = false;
-    if (gone || key.slice(0, key.lastIndexOf('\n')) !== loadKey.slice(0, loadKey.lastIndexOf('\n'))) return;
+    reading = asking = false;
+    if (gone || read.slice(0, read.lastIndexOf('\n')) !== loadKey.slice(0, loadKey.lastIndexOf('\n'))) return;
     loadError = failure;
     if (failure !== null) return;
     exhausted = count !== null && (list as unknown[]).length < count;
@@ -274,6 +286,7 @@
     if (reading || want.now || !entries) return;
     asked = at.asked = Math.min(MAX_ENTRIES, Math.max(MORE_ENTRIES, entries.length + MORE_ENTRIES));
     above = true;
+    asking = true;
     want.entries = want.now = true;
     void pump();
   }
@@ -517,7 +530,7 @@
   });
 
   // ── who sees it ────────────────────────────────────────────────────────────
-  const inFront = $derived(store.tabGroups.some((group) => group.selected?.key === sessionTab(summary.id)));
+  const inFront = $derived(store.tabGroups.some((group) => group.selected?.key === key));
 
   function isVisible(): boolean {
     if (document.hidden) return false;
@@ -643,6 +656,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex, a11y_mouse_events_have_key_events -->
   <div
     class="body"
+    data-conversation-scroll
     role="region"
     aria-label="Conversation"
     tabindex="0"
@@ -684,7 +698,7 @@
       {/if}
 
       {#if hiddenLines > 0 || canAsk}
-        <button type="button" class="earlier" onclick={showEarlier}>Show earlier messages</button>
+        <button type="button" class="earlier" onclick={showEarlier}>{asking ? 'Reading earlier messages…' : 'Show earlier messages'}</button>
       {:else if entries !== null && asked === MAX_ENTRIES && entries.length >= MAX_ENTRIES}
         <p class="earlier">Only the last {MAX_ENTRIES.toLocaleString('en')} entries are shown.</p>
       {/if}
@@ -755,6 +769,9 @@
     </p>
   {/if}
 
+  <!-- The reply box goes in here, under the conversation and as wide. -->
+  <div class="dock"></div>
+
   {#if target}
     <p class="target" data-testid="link-target">
       Opens {#if target.host}<strong>{target.host}</strong>{' '}{/if}<span class="mono">{target.address}</span>
@@ -812,6 +829,19 @@
       max-height: 100cqh;
       padding: var(--gutter) var(--gutter) var(--gutter) 0;
       overflow: auto;
+    }
+  }
+  .dock {
+    flex: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, var(--talk-w)) minmax(0, 1fr);
+  }
+  .dock > :global(*) {
+    grid-column: 2;
+  }
+  @container talk (min-width: 1000px) {
+    .body:has(.side) ~ .dock {
+      grid-template-columns: minmax(0, 1fr) minmax(0, var(--talk-w)) minmax(calc(var(--agents-w) + var(--gutter)), 1fr);
     }
   }
   .lines {

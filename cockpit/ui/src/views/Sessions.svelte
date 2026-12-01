@@ -5,9 +5,11 @@
   // The shell keeps this view mounted while another one is in front (`active` false), so the
   // terminals keep running; while inactive it neither takes focus nor measures anything.
   //
-  // Every terminal and transcript is mounted here, in one place in the page, and put by CSS where
+  // Every terminal and conversation is mounted here, in one place in the page, and put by CSS where
   // its group is. Moving one between groups never takes it out of the page, where it would lose its
   // scrollback. A group's head has a fixed height, so nothing has to be measured for that.
+  // A session that runs here has both in the same rectangle. Its terminal is laid out also under the
+  // conversation, so that it is never resized by which of them is shown.
   import { onMount, tick, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import Conversation from '../lib/sessions/Conversation.svelte';
@@ -30,6 +32,7 @@
     type ByPointer,
     type Clock,
     type ConfigPort,
+    type SessionView,
     type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
@@ -38,7 +41,7 @@
   import SwitcherPlace from '../lib/sessions/SwitcherPlace.svelte';
   import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
-    import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
+  import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
   import type { SessionSummary } from '../lib/sessions/types';
   import { workbench } from '../lib/shell/workbench.svelte';
 
@@ -141,6 +144,11 @@
     return `left: calc(${left}% + ${x}px); top: calc(${top}% + var(--head-h) + ${y}px); width: calc(${width}% - ${x}px); height: calc(${height}% - var(--head-h) - ${y}px)`;
   }
 
+  /** In a conversation with an agent that runs here, as in its terminal. */
+  function noteUse(group: TabGroupView | undefined) {
+    if (group?.selected?.pty) store?.noteUse(group.selected.pty.ptyId);
+  }
+
   /** The group that is clicked gets the keyboard. */
   function onslotpointer(event: Event, group: TabGroupView | undefined) {
     if (!group || group.focused) return;
@@ -167,7 +175,7 @@
   // words is often not read out.
   const held = $derived.by(() => {
     const tab = active && !covered ? groups.find((g) => g.focused)?.selected : null;
-    return tab?.pty && store?.guardOf(tab.pty.ptyId) ? tab : null;
+    return tab?.pty && store?.guardOf(tab.pty.ptyId) && store.shownView(tab.key) === 'terminal' ? tab : null;
   });
   const dropping = $derived(!!held?.pty && (store?.guardOf(held.pty.ptyId)?.dropped ?? 0) > 0);
   let heldIn: TabView | null = null;
@@ -177,7 +185,8 @@
     untrack(() => {
       // Let go of, and not just left.
       const here = groups.find((g) => g.focused)?.selected;
-      released = !now && heldIn && here?.key === heldIn.key ? `Keys go to “${heldIn.title}” again.` : '';
+      const free = !!here?.pty && !store?.guardOf(here.pty.ptyId);
+      released = !now && free && heldIn && here.key === heldIn.key ? `Keys go to “${heldIn.title}” again.` : '';
       heldIn = now;
     });
   });
@@ -191,7 +200,47 @@
     });
   });
 
-  // ── transcripts ────────────────────────────────────────────────────────────
+  // ── the keyboard in a conversation ─────────────────────────────────────────
+  // As with a terminal, which takes it itself: when it comes to the front, and whenever it is chosen.
+  const talking = $derived.by(() => {
+    const tab = active && !covered ? groups.find((g) => g.focused)?.selected : null;
+    return tab?.kind === 'session' && tab.pty && tab.summary && store?.shownView(tab.key) === 'conversation' ? tab.key : null;
+  });
+  let focusWanted: string | null = null;
+  $effect(() => {
+    const withheld = store?.focusTick === store?.focusWithheld;
+    if (talking === null || !withheld) focusWanted = talking;
+  });
+  $effect(() => {
+    void store?.focusTick;
+    if (!talking || blocked || focusWanted !== talking) return;
+    focusWanted = null;
+    void tick().then(() => {
+      const el = document.activeElement;
+      const slot = conversationInFront();
+      if (!slot || slot.contains(el)) return;
+      const gone = el?.closest('[data-testid="terminal-pane"], [data-shown="false"]');
+      if (!gone && el?.closest('[role="dialog"], [role="menu"], input, textarea, select, [contenteditable]')) return;
+      focusFront();
+    });
+  });
+
+  /** The conversation that is shown in the group in focus. */
+  function conversationInFront(): HTMLElement | null {
+    const group = store?.history ? null : groups.find((g) => g.focused);
+    const key = group?.selected?.key;
+    const slots = key ? root.querySelectorAll<HTMLElement>('[data-conversation][data-shown="true"]') : [];
+    return [...slots].find((el) => el.dataset.conversation === key) ?? null;
+  }
+
+  /** The conversation in front has the keyboard where it scrolls, and never in its reply box. */
+  function focusFront() {
+    const scroller = conversationInFront()?.querySelector<HTMLElement>('[data-conversation-scroll]');
+    if (scroller) scroller.focus({ preventScroll: true });
+    else focusTabs();
+  }
+
+  // ── conversations ──────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
   // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
   // each stays with the summary it was last seen with, so it reads nothing while out of sight.
@@ -208,16 +257,17 @@
   const transcripts = $derived.by(() => {
     const open = new Map<string, SessionSummary>();
     for (const t of store?.tabViews ?? []) {
-      if (t.kind === 'session' && !t.pty && t.summary) open.set(t.key, t.summary);
+      // Under its terminal it is kept as well.
+      if (t.kind === 'session' && t.summary && (!t.pty || store!.canConverse(t.key))) open.set(t.key, t.summary);
     }
-    const fronts = [...byTab.keys()].filter((key) => open.has(key));
+    const fronts = [...byTab.keys()].filter((key) => open.has(key) && store!.shownView(key) === 'conversation');
     recent = recent.filter((key) => !fronts.includes(key) && open.has(key));
     recent = [...recent, ...fronts].slice(-TRANSCRIPTS_KEPT);
     for (const key of [...seenSummary.keys()]) if (!recent.includes(key)) seenSummary.delete(key);
     for (const key of fronts) seenSummary.set(key, open.get(key)!);
     // In an order of their own: moving an element in the page would lose its scroll position.
     return recent
-      .map((key) => ({ key, group: byTab.get(key), summary: seenSummary.get(key) ?? open.get(key)! }))
+      .map((key) => ({ key, group: fronts.includes(key) ? byTab.get(key) : undefined, summary: seenSummary.get(key) ?? open.get(key)! }))
       .sort((a, b) => (a.key < b.key ? -1 : 1));
   });
 
@@ -239,6 +289,13 @@
     const tab = sessionInFront();
     return !!tab?.summary && !tab.pty?.alive && store!.resumeProfile(tab.summary) !== null;
   }
+  function canToggleView(): boolean {
+    const tab = sessionInFront();
+    return !!tab?.pty && (store!.shownView(tab.key) === 'conversation' || store!.canConverse(tab.key));
+  }
+  /** Shows one of a session's two, and gives it the keyboard. */
+  const showView = (key: string, view: SessionView, by: ByPointer) => void go(by, (s) => s.setView(key, view, by));
+  const replyBox = () => conversationInFront()?.querySelector<HTMLElement>('[data-reply]') ?? null;
   function canSetAside(): boolean {
     const tab = sessionInFront();
     return !!tab && store!.standing(tab.sessionId).need !== null;
@@ -275,6 +332,14 @@
       },
     },
     details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },
+    toggleView: {
+      can: canToggleView,
+      run: ({ pointer }) => {
+        const { key } = sessionInFront()!;
+        showView(key, store!.shownView(key) === 'terminal' ? 'conversation' : 'terminal', { pointer });
+      },
+    },
+    reply: { can: () => replyBox() !== null, run: () => replyBox()?.focus() },
     history: {
       can: ready,
       run: ({ pointer }) => {
@@ -296,9 +361,11 @@
     },
     leave: {
       can: ready,
-      run: ({ event }) => {
+      run: ({ event, pointer }) => {
         if (event) store?.noteBrowsing();
-        focusTabs();
+        // Nobody's command: something has gone to what is in front (see `goTo`).
+        if (!event && pointer === undefined) focusFront();
+        else focusTabs();
       },
     },
     explorer: {
@@ -439,13 +506,15 @@
         {#each store.ptys as pty (pty.ptyId)}
           {@const summary = pty.sessionId ? store.byId.get(pty.sessionId) : undefined}
           {@const group = byPty.get(pty.ptyId)}
+          {@const under = !!group?.selected && store.shownView(group.selected.key) === 'conversation'}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="slot"
             class:away={!group}
-            inert={covered}
+            class:covered={under}
+            inert={covered || under}
             style={slotStyle(group)}
-            role={group ? 'tabpanel' : undefined}
+            role={group && !under ? 'tabpanel' : undefined}
             aria-label={group?.selected?.title}
             onpointerdowncapture={(e) => onslotpointer(e, group)}
             onfocusin={(e) => onslotfocus(e, group)}
@@ -455,6 +524,7 @@
               {pty}
               factory={terminalFactory}
               visible={active && !covered && !!group}
+              covered={under}
               focused={group?.focused ?? false}
               {blocked}
               error={pty.sessionId ? (store.tabErrors[`s:${pty.sessionId}`] ?? null) : null}
@@ -473,16 +543,26 @@
             style={slotStyle(t.group)}
             role={t.group ? 'tabpanel' : undefined}
             aria-label={t.group?.selected?.title}
+            data-conversation={t.key}
             data-shown={!!t.group}
-            onpointerdowncapture={(e) => onslotpointer(e, t.group)}
-            onfocusin={(e) => onslotfocus(e, t.group)}
+            onpointerdowncapture={(e) => {
+              noteUse(t.group);
+              onslotpointer(e, t.group);
+            }}
+            onkeydowncapture={() => noteUse(t.group)}
+            onfocusin={(e) => {
+              noteUse(t.group);
+              onslotfocus(e, t.group);
+            }}
           >
             <Conversation
               {store}
               summary={t.summary}
-              pty={null}
+              key={t.key}
+              pty={store.viewOf(t.key)?.pty ?? null}
               error={store.tabErrors[t.key] ?? null}
               place={placeOf(t.summary.id)}
+              onterminal={(by) => showView(t.key, 'terminal', by)}
             />
           </div>
         {/each}
@@ -537,7 +617,7 @@
                 {/if}
               </div>
             </div>
-          {:else if tab.kind === 'session' && !tab.pty && !tab.summary}
+          {:else if tab.kind === 'session' && !tab.summary && store.shownView(tab.key) === 'conversation'}
             <p class="slot loading ui-subtle" style={slotStyle(group)}>Reading sessions…</p>
           {/if}
         {/each}
@@ -662,17 +742,6 @@
     background: var(--surface-0);
     overflow: hidden;
   }
-  /* What a terminal says lines up with what is over it, and its focus ring is round as the sheet is. */
-  .slot :global([data-testid='terminal-pane'] > .wrap) {
-    padding-left: var(--gutter);
-  }
-  .slot :global([data-testid='terminal-pane'] > .wrap::after) {
-    inset: 0 4px 4px;
-    border-radius: var(--radius-sm);
-  }
-  .slot :global([data-testid='terminal-pane']:has([data-testid='guard']) > .wrap::after) {
-    border-color: transparent; /* the keys go nowhere */
-  }
   .stage {
     position: relative;
     flex: 1;
@@ -685,6 +754,9 @@
   }
   .slot.away {
     inset: 0;
+    visibility: hidden;
+  }
+  .slot.covered {
     visibility: hidden;
   }
   .problem {

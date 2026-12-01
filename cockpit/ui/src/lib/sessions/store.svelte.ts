@@ -24,8 +24,13 @@
 // Attention   `standings` says where every session that is running stands, and `sections` puts
 //             them in order (attention.ts). Next and Return walk those that wait (walk.ts); back,
 //             forward and most-recent switching go by where the operator has been (trail.ts).
+// Views       A session with a terminal here shows that or its conversation (`shownView`). A new one
+//             starts with its terminal and only offers the other; one that was resumed or that this
+//             window came back to starts with its conversation. Nothing but the operator's choice,
+//             kept per session, changes it while there is something to choose.
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
-//             until the operator lets them through (guard.ts). Nothing held is ever sent.
+//             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
+//             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
 
 import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
@@ -111,6 +116,8 @@ const DEFAULT_SIZE = { cols: 100, rows: 30 };
 const DEFAULT_COLUMN_PX = 7.8;
 /** Sessions remembered as set aside. */
 const ASIDE_MAX = 200;
+/** Sessions whose view is remembered as chosen by hand. */
+const VIEWS_MAX = 200;
 /** Where the sizes of running terminals outlive a reload of the window. */
 const SIZES_KEY = 'command-center.pty-sizes';
 /** Where the sessions that terminals have moved to, and the tabs, outlive a reload of the window. */
@@ -161,6 +168,8 @@ interface SessionsUiState {
   collapsedSections: string[];
   /** When each session was set aside. */
   aside: Record<string, number>;
+  /** What was chosen by hand to be shown of each session. */
+  views: Record<string, SessionView>;
   layout: Layout;
   /** What is in `layout`, as versions without groups read it. */
   openTabs: string[];
@@ -226,6 +235,7 @@ interface Hosted {
 }
 
 interface Remembered extends Pick<SessionsUiState, 'openTabs' | 'selectedTab'> {
+  views: [string, SessionView][];
   hosts: Record<string, Hosted>;
   /** Null when there is none, as in what a version without groups remembered. */
   layout: Layout | null;
@@ -307,6 +317,9 @@ export type TabView =
     }
   | { kind: 'terminal'; key: string; title: string; pty: PtyInfo };
 
+/** What a session with a terminal here shows of itself. */
+export type SessionView = 'conversation' | 'terminal';
+
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
 
@@ -317,8 +330,17 @@ function asTimes(value: unknown): [string, number][] {
   return Object.entries(value).filter((e): e is [string, number] => Number.isFinite(e[1])).slice(-ASIDE_MAX);
 }
 
+function asViews(value: unknown): [string, SessionView][] {
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).filter((e): e is [string, SessionView] => e[1] === 'conversation' || e[1] === 'terminal');
+}
+
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+function without<T>(set: ReadonlySet<T>, item: T): ReadonlySet<T> {
+  return set.has(item) ? new Set([...set].filter((x) => x !== item)) : set;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -328,6 +350,17 @@ function clamp(n: number, lo: number, hi: number): number {
 /** The summary of a file that could not be read, or had nothing in it: only its name is known. */
 function unread(s: SessionSummary): boolean {
   return !s.projectDir && s.title === null && s.startedAtMs === null && s.lastEntry === null;
+}
+
+/** Stop reasons after which the agent goes on by itself. */
+const GOES_ON: readonly (string | null)[] = [null, 'tool_use', 'pause_turn'];
+
+/** Whether the agent has ended a turn of this session, with the last thing it wrote or before that. */
+function hasEndedTurn(s: SessionSummary, live: LiveSession | null): boolean {
+  if (!GOES_ON.includes(s.lastStopReason)) return true;
+  // An interrupted one has no reason. Idle since before it was asked anything says nothing.
+  const asked = s.lastEntry !== null && s.lastEntry !== 'other';
+  return asked && live?.status === 'idle' && (live.statusSinceMs ?? -Infinity) >= s.lastActivityMs;
 }
 
 /** Which of two transcripts of one session to show. Total, so the scan order does not matter. */
@@ -354,13 +387,14 @@ function readSizes(): Map<string, TerminalSize> {
 }
 
 function readRemembered(): Remembered {
-  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null, layout: null };
+  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null, layout: null, views: [] };
   const textOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
   try {
     const saved = JSON.parse(sessionStorage.getItem(HOSTS_KEY) ?? '{}') as Partial<Record<keyof Remembered, unknown>>;
     remembered.openTabs = asStringArray(saved.openTabs);
     if (typeof saved.selectedTab === 'string') remembered.selectedTab = saved.selectedTab;
     remembered.layout = readLayout(saved.layout, isTabKey);
+    remembered.views = Array.isArray(saved.views) ? asViews(Object.fromEntries(saved.views.filter(Array.isArray))) : [];
     for (const [ptyId, h] of Object.entries((saved.hosts ?? {}) as Record<string, Hosted | null>)) {
       const valid = h && textOrNull(h.sessionId) && textOrNull(h.title) && textOrNull(h.left);
       if (valid && (h.plain === null || textOrNull(h.plain?.title))) remembered.hosts[ptyId] = h;
@@ -435,6 +469,12 @@ export class SessionsStore {
   #recent = $state.raw<readonly string[]>([]);
   /** When the operator set each session aside. Some may have gone on since. */
   #aside = $state.raw<ReadonlyMap<string, number>>(new Map());
+  /** What was chosen by hand for each session, the latest choice last. */
+  #views = $state.raw<ReadonlyMap<string, SessionView>>(new Map());
+  /** Terminals that show themselves until the operator chooses, whatever is kept for their session. */
+  #terminalFirst = $state.raw<ReadonlySet<string>>(new Set());
+  /** Terminals whose session is new and has not ended its first turn. */
+  #firstTurn = $state.raw<ReadonlySet<string>>(new Set());
   #networkPrompts = $state.raw<NetworkPrompt[]>([]);
   #resumePrompts = $state.raw<ResumePrompt[]>([]);
   /** When the last terminal here that ran a session ended, or moved on to another session. */
@@ -751,6 +791,76 @@ export class SessionsStore {
     return this.#resolveTab(key);
   }
 
+  // ── conversation or terminal ───────────────────────────────────────────────
+
+  /** Whether a session has a conversation to show: it can be read, and a new one has ended a turn. */
+  canConverse(key: string): boolean {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session' || !tab.summary || unread(tab.summary)) return false;
+    return !tab.pty?.alive || !this.#firstTurn.has(tab.pty.ptyId);
+  }
+
+  /** Which of the two a tab shows. A session without a terminal here has only its conversation. */
+  shownView(key: string): SessionView {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session') return 'terminal';
+    if (!tab.pty) return 'conversation';
+    if (this.#terminalFirst.has(tab.pty.ptyId) || this.#views.get(tab.sessionId) === 'terminal') return 'terminal';
+    // Before the first scan there is nothing to read yet, and no terminal that would give way to it.
+    return this.canConverse(key) || !this.ready ? 'conversation' : 'terminal';
+  }
+
+  /** Whether to point out that a session showing its terminal has a conversation now. */
+  offersConversation(key: string): boolean {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session' || !tab.pty || !this.#terminalFirst.has(tab.pty.ptyId)) return false;
+    return this.#views.get(tab.sessionId) !== 'terminal' && this.canConverse(key);
+  }
+
+  /**
+   * The operator's choice for a session with a terminal here. If it is on screen, the keyboard goes
+   * to what is shown; to a terminal, unless by mouse, that is an arrival like any other.
+   */
+  setView(key: string, view: SessionView, { pointer = false }: ByPointer = {}): void {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session' || !tab.pty) return;
+    if (view === 'conversation' && !this.canConverse(key)) return;
+    const { ptyId } = tab.pty;
+    const before = this.shownView(key);
+    this.#terminalFirst = without(this.#terminalFirst, ptyId);
+    const views = new Map(this.#views);
+    views.delete(tab.sessionId);
+    this.#views = new Map([...views, [tab.sessionId, view] as const].slice(-VIEWS_MAX));
+    this.#persist();
+    if (this.history || !shownTabs(this.layout).includes(key)) return;
+    this.#arrive(selectTab(this.layout, key), { how: 'side', pointer });
+    if (view === 'terminal' && before !== view && !pointer && this.#alive(ptyId)) {
+      // Keys that are held stay so, whatever has been answered since.
+      if (this.guards.has(ptyId)) this.#setGuard(ptyId, hold(this.#clock.now()));
+      else this.#holdIfAsked(tab.sessionId, tab.pty);
+    }
+  }
+
+  /** After each poll: the new sessions here that have ended their first turn. */
+  #settleTurns(): void {
+    for (const ptyId of this.#firstTurn) {
+      const pty = this.ptys.find((p) => p.ptyId === ptyId);
+      const summary = pty?.sessionId ? this.byId.get(pty.sessionId) : undefined;
+      if (summary && !hasEndedTurn(summary, this.#liveOf(summary.id, pty))) continue;
+      if (summary || !pty) this.#firstTurn = without(this.#firstTurn, ptyId);
+    }
+  }
+
+  /** At the first scan: what was running here and cannot be read shows its terminal from now on. */
+  #settleAttached(): void {
+    const front = this.inFront;
+    const before = front === null ? null : this.shownView(front);
+    const silent = this.ptys.filter((p) => p.sessionId && !this.canConverse(sessionTab(p.sessionId)));
+    this.#terminalFirst = new Set([...this.#terminalFirst, ...silent.map((p) => p.ptyId)]);
+    this.ready = true;
+    if (front !== null && before === 'conversation' && this.shownView(front) === 'terminal') this.#guardArrival(null, false);
+  }
+
   #resolveTabs(keys: readonly string[]): TabView[] {
     return keys.map((key) => this.#resolveTab(key)).filter((t): t is TabView => t !== null);
   }
@@ -926,7 +1036,8 @@ export class SessionsStore {
       this.scanError = `Could not read sessions: ${errorText(err)}`;
     } finally {
       this.#polling = false;
-      this.ready = true;
+      this.#settleTurns();
+      if (!this.ready) this.#settleAttached();
       this.now = this.#clock.now();
       this.#settleAside();
     }
@@ -987,6 +1098,7 @@ export class SessionsStore {
     const live = new Map((list ?? []).map((r) => [r.sessionId, r]));
     if (JSON.stringify([...live]) !== JSON.stringify([...this.live])) this.live = live;
     if (list) this.#followLive(list);
+    this.#settleTurns();
   }
 
   /** Moves each running terminal to the session that is now running in it. */
@@ -1065,13 +1177,47 @@ export class SessionsStore {
     // Of several terminals claiming one session, the tab shows one; the others take no tab with them.
     const shown = changes.filter(({ pty }) => !pty.sessionId || this.hostBySession.get(pty.sessionId)?.ptyId === pty.ptyId);
     for (const { pty } of changes) this.#noteEnded(pty);
+    const front = this.inFront;
+    const covered = front !== null && this.shownView(front) === 'conversation';
+    const views = shown.map(({ pty, sessionId }) => ({ pty, sessionId, was: this.shownView(this.#tabOf(pty)) }));
     this.ptys = this.ptys.map((p) => (byPty.has(p.ptyId) ? { ...p, ...byPty.get(p.ptyId) } : p));
+    this.#moveViews(views);
     this.#moveTabs(new Map(shown.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
     // A past session that a terminal here has gone on with is not for the next one to replace.
     const { previewTab } = this;
     if (previewTab !== null && this.#resolveTab(previewTab)?.pty) this.#arrange(keepTab(this.layout, previewTab));
+    // A terminal that comes to the front by itself, from under a conversation, is sent nothing.
+    const pty = covered && this.inFront !== null && this.shownView(this.inFront) === 'terminal' ? this.#resolveTab(this.inFront)?.pty : null;
+    if (pty?.alive && shouldHold({ mode: this.prefs.guard, pointer: false, awaitsAnswer: true })) {
+      this.#setGuard(pty.ptyId, hold(this.#clock.now()));
+    }
+    this.#persist();
     this.#remember();
   }
+
+  /** Choices go with the terminals. What each shows stays, as far as its new session has that. */
+  #moveViews(moves: readonly { pty: PtyInfo; sessionId: string | null; was: SessionView }[]): void {
+    const chosen = moves.map(({ pty }) => (pty.sessionId ? this.#views.get(pty.sessionId) : undefined));
+    const views = new Map(this.#views);
+    for (const { pty } of moves) if (pty.sessionId) views.delete(pty.sessionId);
+    for (const [i, { pty, sessionId, was }] of moves.entries()) {
+      const summary = sessionId ? this.byId.get(sessionId) : undefined;
+      const old = !!summary && (hasEndedTurn(summary, this.#liveOf(summary.id, pty)) || (summary.startedAtMs ?? Infinity) < pty.startedAtMs);
+      this.#firstTurn = sessionId && !old ? new Set([...this.#firstTurn, pty.ptyId]) : without(this.#firstTurn, pty.ptyId);
+      if (!sessionId) {
+        this.#terminalFirst = without(this.#terminalFirst, pty.ptyId);
+      } else if (was === 'conversation' && this.canConverse(sessionTab(sessionId))) {
+        this.#terminalFirst = without(this.#terminalFirst, pty.ptyId);
+        views.delete(sessionId);
+        if (chosen[i] === 'conversation') views.set(sessionId, 'conversation');
+      } else {
+        this.#terminalFirst = new Set([...this.#terminalFirst, pty.ptyId]);
+        if (chosen[i] === 'terminal') views.set(sessionId, 'terminal');
+      }
+    }
+    this.#views = new Map([...views].slice(-VIEWS_MAX));
+  }
+
   /** No terminal here runs its session any more. What it wrote until now was its own. */
   #noteEnded(pty: PtyInfo): void {
     if (pty.sessionId) this.#endedAt = new Map(this.#endedAt).set(pty.sessionId, this.#clock.now());
@@ -1265,16 +1411,18 @@ export class SessionsStore {
 
   /**
    * What a terminal widget sends. Dropped once the process has ended, and, but for what the
-   * terminal answers by itself, while its keys are held: whichever way it came in.
+   * terminal answers by itself, while its keys are held: whichever way it came in. False when it
+   * was dropped.
    */
-  write(ptyId: string, data: string): void {
-    if (!this.#alive(ptyId)) return;
+  write(ptyId: string, data: string): boolean {
+    if (!this.#alive(ptyId)) return false;
     const guard = this.guards.get(ptyId);
     if (guard && !isTerminalReply(data)) {
       if (!isMouseReport(data)) this.#setGuard(ptyId, dropInput(guard, this.#clock.now()));
-      return;
+      return false;
     }
     this.#inOrder(ptyId, () => this.api.ptyWrite(ptyId, data));
+    return true;
   }
 
   /** A terminal widget was measured. Remembered as the size the next pty starts with. */
@@ -1393,6 +1541,8 @@ export class SessionsStore {
     } finally {
       if (sessionId) this.#launching.delete(sessionId);
     }
+    this.#terminalFirst = new Set([...this.#terminalFirst, info.ptyId]);
+    if (sessionId) this.#firstTurn = new Set([...this.#firstTurn, info.ptyId]);
     this.#unhide(cwd);
     this.#openStarted(this.#tabOf(info), at);
   }
@@ -1465,6 +1615,8 @@ export class SessionsStore {
     this.#channels.delete(ptyId);
     this.#sizes.delete(ptyId);
     this.#follows.delete(ptyId);
+    this.#terminalFirst = without(this.#terminalFirst, ptyId);
+    this.#firstTurn = without(this.#firstTurn, ptyId);
     this.#setGuard(ptyId, null);
     // A tab with nothing left to show closes: a plain terminal, or a session never written.
     const key = this.#tabOf(pty);
@@ -1809,8 +1961,13 @@ export class SessionsStore {
     const pty = view?.pty;
     if (!view || !pty?.alive) return;
     if (pointer) return this.#setGuard(pty.ptyId, null);
-    if (key === before) return;
-    const awaitsAnswer = view.kind === 'session' && this.#liveOf(view.sessionId, pty)?.status === 'waiting';
+    if (key === before || this.shownView(view.key) === 'conversation') return;
+    this.#holdIfAsked(view.kind === 'session' ? view.sessionId : null, pty);
+  }
+
+  #holdIfAsked(sessionId: string | null, pty: PtyInfo): void {
+    const awaitsAnswer = sessionId !== null && this.#liveOf(sessionId, pty)?.status === 'waiting';
+    const pointer = false;
     if (shouldHold({ mode: this.prefs.guard, pointer, awaitsAnswer })) this.#setGuard(pty.ptyId, hold(this.#clock.now()));
   }
 
@@ -1937,6 +2094,13 @@ export class SessionsStore {
     this.collapsed = new Set(asStringArray(saved.collapsed));
     this.collapsedSections = new Set(asStringArray(saved.collapsedSections));
     this.#aside = new Map([...asTimes(saved.aside), ...this.#aside]);
+    const views = new Map(asViews(saved.views).slice(-VIEWS_MAX));
+    // Later choices are kept for longer.
+    for (const [id, view] of [...(remembered?.views ?? []), ...this.#views]) {
+      views.delete(id);
+      views.set(id, view);
+    }
+    this.#views = new Map([...views].slice(-VIEWS_MAX));
 
     const savedTabs = asStringArray(saved.openTabs).filter(isTabKey);
     const rememberedTabs = (remembered?.openTabs ?? []).filter(isTabKey);
@@ -1969,6 +2133,7 @@ export class SessionsStore {
       collapsed: [...this.collapsed],
       collapsedSections: [...this.collapsedSections],
       aside: Object.fromEntries(this.#aside),
+      views: Object.fromEntries(this.#views),
       layout: this.layout,
       openTabs: this.tabs,
       selectedTab: this.selectedTab,
@@ -1986,7 +2151,8 @@ export class SessionsStore {
       const follow = this.#follows.get(ptyId);
       hosts[ptyId] = { sessionId, title, plain: follow?.plain ?? null, left: follow?.left ?? null };
     }
-    const remembered: Remembered = { hosts, openTabs: this.tabs, selectedTab: this.selectedTab, layout: this.layout };
+    const { tabs: openTabs, selectedTab, layout } = this;
+    const remembered: Remembered = { hosts, openTabs, selectedTab, layout, views: [...this.#views] };
     try {
       sessionStorage.setItem(HOSTS_KEY, JSON.stringify(remembered));
     } catch {

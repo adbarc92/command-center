@@ -64,6 +64,39 @@ function isParagraph(block: string): boolean {
   return block.split('\n').every((line) => !/^(?:\s|[#>|]|[-*+]\s|\d+[.)]\s|`{3}|~{3}|[-=*_]{3,}$|[|:\s-]+$)/.test(line));
 }
 
+// ── what the operator said ────────────────────────────────────────────────────
+
+/** Blocks that the agent's program puts around its own words in an operator's message. */
+const ATTACHED = /[ \t]*<(ide_opened_file|ide_selection|browser_instruction|system-reminder)>/y;
+
+/** A message without whole blocks of those. One that is not closed, not on a line of its own or in code stays. */
+export function ownWords(text: string): string {
+  const kept: string[] = [];
+  const unclosed = new Set<string>();
+  let removed = false;
+  let fenced = false;
+  let from = 0;
+  while (from < text.length) {
+    ATTACHED.lastIndex = from;
+    const name = fenced ? undefined : ATTACHED.exec(text)?.[1];
+    const close = name === undefined || unclosed.has(name) ? -1 : text.indexOf(`</${name}>`, from);
+    if (close >= 0) {
+      removed = true;
+      from = close + name!.length + 3;
+      if (text[from] === ' ') from++;
+      continue;
+    }
+    if (name !== undefined) unclosed.add(name);
+    const end = text.indexOf('\n', from);
+    const line = text.slice(from, end < 0 ? text.length : end + 1);
+    if (/^ {0,3}(?:`{3}|~{3})/.test(line)) fenced = !fenced;
+    kept.push(line);
+    from += line.length;
+  }
+  if (!removed) return text;
+  return kept.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 // ── how a turn ended ─────────────────────────────────────────────────────────
 
 const ENDINGS: Record<Exclude<Ending, 'finished' | null>, { word: string; line: string }> = {
@@ -97,7 +130,7 @@ export function agentState(
   if (agent.finished !== false) return none;
   const last = numberOf(agent.lastMs);
   if (!session.running || (last !== null && session.sinceMs !== null && last < session.sinceMs)) {
-    return { working: false, words: 'Not finished' };
+    return { working: false, words: 'Did not finish' };
   }
   if (last === null || session.nowMs - last >= ANSWER_QUIET_MS) return none;
   const started = numberOf(agent.startedMs);

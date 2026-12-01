@@ -6,7 +6,7 @@
   import { absoluteTime } from './format';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import SummaryCard from './SummaryCard.svelte';
-  import { endingWords, firstLine, reason, shortTime, shownError, UNIT_PARTS, type TalkView } from './talk';
+  import { endingWords, firstLine, ownWords, reason, shortTime, shownError, UNIT_PARTS, type TalkView } from './talk';
   import type { Turn } from './turns';
   import WorkFold from './WorkFold.svelte';
 
@@ -24,13 +24,16 @@
   const LONG_CHARS = 1200;
   const LONG_LINES = 14;
 
+  /** What is shown for a message. */
+  const wordsOf = (text: string) => (text ? ownWords(text) || '(attached context)' : '(no text)');
+
   const key = $derived(`t:${turn.key}`);
   const open = $derived(last || view.open(key));
   const count = $derived(view.shown(key, turn.items.length));
   const hidden = $derived(turn.items.length - count);
   const items = $derived(open ? turn.items.slice(-count) : []);
   const ending = $derived(endingWords(turn.ending));
-  const title = $derived(turn.said ? firstLine(turn.said.text) || 'A message without text' : 'The rest of an earlier turn');
+  const title = $derived(turn.said ? firstLine(wordsOf(turn.said.text)) : 'The rest of an earlier turn');
   const time = $derived(shortTime(turn.said?.atMs ?? null, view.nowMs));
   const { whenNear, keepPlace } = $derived(view);
 
@@ -48,15 +51,14 @@
 <!-- Markdown for the operator's own prose; what was typed as a command is shown as it is. -->
 {#snippet said(part: { key: string; text: string }, caption: string | null, atMs: number | null)}
   {@const fold = `s:${part.key}`}
-  {@const long = isLong(part.text)}
+  {@const words = wordsOf(part.text)}
+  {@const long = isLong(words)}
   {@const expanded = view.open(fold)}
   <div class="said" data-testid="said" data-anchor={part.key}>
-    {#if isTyped(part.text) && !long}
-      <div class="typed">{displayText(part.text)}</div>
-    {:else if part.text}
-      <div class="bubble md" class:cut={long && !expanded}><MarkdownBlock text={part.text} {whenNear} {keepPlace} /></div>
+    {#if isTyped(words) && !long}
+      <div class="typed">{displayText(words)}</div>
     {:else}
-      <div class="bubble none">A message without text</div>
+      <div class="bubble md" class:cut={long && !expanded}><MarkdownBlock text={words} {whenNear} {keepPlace} /></div>
     {/if}
     {#if long}
       <button type="button" class="ui-btn ghost small" aria-expanded={expanded} onclick={() => view.toggle(fold)}>
@@ -199,9 +201,6 @@
     background: var(--said-bg);
     color: var(--said-ink);
     overflow-wrap: anywhere;
-  }
-  .bubble.none {
-    color: var(--fg-muted);
   }
   .bubble.cut {
     max-height: 15em;

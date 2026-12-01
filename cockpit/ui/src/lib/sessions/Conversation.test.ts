@@ -361,6 +361,17 @@ describe('what else is said', () => {
     expect(screen.getByTestId('note').textContent).toContain('compacted');
   });
 
+  it('hides what the program attached to a message, in its line as well', async () => {
+    const attached = '<ide_opened_file>src/a.ts</ide_opened_file>';
+    await mount([operator(`${attached}\n\nFirst`), done('Done.'), operator(attached), agentSays('One.'), queued(`${attached}\n\nSecond`), calls({ id: 'x' })]);
+    expect(lines()[0].textContent).toContain('First');
+    expect(lines()[0].textContent).not.toContain('a.ts');
+    const said = screen.getAllByTestId('said').map((el) => el.textContent);
+    expect(said[0]).toContain('(attached context)');
+    expect(said[1]).toContain('Second');
+    expect(said.join()).not.toContain('a.ts');
+  });
+
   it('shows a very long message in part, until asked', async () => {
     await mount([operator(`start ${'long '.repeat(2000)}`), done('Done.')]);
     const all = screen.getByRole('button', { name: 'Show all of it' });
@@ -522,6 +533,16 @@ describe('what it reads', () => {
     expect(reads(api)).toEqual([2, 2]);
   });
 
+  it('is the agents once more when the session has stopped', async () => {
+    const { api, store, reread } = await mount([operator('Go'), agentSays('On it.')], { live: 'busy', pty: {} });
+    await reread([operator('Go'), agentSays('On it.')]);
+    expect(reads(api)).toEqual([2, 1]);
+    api.live = [liveSession({ status: 'idle', ptyId: 'p' })];
+    await store.poll();
+    await settle(6);
+    expect(reads(api)).toEqual([2, 2]);
+  });
+
   it('is asked for once in two seconds at most, however often the file changes', async () => {
     const { api, rerender } = await mount(turn);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -570,9 +591,11 @@ describe('what it reads', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const { api } = await mount([operator('Go'), agentSays('On it.')], { live: 'busy', pty: {} });
     expect(reads(api)).toEqual([1, 1]);
+    skipped += 10_100;
     vi.advanceTimersByTime(10_000);
     await settle();
     expect(reads(api)).toEqual([1, 2]);
+    skipped += 20_100;
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     vi.advanceTimersByTime(20_000);
     await settle();
@@ -582,6 +605,42 @@ describe('what it reads', () => {
     vi.advanceTimersByTime(20_000);
     await settle();
     expect(reads(api)).toEqual([1, 2]);
+  });
+
+  it('is the agents less often when that takes long, and meanwhile those there were', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const going = [operator('Go'), calls({ id: 'c', tool: 'agent' }), results('c'), agentSays('On it.')];
+    const opened = mount(going, { live: 'busy', pty: {}, agents: [agent({ toolUseId: 'c', description: 'Look' })] });
+    await vi.advanceTimersByTimeAsync(50);
+    const { api, rerender } = await opened;
+    let asked = 0;
+    let out = 0;
+    let most = 0;
+    api.sessionAgents = async () => {
+      asked++;
+      most = Math.max(most, ++out);
+      await new Promise((r) => setTimeout(r, 4000));
+      out--;
+      return [agent({ toolUseId: 'c', description: 'Look' }), agent({ id: 'b', toolUseId: 'c', description: 'Another' })];
+    };
+    /** Time passes, and the file changes all the while. */
+    let mtimeNow = T0;
+    const pass = async (seconds: number) => {
+      for (let i = 0; i < seconds; i++) {
+        await rerender({ summary: summary({ fileMtimeMs: ++mtimeNow }) });
+        await vi.advanceTimersByTimeAsync(1000);
+        skipped += 1000;
+      }
+    };
+    await pass(12);
+    expect(asked).toBe(1);
+    expect(screen.getByText('Look')).toBeTruthy();
+    await pass(30);
+    expect(asked).toBe(1); // it took four seconds
+    expect(screen.getByText('Another')).toBeTruthy();
+    await pass(20);
+    expect(asked).toBe(2);
+    expect(most).toBe(1);
   });
 
   it('is nothing every ten seconds while it does not work, or is out of sight', async () => {
@@ -661,6 +720,7 @@ describe('its frame', () => {
     const { container } = await mount([operator('Go'), done('Done.')]);
     const region = screen.getByRole('region', { name: 'Conversation' });
     expect(region.tabIndex).toBe(0);
+    expect(region.matches('[data-conversation-scroll]')).toBe(true);
     expect(container.querySelectorAll('[data-testid="conversation"]')).toHaveLength(1);
     await waitFor(() => expect(region.contains(summaryCard())).toBe(true));
   });

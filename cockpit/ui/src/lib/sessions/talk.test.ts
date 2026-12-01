@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentState, endingWords, partsShown, reportPreview, shortTime, splitSummary } from './talk';
+import { agentState, endingWords, ownWords, partsShown, reportPreview, shortTime, splitSummary } from './talk';
 import { T0 } from './testkit';
 import type { SessionAgent } from './types';
 
@@ -65,6 +65,39 @@ describe('how a turn ended', () => {
   });
 });
 
+describe('what the operator said themselves', () => {
+  it.each(['ide_opened_file', 'ide_selection', 'browser_instruction', 'system-reminder'])('is without a whole block of %s', (name) => {
+    expect(ownWords(`<${name}>a\n\nb</${name}>\n\nFix it`)).toBe('Fix it');
+    expect(ownWords(`Fix it\n\n  <${name}>a</${name}>\nand more\n<${name}></${name}>`)).toBe('Fix it\n\nand more');
+    expect(ownWords(`<${name}>a</${name}> Fix it`)).toBe('Fix it');
+    expect(ownWords(`<${name}>a</${name}>`)).toBe('');
+  });
+
+  it.each([
+    'Fix it',
+    '  spaces are theirs  ',
+    '<ide_selection>not closed\n\nFix it',
+    '</ide_selection>Fix it',
+    '<ide_selection_2>Fix it</ide_selection_2>',
+    '<div>Fix it</div>',
+    'What is `<system-reminder>x</system-reminder>` for?',
+    '```\n<system-reminder>x</system-reminder>\n```\nWhat is this for?',
+    '<IDE_SELECTION>Fix it</IDE_SELECTION>',
+  ])('is %j as it is', (text) => {
+    expect(ownWords(text)).toBe(text);
+  });
+
+  it('is kept after a block that another is inside', () => {
+    expect(ownWords('<system-reminder><ide_selection>a</ide_selection></system-reminder>\nFix it')).toBe('Fix it');
+  });
+
+  it('is found at once in text made to take long', () => {
+    const started = performance.now();
+    for (const unit of ['<ide_selection>', '<ide_selection>\n', '</ide_selection>\n', '```\n', ' ', '\n', '<ide_selection></ide_selection>']) ownWords(unit.repeat(64_000 / unit.length));
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
 describe('what an agent is doing', () => {
   const agent = (over: Partial<SessionAgent>): SessionAgent => ({
     id: 'a', parentId: null, toolUseId: null, type: null, description: null,
@@ -85,8 +118,8 @@ describe('what an agent is doing', () => {
   });
 
   it('is not working when its session does not run, or was started after it', () => {
-    expect(agentState(agent({}), { ...running, running: false })).toEqual({ working: false, words: 'Not finished' });
-    expect(agentState(agent({}), { ...running, sinceMs: T0 })).toEqual({ working: false, words: 'Not finished' });
+    expect(agentState(agent({}), { ...running, running: false })).toEqual({ working: false, words: 'Did not finish' });
+    expect(agentState(agent({}), { ...running, sinceMs: T0 })).toEqual({ working: false, words: 'Did not finish' });
   });
 
   it('is nothing for odd values', () => {
