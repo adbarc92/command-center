@@ -16,6 +16,12 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
+**Update (2026-12-02).** PR #100 is **merged** to `main` (`e921450`, 2026-11-30); text below that
+calls it a draft or unmerged is out of date. Two new features are in design with the owner, not yet
+written up or built: **resuming from handoffs** (first), and **a chat view drawn by the app through
+adapters** (second), which reverses the vision's terminal-only decision. Brief:
+[`handoffs/09c43980-7d7a-466a-a870-864baef840d8.md`](handoffs/09c43980-7d7a-466a-a870-864baef840d8.md).
+
 **TL;DR (2026-11-30).** **The Command Center is only a session organizer:** a lightweight, free,
 single-window desktop app that organises coding-agent sessions across many project folders, with
 Claude Code as the first and primary agent. A *session* is one conversation with a coding agent,
@@ -227,6 +233,16 @@ _Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56
 item D in the roadmap, done on the branch, may answer it), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-12-02 — Two new features opened for design: resume from handoffs, and a chat view
+
+The owner decided to reverse the "terminal, not a chat view" decision (*"I want a prettier interface
+to look at, which means adapters"*) and asked for a new feature: picking up any handoff that has
+remaining work with a new agent. For that feature they chose to have handoffs mark their own status,
+which means changing the handoff skill, `repo-state`, end-session and swarm-handoff. No design doc yet;
+the conversation continues from
+[`handoffs/09c43980-7d7a-466a-a870-864baef840d8.md`](handoffs/09c43980-7d7a-466a-a870-864baef840d8.md).
+Measured the same day: about 10 VS Code windows use ~11.5 GB; this app's footprint is still unmeasured.
 
 ### 2026-11-30 — The design pass: the owner chose Workbench, and it is built
 
