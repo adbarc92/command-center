@@ -51,4 +51,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
 ] }
+# The web view's own report that one of its processes has failed. Exactly the version wry uses: the
+# interfaces Tauri hands out are its.
+webview2-com = "=0.38.2"

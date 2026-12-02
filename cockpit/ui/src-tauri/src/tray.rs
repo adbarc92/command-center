@@ -19,13 +19,11 @@ use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::pty::PtyHost;
-
-/// The label Tauri gives the window declared in `tauri.conf.json`.
-pub const MAIN_WINDOW: &str = "main";
+use crate::recovery;
 
 const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
@@ -67,13 +65,19 @@ fn live_sessions(app: &AppHandle) -> usize {
 /// Builder hook: keep the app alive behind a tray icon when the main window is closed while
 /// sessions are running.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    let WindowEvent::CloseRequested { api, .. } = event else {
-        return;
-    };
-    if window.label() != MAIN_WINDOW {
+    let app = window.app_handle();
+    if window.label() != recovery::main_window(app) {
+        // One that is to replace the main window, and is not shown yet, or has just been replaced.
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+        }
         return;
     }
-    let app = window.app_handle();
+    let api = match event {
+        WindowEvent::CloseRequested { api, .. } => api,
+        WindowEvent::Destroyed if recovery::is_replacing(app) => return app.exit(0),
+        _ => return,
+    };
     let live = live_sessions(app);
     let hide = || {
         let _ = window.hide();
@@ -83,8 +87,13 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             log::warn!("tray: cannot show the tray icon ({e}); asking instead");
         })
     };
-    match on_close(live, TRAY_IS_CERTAIN, hide, show_tray) {
+    let replacing = recovery::is_replacing(app);
+    match on_close(live, replacing, TRAY_IS_CERTAIN, hide, show_tray) {
         OnClose::Close => {}
+        OnClose::Exit => {
+            api.prevent_close();
+            app.exit(0);
+        }
         OnClose::Hide => api.prevent_close(),
         OnClose::Ask => {
             // Staying hidden could strand the window, and refusing could strand the operator.
@@ -99,6 +108,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 enum OnClose {
     /// Nothing is running: let the window close.
     Close,
+    /// Nothing is running, but the window may not be the last one: end the app.
+    Exit,
     /// Keep the sessions running behind a tray icon, whose menu quits.
     Hide,
     /// No tray icon to rely on, so nothing else quits either: ask.
@@ -110,12 +121,17 @@ enum OnClose {
 /// library is installed. Where the answer is to ask, the window may have been hidden.
 fn on_close<E>(
     live: usize,
+    replacing: bool,
     tray_is_certain: bool,
     hide: impl FnOnce(),
     show_tray: impl FnOnce() -> Result<(), E>,
 ) -> OnClose {
     if live == 0 {
-        return OnClose::Close;
+        return if replacing {
+            OnClose::Exit
+        } else {
+            OnClose::Close
+        };
     }
     let tray_shown = tray_is_certain && {
         hide();
@@ -136,6 +152,11 @@ struct Asking(Arc<AtomicBool>);
 struct Question(Arc<AtomicBool>);
 
 impl Asking {
+    #[cfg(windows)]
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
     /// `None` while a question is already open.
     fn begin(&self) -> Option<Question> {
         (!self.0.swap(true, Ordering::SeqCst)).then(|| Question(Arc::clone(&self.0)))
@@ -146,6 +167,12 @@ impl Drop for Question {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
+}
+
+/// Whether the operator is being asked whether to quit, in a dialog of the main window's.
+#[cfg(windows)]
+pub fn is_asking(app: &AppHandle) -> bool {
+    app.state::<TrayState>().asking.is_open()
 }
 
 fn quit_question(live_sessions: usize) -> String {
@@ -182,10 +209,43 @@ fn ask_to_quit(window: &Window, live: usize) {
             if quit {
                 // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
                 answered.exit(0);
-            } else if let Some(window) = answered.get_webview_window(MAIN_WINDOW) {
+            } else if let Some(window) = main_window(&answered) {
                 let _ = window.minimize();
             }
         });
+}
+
+#[cfg(any(windows, test))]
+fn lost_page_message(live_sessions: usize, tray_shown: bool) -> String {
+    let sessions = match live_sessions {
+        0 => String::new(),
+        1 => " Its live session keeps running.".to_owned(),
+        n => format!(" Its {n} live sessions keep running."),
+    };
+    let from_the_tray = if tray_shown {
+        format!("choose Show {APP_NAME} from its tray icon, or ")
+    } else {
+        String::new()
+    };
+    format!(
+        "The {APP_NAME} window keeps losing its page, and bringing it back has been given up.\
+         {sessions} To try again, {from_the_tray}start {APP_NAME} again."
+    )
+}
+
+/// The page could not be brought back. Say so in a native dialog, and see that the tray icon, which
+/// tries again and quits, is there whether or not the window is.
+#[cfg(windows)]
+pub fn page_is_lost(app: &AppHandle) {
+    let live = live_sessions(app);
+    let tray_shown = show_tray(app, live)
+        .inspect_err(|e| log::warn!("tray: cannot show the tray icon ({e})"))
+        .is_ok();
+    app.dialog()
+        .message(lost_page_message(live, tray_shown))
+        .title(APP_NAME)
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
 }
 
 /// Whether the window may stay hidden, given whether its tray icon was shown and whether this is
@@ -255,9 +315,14 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
     Ok(tray)
 }
 
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window(&recovery::main_window(app))
+}
+
 /// Show, restore and focus the main window, and put the tray icon away.
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+    recovery::wanted(app);
+    if let Some(window) = main_window(app) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -315,15 +380,31 @@ mod tests {
         // Nothing to keep alive: the window closes and the app exits, and no icon is made.
         let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
         let no_hide = || panic!("the window must not be hidden");
-        assert_eq!(on_close(0, true, no_hide, no_tray), OnClose::Close);
-        assert_eq!(on_close(0, false, no_hide, no_tray), OnClose::Close);
+        assert_eq!(on_close(0, false, true, no_hide, no_tray), OnClose::Close);
+        assert_eq!(on_close(0, false, false, no_hide, no_tray), OnClose::Close);
         // The operator can always get back, and quit, from the icon's menu.
-        assert_eq!(on_close(2, true, || {}, || Ok::<(), ()>(())), OnClose::Hide);
+        assert_eq!(
+            on_close(2, false, true, || {}, || Ok::<(), ()>(())),
+            OnClose::Hide
+        );
         // No icon: the close button is the only way to quit, so it offers to.
-        assert_eq!(on_close(2, true, || {}, || Err(())), OnClose::Ask);
+        assert_eq!(on_close(2, false, true, || {}, || Err(())), OnClose::Ask);
         // Where an icon proves nothing none is made: on Linux, making one without an indicator
         // library panics, and takes every session with it.
-        assert_eq!(on_close(2, false, no_hide, no_tray), OnClose::Ask);
+        assert_eq!(on_close(2, false, false, no_hide, no_tray), OnClose::Ask);
+    }
+
+    #[test]
+    fn closing_while_the_page_is_being_brought_back_still_hides_or_exits() {
+        let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
+        let no_hide = || panic!("the window must not be hidden");
+        // The window that is to replace it would keep the app running.
+        assert_eq!(on_close(0, true, true, no_hide, no_tray), OnClose::Exit);
+        assert_eq!(
+            on_close(2, true, true, || {}, || Ok::<(), ()>(())),
+            OnClose::Hide
+        );
+        assert_eq!(on_close(2, true, true, || {}, || Err(())), OnClose::Ask);
     }
 
     #[test]
@@ -337,7 +418,7 @@ mod tests {
             Ok::<(), ()>(())
         };
         assert_eq!(
-            on_close(1, true, || hidden.set(true), show_tray),
+            on_close(1, false, true, || hidden.set(true), show_tray),
             OnClose::Hide
         );
         assert!(hidden.get());
@@ -376,6 +457,21 @@ mod tests {
             quit_question(3),
             "Quitting ends 3 live sessions. Keep them running to leave the window minimised."
         );
+    }
+
+    #[test]
+    fn a_lost_page_is_said_to_cost_no_session_and_how_to_get_it_back() {
+        assert_eq!(
+            lost_page_message(0, true),
+            "The Command Center window keeps losing its page, and bringing it back has been given \
+             up. To try again, choose Show Command Center from its tray icon, or start Command \
+             Center again."
+        );
+        assert!(lost_page_message(1, true).contains(" Its live session keeps running. To try"));
+        let untrayed = lost_page_message(3, false);
+        assert!(untrayed.ends_with(
+            "given up. Its 3 live sessions keep running. To try again, start Command Center again."
+        ));
     }
 
     #[test]
