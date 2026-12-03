@@ -560,6 +560,8 @@ interface KeyedEntry extends TranscriptEntry { key: string }
   - `while running it says when the message will be read`. The text follows §6a probe 1: "Claude will read
     this after its current step" or "…when this turn ends".
   - `/model panel lists supportedModels and calls setModel`, using the mock.
+  - `mode chip shows the mode the channel reports and calls setMode`. With no channel, it shows the
+    `startMode` setting.
 - [ ] **Step 2:** Run vitest. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run `npm run check && npm test`. Expected: PASS.
@@ -645,6 +647,9 @@ interface KeyedEntry extends TranscriptEntry { key: string }
   - `openIn conversation migrates to showAs chat`.
   - `Pick up sends the handoff prompt into a chat`.
   - `on non-Windows, Claude sessions open in the terminal`.
+  - `a chat-hosted session counts as hosted here`: Next/Return, the explorer's live row and Changes treat
+    it like a pty-hosted one.
+  - `sessionChanged moves the chat tab to the new session id`, after `/clear`.
 - [ ] **Step 2:** Run vitest. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the full checks: `npm run check`, `npm test`, `cargo test`, clippy. Expected: PASS.
@@ -664,22 +669,23 @@ interface KeyedEntry extends TranscriptEntry { key: string }
   - Runs `npm ci`, then
     `npx tauri build --debug --no-bundle` with `CARGO_TARGET_DIR=<base>\target`.
   - Runs `npm run build` in `agent-host`.
-  - Copies `vantage.exe`, which is the product exe name in `target\debug`, into `builds\next\`.
+  - Copies `target\debug\app.exe`, which is the cargo binary's name, into `builds\next\` as
+    `Vantage.exe`.
   - Copies `agent-host\{dist,package.json,package-lock.json}` into `builds\next\agent-host\`, then runs
     `npm ci --omit=dev` there.
   - Smoke-checks with
     `node builds\next\agent-host\dist\main.js --version`, which prints the SDK version and exits 0.
   - Rotates `current` → `previous` and `next` → `current`.
-  - Refuses to rotate while `current\vantage.exe` is running. It tells the owner to quit Vantage first.
-- **`run`** starts `builds\current\vantage.exe` with `-WindowStyle Hidden` for the console. **`run
-  -Previous`** starts `builds\previous\vantage.exe`.
+  - Refuses to rotate while `current\Vantage.exe` is running. It tells the owner to quit Vantage first.
+- **`run`** starts `builds\current\Vantage.exe` with `-WindowStyle Hidden` for the console. **`run
+  -Previous`** starts `builds\previous\Vantage.exe`.
 - **Shortcut.** `build` creates `Vantage (daily).lnk` in the Start menu the first time; it points to
   `pwsh -NoProfile -WindowStyle Hidden -File …\vantage-daily.ps1 run`.
 
 - [ ] **Step 1:** Write the script. Add `--version` handling to `agent-host/src/main.ts`, with a test in
   `main.test.ts`: `--version prints and exits`.
 - [ ] **Step 2:** Run `pwsh scripts/vantage-daily.ps1 build`, with `$env:LOCALAPPDATA` pointed at a scratch
-  folder so the owner's is untouched. Expected: `builds\current\vantage.exe` and
+  folder so the owner's is untouched. Expected: `builds\current\Vantage.exe` and
   `builds\current\agent-host\node_modules\@anthropic-ai\claude-agent-sdk` exist.
 - [ ] **Step 3:** Run `build` a second time. Expected: `previous` holds the first build.
 - [ ] **Step 4:** Commit: `feat(scripts): a daily-copy launcher that builds and keeps the previous build`.
