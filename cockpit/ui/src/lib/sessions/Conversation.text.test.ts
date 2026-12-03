@@ -290,7 +290,7 @@ describe('where a link goes', () => {
     const [code, notes] = Array.from(view.container.querySelectorAll<HTMLAnchorElement>('.md a'));
     const windows = vi.spyOn(window, 'open').mockReturnValue(null);
     await fireEvent.mouseOver(code);
-    expect(target()!.textContent).toMatch(/Opens\s+src\/lib\/store\.ts:42\s+in your editor/);
+    expect(target()!.textContent).toMatch(/^\s*Opens\s+src\/lib\/store\.ts:42\s*$/); // not "in your editor": it may be the folder
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
     code.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true); // the app window goes nowhere

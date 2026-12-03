@@ -32,8 +32,8 @@
   <h2 id="set-editor" tabindex="-1">Opening files</h2>
   <p class="desc">
     {platformOf() === 'mac' ? 'Cmd' : 'Ctrl'}+click a path in a terminal, or click a link to a file in a conversation, to
-    open it here. Files are only ever opened for reading and editing, never run. If the program you pick isn't on this
-    computer, you'll see the file in its folder instead.
+    open it with the program you pick below. Files are only ever opened for reading and editing, never run. If that
+    program isn't on this computer, you'll see the file in its folder instead.
   </p>
   <Choices legend="Open files with" testid="editor-choice" value={chosen ?? 'vscode'} {options} onchoose={choose} />
 </section>

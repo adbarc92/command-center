@@ -996,7 +996,7 @@
   {#if target}
     <p class="target" data-testid="link-target">
       {#if target.file}
-        Opens <span class="mono">{target.file}</span> in your editor
+        Opens <span class="mono">{target.file}</span>
       {:else}
         Opens {#if target.host}<strong>{target.host}</strong>{' '}{/if}<span class="mono">{target.address}</span>
       {/if}
