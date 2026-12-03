@@ -17,7 +17,13 @@ async function prefsOver(ui: Record<string, unknown> = {}) {
 
 describe('preferences', () => {
   it('have defaults, also where what was saved is not one', async () => {
-    for (const workbench of [undefined, null, 'x', [], { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', openIn: 'both' }]) {
+    for (const workbench of [
+      undefined,
+      null,
+      'x',
+      [],
+      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', openIn: 'both', notifications: 'no', notifyOnlyInBackground: 0 },
+    ]) {
       const { prefs } = await prefsOver({ workbench });
       expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs, prefs.openIn]).toEqual([
         'system',
@@ -27,6 +33,7 @@ describe('preferences', () => {
         {},
         'terminal',
       ]);
+      expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([true, true]);
     }
   });
 
@@ -39,6 +46,8 @@ describe('preferences', () => {
     prefs.setOpenIn('conversation');
     prefs.setKey('switcher', { terminal: true });
     prefs.setKey('switcher', { chord: 'Ctrl+Shift+K' });
+    prefs.setNotifications(false);
+    prefs.setNotifyOnlyInBackground(false);
     await store.flush();
     expect(saved().ui).toEqual({
       other: 1,
@@ -50,6 +59,8 @@ describe('preferences', () => {
         guard: 'every',
         openIn: 'conversation',
         keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } },
+        notifications: false,
+        notifyOnlyInBackground: false,
       },
     });
     expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.openIn, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual([
@@ -61,6 +72,7 @@ describe('preferences', () => {
       'Ctrl+Shift+K',
       true,
     ]);
+    expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([false, false]);
   });
 
   it('are the same however many look at one config', async () => {

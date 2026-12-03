@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COALESCE_MS, type AlertSettings, type Waiter } from '../sessions/alerts';
+import { T0 } from '../sessions/testkit';
+import { WaitingAlerts, type AlertPort } from './waiting-alerts';
+
+const ON: AlertSettings = { enabled: true, onlyInBackground: true };
+
+function fakePort() {
+  const calls: string[] = [];
+  const port: AlertPort = {
+    notify: async (title, body) => {
+      calls.push(`notify ${title} / ${body}`);
+    },
+    flash: () => calls.push('flash'),
+    stopFlash: () => calls.push('stop flash'),
+    setTrayWaiting: (n) => calls.push(`tray ${n}`),
+  };
+  return { port, calls };
+}
+
+const w = (id: string, sinceMs: number, project = id): Waiter => ({ id, episode: `turn:${sinceMs}`, sinceMs, project, why: 'Finished its turn', sure: true });
+const now = (waiting: Waiter[], shown: string[] = []) => ({ waiting, isShown: (id: string) => shown.includes(id) });
+
+let focused = false;
+let win: EventTarget;
+let made: { alerts: WaitingAlerts; calls: string[]; stop: () => void } | null = null;
+
+function make() {
+  const { port, calls } = fakePort();
+  const alerts = new WaitingAlerts(port, { now: () => Date.now(), hasFocus: () => focused });
+  const stop = alerts.start(win as unknown as Window);
+  made = { alerts, calls, stop };
+  return made;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  focused = false;
+  win = new EventTarget();
+});
+
+afterEach(() => {
+  made?.stop();
+  made = null;
+  vi.useRealTimers();
+});
+
+describe('waiting alerts', () => {
+  it('do nothing until the sessions are known', () => {
+    const { alerts, calls } = make();
+    alerts.update(null, ON);
+    vi.advanceTimersByTime(10_000);
+    expect(calls).toEqual([]);
+  });
+
+  it('tell of a session that starts waiting a moment later, flashing while in the background', () => {
+    const { alerts, calls } = make();
+    alerts.update(now([w('old', T0 - 60_000)]), ON);
+    expect(calls).toEqual(['tray 1']);
+    vi.advanceTimersByTime(3000);
+    alerts.update(now([w('old', T0 - 60_000), w('a', T0 + 2500, 'alpha')]), ON);
+    expect(calls).toEqual(['tray 1', 'tray 2']);
+    vi.advanceTimersByTime(COALESCE_MS - 1);
+    expect(calls).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(['tray 1', 'tray 2', 'flash', 'notify alpha is waiting for you / Finished its turn']);
+  });
+
+  it('tell of a burst in one, and of each wait once', () => {
+    const { alerts, calls } = make();
+    alerts.update(now([]), ON);
+    vi.advanceTimersByTime(1000);
+    alerts.update(now([w('a', T0 + 1000, 'alpha')]), ON);
+    vi.advanceTimersByTime(1000);
+    alerts.update(now([w('a', T0 + 1000, 'alpha'), w('b', T0 + 2000, 'beta')]), ON);
+    vi.advanceTimersByTime(5000);
+    alerts.update(now([w('a', T0 + 1000, 'alpha'), w('b', T0 + 2000, 'beta')]), ON);
+    vi.advanceTimersByTime(5000);
+    expect(calls.filter((c) => c.startsWith('notify'))).toEqual(['notify 2 sessions are waiting for you / In alpha and beta']);
+    expect(calls.filter((c) => c === 'flash')).toHaveLength(1);
+  });
+
+  it('say nothing of a wait that is over before it is told of', () => {
+    const { alerts, calls } = make();
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)]), ON);
+    vi.advanceTimersByTime(500);
+    alerts.update(now([]), ON);
+    vi.advanceTimersByTime(5000);
+    expect(calls).toEqual(['tray 0', 'tray 1', 'tray 0']);
+  });
+
+  it('say nothing while the window has the focus, unless asked to for a session out of sight, and then do not flash', () => {
+    focused = true;
+    const { alerts, calls } = make();
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)], ['x']), ON);
+    vi.advanceTimersByTime(5000);
+    expect(calls.some((c) => c.startsWith('notify'))).toBe(false);
+    const everywhere = { enabled: true, onlyInBackground: false };
+    alerts.update(now([w('a', T0), w('b', T0 + 5000)], ['a']), everywhere);
+    vi.advanceTimersByTime(5000);
+    expect(calls.filter((c) => c.startsWith('notify') || c === 'flash')).toEqual(['notify b is waiting for you / Finished its turn']);
+  });
+
+  it('say nothing with notifications off, and still count in the tray', () => {
+    const { alerts, calls } = make();
+    const off = { enabled: false, onlyInBackground: true };
+    alerts.update(now([]), off);
+    alerts.update(now([w('a', T0)]), off);
+    vi.advanceTimersByTime(5000);
+    expect(calls).toEqual(['tray 0', 'tray 1']);
+  });
+
+  it('stop flashing once the window has the focus', () => {
+    const { alerts, calls } = make();
+    win.dispatchEvent(new Event('focus'));
+    expect(calls).toEqual([]);
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)]), ON);
+    vi.advanceTimersByTime(COALESCE_MS);
+    expect(calls).toContain('flash');
+    win.dispatchEvent(new Event('focus'));
+    win.dispatchEvent(new Event('focus'));
+    expect(calls.filter((c) => c === 'stop flash')).toHaveLength(1);
+  });
+
+  it('stop listening and timing once stopped', () => {
+    const { alerts, calls, stop } = make();
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)]), ON);
+    stop();
+    vi.advanceTimersByTime(5000);
+    win.dispatchEvent(new Event('focus'));
+    expect(calls).toEqual(['tray 0', 'tray 1']);
+  });
+
+  it('survive a notification that fails', async () => {
+    const { port, calls } = fakePort();
+    port.notify = () => Promise.reject(new Error('no'));
+    const alerts = new WaitingAlerts(port, { hasFocus: () => false });
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)]), ON);
+    vi.advanceTimersByTime(COALESCE_MS);
+    await Promise.resolve();
+    expect(calls).toContain('flash');
+  });
+});

@@ -103,6 +103,8 @@ pub fn run() {
     builder
         // SESSION ORGANIZER: the native folder picker behind `pick_folder`.
         .plugin(tauri_plugin_dialog::init())
+        // SESSION ORGANIZER: an OS notification when a session starts waiting for the operator.
+        .plugin(tauri_plugin_notification::init())
         // SESSION ORGANIZER: the session index (with its summary cache), the pty host, the
         // config writer lock and the tray's menu handle. `Arc` where a command hands the state
         // to the blocking pool.
@@ -140,6 +142,7 @@ pub fn run() {
             external::open_external,
             changes::git_changes,
             changes::git_diff,
+            tray::tray_set_waiting,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired

@@ -1,4 +1,4 @@
-// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,changes}`) and the UI.
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,changes,tray}`) and the UI.
 //
 // Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
 // is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
@@ -25,6 +25,7 @@
 //   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
 //   git_changes        { folder: string }                           -> GitChanges (since the last commit)
 //   git_diff           { folder: string, path: string, untracked: boolean } -> FileDiff (one file's unified diff)
+//   tray_set_waiting   { count: number }                            -> void   (sessions waiting on you, for the tray)
 //
 // Events
 //   pty://data  PtyDataEvent

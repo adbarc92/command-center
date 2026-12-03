@@ -38,6 +38,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "~2.4.5"
 # SESSIONS: hand a web or mail link to the system's default handler (`open_external`).
 open = { version = "5", features = ["shellexecute-on-windows"] }
+# SESSIONS: tell the operator, outside the window, that a session is waiting for them. 2.4 is the
+# last line that accepts the pinned tauri; 2.5 needs 2.12.
+tauri-plugin-notification = "~2.4.0"
 
 [target.'cfg(unix)'.dependencies]
 # SESSIONS: signal a pty's whole process group on kill (the child is its session leader).

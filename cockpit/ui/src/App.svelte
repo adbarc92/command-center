@@ -9,12 +9,15 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
   import { Preferences } from './lib/preferences.svelte';
+  import { waiterOf } from './lib/sessions/alerts';
   import { errorText } from './lib/sessions/format';
+  import { defaultAlertPort } from './lib/shell/alert-port';
   import StatusBar from './lib/shell/StatusBarView.svelte';
   import { density } from './lib/shell/density.svelte';
   import { palette } from './lib/shell/palette.svelte';
   import { theme } from './lib/shell/theme.svelte';
   import TopBar from './lib/shell/TopBar.svelte';
+  import { WaitingAlerts } from './lib/shell/waiting-alerts';
   import { workbench } from './lib/shell/workbench.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
@@ -22,15 +25,32 @@
   const prefs = new Preferences(appConfig);
   workbench.show('sessions');
   const view = $derived(workbench.view);
+  /** Tells the operator, outside the window, that a session has started waiting for them. */
+  const alerts = new WaitingAlerts(defaultAlertPort());
 
   onMount(() => {
     void appConfig.load();
     const unwatch = theme.watch();
     const unregister = workbench.register({ settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) } });
+    const stopAlerts = alerts.start();
     return () => {
       unwatch();
       unregister();
+      stopAlerts();
     };
+  });
+  // Once the sessions are known: what waits now, and whether to say so.
+  $effect(() => {
+    const store = workbench.store;
+    const settings = { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground };
+    const now =
+      store?.ready && appConfig.loaded
+        ? {
+            waiting: store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id)))),
+            isShown: (id: string) => store.isShown(id),
+          }
+        : null;
+    alerts.update(now, settings);
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
   // is while they cannot be read, unless one is chosen meanwhile. The colours and the density

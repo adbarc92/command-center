@@ -12,6 +12,7 @@
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
+  import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
 
@@ -21,6 +22,7 @@
     { id: 'set-profiles', label: 'Launch profiles' },
     { id: 'set-open', label: 'Opening sessions' },
     { id: 'set-appearance', label: 'Appearance' },
+    { id: 'set-notifications', label: 'Notifications' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
   ];
@@ -111,6 +113,7 @@
           <div class="group"><ProfileSettings /></div>
           <div class="group"><OpenSettings {prefs} /></div>
           <div class="group"><AppearanceSettings {prefs} /></div>
+          <div class="group"><NotificationSettings {prefs} /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
         {/if}

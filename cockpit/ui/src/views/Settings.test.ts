@@ -63,7 +63,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Holding keys', 'Keyboard']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Holding keys', 'Keyboard']);
   });
 });
 
@@ -71,7 +71,7 @@ describe('Settings: getting around', () => {
   it('goes to a section from the list on the left, which marks it', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
-    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Holding keys', 'Keyboard']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Holding keys', 'Keyboard']);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
@@ -430,6 +430,30 @@ describe('Settings: appearance and holding keys', () => {
     await fireEvent.click(choice(group, 'conversation'));
     expect(appConfig.value.ui.workbench).toMatchObject({ openIn: 'conversation' });
     expect(choice(group, 'conversation').checked).toBe(true);
+  });
+});
+
+describe('Settings: notifications', () => {
+  const box = (testid: string) => document.querySelector<HTMLInputElement>(`[data-testid="${testid}"]`)!;
+
+  it('are on, and only for when Vantage is in the background, until chosen otherwise', () => {
+    render(Settings);
+    expect([box('notifications-on').checked, box('notifications-background').checked]).toEqual([true, true]);
+    for (const id of ['notifications-on', 'notifications-background']) {
+      expect(document.getElementById(box(id).getAttribute('aria-describedby')!)!.textContent).not.toBe('');
+    }
+  });
+
+  it('keep what is chosen, and offer the second only while they are on', async () => {
+    render(Settings);
+    await fireEvent.click(box('notifications-background'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ notifyOnlyInBackground: false });
+    await fireEvent.click(box('notifications-on'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ notifications: false });
+    expect(box('notifications-background').disabled).toBe(true);
+    await fireEvent.click(box('notifications-on'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ notifications: true });
+    expect(box('notifications-background').disabled).toBe(false);
   });
 });
 
