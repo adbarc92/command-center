@@ -35,11 +35,26 @@ pub struct AppConfig {
     pub default_profile_id: String,
     pub ui: Map<String, Value>,
     /// What opens a file named in the app (`open_in_editor`). None until the operator chooses.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// A custom editor is set by editing the file by hand, so a mistake in it is likely: it reads
+    /// as none chosen, rather than making the whole config unreadable.
+    #[serde(
+        default,
+        deserialize_with = "lenient_editor",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub editor: Option<crate::editor::EditorSetting>,
     /// Fields this build does not know, kept so a round trip does not lose them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// `editor` as written, or None when it is not an editor setting.
+fn lenient_editor<'de, D>(deserializer: D) -> Result<Option<crate::editor::EditorSetting>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -536,6 +551,33 @@ mod tests {
         // An empty object is every default.
         fs::write(dir.join(FILE_NAME), "{}").unwrap();
         assert_eq!(load_from(&dir).unwrap(), defaults);
+    }
+
+    #[test]
+    fn a_hand_edited_editor_with_a_mistake_in_it_spoils_only_itself() {
+        let dir = tmp();
+        for editor in [
+            json!({ "preset": "custom", "program": "zed", "args": "{path}" }),
+            json!({ "preset": null }),
+            json!("vscode"),
+            json!(null),
+            json!([1, 2]),
+        ] {
+            let text = json!({ "defaultProfileId": "codex", "editor": editor }).to_string();
+            fs::write(dir.join(FILE_NAME), &text).unwrap();
+            let config = load_from(&dir).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(config.default_profile_id, "codex", "{text}");
+            assert_eq!(config.editor, None, "{text}: as if none were chosen");
+        }
+        // One without mistakes is read as written.
+        fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "editor": { "preset": "custom", "program": "zed", "args": ["{path}"] } }"#,
+        )
+        .unwrap();
+        let editor = load_from(&dir).unwrap().editor.unwrap();
+        assert_eq!(editor.program, "zed");
+        assert_eq!(editor.args, ["{path}"]);
     }
 
     #[test]
