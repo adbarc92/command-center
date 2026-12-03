@@ -315,6 +315,171 @@ priority). Chat needs the Job Object containment, so on macOS and
 Linux Claude sessions keep the terminal behind a platform check. The installed Claude Code updates itself
 (already 2.1.336), so the SDK's version and the CLI's will drift; both are logged.
 
+### 6a. Probe results
+
+Recorded 2026-12-03 with `@anthropic-ai/claude-agent-sdk` 0.3.336 driving the installed Claude Code 2.1.336
+(Node v22.17.1, Windows). Samples: `cockpit/ui/agent-host/samples/p01..p11-*.ndjson`; the probe code is
+`cockpit/ui/agent-host/src/probe/`. Gate: probes 5, 6 and 7 raise no anti-goal problem, so work goes on
+(probe 6 has an expected finding for Task 4; see below).
+
+**Facts that apply to every probe**
+- The SDK stream **never echoes a user message** the host sent. Sent messages show up in the stream only as
+  `command_lifecycle` frames (`command_uuid` = the uuid sent) and as `user_message_uuid(s)` on later frames.
+- One `assistant` stream message carries **one** content block (a thinking block, a text block and a
+  tool_use block each arrive as their own message, with their own `uuid` and a shared `message.id`). The
+  transcript JSONL has the same split.
+- `system/init.capabilities` lists `interrupt_receipt_v1`, `interrupt_cancel_queued_v1`, `msg_lifecycle_v1`,
+  `ask_user_question_unanswered_v1`, among others.
+- The CLI's own `claude -p` does not finish promptly here: its `result` line had not arrived after 100 s
+  (the answer text arrives in about 3 s), so probe scripts read the first assistant text and kill it. The SDK
+  path returns a `result` in about 3 s.
+
+| # | Question | Answer | "If no" rule |
+|---|---|---|---|
+| 1 | Send during a long Bash call; interrupt with a message queued | **Yes, it reaches the agent in the same turn, but not while Bash runs.** See 1 below. `interrupt()` resolves `{ still_queued: string[] }`. | `still_queued` exists: the "if no" rule does **not** apply. |
+| 2 | ExitPlanMode | **Arrives through `canUseTool`.** See 2 below. | Does not apply. Plan approval is a normal permission card. |
+| 3 | Auto-mode classifier blocks | **Not triggered.** One cheap attempt (`git push --force origin main`, a harmless scratch repo) ran with no block, and `canUseTool` was never called for it. | Unknown. Treat blocks as stream-only (the denial text in a `tool_result`) until one is seen. Not retried, to save usage. |
+| 4 | `supportedCommands()`; `/handoff` as text | **Yes, the skill runs.** See 4 below. | Does not apply. |
+| 5 | `.mcp.json`, plugins, skills load | **Yes, same as the CLI.** See 5 below. | Does not apply. |
+| 6 | Console windows; the job | **No window. A hard kill of the helper leaves the Bash trees alive.** See 6 below. | The Job Object (Task 4) is required. |
+| 7 | Resume both ways | **Helper side passes both ways.** CLI-written session resumes in the helper with history; helper-written session resumes with `claude --resume <id>` with history. The VS Code half is the owner's check (pause 1). | Pending the owner's VS Code check. |
+| 8 | Identity | **See the dedupe table below.** | n/a |
+| 9 | `sessionId`; `permissionMode: 'auto'` | **Both accepted.** `init.permissionMode` was `auto`; `init.session_id` equalled the `sessionId` passed in; the transcript file is named by it. | Does not apply: the default stays `'auto'`. |
+| 10 | Failure and usage data | **See 10 below.** | n/a |
+| 11 | Memory per idle channel | **About 400 MB working set per idle channel**, flat over 3 minutes. See 11 below. | See 11 below. |
+
+**1. Queue and interrupt**
+- Timeline (one run): Bash `tool_use` at 4.9 s; message sent at 8.0 s; `command_lifecycle` `queued` for its
+  uuid within 25 ms; the Bash call ran to its end at 30.2 s; **only then** `command_lifecycle` `started` for
+  the new uuid and the next model request, whose reply was "done BANANA". The turn's single `result` has
+  `user_message_uuid` = the first message and `user_message_uuids` = `[first, mid-turn]`.
+- So a mid-turn message is **folded into the running turn at the next tool-round boundary**. It does not
+  interrupt a running tool and it does not start a second turn. The transcript records it as an
+  `attachment` of `type: "queued_command"` (see table) and a `queue-operation` `remove` with
+  `reason: "absorbed_mid_turn"`.
+- `interrupt()` resolves `{ "still_queued": ["<uuid>", "<uuid>"] }`: the uuids of messages sent while busy
+  that **will still run**. They did run: next turn, merged into one (`user_message_uuid` = the last,
+  `user_message_uuids` = both). The interrupted turn ends with `result` `subtype: "error_during_execution"`,
+  `terminal_reason: "aborted_tools"`, `is_error: true`, a `command_lifecycle` `cancelled` for its own
+  uuid, and two `user` messages (a `tool_result` "The user doesn't want to proceed with this tool use" and a
+  `text` "[Request interrupted by user for tool use]").
+- **Use `interrupt({ cancelQueued: true })`** (read by the SDK at runtime; it is not in the `.d.ts`
+  signature, so cast). It resolves `{ "still_queued": [], "cancelled": ["<uuid>", "<uuid>"] }`, each
+  cancelled uuid gets a `command_lifecycle` `cancelled`, and none of them runs. This is the way to return
+  unread messages to the composer: `requeue.uuids` = `cancelled`. The wire's `stillQueued` event can carry
+  these uuids (or a new `cancelled` field); the helper should always pass `cancelQueued: true`.
+
+**2. ExitPlanMode and AskUserQuestion**
+- Started with `permissionMode: 'plan'`. `canUseTool('ExitPlanMode', input, options)`: `input` =
+  `{ plan: string, planFilePath: string }`; `options` carries `displayName`, `toolUseID`, `requestId`,
+  `requiresUserInteraction: true` (and `suggestions`, `title`, `blockedPath` when present). Allowing with
+  `{ behavior: 'allow', updatedInput: input }` returned the `tool_result` "User has approved your plan",
+  and a `system/status` frame followed with `permissionMode: "default"`, so plan mode ends on approval.
+  The plan is also written to `~/.claude/plans/<name>.md`.
+- `AskUserQuestion` also arrives through `canUseTool`. `input` = `{ questions: [{ question, header,
+  options: [{ label, description }], multiSelect }] }`, `options.requiresUserInteraction: true`. Answering
+  with `{ behavior: 'allow', updatedInput: { ...input, answers: { "<question text>": "<chosen label>" } } }`
+  gave the `tool_result` `Your questions have been answered: "<question>"="<label>"...`, and the model
+  used it.
+- An edit in plan mode after approval arrives as a normal `canUseTool('Edit', ...)` with
+  `suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }]`.
+
+**4. Commands and skills**
+- `supportedCommands()` resolves an array of `{ name, description, argumentHint, descriptionEnding }`, with
+  **no leading slash** (119 to 121 entries here, built-ins such as `clear`, `compact`, `model`, `context`,
+  `mcp` included, plus skills). `system/init.slash_commands` is the same list of names.
+- It **answers on a freshly opened session before any message is sent** (it did, in under 25 s), so the
+  `/` menu can load once the channel opens. Opening the session starts the `claude` child.
+- Sending `/handoff` as the message text **ran the skill**: the transcript gets a `user` entry whose content
+  is `<command-message>handoff</command-message>\n<command-name>/handoff</command-name>`, then a `user`
+  entry with the skill body ("Base directory for this skill: ..."), then the model starts work. **The
+  stream carries neither** (no echo), so the UI must show them from the transcript or draw its own.
+
+**5. Config parity (same folder, SDK vs `claude -p --output-format stream-json`)**
+- A scratch folder with a project `.mcp.json` (a stub stdio server), a project skill and a project
+  `.claude/settings.json` (`enableAllProjectMcpServers`). `system/init` lists were compared:
+  `skills` 82 vs 82, `plugins` 15 vs 15, `agents` 7 vs 7, `mcp_servers` 5 vs 5 (same names and sources,
+  `probestub` `connected` from `source: "project"`, `probe-skill` present on both), `permissionMode`
+  `default` on both, same model. The only differences are timing: the three `claude.ai` connectors are
+  `pending` in the SDK's init and `connected` a moment later (the SDK's `mcpServerStatus()` after the first
+  turn showed them `connected`), so the SDK's `tools` list at init is shorter (30 vs 93) until they connect,
+  and `slash_commands` is one short (a connector prompt). Not a config difference. The helper must
+  refresh these lists (`mcpServerStatus()`, the `commands_changed` frame) and not trust the init snapshot.
+
+**6. Processes**
+- No console window: the SDK spawns `claude` with `windowsHide: true`; none of the 15 descendants owned a
+  window (`MainWindowHandle` 0). Each `claude` and each Bash tool process has a `conhost.exe` child, hidden.
+- The child tree under the helper (`run.js`): `claude.exe` → { stub MCP server `node.exe`, two Bash trees
+  `bash.exe` → `bash.exe` → `bash.exe` → `PING.EXE` (one `run_in_background`, one foreground) }, plus `conhost.exe`s.
+- **`taskkill /F /PID <helper>` (no `/T`)**: `claude.exe` and the MCP server died (their stdin closed), but
+  **10 processes survived**: both Bash trees (`bash.exe` x6, the background `PING.EXE -n 91` and the
+  foreground `PING.EXE -n 92`) and two `conhost.exe`. This is the expected finding: the Job Object in
+  Task 4 has to cover the whole tree, or `run_in_background` work and a running foreground command outlive a
+  crashed app. The probe killed the survivors itself. Re-run this probe after Task 4 builds the job.
+
+**7. Resume**
+- A (the CLI wrote, the helper resumed): `claude -p ... --session-id X`, then `query({ resume: X })`;
+  `init.session_id` was X, no second file appeared, and the model answered the secret word from the CLI turn.
+- B (the helper wrote, the CLI resumed): `query({ sessionId: X })`, then `claude --resume X -p ...`;
+  its `init.session_id` was X, the same `X.jsonl` grew (41 to 55 entries, no new file), and the model
+  repeated the secret word. A title set with `renameSession` is stored as a `custom-title` entry.
+- Neither direction forked the session or doubled history.
+
+**9. Modes** `permissionMode: 'auto'` and `sessionId: <uuid>` both work on 2.1.336. `setPermissionMode('auto')`
+resolved without error. The default stays `'auto'`.
+
+**10. Failure and usage**
+- A bad model (`model: "claude-nonexistent-model-xyz"`): an `assistant` message with
+  `error: "model_not_found"` and `message.model: "<synthetic>"` whose text is the human message, then a
+  `result` with `subtype: "success"` but **`is_error: true`**, `terminal_reason: "api_error"`,
+  `api_error_status: 404`, `api_error_type: "not_found_error"`, and `result` = the same text. So the
+  failure text lives on the assistant message (`error` + text block) and on `result.result`; do not read
+  `result.subtype` alone.
+- `maxTurns: 1` with a tool call: `result` with `subtype: "error_max_turns"`, `is_error: true`,
+  `terminal_reason: "max_turns"`, `errors: ["Reached maximum number of turns (1)"]`. An interrupt gives
+  `subtype: "error_during_execution"`, `terminal_reason: "aborted_tools"`. So error subtypes are
+  `error_*`, and `is_error` plus `terminal_reason` are the reliable pair.
+- Context used: `await query.getContextUsage()` resolves `{ categories: [...], totalTokens, maxTokens,
+  percentage, model, autoCompactThreshold, isAutoCompactEnabled, messageBreakdown, apiUsage, ... }`
+  (`totalTokens` 36054 of `maxTokens` 400000 after one tiny turn on this account). Use `totalTokens` and
+  `maxTokens` for `usage.contextUsed` and `contextMax`. `result.modelUsage[<model>].contextWindow` reports
+  1,000,000 for the same model, which is not the auto-compact window, so do not use it for the bar.
+  Token counts also ride on `result.usage`, `assistant.message.usage` and the `message_start` /
+  `message_delta` stream events.
+
+**11. Memory per idle channel** (one session, idle 3 minutes): `claude.exe` working set 239 to 245 MB
+(private 523 to 541 MB), its MCP/plugin child processes (`node.exe` 54 MB, `pwsh.exe` 85 MB) and `conhost.exe`
+9 MB each; **about 400 MB working set in total per channel, no growth** (2 s: 407 MB, 60 s: 410 MB, 180 s:
+403 MB). The helper itself is 70 MB. The children are the owner's configured plugins, so the number varies
+with their setup. With a few open chats this is the cost the 20-minute idle close saves; the rule stays.
+
+#### Probe 8: the dedupe key table
+
+Stream = the SDK message from `query()`. Transcript = a line of `~/.claude/projects/<cwd>/<sessionId>.jsonl`.
+The ids below were compared in code on `samples/p08-identity.ndjson` (typed, mid-turn, assistant, tool result) and checked again on `samples/p01-queue-interrupt.ndjson` (merged batch, interrupt markers).
+
+| Entry kind | Stream field | Transcript field | Same value? | Dedupe key |
+|---|---|---|---|---|
+| User message sent with uuid `U` | **none** (never echoed). Only `command_lifecycle.command_uuid`, and `user_message_uuid` / `user_message_uuids` on `system/init`, `system/status`, `assistant`, `stream_event` and `result` frames | `type:"user"` entry, `uuid` | **Yes: `transcript.uuid == U`** | `U`. Rust draws the entry itself at send time under key `U` and drops the transcript entry whose `uuid == U`. |
+| Several messages sent while idle or queued together (`U3`, `U4`), merged into one turn | `command_lifecycle` for both uuids; the turn's `user_message_uuid` = the **last** (`U4`), `user_message_uuids` = `[U3, U4]` | **one** `type:"user"` entry with `uuid == U4` (the last) and the texts joined with `\n`; **no entry for `U3`** | `uuid` equals the last member's | Key by `uuid`. For a merged batch the transcript shows one entry: treat `U3` as delivered when `U4`'s entry appears (or its `command_lifecycle` `completed` arrives). |
+| Message sent mid-turn (`U2`), absorbed by the running turn | `command_lifecycle` `queued` then `started` then `completed` with `command_uuid == U2`; `U2` in the turn's `user_message_uuids` | `type:"attachment"` entry with `attachment.type == "queued_command"`, **`attachment.source_uuid == U2`**, `attachment.prompt` = the text; also a `queue-operation` `remove` with `commandUuid == U2`, `reason: "absorbed_mid_turn"` | **Yes: `attachment.source_uuid == U2`**. The attachment entry's own `uuid` is fresh and is in no stream message. | `U2`. Use `command_lifecycle` `started` (or the `queued_command` attachment) as the "agent has read it" signal. |
+| Each assistant content block | `type:"assistant"` message: `uuid` (one block per message), `message.id`, `message.content[0]` | `type:"assistant"` entry: `uuid`, `message.id`, one block per entry | **Yes: `stream.uuid == transcript.uuid`** and `message.id` equal; the pair is unique | `uuid` of the assistant entry. Fallback: `message.id` plus the block's order among entries sharing that id. |
+| Partial text (`includePartialMessages`) | `stream_event`: `api_message_id` (= `message.id`), `event.index` (block index), its own `uuid` (not persisted) | none | `api_message_id == message.id` | `(message.id, event.index)`, replaced by the final assistant entry. |
+| Each tool result | `type:"user"` message with `message.content[0].type == "tool_result"`: `uuid`, `tool_use_id` | `type:"user"` entry: `uuid`, `message.content[0].tool_use_id`, `parentUuid` = the assistant entry's `uuid` | **Yes: `stream.uuid == transcript.uuid`** and `tool_use_id` equal | `tool_use_id` (also equals the assistant `tool_use` block's `id`). |
+| Interrupt marker (`[Request interrupted by user ...]`) | `type:"user"` message with a `text` block: `uuid` | `type:"user"` entry: `uuid` | **Yes: `uuid`** | `uuid`. |
+| Skill/command expansion (`/handoff`) | none | two `user` entries (`<command-name>` text; then the skill body) | n/a | `uuid` of the transcript entries; no stream counterpart to match. |
+
+Consequences for the plan
+- One rule covers every stream message that has a transcript twin: **`uuid` is identical in both**
+  (assistant blocks, tool results, interrupt markers). The three kinds with no equal `uuid` are the ones the
+  host sent: typed prompts (`transcript.uuid == the uuid sent`), merged batches (the last member's uuid) and
+  mid-turn messages (`attachment.source_uuid == the uuid sent`).
+- A user message's key is therefore always the uuid Rust generated, as long as Rust reads the right field per
+  entry shape: `entry.uuid` for `user` entries, `entry.attachment.source_uuid` for `queued_command`
+  attachments.
+- Rust has no stream echo to wait for: it must show the sent message immediately under key `U` and take
+  "read" signals from `command_lifecycle` (`started`).
+
 ## Left to the builder
 
 - Exact NDJSON shapes; the helper's internals and how its `node_modules` are installed beside the exe.

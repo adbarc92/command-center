@@ -128,3 +128,14 @@ Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/sp
   - Windows-only chat is approved; macOS and Linux stay on the roadmap at lower priority.
 - Evidence: Alex: "Those are all good except 6. We should have more sophisticated but simple UI for this.
   Expanding 7 should stay on the roadmap, but is lower priority. Otherwise approved".
+
+### 2026-12-03 — probes done: helper-side gate passed; VS Code resume waits for the owner
+- Who: the agent ran the probes; nothing here is an owner decision.
+- What: all 11 milestone-0 probes ran against SDK 0.3.336 and Claude Code 2.1.336. Probes 5 (config parity),
+  6 (no console window) and 7 (resume, helper side, both ways) raised no anti-goal problem, so the gate
+  passed on the helper side. Probe 7's VS Code half is the owner's pause 1 and is still open. Findings that
+  change the plan: no stream echo of sent messages and a uuid-based dedupe key (probe 8);
+  `interrupt({cancelQueued:true})` returns the cancelled uuids for requeueing (probe 1); a hard kill of the
+  helper leaves the Bash process trees alive, so the Job Object is required (probe 6); the auto-mode
+  classifier block was not triggered (probe 3).
+- Evidence: design §6a "Probe results" and `cockpit/ui/agent-host/samples/`.
