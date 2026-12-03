@@ -906,14 +906,18 @@ export class SessionsStore {
     }
   }
 
-  /** At the first scan: what was running here and cannot be read shows its terminal from now on. */
+  /**
+   * At the first scan: what was running here and cannot be read shows its terminal from now on. A
+   * session in front that shows its terminal came there by itself, as the app opened; now that what
+   * it waits on is known, its keys are held as on any arrival.
+   */
   #settleAttached(): void {
     const front = this.inFront;
-    const before = front === null ? null : this.shownView(front);
     const silent = this.ptys.filter((p) => p.sessionId && !this.canConverse(sessionTab(p.sessionId)));
     this.#terminalFirst = new Set([...this.#terminalFirst, ...silent.map((p) => p.ptyId)]);
     this.ready = true;
-    if (front !== null && before === 'conversation' && this.shownView(front) === 'terminal') this.#guardArrival(null, false);
+    if (front === null || this.#resolveTab(front)?.kind !== 'session') return;
+    if (this.shownView(front) === 'terminal') this.#guardArrival(null, false);
   }
 
   #resolveTabs(keys: readonly string[]): TabView[] {

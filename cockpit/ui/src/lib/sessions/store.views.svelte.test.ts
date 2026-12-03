@@ -515,4 +515,26 @@ describe('for an operator who prefers terminals, as is the default', () => {
     store.prefs.setOpenIn('conversation');
     expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['terminal', 'conversation']);
   });
+
+  it('a session in front when the app opens that waits on a question has its keys held at the first scan', async () => {
+    const front = { openTabs: ['s:ask'], selectedTab: 's:ask' };
+    const cases: [string, Partial<AppConfig>, LiveSession['status'], boolean][] = [
+      ['the default', plus(front), 'waiting', true],
+      ['chosen for it', { ui: { workbench: { openIn: 'conversation' }, sessions: { ...front, views: { ask: 'terminal' } } } }, 'waiting', true],
+      ['waiting for nothing', plus(front), 'idle', false],
+    ];
+    for (const [why, config, status, held] of cases) {
+      sessionStorage.clear();
+      const scan = deferred<SessionSummary[]>();
+      const w = make({ ...attached('ask', status), config });
+      w.api.scanImpl = () => scan.promise;
+      void w.store.start();
+      await settle();
+      expect([why, w.store.shownView('s:ask')]).toEqual([why, 'terminal']);
+      scan.resolve([summary({ id: 'ask', lastActivityMs: T0 - 10 * MIN })]);
+      await settle();
+      expect([why, w.store.ready, w.store.guardOf('p-ask') !== null]).toEqual([why, true, held]);
+      expect([why, w.store.write('p-ask', '1')]).toEqual([why, !held]);
+    }
+  });
 });
