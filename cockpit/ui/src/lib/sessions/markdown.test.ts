@@ -69,6 +69,24 @@ describe('renderMarkdown: untrusted input', () => {
     expect(dom('<b>not bold</b>').textContent).toContain('<b>not bold</b>');
   });
 
+  it('makes a link to a file one for the editor, with its line and column, and nothing for a browser', () => {
+    const el = dom('See [the store](src/lib/store.ts#L12C4), [notes](<docs/my notes.md>) and [x](C:/work/a.rs:3).');
+    const links = Array.from(el.querySelectorAll('a'));
+    expect(links.map((a) => [a.dataset.file, a.dataset.line, a.dataset.col])).toEqual([
+      ['src/lib/store.ts', '12', '4'],
+      ['docs/my notes.md', undefined, undefined],
+      ['C:/work/a.rs', '3', undefined],
+    ]);
+    for (const a of links) {
+      expect(a.hasAttribute('target')).toBe(false);
+      expect(a.textContent).not.toContain('opens'); // its text says where it goes
+    }
+    // Neither a scheme nor a place in the page is a file.
+    for (const source of ['[a](#top)', '[a](file:///C:/x.ts)', '[a](vscode://file/c:/x)', '[a](//example.com/a.ts)', '[a](src/a.ts?x=1)']) {
+      expect(dom(source).querySelector('a'), source).toBeNull();
+    }
+  });
+
   it('shows a refused link as its label and an image as its address', () => {
     const link = dom('[click me](javascript:alert(1))');
     expect(link.querySelector('a')).toBeNull();
@@ -122,6 +140,19 @@ describe('sanitize: the second layer on its own', () => {
     const links = Array.from(el.querySelectorAll('a'));
     expect(links.map((a) => a.getAttributeNames().sort())).toEqual([['href', 'rel', 'target']]);
     expect(el.textContent).toBe('xcokjsfilenone');
+  });
+
+  it('keeps a file link only where its address is a path, and says where it goes only from that', () => {
+    const el = clean(
+      '<a data-file="C:/Windows/calc.exe" data-line="9" href="src/a.ts#L2">a</a>' +
+        '<a data-file="" href="javascript:a()">js</a><a data-file="" href="https://x.example/a.ts">web</a>' +
+        '<a href="https://ok.example" data-line="4" data-col="1">ok</a>',
+    );
+    const [file, web] = Array.from(el.querySelectorAll('a'));
+    expect([file.dataset.file, file.dataset.line, file.getAttribute('href')]).toEqual(['src/a.ts', '2', 'src/a.ts#L2']);
+    expect(web.getAttributeNames().sort()).toEqual(['href', 'rel', 'target']);
+    expect(el.querySelectorAll('a')).toHaveLength(2);
+    expect(el.textContent).toBe('ajsweb' + 'ok');
   });
 
   it('is part of rendering: a task list, which the first layer leaves as inputs, comes out as text', () => {
