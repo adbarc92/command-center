@@ -11,9 +11,11 @@
     onclose: () => void;
     /** For one with a list in it. */
     wide?: boolean;
+    /** Nearly the whole window, for one that is read side by side. */
+    large?: boolean;
     children: Snippet;
   }
-  let { title, onclose, wide = false, children }: Props = $props();
+  let { title, onclose, wide = false, large = false, children }: Props = $props();
 
   const uid = $props.id();
   let scrim: HTMLDivElement;
@@ -61,8 +63,8 @@
 <svelte:window onkeydowncapture={onwindowkey} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="scrim" bind:this={scrim} onmousedown={(e) => onBeside(e, onclose)}>
-  <div class="panel" class:wide role="dialog" aria-modal="true" aria-labelledby={uid} tabindex="-1" bind:this={panel} {onkeydown}>
+<div class="scrim" class:large bind:this={scrim} onmousedown={(e) => onBeside(e, onclose)}>
+  <div class="panel" class:wide class:large role="dialog" aria-modal="true" aria-labelledby={uid} tabindex="-1" bind:this={panel} {onkeydown}>
     <h2 id={uid}>{title}</h2>
     {@render children()}
   </div>
@@ -91,6 +93,16 @@
   }
   .panel.wide {
     width: min(600px, 100%);
+  }
+  .scrim.large {
+    padding: var(--sp-5);
+  }
+  .panel.large {
+    display: flex;
+    flex-direction: column;
+    width: min(1400px, 100%);
+    height: 100%;
+    overflow: hidden;
   }
   .panel:focus-visible {
     outline: none;

@@ -30,8 +30,10 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 //  - `pty`: the terminals those agents run in.
 //  - `config`: persisted app config (`config_get` / `config_set`) and the folder picker.
 //  - `tray`: closing the window hides it behind a tray icon while sessions are live.
+//  - `changes`: what git says has changed in a session's folder since the last commit.
 //  - `recovery`: bringing the main window's page back after the web view's processes have died.
 mod agents;
+mod changes;
 mod config;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
@@ -136,6 +138,8 @@ pub fn run() {
             config::config_set,
             config::pick_folder,
             external::open_external,
+            changes::git_changes,
+            changes::git_diff,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired

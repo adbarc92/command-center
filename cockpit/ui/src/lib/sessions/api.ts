@@ -6,6 +6,8 @@ import { listen } from '@tauri-apps/api/event';
 import { inTauri } from '../config.svelte';
 import { mockFlags } from './mock-flags';
 import type {
+  FileDiff,
+  GitChanges,
   Handoff,
   LiveSession,
   PtyDataEvent,
@@ -35,6 +37,10 @@ export interface SessionsApi {
   handoffsScan(folders: string[]): Promise<Handoff[]>;
   /** A brief's text. `file` is `docs/handoffs/<name>.md` under `folder`. */
   handoffRead(folder: string, file: string): Promise<string>;
+  /** What has changed in the repository `folder` is in, since its last commit. */
+  gitChanges(folder: string): Promise<GitChanges>;
+  /** One file's diff; `path` as `gitChanges` lists it. */
+  gitDiff(folder: string, path: string, untracked: boolean): Promise<FileDiff>;
   /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
   onPtyData(handler: (event: PtyDataEvent) => void): () => void;
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
@@ -76,6 +82,8 @@ export function createTauriApi(): SessionsApi {
     pickFolder: () => invoke<string | null>('pick_folder'),
     handoffsScan: (folders) => invoke<Handoff[]>('handoffs_scan', { folders }),
     handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
+    gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
+    gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
     ready: async () => {

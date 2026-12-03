@@ -24,10 +24,12 @@
 // Attention   `standings` says where every session that is running stands, and `sections` puts
 //             them in order (attention.ts). Next and Return walk those that wait (walk.ts); back,
 //             forward and most-recent switching go by where the operator has been (trail.ts).
-// Views       A session with a terminal here shows that or its conversation (`shownView`). A new one
-//             starts with its terminal and only offers the other; one that was resumed or that this
-//             window came back to starts with its conversation. Nothing but the operator's choice,
-//             kept per session, changes it while there is something to choose.
+// Views       A session with a terminal here shows that or its conversation (`shownView`). It starts
+//             with what the operator prefers (Settings, `prefs.openIn`): its terminal unless they
+//             chose conversations. Even then a new one starts with its terminal and only offers the
+//             other; one that was resumed or that this window came back to starts with its
+//             conversation. Nothing but the operator's choice, kept per session, changes it while
+//             there is something to choose, and that choice wins over the preference.
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
 //             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
 //             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
@@ -91,6 +93,9 @@ import { emptyTrail, peek, renameCycle, renameRecent, renameTrail, startCycle, s
 import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
+  ChangedFile,
+  FileDiff,
+  GitChanges,
   Handoff,
   LaunchProfile,
   LiveSession,
@@ -335,6 +340,15 @@ export type TabView =
     }
   | { kind: 'terminal'; key: string; title: string; pty: PtyInfo };
 
+/** A folder whose changes are being looked at, from the tab they were opened from. */
+export interface ChangesTarget {
+  key: string;
+  folder: string;
+  title: string;
+}
+
+const NOT_AGREED = 'This folder is on another computer, and connecting to it was not allowed.';
+
 /** What a session with a terminal here shows of itself. */
 export type SessionView = 'conversation' | 'terminal';
 
@@ -470,6 +484,8 @@ export class SessionsStore {
   readonly networkPrompt = $derived.by((): NetworkPrompt | null => this.#networkPrompts[0] ?? null);
   /** The question to put to the operator before a second process starts on a session. */
   readonly resumePrompt = $derived.by((): ResumePrompt | null => this.#resumePrompts[0] ?? null);
+  /** The folder whose changes are open over the groups, and the tab they were opened from. */
+  changes = $state.raw<ChangesTarget | null>(null);
   /** What agent processes report of themselves, by session id. Empty when nothing is known. */
   live = $state.raw<ReadonlyMap<string, LiveSession>>(new Map());
 
@@ -839,7 +855,9 @@ export class SessionsStore {
     const tab = this.#resolveTab(key);
     if (tab?.kind !== 'session') return 'terminal';
     if (!tab.pty) return 'conversation';
-    if (this.#terminalFirst.has(tab.pty.ptyId) || this.#views.get(tab.sessionId) === 'terminal') return 'terminal';
+    const chosen = this.#views.get(tab.sessionId);
+    if (this.#terminalFirst.has(tab.pty.ptyId) || chosen === 'terminal') return 'terminal';
+    if (chosen === undefined && this.prefs.openIn === 'terminal') return 'terminal';
     // Before the first scan there is nothing to read yet, and no terminal that would give way to it.
     return this.canConverse(key) || !this.ready ? 'conversation' : 'terminal';
   }
@@ -848,7 +866,10 @@ export class SessionsStore {
   offersConversation(key: string): boolean {
     const tab = this.#resolveTab(key);
     if (tab?.kind !== 'session' || !tab.pty || !this.#terminalFirst.has(tab.pty.ptyId)) return false;
-    return this.#views.get(tab.sessionId) !== 'terminal' && this.canConverse(key);
+    const chosen = this.#views.get(tab.sessionId);
+    // Who prefers terminals is not pointed elsewhere, unless they chose this one's conversation.
+    if (this.prefs.openIn === 'terminal' && chosen !== 'conversation') return false;
+    return chosen !== 'terminal' && this.canConverse(key);
   }
 
   /**
@@ -885,14 +906,18 @@ export class SessionsStore {
     }
   }
 
-  /** At the first scan: what was running here and cannot be read shows its terminal from now on. */
+  /**
+   * At the first scan: what was running here and cannot be read shows its terminal from now on. A
+   * session in front that shows its terminal came there by itself, as the app opened; now that what
+   * it waits on is known, its keys are held as on any arrival.
+   */
   #settleAttached(): void {
     const front = this.inFront;
-    const before = front === null ? null : this.shownView(front);
     const silent = this.ptys.filter((p) => p.sessionId && !this.canConverse(sessionTab(p.sessionId)));
     this.#terminalFirst = new Set([...this.#terminalFirst, ...silent.map((p) => p.ptyId)]);
     this.ready = true;
-    if (front !== null && before === 'conversation' && this.shownView(front) === 'terminal') this.#guardArrival(null, false);
+    if (front === null || this.#resolveTab(front)?.kind !== 'session') return;
+    if (this.shownView(front) === 'terminal') this.#guardArrival(null, false);
   }
 
   #resolveTabs(keys: readonly string[]): TabView[] {
@@ -1756,6 +1781,45 @@ export class SessionsStore {
   /** A brief's text. */
   readHandoff(h: Pick<Handoff, 'folder' | 'file'>): Promise<string> {
     return this.api.handoffRead(h.folder, h.file);
+  }
+
+  // ── changes ────────────────────────────────────────────────────────────────
+
+  /** The folder a tab's session or terminal runs in; '' when that is not known. */
+  folderOfTab(key: string): string {
+    const view = this.#resolveTab(key);
+    if (!view) return '';
+    return view.kind === 'session' ? this.folderOf(view.sessionId) : view.pty.cwd;
+  }
+
+  /**
+   * Opens what has changed in a tab's folder since the last commit. A folder on another computer is
+   * looked at only once the operator has agreed to connect to it, as running git there would.
+   */
+  async openChanges(key: string): Promise<void> {
+    const folder = normalizePath(this.folderOfTab(key));
+    if (!folder || !(await this.#mayUseFolder(folder))) return;
+    this.changes = { key, folder, title: this.#resolveTab(key)?.title ?? this.nameOfFolder(folder) };
+  }
+
+  closeChanges(): void {
+    this.changes = null;
+  }
+
+  /** What git says has changed in `folder`. Never asks: a network folder must have been agreed to. */
+  readChanges(folder: string): Promise<GitChanges> {
+    return this.#mayLookIn(folder) ? this.api.gitChanges(folder) : Promise.reject(new Error(NOT_AGREED));
+  }
+
+  /** One file's diff in `folder`, as `readChanges` listed it. */
+  readDiff(folder: string, file: Pick<ChangedFile, 'path' | 'status'>): Promise<FileDiff> {
+    if (!this.#mayLookIn(folder)) return Promise.reject(new Error(NOT_AGREED));
+    return this.api.gitDiff(folder, file.path, file.status === 'untracked');
+  }
+
+  #mayLookIn(folder: string): boolean {
+    const host = networkHost(folder);
+    return host === null || this.#allowedHosts.has(host);
   }
 
   /** Starting work in a folder the operator had hidden brings it back. */

@@ -1,4 +1,4 @@
-// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs}`) and the UI.
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,changes}`) and the UI.
 //
 // Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
 // is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
@@ -23,6 +23,8 @@
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
 //   handoffs_scan      { folders: string[] }                        -> Handoff[] (open and active, newest first)
 //   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
+//   git_changes        { folder: string }                           -> GitChanges (since the last commit)
+//   git_diff           { folder: string, path: string, untracked: boolean } -> FileDiff (one file's unified diff)
 //
 // Events
 //   pty://data  PtyDataEvent
@@ -266,4 +268,46 @@ export interface Handoff {
   /** `YYYY-MM-DD`. */
   updated: string | null;
   mtimeMs: number;
+}
+
+/** What has changed in a folder's git repository since its last commit (`git_changes`). */
+export interface GitChanges {
+  /** False when the folder is not in a git repository; then nothing else is filled in. */
+  repo: boolean;
+  /** The top of the repository, as git writes it. */
+  root: string;
+  /** The branch checked out; null when none is (a detached HEAD). */
+  branch: string | null;
+  /** Nothing has been committed yet: everything is new. */
+  unborn: boolean;
+  /** Sorted by path. */
+  files: ChangedFile[];
+  /** There were more files than are listed. */
+  more: boolean;
+}
+
+export type ChangeStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'conflicted' | 'typeChanged';
+
+export interface ChangedFile {
+  /** Relative to the repository's top, with forward slashes. */
+  path: string;
+  status: ChangeStatus;
+  /** Some of the change is in the index. */
+  staged: boolean;
+  /** Some of the change is only in the working tree. */
+  unstaged: boolean;
+  /** Lines added and removed since the last commit; null when not counted (binary, too big). */
+  added: number | null;
+  removed: number | null;
+  binary: boolean;
+}
+
+/** One file's unified diff against the last commit (`git_diff`). */
+export interface FileDiff {
+  path: string;
+  /** As git writes it; empty when there is no difference, or for a binary file. */
+  text: string;
+  binary: boolean;
+  /** It was too long and has been cut. */
+  truncated: boolean;
 }

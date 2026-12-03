@@ -63,7 +63,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Holding keys', 'Keyboard']);
   });
 });
 
@@ -71,7 +71,7 @@ describe('Settings: getting around', () => {
   it('goes to a section from the list on the left, which marks it', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
-    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Holding keys', 'Keyboard']);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
@@ -417,6 +417,19 @@ describe('Settings: appearance and holding keys', () => {
     expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'every' });
     await fireEvent.click(choice(group, 'never'));
     expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'never' });
+  });
+
+  it('opens sessions in their terminal unless told otherwise, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('open-in');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['terminal', 'conversation']);
+    expect(choice(group, 'terminal').checked).toBe(true);
+    expect(within(group).getByRole('radio', { name: 'Terminal' })).toBe(choice(group, 'terminal'));
+    // A new session does not switch by itself: its conversation is only offered.
+    expect(group.textContent).toContain('A new session starts in its terminal; once it has answered, “Show conversation” is offered.');
+    await fireEvent.click(choice(group, 'conversation'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ openIn: 'conversation' });
+    expect(choice(group, 'conversation').checked).toBe(true);
   });
 });
 

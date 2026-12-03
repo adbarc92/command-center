@@ -1,5 +1,6 @@
 // What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, the
-// colours, how much room things take, which keyboard jumps are held, and the keys. A view over the one config store, so every instance made
+// colours, how much room things take, which keyboard jumps are held, the keys, and what a session
+// running here opens in. A view over the one config store, so every instance made
 // over the same store sees the same values; nothing is cached.
 
 import { GUARD_MODES, type GuardMode } from './sessions/guard';
@@ -16,6 +17,10 @@ export const DEFAULT_PALETTE: Palette = PALETTES[0];
 
 export type Density = 'comfortable' | 'compact';
 export const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
+
+/** What a session that runs here shows first: its terminal, or its conversation. */
+export type OpenIn = 'terminal' | 'conversation';
+export const OPEN_IN: readonly OpenIn[] = ['terminal', 'conversation'];
 
 /** The part of the app's config store that preferences need. */
 export interface PreferencesPort {
@@ -49,6 +54,7 @@ export class Preferences {
   readonly palette: Palette = $derived.by(() => oneOf(this.#saved.palette, PALETTES, DEFAULT_PALETTE));
   readonly density: Density = $derived.by(() => oneOf(this.#saved.density, DENSITIES, 'comfortable'));
   readonly guard: GuardMode = $derived.by(() => oneOf(this.#saved.guard, GUARD_MODES, 'approval'));
+  readonly openIn: OpenIn = $derived.by(() => oneOf(this.#saved.openIn, OPEN_IN, 'terminal'));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
 
@@ -66,6 +72,10 @@ export class Preferences {
 
   setGuard(guard: GuardMode): void {
     this.#set({ guard });
+  }
+
+  setOpenIn(openIn: OpenIn): void {
+    this.#set({ openIn });
   }
 
   setKey(id: CommandId, change: KeyPref): void {

@@ -32,7 +32,7 @@ async function world(live: LiveSession[] = [rec('a'), rec('b')]) {
     now: () => clock.now(),
   });
   api.live = live;
-  const store = new SessionsStore({ api, clock, config: memoryConfig().store });
+  const store = new SessionsStore({ api, clock, config: memoryConfig({ ui: { workbench: { openIn: 'conversation' } } }).store });
   stores.push(store);
   await store.start();
   await settle();

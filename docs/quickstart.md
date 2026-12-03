@@ -115,7 +115,10 @@ with "Cancel" and "Resume anyway"). Where only the transcript suggests it, the c
 
 **Read and answer a session.** A session whose agent has finished a turn has a conversation beside its
 terminal; "Show conversation" and "Show terminal" in the context strip switch between them, and the app
-remembers which you chose. The terminal keeps running, at its own size. In the conversation:
+remembers which you chose. The terminal keeps running, at its own size. Sessions open in their terminal,
+where you can type while the agent works, answer permission prompts and use slash commands; to have them
+open in their conversation instead, choose it under Settings, "Opening sessions" (a new session still starts in
+its terminal, and offers "Show conversation" once it has answered). In the conversation:
 
 - the *summary*, what the agent wrote when it ended its turn, is the largest; a question it ends with is
   marked. Only a turn that the agent itself ended has one;
@@ -135,6 +138,12 @@ you to clear it first where it can tell.
 the cache, the model, the cost so far, the branch, the folder and the session id. It also shows
 the resume command, ready to copy, under "Resume from PowerShell" on Windows and "Resume from
 bash or zsh" elsewhere. The command is quoted for that shell, so paste it into that shell.
+
+**See what the agent changed.** "Changes" in the context strip (Ctrl+Shift+A) lists the files changed
+in the repository the session's folder is in since the last commit, staged or not, and new files git does
+not track yet, with lines added and removed. When the folder is below the top of its repository, the view
+is named after the repository and shows where its top is. Pick a file to see its diff. It is read when it opens and when you press
+Refresh. Nothing in it can be changed.
 
 **Go through what waits on you.** "Next:" in the status bar names the most urgent session that is
 waiting on you, with the time its cache has left and its place, such as "1 of 3". Press its key
@@ -274,6 +283,7 @@ These are the keys the app takes; the others go to the terminal that has the key
 | Resume this session | Ctrl+Shift+R | Shift+Cmd+R |
 | Set aside, or bring back | Ctrl+Shift+S | Shift+Cmd+S |
 | Show or hide details | Ctrl+Shift+D | Shift+Cmd+D |
+| Show changes since the last commit | Ctrl+Shift+A | Shift+Cmd+A |
 | Search all history | Ctrl+Shift+Y | Shift+Cmd+Y |
 | Split, or join | Ctrl+Shift+\\ | Cmd+\\ |
 | Go to the next group | Ctrl+Shift+G | Shift+Cmd+G |

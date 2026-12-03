@@ -10,6 +10,7 @@
   import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import CircleStop from '@lucide/svelte/icons/circle-stop';
   import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitCompare from '@lucide/svelte/icons/git-compare';
   import Info from '@lucide/svelte/icons/info';
   import MessagesSquare from '@lucide/svelte/icons/messages-square';
   import Play from '@lucide/svelte/icons/play';
@@ -123,6 +124,17 @@
           <span class="icon"><Info size={15} aria-hidden="true" /></span>
           <span class="text">Details</span>
         </button>
+        {#if folder}
+          <button
+            type="button"
+            class="ui-btn small ghost sign"
+            title={`See what changed since the last commit (${store.prefs.chord('changes')})`}
+            onclick={() => void store.openChanges(tab.key)}
+          >
+            <span class="icon"><GitCompare size={15} aria-hidden="true" /></span>
+            <span class="text">Changes</span>
+          </button>
+        {/if}
         {#if tab.pty?.alive}
           {@const what = tab.kind === 'session' ? 'session' : 'terminal'}
           <button type="button" class="ui-btn small ghost sign" title={`End ${what}. You are asked first.`} onclick={() => onend(tab)}>
