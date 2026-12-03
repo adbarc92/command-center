@@ -233,6 +233,10 @@ item D in the roadmap, done on the branch, may answer it), **#58** (signing cert
 
 ## Session log
 
+### 2026-12-03 — The app is called Vantage
+
+What people see now says Vantage (window title, tray, dialogs, README, quickstart); the identifier `com.command-center.fleet`, storage keys, repo and plugin names stay, so saved settings carry over, but a new installer installs beside an old "Command Center" one.
+
 ### 2026-11-30 (later) — #100 merged; the owner's trial begins
 
 Ctrl+Tab and Ctrl+Shift+Tab now step through tabs in order and Shift+Enter sends a new line, after the
