@@ -8,6 +8,11 @@
 //!
 //! Nothing here fails because of one file: a brief that cannot be read, has no front matter, or
 //! has a status other than those three is left out.
+//!
+//! The scan runs by itself, so it never reaches a computer the operator did not choose: a `.git`
+//! file, a `commondir`, or a link or junction in a repository can name a share, and Windows would
+//! connect to it and hand over the operator's credentials. Each path is walked first (see
+//! `reach`), and one that leads to another computer than the folder's own is not read.
 
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -15,6 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
+
+use crate::reach;
 
 /// Markdown files read per folder.
 pub const MAX_FILES_PER_FOLDER: usize = 200;
@@ -26,6 +33,9 @@ pub const MAX_FOLDERS: usize = 400;
 const MAX_DEPTH: usize = 64;
 
 const HANDOFFS_DIR: &str = "docs/handoffs";
+
+/// Whether a path may be read: it stays on this computer, or on the one the folder is on.
+type Reach<'a> = &'a dyn Fn(&Path) -> bool;
 
 /// One brief that is open or active. `folder` is where to start its successor.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -182,11 +192,11 @@ struct Place {
     branch: Option<String>,
 }
 
-fn place_of(folder: &Path) -> Place {
+fn place_of(folder: &Path, ok: Reach) -> Place {
     let mut dir = folder;
     for _ in 0..MAX_DEPTH {
         let dot_git = dir.join(".git");
-        if let Some(place) = git_place(dir, &dot_git) {
+        if let Some(place) = git_place(dir, &dot_git, ok) {
             return place;
         }
         match dir.parent() {
@@ -194,33 +204,45 @@ fn place_of(folder: &Path) -> Place {
             _ => break,
         }
     }
+    without_git(folder)
+}
+
+/// A folder taken as it is, without git.
+fn without_git(dir: &Path) -> Place {
     Place {
-        root: folder.to_path_buf(),
-        repo_key: path_key(folder),
+        root: dir.to_path_buf(),
+        repo_key: path_key(dir),
         branch: None,
     }
 }
 
-fn git_place(dir: &Path, dot_git: &Path) -> Option<Place> {
+fn git_place(dir: &Path, dot_git: &Path, ok: Reach) -> Option<Place> {
+    let read = |path: &Path| ok(path).then(|| fs::read_to_string(path).ok()).flatten();
+    // A `.git` that leads to another computer is left alone, and the folder taken without git.
+    if !ok(dot_git) {
+        return Some(without_git(dir));
+    }
     let meta = fs::metadata(dot_git).ok()?;
     let git_dir = if meta.is_dir() {
         dot_git.to_path_buf()
     } else {
-        let text = fs::read_to_string(dot_git).ok()?;
+        let text = read(dot_git)?;
         let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
         dir.join(target)
     };
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(rel) => git_dir.join(rel.trim()),
-        Err(_) => git_dir.clone(),
+    if !ok(&git_dir) {
+        return Some(without_git(dir));
+    }
+    let common = match read(&git_dir.join("commondir")) {
+        Some(rel) => git_dir.join(rel.trim()),
+        None => git_dir.clone(),
     };
-    let branch = fs::read_to_string(git_dir.join("HEAD")).ok().and_then(|h| {
+    let branch = read(&git_dir.join("HEAD")).and_then(|h| {
         h.trim()
             .strip_prefix("ref: refs/heads/")
             .map(str::to_string)
     });
-    let repo_key = fs::read_to_string(common.join("config"))
-        .ok()
+    let repo_key = read(&common.join("config"))
         .and_then(|c| origin_slug(&c))
         .unwrap_or_else(|| {
             let common = normalize(&common);
@@ -325,15 +347,21 @@ struct Copy {
 impl HandoffIndex {
     /// Open and active briefs in `folders`, newest first.
     pub fn scan(&self, folders: &[PathBuf]) -> Vec<Handoff> {
+        self.scan_with(folders, &reach::stays_here)
+    }
+
+    /// `scan`, with `reach(folder, path)` saying whether `path` may be read for `folder`.
+    fn scan_with(&self, folders: &[PathBuf], reach: &dyn Fn(&Path, &Path) -> bool) -> Vec<Handoff> {
         let mut seen_roots = HashSet::new();
         let mut seen_files = HashSet::new();
         let mut copies: Vec<Copy> = Vec::new();
         for folder in folders.iter().take(MAX_FOLDERS) {
-            let place = place_of(folder);
+            let ok = |path: &Path| reach(folder, path);
+            let place = place_of(folder, &ok);
             if !seen_roots.insert(path_key(&place.root)) {
                 continue;
             }
-            for (path, name, mtime_ms) in brief_files(&place.root) {
+            for (path, name, mtime_ms) in brief_files(&place.root, &ok) {
                 seen_files.insert(path.clone());
                 if let Some(brief) = self.brief_at(&path, mtime_ms) {
                     let order = copies.len();
@@ -383,8 +411,13 @@ impl HandoffIndex {
 }
 
 /// The Markdown files in a worktree's `docs/handoffs`, at most `MAX_FILES_PER_FOLDER`, by name.
-fn brief_files(root: &Path) -> Vec<(PathBuf, String, i64)> {
-    let Ok(entries) = fs::read_dir(root.join(HANDOFFS_DIR)) else {
+/// A brief that is a link is left out: its entry is not followed.
+fn brief_files(root: &Path, ok: Reach) -> Vec<(PathBuf, String, i64)> {
+    let dir = root.join(HANDOFFS_DIR);
+    if !ok(&dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut files: Vec<(PathBuf, String, i64)> = entries
@@ -473,6 +506,10 @@ fn rank(copy: &Copy) -> Rank<'_> {
 
 /// The text of one brief: `file` must be `docs/handoffs/<name>.md` under `folder`.
 pub fn read_brief(folder: &Path, file: &str) -> Result<String, String> {
+    read_brief_with(folder, file, &|path| reach::stays_here(folder, path))
+}
+
+fn read_brief_with(folder: &Path, file: &str, ok: Reach) -> Result<String, String> {
     let name = file
         .replace('\\', "/")
         .strip_prefix(&format!("{HANDOFFS_DIR}/"))
@@ -492,6 +529,9 @@ pub fn read_brief(folder: &Path, file: &str) -> Result<String, String> {
         return Err("that is not a handoff brief".into());
     }
     let path = folder.join(HANDOFFS_DIR).join(&name);
+    if !ok(&path) {
+        return Err("it leads to another computer, so it was not read".into());
+    }
     let meta = fs::metadata(&path).map_err(read_error)?;
     if !meta.is_file() {
         return Err("that is not a handoff brief".into());
@@ -956,6 +996,71 @@ mod tests {
         );
         let names: Vec<String> = scan(&[&root]).into_iter().map(|h| h.file).collect();
         assert_eq!(names, vec!["docs/handoffs/b.md", "docs/handoffs/a.md"]);
+    }
+
+    /// A scan in which nothing at or under `away` may be read, as if it were on another computer.
+    fn scan_away(folders: &[&Path], away: &Path) -> (Vec<Handoff>, Vec<PathBuf>) {
+        let asked = Mutex::new(Vec::new());
+        let folders: Vec<PathBuf> = folders.iter().map(|p| p.to_path_buf()).collect();
+        let list = HandoffIndex::default().scan_with(&folders, &|_, path| {
+            asked.lock().unwrap().push(path.to_path_buf());
+            !path.starts_with(away)
+        });
+        (list, asked.into_inner().unwrap())
+    }
+
+    #[test]
+    fn a_git_folder_that_leads_away_is_not_read() {
+        let base = tmp();
+        let (main, wt) = repo_with_worktree(&base, Some("https://github.com/owner/proj.git"));
+        write(
+            &wt,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let (list, asked) = scan_away(&[&wt], &main.join(".git"));
+        assert_eq!(list.len(), 1);
+        // The worktree is taken without git: its remote was never read.
+        assert_eq!(list[0].id, format!("{}|a.md", path_key(&wt)));
+        assert!(asked.contains(&main.join(".git").join("worktrees").join("wt")));
+        // Left to itself, it is one of owner/proj.
+        assert_eq!(scan(&[&wt])[0].id, "owner/proj|a.md");
+    }
+
+    #[test]
+    fn a_handoffs_folder_that_leads_away_is_not_read() {
+        let root = tmp();
+        write(
+            &root,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let (list, _) = scan_away(&[&root], &root.join("docs"));
+        assert!(list.is_empty());
+        assert_eq!(scan(&[&root]).len(), 1);
+        let away = root.join("docs");
+        let err =
+            read_brief_with(&root, "docs/handoffs/a.md", &|p| !p.starts_with(&away)).unwrap_err();
+        assert!(err.contains("another computer"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_git_file_naming_a_share_is_not_followed() {
+        let root = tmp();
+        fs::write(
+            root.join(".git"),
+            "gitdir: \\\\attacker.invalid\\share\\x\n",
+        )
+        .unwrap();
+        write(
+            &root,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let list = scan(&[&root]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, format!("{}|a.md", path_key(&root)));
     }
 
     #[test]

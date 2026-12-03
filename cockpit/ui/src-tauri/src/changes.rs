@@ -593,7 +593,8 @@ pub fn diff(folder: &Path, path: &str, untracked: bool) -> Result<FileDiff, Stri
     let mut command = git(&root);
     without_filters(&mut command, &filters);
     if untracked {
-        if root.join(rel).is_dir() {
+        // Not `is_dir`, which would go through a link, wherever it leads.
+        if fs::symlink_metadata(root.join(rel)).is_ok_and(|m| m.is_dir()) {
             return Err(
                 "This is a folder with a repository of its own, so its changes aren't shown here."
                     .into(),
@@ -797,6 +798,30 @@ mod tests {
         assert!(!d.binary && !d.truncated);
         assert!(d.text.contains("--- a/a.txt\n+++ b/a.txt\n"), "{}", d.text);
         assert!(d.text.contains("@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n"));
+    }
+
+    /// A link to somewhere else is not gone through to see whether it is a folder: it could lead
+    /// to another computer.
+    #[cfg(windows)]
+    #[test]
+    fn an_untracked_link_is_not_gone_through() {
+        let Some(dir) = repo() else { return };
+        let elsewhere = tmp();
+        fs::write(elsewhere.join("inside.txt"), "secret\n").unwrap();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dir.join("link"))
+            .arg(&elsewhere)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let d = diff(&dir, "link", true);
+        let _ = fs::remove_dir(dir.join("link"));
+        match d {
+            Ok(d) => assert!(!d.text.contains("secret"), "{}", d.text),
+            Err(e) => assert!(!e.contains("repository of its own"), "{e}"),
+        }
     }
 
     #[test]

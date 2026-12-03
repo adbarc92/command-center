@@ -17,6 +17,8 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use crate::reach::{self, is_network_drive, link_at, root_of, Away, Root};
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
@@ -188,129 +190,27 @@ fn is_remote(path: &str) -> bool {
     (slash(chars.next()) && slash(chars.next())) || matches!(root_of(Path::new(path)), Root::Remote)
 }
 
-/// Where a path starts.
-enum Root {
-    /// A drive letter, upper case.
-    Drive(char),
-    /// Somewhere on this machine without a drive letter.
-    Local,
-    /// A share on another machine, or a device.
-    Remote,
-}
-
-fn root_of(path: &Path) -> Root {
-    use std::path::{Component, Prefix};
-    match path.components().next() {
-        Some(Component::Prefix(p)) => match p.kind() {
-            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
-                Root::Drive(d.to_ascii_uppercase() as char)
-            }
-            // A volume mounted in a folder, which a junction can lead to.
-            Prefix::Verbatim(name) if name.to_string_lossy().starts_with("Volume{") => Root::Local,
-            _ => Root::Remote,
-        },
-        _ => Root::Local,
-    }
-}
-
-/// `a\.\b\..\c` as `a\c`, as Windows reads it: without looking at the disk.
-fn lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 fn another_computer(raw: &str) -> String {
     format!("{raw} is on another computer. Only files on this one are opened from here.")
 }
 
-/// How many links one path may go through.
-const MAX_LINKS: usize = 32;
-
-/// Walks `path` one folder at a time, following each link and junction by reading it, never by
-/// going through it, and refuses the path when one of them leads to another computer or a network
-/// drive. `canonicalize` would follow them itself, and connect. `link_of` says where a link leads
-/// (None for anything that is not a link); `network_drive` whether a drive letter is a mapped share.
+/// Refuses a path when a link or junction on it, or its drive, leads to another computer. See
+/// `reach::walk`, which this says in words for the operator.
 fn follow_links(
     path: &Path,
     raw: &str,
     link_of: &dyn Fn(&Path) -> std::io::Result<Option<PathBuf>>,
     network_drive: &dyn Fn(char) -> bool,
 ) -> Result<(), String> {
-    use std::path::Component;
-    let mut path = lexical(path);
-    for _ in 0..=MAX_LINKS {
-        match root_of(&path) {
-            Root::Remote => return Err(another_computer(raw)),
-            Root::Drive(d) if network_drive(d) => {
-                return Err(format!(
-                    "{raw} is on {d}:, a network drive, so it is really on another computer. \
-                     Only files on this one are opened from here."
-                ))
-            }
-            _ => {}
-        }
-        let parts: Vec<Component> = path.components().collect();
-        let mut walked = PathBuf::new();
-        let mut next = None;
-        for (i, part) in parts.iter().enumerate() {
-            walked.push(part);
-            if !matches!(part, Component::Normal(_)) {
-                continue;
-            }
-            let Some(target) = link_of(&walked).map_err(|_| format!("Could not find {raw}."))?
-            else {
-                continue;
-            };
-            // A target that names its own drive or share replaces the folder it is in.
-            let mut joined = walked.parent().unwrap_or(Path::new("")).join(target);
-            for rest in &parts[i + 1..] {
-                joined.push(rest);
-            }
-            next = Some(lexical(&joined));
-            break;
-        }
-        match next {
-            Some(n) => path = n,
-            None => return Ok(()),
-        }
-    }
-    Err(format!(
-        "{raw} goes through too many links, so it was not opened."
-    ))
-}
-
-/// Where the link or junction at `path` leads, read from the link itself. None for anything else.
-fn link_at(path: &Path) -> std::io::Result<Option<PathBuf>> {
-    match std::fs::symlink_metadata(path) {
-        // On Windows, a junction is a link here too.
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(path).map(Some),
-        _ => Ok(None),
-    }
-}
-
-/// Whether a drive letter is a share on another computer, mapped to a letter.
-#[cfg(windows)]
-fn is_network_drive(drive: char) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    const DRIVE_REMOTE: u32 = 4;
-    let root: Vec<u16> = format!("{drive}:\\").encode_utf16().chain([0]).collect();
-    // SAFETY: `root` is a NUL-terminated wide string that outlives the call.
-    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
-}
-
-#[cfg(not(windows))]
-fn is_network_drive(_: char) -> bool {
-    false
+    reach::walk(path, None, link_of, network_drive).map_err(|away| match away {
+        Away::Remote => another_computer(raw),
+        Away::NetworkDrive(d) => format!(
+            "{raw} is on {d}:, a network drive, so it is really on another computer. \
+             Only files on this one are opened from here."
+        ),
+        Away::TooManyLinks => format!("{raw} goes through too many links, so it was not opened."),
+        Away::Unreadable => format!("Could not find {raw}."),
+    })
 }
 
 /// `\\?\C:\x` as `C:\x`. What `canonicalize` returns on Windows, which editors do not all take.

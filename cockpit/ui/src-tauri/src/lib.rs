@@ -44,6 +44,8 @@ mod handoffs;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 mod pty;
+// Whether reading a path could connect to another computer.
+mod reach;
 mod recovery;
 mod sessions;
 mod tray;
