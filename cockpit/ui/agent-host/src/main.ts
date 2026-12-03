@@ -17,7 +17,11 @@ export interface MainDeps {
   stdout?: Writable;
   queryFn?: typeof query;
   versions?: () => Promise<Versions>;
+  /** How long shutdown waits for hung commands before exiting. */
+  shutdownMs?: number;
 }
+
+const KNOWN = new Set(['go', 'open', 'send', 'interrupt', 'setMode', 'setModel', 'answer', 'query', 'close']);
 
 const SDK_NAME = '@anthropic-ai/claude-agent-sdk';
 
@@ -54,6 +58,7 @@ export async function main(deps: MainDeps = {}): Promise<void> {
   const stdout = deps.stdout ?? process.stdout;
   const queryFn = deps.queryFn ?? query;
   const versions = deps.versions ?? defaultVersions;
+  const shutdownMs = deps.shutdownMs ?? 2000;
 
   // Stdout carries only NDJSON: every console method goes to stderr.
   const toErr = (...a: unknown[]) => { process.stderr.write(a.map(String).join(' ') + '\n'); };
@@ -61,17 +66,18 @@ export async function main(deps: MainDeps = {}): Promise<void> {
 
   const emit = (e: HostEvent) => { stdout.write(JSON.stringify(e) + '\n'); };
   const channels = new Map<string, Channel>();
-  let went = false;
+  let sawGo = false;
 
   const handle = async (cmd: HostCommand): Promise<void> => {
     if (cmd.type === 'go') {
-      if (went) return;
-      went = true;
       const v = await versions();
       emit({ type: 'ready', sdkVersion: v.sdkVersion, claudeVersion: v.claudeVersion });
       return;
     }
-    if (!went) return;
+    if (!KNOWN.has(cmd.type)) {
+      emit({ type: 'error', channelId: (cmd as any).channelId, message: `unknown command type: ${cmd.type}` });
+      return;
+    }
     if (cmd.type === 'open') {
       if (channels.has(cmd.channelId)) { emit({ type: 'error', channelId: cmd.channelId, message: 'channel already open' }); return; }
       const ch = new Channel(cmd, (e) => {
@@ -103,9 +109,18 @@ export async function main(deps: MainDeps = {}): Promise<void> {
     if (!line.trim()) return;
     let cmd: HostCommand;
     try { cmd = JSON.parse(line); } catch {
-      if (went) emit({ type: 'error', message: 'unparseable command line' });
+      if (sawGo) emit({ type: 'error', message: 'unparseable command line' });
       return;
     }
+    if (!cmd || typeof cmd !== 'object' || typeof (cmd as any).type !== 'string') {
+      if (sawGo) emit({ type: 'error', message: 'invalid command' });
+      return;
+    }
+    // Decided here, synchronously, so one chunk holding open then go cannot let `open` through.
+    if (cmd.type === 'go') {
+      if (sawGo) return;
+      sawGo = true;
+    } else if (!sawGo) return;
     const run = async () => {
       try { await handle(cmd); } catch (err) {
         emit({ type: 'error', channelId: (cmd as any).channelId, message: err instanceof Error ? err.message : String(err) });
@@ -118,8 +133,8 @@ export async function main(deps: MainDeps = {}): Promise<void> {
   });
 
   await new Promise<void>((resolve) => rl.once('close', resolve));
-  await Promise.allSettled([...inflight]);
   await Promise.allSettled([...channels.values()].map((c) => c.close()));
+  await Promise.race([Promise.allSettled([...inflight]), new Promise((r) => setTimeout(r, shutdownMs))]);
 }
 
 const entry = process.argv[1] ? path.resolve(process.argv[1]) : '';
