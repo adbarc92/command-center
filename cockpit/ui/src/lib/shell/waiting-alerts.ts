@@ -5,6 +5,9 @@
 //
 // It also keeps the tray's count of waiting sessions up to date, and stops the flashing once the
 // window has the focus.
+//
+// An alert brings the operator back to what it told of: coming back to the window soon after one
+// opens the session it named, and the tray's "waiting for you" opens it too, or else the next one.
 
 import {
   COALESCE_MS,
@@ -27,7 +30,14 @@ export interface AlertPort {
   stopFlash(): void;
   /** How many sessions the tray says are waiting. */
   setTrayWaiting(count: number): void;
+  /** Calls `handler` when the tray's "waiting for you" is chosen. Returns the way to stop. */
+  onTrayWaiting?(handler: () => void): () => void;
 }
+
+/** Coming back to the window this soon after an alert goes to what it told of. */
+export const RETURN_MS = 60_000;
+/** One way back is taken per return: the focus and the tray may both say so. */
+const ONE_RETURN_MS = 2000;
 
 /** What waits now, once the sessions are known; null before then. */
 export interface WaitingNow {
@@ -39,6 +49,11 @@ export interface WaitingAlertsOptions {
   now?: () => number;
   /** Whether the window has the focus. */
   hasFocus?: () => boolean;
+  /**
+   * Takes the operator to the first of `ids` that still waits. With none of them, `orNext` says
+   * whether to go to the next session that waits instead.
+   */
+  goTo?: (ids: readonly string[], orNext: boolean) => void;
 }
 
 export class WaitingAlerts {
@@ -53,19 +68,26 @@ export class WaitingAlerts {
   #armedFor: number | null = null;
   #trayCount: number | null = null;
   #flashing = false;
+  #goTo: (ids: readonly string[], orNext: boolean) => void;
+  /** The last alert told outside the window, until the operator comes back. */
+  #told: { ids: readonly string[]; atMs: number } | null = null;
+  #wentAtMs = -Infinity;
 
   constructor(port: AlertPort, options: WaitingAlertsOptions = {}) {
     this.#port = port;
     this.#now = options.now ?? (() => Date.now());
     this.#hasFocus = options.hasFocus ?? (() => typeof document === 'undefined' || document.hasFocus());
+    this.#goTo = options.goTo ?? (() => {});
   }
 
   /** Listens for the window getting the focus. Returns the function that stops it all. */
   start(target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window): () => void {
     const onFocus = () => this.#focused();
     target.addEventListener('focus', onFocus);
+    const stopTray = this.#port.onTrayWaiting?.(() => this.#goBack(true)) ?? (() => {});
     return () => {
       target.removeEventListener('focus', onFocus);
+      stopTray();
       this.#clearTimer();
     };
   }
@@ -114,11 +136,23 @@ export class WaitingAlerts {
     if (alert.flash) {
       this.#flashing = true;
       this.#port.flash();
+      this.#told = { ids: alert.ids, atMs: this.#now() };
     }
     void this.#port.notify(alert.title, alert.body).catch(() => undefined);
   }
 
+  /** The operator is back. `asked`: they chose the tray's "waiting for you", and go somewhere in any case. */
+  #goBack(asked: boolean): void {
+    const at = this.#now();
+    const told = this.#told && at - this.#told.atMs <= RETURN_MS ? this.#told.ids : null;
+    this.#told = null;
+    if ((!told && !asked) || at - this.#wentAtMs < ONE_RETURN_MS) return;
+    this.#wentAtMs = at;
+    this.#goTo(told ?? [], asked);
+  }
+
   #focused(): void {
+    this.#goBack(false);
     if (!this.#flashing) return;
     this.#flashing = false;
     this.#port.stopFlash();

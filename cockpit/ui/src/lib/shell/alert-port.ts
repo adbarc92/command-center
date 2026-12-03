@@ -1,6 +1,7 @@
 // The desktop side of waiting alerts (waiting-alerts.ts): the notification plugin, the window's
 // attention request and the tray's count. Thin on purpose; outside the desktop app it does nothing.
 
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { inTauri } from '../config.svelte';
@@ -38,6 +39,11 @@ export function tauriAlertPort(): AlertPort {
     flash: () => quietly(() => getCurrentWindow().requestUserAttention(UserAttentionType.Informational)),
     stopFlash: () => quietly(() => getCurrentWindow().requestUserAttention(null)),
     setTrayWaiting: (count) => quietly(() => setTrayWaiting(count)),
+    onTrayWaiting: (handler) => {
+      // Sent by tray.rs.
+      const registration = listen('tray-waiting', () => handler()).catch(() => null);
+      return () => void registration.then((unlisten) => unlisten?.());
+    },
   };
 }
 

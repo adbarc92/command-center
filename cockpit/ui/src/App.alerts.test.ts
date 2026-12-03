@@ -6,13 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./views/Sessions.svelte', async () => ({
   default: (await import('./lib/shell/testing/SessionsStub.svelte')).default,
 }));
-const port = vi.hoisted(() => ({ calls: [] as string[] }));
+const port = vi.hoisted(() => ({ calls: [] as string[], tray: null as (() => void) | null }));
 vi.mock('./lib/shell/alert-port', () => ({
   defaultAlertPort: () => ({
     notify: async (title: string, body: string) => void port.calls.push(`notify ${title} / ${body}`),
     flash: () => port.calls.push('flash'),
     stopFlash: () => port.calls.push('stop flash'),
     setTrayWaiting: (n: number) => port.calls.push(`tray ${n}`),
+    onTrayWaiting: (handler: () => void) => {
+      port.tray = handler;
+      return () => (port.tray = null);
+    },
   }),
 }));
 
@@ -123,6 +127,35 @@ describe('App: telling of a session that waits', () => {
     await busyFinishes(api, clock);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     expect(port.calls).toEqual(['tray 1', 'tray 2']);
+  });
+
+  it('opens the session it told of when the operator comes back soon after', async () => {
+    const { store, api, clock } = await setup();
+    await busyFinishes(api, clock);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(store.inFront).not.toBe('s:busy');
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(store.inFront).toBe('s:busy');
+  });
+
+  it('opens it from the tray too', async () => {
+    const { store, api, clock } = await setup();
+    await busyFinishes(api, clock);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    port.tray!();
+    await settle();
+    expect(store.inFront).toBe('s:busy');
+  });
+
+  it('goes to the next that waits from the tray, with nothing told of', async () => {
+    await setup();
+    // The Sessions view's command, which the stub standing in for it does not register.
+    const ran: string[] = [];
+    workbench.register({ next: { run: () => ran.push('next') } });
+    port.tray!();
+    await settle();
+    expect(ran).toEqual(['next']);
   });
 
   it('says nothing while the window has the focus', async () => {

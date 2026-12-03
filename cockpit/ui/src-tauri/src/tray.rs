@@ -15,14 +15,15 @@
 //! without an indicator library creating one panics.
 //!
 //! The icon's tooltip and its menu also say how many sessions are waiting for the operator. The
-//! page works that out (`tray_set_waiting`); this only shows it.
+//! page works that out (`tray_set_waiting`); this only shows it. Choosing that item brings the
+//! window back and tells the page (`WAITING_EVENT`), which goes to a session that waits.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindow, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::pty::PtyHost;
@@ -32,6 +33,8 @@ const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
 const WAITING_ID: &str = "tray-waiting";
 const QUIT_ID: &str = "tray-quit";
+/// Sent to the page when the tray's "waiting for you" is chosen. See `alert-port.ts`.
+const WAITING_EVENT: &str = "tray-waiting";
 const APP_NAME: &str = "Vantage";
 /// Whether a tray icon that `show_tray` has shown without an error can be seen. On Linux that takes
 /// an app-indicator host, which many desktops do not run, and nothing reports that there is none.
@@ -331,7 +334,11 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
         // A left click brings the window back; the menu is on the right click.
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            SHOW_ID | WAITING_ID => show_main_window(app),
+            SHOW_ID => show_main_window(app),
+            WAITING_ID => {
+                show_main_window(app);
+                let _ = app.emit_to(recovery::page(app), WAITING_EVENT, ());
+            }
             // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
             QUIT_ID => app.exit(0),
             _ => {}

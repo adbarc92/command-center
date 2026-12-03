@@ -26,7 +26,19 @@
   workbench.show('sessions');
   const view = $derived(workbench.view);
   /** Tells the operator, outside the window, that a session has started waiting for them. */
-  const alerts = new WaitingAlerts(defaultAlertPort());
+  const alerts = new WaitingAlerts(defaultAlertPort(), { goTo });
+
+  /** Back from an alert: to the first of `ids` that still waits, or else maybe to the next. Not past a question. */
+  function goTo(ids: readonly string[], orNext: boolean) {
+    const store = workbench.store;
+    if (!store || workbench.blocked) return;
+    const id = ids.find((id) => store.sections.waiting.some((s) => s.id === id));
+    if (!id && !orNext) return;
+    workbench.cover?.close();
+    workbench.show('sessions');
+    if (id) store.openSession(id);
+    else workbench.run('next');
+  }
 
   onMount(() => {
     void appConfig.load();
