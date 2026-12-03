@@ -6,13 +6,14 @@ import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
-import type { TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize } from './terminal';
+import type { FindResult, TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize, TerminalTheme } from './terminal';
 import type {
   AppConfig,
   FileDiff,
   GitChanges,
   Handoff,
   LiveSession,
+  OpenedFile,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -177,6 +178,7 @@ export interface FakeApi extends SessionsApi {
   handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
   changesImpl: (folder: string) => Promise<GitChanges>;
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
+  openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
   callsTo(name: string): unknown[][];
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
@@ -232,6 +234,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       if (!diff) throw new Error(`no diff for ${path}`);
       return structuredClone(diff);
     },
+    openImpl: async () => ({ with: 'editor', note: null }),
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
     emitData(ptyId, text, offset = position(ptyId)) {
       emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
@@ -291,6 +294,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'handoffsScan', args: [folders] });
       return api.handoffsImpl(folders);
     },
+    openInEditor(path, line, col, cwd) {
+      api.calls.push({ name: 'openInEditor', args: [path, line, col, cwd] });
+      return api.openImpl(path, line, col, cwd);
+    },
     async handoffRead(folder, file) {
       api.calls.push({ name: 'handoffRead', args: [folder, file] });
       const text = api.briefs[file];
@@ -343,7 +350,31 @@ export class FakeTerminal implements TerminalAdapter {
   /** The size it was made at, and what it was given to call. */
   initialSize: TerminalSize | undefined;
   hooks: TerminalHooks | undefined;
+  /** What it was asked to find, in order. */
+  finds: { query: string; direction: 'next' | 'previous'; incremental: boolean }[] = [];
+  findsEnded = 0;
+  /** Each look it was given after it was made. */
+  themes: TerminalTheme[] = [];
   #handlers = new Set<(data: string) => void>();
+  #found = new Set<(found: FindResult) => void>();
+
+  find(query: string, direction: 'next' | 'previous', incremental = false): void {
+    this.finds.push({ query, direction, incremental });
+  }
+  onFound(handler: (found: FindResult) => void): () => void {
+    this.#found.add(handler);
+    return () => this.#found.delete(handler);
+  }
+  endFind(): void {
+    this.findsEnded++;
+  }
+  setTheme(theme: TerminalTheme): void {
+    this.themes.push(theme);
+  }
+  /** What looking found. */
+  found(result: FindResult): void {
+    for (const h of this.#found) h(result);
+  }
 
   open(container: HTMLElement): void {
     this.container = container;

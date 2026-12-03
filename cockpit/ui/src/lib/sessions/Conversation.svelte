@@ -16,6 +16,7 @@
   import { hasControl } from './args';
   import { displayText } from './display';
   import { formatTokens, relativeTime } from './format';
+  import { fileLinkText, type FileLink } from './file-links';
   import { describeTarget } from './markdown-links';
   import StateGlyph from './StateGlyph.svelte';
   import { sessionTab, type ByPointer, type SessionsStore } from './store.svelte';
@@ -774,9 +775,23 @@
   let focused = $state.raw<{ link: Element; url: string } | null>(null);
   let latest = $state<'pointer' | 'focus'>('pointer');
   const target = $derived.by(() => {
-    const url = (latest === 'pointer' ? (hovered ?? focused) : (focused ?? hovered))?.url;
-    return url ? describeTarget(url) : null;
+    const at = latest === 'pointer' ? (hovered ?? focused) : (focused ?? hovered);
+    const file = at && fileOf(at.link);
+    if (file) return { file: fileLinkText(file), host: null, address: '' };
+    return at?.url ? { file: null, ...describeTarget(at.url) } : null;
   });
+  /** The file a link in the conversation opens in the editor (see sanitize.ts), or null for a web link. */
+  function fileOf(link: Element): FileLink | null {
+    const path = link.getAttribute('data-file');
+    if (!path) return null;
+    const number = (name: string) => {
+      const n = Number(link.getAttribute(name) ?? NaN);
+      return Number.isInteger(n) && n > 0 ? n : undefined;
+    };
+    const line = number('data-line');
+    const col = line === undefined ? undefined : number('data-col');
+    return line === undefined ? { path } : col === undefined ? { path, line } : { path, line, col };
+  }
   function linkAt(event: Event): { link: Element; url: string } | null {
     const link = (event.target as Element | null)?.closest?.('a[href]');
     return link ? { link, url: link.getAttribute('href') ?? '' } : null;
@@ -807,6 +822,11 @@
     const link = (event.target as Element | null)?.closest?.('a[href]');
     if (!link) return;
     event.preventDefault();
+    const file = fileOf(link);
+    if (file) {
+      notice = await store.openFile(file, summary.projectDir || pty?.cwd || '');
+      return;
+    }
     const url = link.getAttribute('href') ?? '';
     if (await openExternal(url)) return;
     if (hasControl(url)) {
@@ -975,7 +995,11 @@
 
   {#if target}
     <p class="target" data-testid="link-target">
-      Opens {#if target.host}<strong>{target.host}</strong>{' '}{/if}<span class="mono">{target.address}</span>
+      {#if target.file}
+        Opens <span class="mono">{target.file}</span>
+      {:else}
+        Opens {#if target.host}<strong>{target.host}</strong>{' '}{/if}<span class="mono">{target.address}</span>
+      {/if}
     </p>
   {/if}
 </div>

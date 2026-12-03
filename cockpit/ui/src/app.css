@@ -230,7 +230,7 @@
   --font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', 'Cascadia Code', ui-monospace, Consolas, 'Liberation Mono', monospace;
   --font-terminal: 'Cascadia Code', 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Consolas, monospace;
-  --fs-terminal: 13px; /* the same in every setting: a terminal's size in columns hangs on it */
+  --fs-terminal: 13px; /* the same in every setting: a terminal's size in columns hangs on it. Ctrl+= and Ctrl+- zoom from here (preferences) */
   --fs-xs: 12px; /* badges and key names only */
   --fs-sm: 13px; /* what qualifies something */
   --fs-row: 14px; /* the rows of lists, and tabs */

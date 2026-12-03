@@ -284,6 +284,27 @@ describe('where a link goes', () => {
     return { ...view, web, mail };
   }
 
+  it('to a file opens it in the editor with a plain click, found in the session folder', async () => {
+    const view = mount([agentSays('Changed [store.ts:42](src/lib/store.ts#L42) and [the notes](docs/notes.md).')]);
+    await waitFor(() => expect(view.container.querySelectorAll('.md a')).toHaveLength(2));
+    const [code, notes] = Array.from(view.container.querySelectorAll<HTMLAnchorElement>('.md a'));
+    const windows = vi.spyOn(window, 'open').mockReturnValue(null);
+    await fireEvent.mouseOver(code);
+    expect(target()!.textContent).toMatch(/^\s*Opens\s+src\/lib\/store\.ts:42\s*$/); // not "in your editor": it may be the folder
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    code.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true); // the app window goes nowhere
+    await settle();
+    expect(view.api.callsTo('openInEditor')).toEqual([['src/lib/store.ts', 42, undefined, 'C:/work/alpha']]);
+    expect(windows).not.toHaveBeenCalled();
+
+    view.api.openImpl = async () => {
+      throw 'Could not find docs/notes.md.';
+    };
+    await fireEvent.click(notes);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Could not find docs/notes.md.'));
+  });
+
   it('is shown while the pointer is on it, and only then', async () => {
     const { web, mail, container } = await links();
     expect(target()).toBeNull();

@@ -40,6 +40,7 @@ import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
+import type { FileLink } from './file-links';
 import { claimantState, isClaudeProgram, pickUpArgs, type ClaimantState } from './handoffs';
 import {
   decodeBase64,
@@ -1825,6 +1826,19 @@ export class SessionsStore {
   #mayLookIn(folder: string): boolean {
     const host = networkHost(folder);
     return host === null || this.#allowedHosts.has(host);
+  }
+
+  /**
+   * Opens a file named in a terminal or a conversation in the operator's editor; a relative path
+   * is found in `cwd`, the session's folder. What to tell the operator, or null when it opened as
+   * they chose.
+   */
+  async openFile(link: FileLink, cwd: string): Promise<string | null> {
+    try {
+      return (await this.api.openInEditor(link.path, link.line, link.col, cwd || undefined)).note;
+    } catch (err) {
+      return errorText(err);
+    }
   }
 
   /** Starting work in a folder the operator had hidden brings it back. */

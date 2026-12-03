@@ -35,6 +35,8 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 mod agents;
 mod changes;
 mod config;
+// Opening a file named in a terminal or a conversation in the operator's editor.
+mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
 // Handoff briefs in the known folders that are ready to be picked up.
@@ -143,6 +145,7 @@ pub fn run() {
             changes::git_changes,
             changes::git_diff,
             tray::tray_set_waiting,
+            editor::open_in_editor,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired

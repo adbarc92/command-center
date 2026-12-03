@@ -10,6 +10,7 @@ import type {
   GitChanges,
   Handoff,
   LiveSession,
+  OpenedFile,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -41,6 +42,8 @@ export interface SessionsApi {
   gitChanges(folder: string): Promise<GitChanges>;
   /** One file's diff; `path` as `gitChanges` lists it. */
   gitDiff(folder: string, path: string, untracked: boolean): Promise<FileDiff>;
+  /** Opens a file in the operator's editor. A relative `path` is found in `cwd`. Rejects with a sentence. */
+  openInEditor(path: string, line?: number, col?: number, cwd?: string): Promise<OpenedFile>;
   /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
   onPtyData(handler: (event: PtyDataEvent) => void): () => void;
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
@@ -84,6 +87,7 @@ export function createTauriApi(): SessionsApi {
     handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
     gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
     gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),
+    openInEditor: (path, line, col, cwd) => invoke<OpenedFile>('open_in_editor', { path, line, col, cwd }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
     ready: async () => {

@@ -63,7 +63,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Holding keys', 'Keyboard']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
   });
 });
 
@@ -71,7 +71,7 @@ describe('Settings: getting around', () => {
   it('goes to a section from the list on the left, which marks it', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
-    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Holding keys', 'Keyboard']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
@@ -454,6 +454,34 @@ describe('Settings: notifications', () => {
     await fireEvent.click(box('notifications-on'));
     expect(appConfig.value.ui.workbench).toMatchObject({ notifications: true });
     expect(box('notifications-background').disabled).toBe(false);
+  });
+});
+
+describe('Settings: opening files', () => {
+  const choice = (group: HTMLElement, value: string) => group.querySelector<HTMLInputElement>(`input[value="${value}"]`)!;
+
+  it('offers the editors, with VS Code until one is chosen, and keeps the choice in config.editor', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('editor-choice');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['vscode', 'cursor', 'notepadpp', 'notepad', 'folder']);
+    expect(within(group).getByText('Open files with')).toBeTruthy();
+    expect(choice(group, 'vscode').checked).toBe(true);
+    expect(appConfig.value.editor).toBeUndefined();
+    await fireEvent.click(choice(group, 'notepadpp'));
+    expect(appConfig.value.editor).toEqual({ preset: 'notepadpp' });
+    await fireEvent.click(choice(group, 'folder'));
+    expect(appConfig.value.editor).toEqual({ preset: 'folder' });
+    expect(getByTestId('settings-editor').textContent).toContain('never run');
+  });
+
+  it('keeps a program of your own from the config file, and shows it', async () => {
+    appConfig.value = { ...defaultConfig(), editor: { preset: 'custom', program: 'C:/Tools/zed.exe', args: ['{path}'] } };
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('editor-choice');
+    expect(choice(group, 'custom').checked).toBe(true);
+    expect(group.textContent).toContain('Your own: C:/Tools/zed.exe');
+    await fireEvent.click(choice(group, 'cursor'));
+    expect(appConfig.value.editor).toEqual({ preset: 'cursor' });
   });
 });
 

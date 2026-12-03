@@ -1,4 +1,4 @@
-// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,changes,tray}`) and the UI.
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,changes,tray,editor}`) and the UI.
 //
 // Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
 // is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
@@ -21,6 +21,9 @@
 //   config_set         { config: AppConfig }                        -> void
 //   pick_folder        {}                                           -> string | null
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
+//   open_in_editor     { path: string, line?: number, col?: number, cwd?: string } -> OpenedFile
+//                      (an existing regular file only, in the editor of `AppConfig.editor`; a
+//                      relative path is found in `cwd`; never the system's default handler)
 //   handoffs_scan      { folders: string[] }                        -> Handoff[] (open and active, newest first)
 //   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
 //   git_changes        { folder: string }                           -> GitChanges (since the last commit)
@@ -247,6 +250,29 @@ export interface AppConfig {
   defaultProfileId: string;
   /** UI state the shell wants back after a restart (selection, pane sizes, open tabs). */
   ui: Record<string, unknown>;
+  /** What opens a file named in the app. Absent until the operator chooses. */
+  editor?: EditorSetting;
+}
+
+/**
+ * The editor files open in. Without a preset, VS Code where it is installed and the file's folder
+ * where it is not; with one that is not installed, the folder, and a note that says so.
+ */
+export interface EditorSetting {
+  preset: EditorPreset;
+  /** For `custom`: the program, started directly (no shell). */
+  program?: string;
+  /** For `custom`: its arguments, with `{path}`, `{line}` and `{col}` filled in. */
+  args?: string[];
+}
+
+export type EditorPreset = 'vscode' | 'cursor' | 'notepadpp' | 'notepad' | 'folder' | 'custom';
+
+/** What `open_in_editor` did. */
+export interface OpenedFile {
+  with: 'editor' | 'folder';
+  /** For the operator: it was not opened the way they chose, and why. */
+  note: string | null;
 }
 
 /** A handoff brief that is open or active (`handoffs_scan`). One per brief, however many worktrees hold it. */
