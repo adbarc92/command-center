@@ -714,7 +714,7 @@ export class SessionsStore {
   /** The one solid fill on screen: the mark of the waiting session that goes cold next. */
   readonly solid: { id: string; where: SolidPlace } | null = $derived.by(() =>
     solidAt(this.sections.waiting, {
-      isShown: (id) => this.#active && !this.history && shownTabs(this.layout).includes(sessionTab(id)),
+      isShown: (id) => this.isShown(id),
       isListed: (id) =>
         this.#active && this.explorerOpen && !this.collapsedSections.has('waiting') && this.matchesFilter(id),
     }),
@@ -769,6 +769,11 @@ export class SessionsStore {
       asideAtMs: setAside !== undefined && staysAside(setAside, status.status, summary, live) ? setAside : null,
       nowMs: this.now,
     });
+  }
+
+  /** Whether a session is in front in one of the groups, with the Sessions view in front. */
+  isShown(sessionId: string): boolean {
+    return this.#active && !this.history && shownTabs(this.layout).includes(sessionTab(sessionId));
   }
 
   /** Where a session stands, running or not. */
