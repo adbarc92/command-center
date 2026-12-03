@@ -15,7 +15,8 @@
   <h2 id="set-notifications" tabindex="-1">Notifications</h2>
   <p class="desc">
     When a session starts waiting for you, Vantage can pop up a notification and flash its taskbar button, so you can
-    get on with something else in the meantime. A session you are already looking at never sets one off.
+    get on with something else in the meantime. A session that is already in front of you while you are working in
+    Vantage never sets one off.
   </p>
   <div class="option">
     <input
@@ -28,7 +29,7 @@
     />
     <div>
       <label for="{uid}-on">Notifications</label>
-      <p id="{uid}-on-note" class="note">Let me know when a session is waiting for me.</p>
+      <p id="{uid}-on-note" class="note">Tell you when a session is waiting for you.</p>
     </div>
   </div>
   <div class="option">
