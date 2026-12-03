@@ -98,6 +98,23 @@ describe('App: telling of a session that waits', () => {
     expect(port.calls).toEqual(['tray 1', 'tray 2', 'flash', 'notify beta is waiting for you / Finished its turn']);
   });
 
+  it('says nothing of a long tool run in a session the agent does not report on', async () => {
+    const { api, clock } = await setup();
+    // A build or a test run: no result yet, and no word from the agent. In time it looks as if it
+    // may be waiting for approval, and is listed so, but that is only a guess.
+    api.sessions = [
+      ...api.sessions.filter((s) => s.id !== 'busy'),
+      summary({ id: 'busy', projectDir: 'C:/work/beta', lastEntry: 'tool_use', lastActivityMs: T0 + 1000, fileMtimeMs: T0 + 1000 }),
+    ];
+    for (let t = POLL_MS; t <= MIN; t += POLL_MS) {
+      vi.setSystemTime(T0 + t);
+      clock.advance(POLL_MS);
+      await settle();
+    }
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls).toEqual(['tray 1', 'tray 2']);
+  });
+
   it('says nothing with notifications turned off in the settings', async () => {
     appConfig.update((c) => {
       c.ui = { ...c.ui, workbench: { notifications: false } };

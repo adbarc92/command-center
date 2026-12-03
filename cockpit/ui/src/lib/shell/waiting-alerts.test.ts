@@ -18,7 +18,7 @@ function fakePort() {
   return { port, calls };
 }
 
-const w = (id: string, sinceMs: number, project = id): Waiter => ({ id, episode: `turn:${sinceMs}`, sinceMs, project, why: 'Finished its turn' });
+const w = (id: string, sinceMs: number, project = id): Waiter => ({ id, episode: `turn:${sinceMs}`, sinceMs, project, why: 'Finished its turn', sure: true });
 const now = (waiting: Waiter[], shown: string[] = []) => ({ waiting, isShown: (id: string) => shown.includes(id) });
 
 let focused = false;

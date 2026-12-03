@@ -24,7 +24,7 @@ const looking = (...shown: string[]): AlertScreen => ({ focused: true, isShown: 
 
 /** A session that waits, in a wait that began at `sinceMs`. */
 function w(id: string, sinceMs = T0, over: Partial<Waiter> = {}): Waiter {
-  return { id, episode: `turn:${sinceMs}`, sinceMs, project: id, why: 'Finished its turn', ...over };
+  return { id, episode: `turn:${sinceMs}`, sinceMs, project: id, why: 'Finished its turn', sure: true, ...over };
 }
 
 /** Watching since T0, with `before` already waiting then. */
@@ -67,7 +67,42 @@ describe('why a session waits', () => {
       sinceMs: T0 - 5000,
       project: 'alpha',
       why: 'Needs your answer to go on',
+      sure: true,
     });
+  });
+});
+
+describe('which waits are sure enough to tell of', () => {
+  /** A session in a terminal here, last written to at `lastActivityMs`, looked at `nowMs`. */
+  function standing(over: Partial<StandingInput>, lastEntry: 'assistant_text' | 'tool_use' | 'tool_result' = 'assistant_text') {
+    const nowMs = over.nowMs ?? T0;
+    const lastActivityMs = nowMs - 30 * 60_000;
+    const input: StandingInput = {
+      id: 'a',
+      summary: summary({ lastEntry, lastActivityMs, fileMtimeMs: lastActivityMs }),
+      pty: ptyInfo({ startedAtMs: T0 - 3_600_000 }),
+      live: null,
+      status: { status: 'waiting', reason: 'Your turn' },
+      elsewhere: false,
+      asideAtMs: null,
+      nowMs,
+      ...over,
+    };
+    return waiterOf(standingOf(input), 'alpha');
+  }
+
+  it('are those the agent reports, and turns the transcript shows finished', () => {
+    expect(standing({ live: { status: 'waiting', statusSinceMs: T0 - 5000 }, status: { status: 'waiting', reason: 'Needs your answer' } }).sure).toBe(true);
+    expect(standing({ live: { status: 'idle', statusSinceMs: T0 - 5000 }, status: { status: 'waiting', reason: 'Your turn' } }).sure).toBe(true);
+    expect(standing({ status: { status: 'waiting', reason: 'Your turn' } }).sure).toBe(true);
+  });
+
+  it('are not a tool call that has gone quiet, nor a reply that is slow to come, without a report', () => {
+    // A long build or test run looks the same as a tool call held for approval.
+    const tool = standing({ status: { status: 'waiting', reason: 'May be waiting for your approval' } }, 'tool_use');
+    expect(tool).toMatchObject({ why: 'May need your approval to go on', sure: false });
+    const slow = standing({ status: { status: 'waiting', reason: 'No reply for a while' } }, 'tool_result');
+    expect(slow).toMatchObject({ why: 'Has not replied for a while', sure: false });
   });
 });
 
@@ -77,7 +112,7 @@ describe('whether a wait is told of', () => {
     expect(wanted('a', AWAY, EVERYWHERE)).toBe(true);
   });
 
-  it('is never so for a session the operator is looking at', () => {
+  it('is never so for a session in front of the operator while the window has the focus', () => {
     expect(wanted('a', looking('a'), ON)).toBe(false);
     expect(wanted('a', looking('a'), EVERYWHERE)).toBe(false);
   });
@@ -109,6 +144,12 @@ describe('alerts', () => {
     expect(alert).toBeNull();
   });
 
+  it('say nothing of a wait that is only guessed at', () => {
+    const { alert, state } = lookThenFlush(watching(), [w('a', T0 + 500, { episode: `approval:${T0 + 500}`, sure: false })]);
+    expect(alert).toBeNull();
+    expect(state.batch).toBeNull();
+  });
+
   it('tell of a session that starts waiting, with its project and why', () => {
     const { alert } = lookThenFlush(watching(), [w('a', T0 + 500, { project: 'alpha', why: 'Needs your answer to go on' })]);
     expect(alert).toEqual({ title: 'alpha is waiting for you', body: 'Needs your answer to go on', ids: ['a'], flash: true });
@@ -133,6 +174,17 @@ describe('alerts', () => {
     expect(working.waits.has('a')).toBe(false);
     const { alert } = lookThenFlush(working, [w('a', T0 + 6000)], AWAY, ON, T0 + 7000);
     expect(alert?.ids).toEqual(['a']);
+  });
+
+  it('say nothing of a wait that comes back to the list after leaving it', () => {
+    // Set aside, or missed by one poll, and then back: the same wait, which has been told of.
+    const told = lookThenFlush(watching(), [w('a', T0 + 500)]).state;
+    const aside = observe(told, [], AWAY, EVERYWHERE, T0 + 5000);
+    expect(lookThenFlush(aside, [w('a', T0 + 500)], looking(), EVERYWHERE, T0 + 6000).alert).toBeNull();
+    // Nor of one that left before it was told of: the operator acted on it.
+    const looked = observe(watching(), [w('b', T0 + 500)], AWAY, ON, T0 + 1000);
+    const gone = observe(looked, [], AWAY, ON, T0 + 1500);
+    expect(lookThenFlush(gone, [w('b', T0 + 500)], AWAY, ON, T0 + 2000).alert).toBeNull();
   });
 
   it('tell of a new wait that follows the last without a look in between', () => {

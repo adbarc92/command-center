@@ -3,8 +3,10 @@
 //
 // A session waits when it is listed under Waiting on you (attention.ts), and one wait is told from
 // the next as Next tells them apart (walk.ts `episode`). Each wait is told of once at most, when it
-// begins, and only if the operator cannot see it then. Waits that began before the app was watching
-// are never told of. Waits that begin within a moment of each other are told of in one alert.
+// begins, and only if the operator cannot see it then; one that leaves the list and comes back is
+// the same wait. Waits that began before the app was watching are never told of, nor waits that are
+// only guessed at (see `Waiter.sure`). Waits that begin within a moment of each other are told of
+// in one alert.
 
 import type { Standing } from './attention';
 import { episode } from './walk';
@@ -30,6 +32,12 @@ export interface Waiter {
   project: string;
   /** Why it waits, in one plain line. */
   why: string;
+  /**
+   * The agent says it waits, or the transcript shows its turn finished. Not so for a tool call
+   * that has gone quiet, or a reply slow to come, without a word from the agent: a long build or
+   * test run looks the same. Only sure waits are told of.
+   */
+  sure: boolean;
 }
 
 export interface AlertScreen {
@@ -52,11 +60,13 @@ export interface AlertState {
   watchingSinceMs: number | null;
   /** The wait each waiting session is in, as last seen. */
   waits: ReadonlyMap<string, string>;
+  /** The last wait seen of every session that has waited while the app ran, waiting now or not. */
+  seen: ReadonlyMap<string, string>;
   /** Waits to tell of, and when. */
   batch: { dueAtMs: number; waiters: readonly Waiter[] } | null;
 }
 
-export const initialAlerts: AlertState = { watchingSinceMs: null, waits: new Map(), batch: null };
+export const initialAlerts: AlertState = { watchingSinceMs: null, waits: new Map(), seen: new Map(), batch: null };
 
 /** Why a session waits, in one plain line. Never more than is known. */
 export function whyWaiting(s: Pick<Standing, 'need' | 'reported' | 'reason' | 'elsewhere'>): string {
@@ -67,8 +77,13 @@ export function whyWaiting(s: Pick<Standing, 'need' | 'reported' | 'reason' | 'e
   return s.elsewhere ? `${why}, in another window` : why;
 }
 
+/** A guess from the transcript is sure only for a finished turn (see `Waiter.sure`). */
+function isSure(s: Pick<Standing, 'need' | 'reported' | 'reason'>): boolean {
+  return s.reported || (s.need === 'turn' && !s.reason.startsWith('No reply for a while'));
+}
+
 export function waiterOf(s: Standing, project: string): Waiter {
-  return { id: s.id, episode: episode(s), sinceMs: s.sinceMs, project, why: whyWaiting(s) };
+  return { id: s.id, episode: episode(s), sinceMs: s.sinceMs, project, why: whyWaiting(s), sure: isSure(s) };
 }
 
 /** Whether a wait that begins now is to be told of. */
@@ -80,8 +95,8 @@ export function wanted(id: string, screen: AlertScreen, settings: AlertSettings)
 
 /**
  * The state after a look at what waits now. The first look only learns what already waits. After
- * that, a wait that has begun since the last look, and since watching began, is put in the batch if
- * it is wanted. Waits in the batch that have ended are taken out.
+ * that, a sure wait not seen before, begun since watching began, is put in the batch if it is
+ * wanted. Waits in the batch that have ended are taken out.
  */
 export function observe(
   state: AlertState,
@@ -91,14 +106,15 @@ export function observe(
   nowMs: number,
 ): AlertState {
   const waits = new Map(waiting.map((w) => [w.id, w.episode]));
-  if (state.watchingSinceMs === null) return { watchingSinceMs: nowMs, waits, batch: null };
+  const seen = new Map([...state.seen, ...waits]);
+  if (state.watchingSinceMs === null) return { watchingSinceMs: nowMs, waits, seen, batch: null };
   const since = state.watchingSinceMs;
-  const begun = waiting.filter((w) => state.waits.get(w.id) !== w.episode && w.sinceMs >= since);
+  const begun = waiting.filter((w) => state.seen.get(w.id) !== w.episode && w.sinceMs >= since);
   const kept = (state.batch?.waiters ?? []).filter((w) => waits.get(w.id) === w.episode);
-  const added = begun.filter((w) => wanted(w.id, screen, settings));
+  const added = begun.filter((w) => w.sure && wanted(w.id, screen, settings));
   const waiters = [...kept, ...added];
   const dueAtMs = kept.length > 0 ? state.batch!.dueAtMs : nowMs + COALESCE_MS;
-  return { watchingSinceMs: since, waits, batch: waiters.length > 0 ? { dueAtMs, waiters } : null };
+  return { watchingSinceMs: since, waits, seen, batch: waiters.length > 0 ? { dueAtMs, waiters } : null };
 }
 
 /**
