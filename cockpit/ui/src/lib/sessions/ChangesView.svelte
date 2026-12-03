@@ -8,6 +8,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { nothingToShow, parseDiff, splitPath, statusLetter, statusWords, totals } from './changes';
   import { displayText, errorText, projectKey } from './format';
+  import { sessionTab } from './store.svelte';
   import Modal from './Modal.svelte';
   import type { ChangesTarget, SessionsStore } from './store.svelte';
   import type { ChangedFile, FileDiff, GitChanges } from './types';
@@ -43,6 +44,14 @@
   /** Git lists the whole repository the folder is in; its top, when that is not the folder itself. */
   const repoTop = $derived(changes?.repo && changes.root && projectKey(changes.root) !== projectKey(target.folder) ? changes.root : null);
   const name = $derived(store.nameOfFolder(repoTop ?? target.folder));
+  /** The session that waits for the operator longest, other than the one these changes are of. Nothing else tells them while this is open. */
+  const waiter = $derived(store.sections.waiting.find((s) => sessionTab(s.id) !== target.key) ?? null);
+  const alsoWaiting = $derived(store.sections.waiting.filter((s) => sessionTab(s.id) !== target.key).length - 1);
+
+  function goToWaiter(id: string) {
+    onclose();
+    store.openSession(id, { pointer: true });
+  }
 
   function stopWaiting() {
     if (waiting !== null) clearTimeout(waiting);
@@ -146,6 +155,11 @@
         <span class="ui-truncate folder" title={displayText(target.folder)}>{displayText(target.folder)}</span>
       {/if}
     </span>
+    {#if waiter}
+      <button type="button" class="ui-btn small waiting" data-testid="changes-waiting" onclick={() => goToWaiter(waiter.id)}>
+        {displayText(store.titleOf(waiter.id))} is waiting for you{alsoWaiting > 0 ? `, and ${alsoWaiting} more` : ''}
+      </button>
+    {/if}
     <button type="button" class="ui-btn small ghost" disabled={reading} onclick={() => void read()}>
       <RefreshCw size={14} aria-hidden="true" />
       {reading && changes ? 'Refreshing…' : 'Refresh'}
@@ -300,6 +314,13 @@
   }
   .plus {
     color: var(--st-ok);
+  }
+  .waiting {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--st-waiting);
   }
   .minus {
     color: var(--st-error);

@@ -788,9 +788,9 @@ export class SessionsStore {
     });
   }
 
-  /** Whether a session is in front in one of the groups, with the Sessions view in front. */
+  /** Whether a session is in front in one of the groups, with the Sessions view in front and nothing over it. */
   isShown(sessionId: string): boolean {
-    return this.#active && !this.history && shownTabs(this.layout).includes(sessionTab(sessionId));
+    return this.#active && !this.history && !this.changes && shownTabs(this.layout).includes(sessionTab(sessionId));
   }
 
   /** Where a session stands, running or not. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
-import { ptyInfo, settle, summary } from '../lib/sessions/testkit';
+import { liveSession, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
 import type { FileDiff, GitChanges } from '../lib/sessions/types';
 import { workbench } from '../lib/shell/workbench.svelte';
 import { chord, mountView, openKept, setupSessionsTests, strip, world } from './testing/sessions-world';
@@ -165,7 +165,6 @@ describe('the Changes view', () => {
     await mountWithChanges();
     await chord('A', 'KeyA');
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
-    expect(workbench.blocked).toBe(true);
     await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     await settle();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -228,5 +227,74 @@ describe('the Changes view', () => {
     await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
     await waitFor(() => expect(rows().length).toBeGreaterThan(0));
     expect(within(screen.getByTestId('changes-diff')).queryByRole('button', { name: /^Open / })).toBeNull();
+  });
+});
+
+describe('while the Changes view is open', () => {
+  /** The session in front works on; another in the same folder waits for the operator. */
+  const asking = () => {
+    const w = world();
+    return {
+      sessions: [...w.sessions, summary({ id: 'ask', title: 'Needs an answer', projectDir: 'C:/work/alpha', lastActivityMs: T0 - 120_000 })],
+      ptys: [...w.ptys, ptyInfo({ ptyId: 'p-ask', sessionId: 'ask', cwd: 'C:/work/alpha', title: 'Needs an answer' })],
+      live: [
+        liveSession({ sessionId: 'live', ptyId: 'p-live', status: 'busy' }),
+        liveSession({ sessionId: 'ask', ptyId: 'p-ask', status: 'waiting' }),
+      ],
+    };
+  };
+  const openChanges = async () => {
+    await chord('A', 'KeyA');
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+  };
+
+  it('keeps the keys of the view behind it, and its own key closes it', async () => {
+    await mountWithChanges();
+    await openChanges();
+    const details = workbench.store!.detailsFor;
+    await chord('D', 'KeyD');
+    await settle();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(workbench.store!.detailsFor).toBe(details);
+    await chord('A', 'KeyA');
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(workbench.store!.changes).toBeNull();
+  });
+
+  it('lets Next through: it closes and goes to the session that waits', async () => {
+    await mountWithChanges(undefined, asking());
+    await openChanges();
+    await chord('J', 'KeyJ');
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(workbench.store!.inFront).toBe('s:ask');
+  });
+
+  it('lets the switcher through, which it closes for', async () => {
+    await mountWithChanges();
+    await openChanges();
+    await chord('K', 'KeyK', { ctrlKey: true });
+    await settle();
+    expect(workbench.store!.changes).toBeNull();
+    expect(workbench.switcher).not.toBeNull();
+  });
+
+  it('says who waits, and goes there on a click', async () => {
+    await mountWithChanges(undefined, asking());
+    await openChanges();
+    const note = await screen.findByTestId('changes-waiting');
+    expect(note.textContent).toMatch('Needs an answer is waiting for you');
+    await fireEvent.click(note);
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(workbench.store!.inFront).toBe('s:ask');
+  });
+
+  it('counts the sessions under it as not on screen, for alerts', async () => {
+    await mountWithChanges();
+    expect(workbench.store!.isShown('live')).toBe(true);
+    await openChanges();
+    expect(workbench.store!.isShown('live')).toBe(false);
   });
 });

@@ -97,6 +97,7 @@
       workbench.newSession = null;
       workbench.switcher = null;
       workbench.asking = false;
+      workbench.cover = null;
     };
   });
 
@@ -124,13 +125,18 @@
     return () => observer.disconnect();
   });
 
-  // Changes are only read, but like a question they keep the keyboard until they are closed.
-  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.changes);
+  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
   $effect(() => {
     workbench.asking = asking;
   });
+  // Changes are only read. They keep the keyboard, but for the keys that go to a session waiting
+  // elsewhere, which close them first; their own key closes them too.
+  $effect(() => {
+    const s = store;
+    workbench.cover = s?.changes ? { command: 'changes', close: () => s.closeChanges() } : null;
+  });
   /** A dialog is open, and keeps the keyboard. */
-  const blocked = $derived(asking || workbench.blocked);
+  const blocked = $derived(asking || !!store?.changes || workbench.blocked);
 
   // ── what is shown where ────────────────────────────────────────────────────
   const groups = $derived(store?.tabGroups ?? []);
