@@ -274,6 +274,16 @@ for a program with that full name. `plugins/session-state` ships as a plugin wit
 form, and runs. The owner wants these built into the system rather than installed apart. Open: which are
 still wanted now that the app shows the cache time, and whether the app should say when a hook fails.
 
+### O11. Resume from handoffs  ·  🛠️ built 2026-12-03 on `feat/resume-handoffs`, awaiting a watched run  ·  lane: product
+
+Handoff briefs that agents leave in `docs/handoffs/` with front matter (`status: open` or `active`) are
+listed under **Ready to resume**, above Waiting on you; **Pick up** starts a successor session in the
+brief's folder with the default profile and tells it to claim the brief with `repo-state handoff claim`.
+Design (approved by the owner 2026-12-03):
+[`superpowers/specs/2026-12-03-resume-from-handoffs-design.md`](superpowers/specs/2026-12-03-resume-from-handoffs-design.md).
+Needs the writer side, claude-kit PR #50, for briefs to carry front matter. Still to do: a person picks up a
+real brief in the app and watches the successor claim it.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
