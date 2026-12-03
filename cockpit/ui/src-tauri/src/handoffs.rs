@@ -478,23 +478,38 @@ pub fn read_brief(folder: &Path, file: &str) -> Result<String, String> {
         .strip_prefix(&format!("{HANDOFFS_DIR}/"))
         .map(str::to_string)
         .ok_or_else(|| "that is not a handoff brief".to_string())?;
+    // A ':' would name a drive (`C:x.md`) or a stream (`a.md:s.md`) on Windows, not a file here.
     if name.is_empty()
         || name.contains('/')
+        || name.contains(':')
         || name.contains("..")
         || !name.to_ascii_lowercase().ends_with(".md")
+        || !matches!(
+            Path::new(&name).components().collect::<Vec<_>>()[..],
+            [std::path::Component::Normal(_)]
+        )
     {
         return Err("that is not a handoff brief".into());
     }
     let path = folder.join(HANDOFFS_DIR).join(&name);
-    let meta = fs::metadata(&path).map_err(|e| format!("could not read the brief: {e}"))?;
+    let meta = fs::metadata(&path).map_err(read_error)?;
     if !meta.is_file() {
         return Err("that is not a handoff brief".into());
     }
     if meta.len() > MAX_FILE_BYTES {
         return Err("the brief is too large to show here".into());
     }
-    let bytes = fs::read(&path).map_err(|e| format!("could not read the brief: {e}"))?;
+    let bytes = fs::read(&path).map_err(read_error)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Why a brief could not be read, to follow "Could not read the brief: ".
+fn read_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "it is no longer there".into()
+    } else {
+        e.to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -964,8 +979,14 @@ mod tests {
             "docs/handoffs/sub/a.md",
             "docs/handoffs/a.txt",
             "docs/handoffs/missing.md",
+            "docs/handoffs/C:x.md",
+            "docs/handoffs/a.md:s.md",
         ] {
             assert!(read_brief(&root, bad).is_err(), "{bad}");
         }
+        assert_eq!(
+            read_brief(&root, "docs/handoffs/missing.md").unwrap_err(),
+            "it is no longer there"
+        );
     }
 }
