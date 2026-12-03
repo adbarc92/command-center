@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { pickUpPrompt } from '../lib/sessions/handoffs';
 import { handoff, settle } from '../lib/sessions/testkit';
@@ -84,6 +84,37 @@ describe('reading a brief', () => {
     await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByTestId('handoff-untold').textContent).toMatch(/isn't Claude Code/);
+  });
+
+  it('opens a file its text links to in the editor, from the brief\'s folder, and never navigates the app', async () => {
+    const text = BRIEF + '\nSee [STATUS](docs/STATUS.md).\n';
+    const { api } = await mountView({ ...world(), handoffs: [handoff()], briefs: { 'docs/handoffs/a.md': text } });
+    await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
+    const dialog = await screen.findByRole('dialog');
+    const link = await within(dialog).findByRole('link', { name: 'STATUS' });
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(click);
+    await settle();
+    expect(click.defaultPrevented).toBe(true);
+    expect(api.callsTo('openInEditor')).toEqual([['docs/STATUS.md', undefined, undefined, 'C:/work/alpha']]);
+  });
+
+  it('opens a web link in its text outside the app', async () => {
+    const opened: unknown[][] = [];
+    const spy = vi.spyOn(window, 'open').mockImplementation(((...args: unknown[]) => (opened.push(args), null)) as typeof window.open);
+    try {
+      const text = BRIEF + '\nSee [the plan](https://example.com/plan).\n';
+      await mountView({ ...world(), handoffs: [handoff()], briefs: { 'docs/handoffs/a.md': text } });
+      await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
+      const link = await within(await screen.findByRole('dialog')).findByRole('link', { name: 'the plan' });
+      const click = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+      link.dispatchEvent(click);
+      await settle();
+      expect(click.defaultPrevented).toBe(true);
+      expect(opened).toEqual([['https://example.com/plan', '_blank', 'noopener,noreferrer']]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('says so when the text cannot be read', async () => {

@@ -1,8 +1,10 @@
 <script lang="ts">
   // A handoff brief, read-only, with Pick up as its main action. What it says is untrusted: it is shown
-  // as Markdown the way a transcript is.
+  // as Markdown the way a transcript is, and its links are followed the same way: a file opens in the
+  // editor, anything else outside the app. A click on one never navigates the app window.
   import { claimWords, handoffAgeMs, handoffGoal } from './handoffs';
   import { displayText, relativeTime } from './format';
+  import { followLink } from './link-click';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import Modal from './Modal.svelte';
   import type { SessionsStore } from './store.svelte';
@@ -28,6 +30,13 @@
     return () => {};
   };
   const inPlace = (_el: Element, change: () => void) => change();
+
+  /** What following a link came to, when there is something to say. */
+  let notice = $state<string | null>(null);
+  async function onlinkclick(event: MouseEvent) {
+    const said = await followLink(event, (file) => store.openFile(file, h.folder));
+    if (said !== undefined) notice = said;
+  }
 </script>
 
 <Modal title={displayText(handoffGoal(h))} wide {onclose}>
@@ -37,13 +46,23 @@
     <span>{relativeTime(handoffAgeMs(h), store.now)}</span>
     {#if active}<span class="claim">{claim}</span>{/if}
   </p>
-  <div class="brief" data-testid="handoff-text" aria-busy={text === null && !error}>
+  <div
+    class="brief"
+    data-testid="handoff-text"
+    role="region"
+    aria-label="The brief"
+    tabindex="0"
+    aria-busy={text === null && !error}
+    onclick={onlinkclick}
+    onauxclick={onlinkclick}
+  >
     {#if text !== null}
       <MarkdownBlock {text} whenNear={now} keepPlace={inPlace} />
     {:else if !error}
       <p class="quiet">Reading the brief…</p>
     {/if}
   </div>
+  {#if notice}<p class="quiet note" role="status" data-testid="handoff-notice">{notice}</p>{/if}
   {#if !store.pickUpTells}
     <p class="quiet note" data-testid="handoff-untold">
       Your default profile isn't Claude Code, so Pick up opens it in this folder without telling it about this

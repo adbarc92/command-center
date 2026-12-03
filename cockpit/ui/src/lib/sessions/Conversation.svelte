@@ -12,11 +12,10 @@
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import AgentsPanel from './AgentsPanel.svelte';
-  import { openExternal } from './api';
-  import { hasControl } from './args';
   import { displayText } from './display';
   import { formatTokens, relativeTime } from './format';
-  import { fileLinkText, type FileLink } from './file-links';
+  import { fileLinkText } from './file-links';
+  import { fileOf, followLink } from './link-click';
   import { describeTarget } from './markdown-links';
   import StateGlyph from './StateGlyph.svelte';
   import { sessionTab, type ByPointer, type SessionsStore } from './store.svelte';
@@ -780,18 +779,6 @@
     if (file) return { file: fileLinkText(file), host: null, address: '' };
     return at?.url ? { file: null, ...describeTarget(at.url) } : null;
   });
-  /** The file a link in the conversation opens in the editor (see sanitize.ts), or null for a web link. */
-  function fileOf(link: Element): FileLink | null {
-    const path = link.getAttribute('data-file');
-    if (!path) return null;
-    const number = (name: string) => {
-      const n = Number(link.getAttribute(name) ?? NaN);
-      return Number.isInteger(n) && n > 0 ? n : undefined;
-    };
-    const line = number('data-line');
-    const col = line === undefined ? undefined : number('data-col');
-    return line === undefined ? { path } : col === undefined ? { path, line } : { path, line, col };
-  }
   function linkAt(event: Event): { link: Element; url: string } | null {
     const link = (event.target as Element | null)?.closest?.('a[href]');
     return link ? { link, url: link.getAttribute('href') ?? '' } : null;
@@ -817,28 +804,8 @@
 
   /** Links open outside the app; if that is not possible the address is copied instead. */
   async function onlinkclick(event: MouseEvent) {
-    // A right click, and any other extra button, arrives as auxclick too. Only the middle one opens.
-    if (event.type === 'auxclick' && event.button !== 1) return;
-    const link = (event.target as Element | null)?.closest?.('a[href]');
-    if (!link) return;
-    event.preventDefault();
-    const file = fileOf(link);
-    if (file) {
-      notice = await store.openFile(file, summary.projectDir || pty?.cwd || '');
-      return;
-    }
-    const url = link.getAttribute('href') ?? '';
-    if (await openExternal(url)) return;
-    if (hasControl(url)) {
-      notice = `Could not open the link from here. Its address is ${displayText(url)}`;
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      notice = `Could not open the link from here, so its address was copied: ${url}`;
-    } catch {
-      notice = `Could not open the link from here. Its address is ${url}`;
-    }
+    const said = await followLink(event, (file) => store.openFile(file, summary.projectDir || pty?.cwd || ''));
+    if (said !== undefined) notice = said;
   }
 
   // ── a past session ─────────────────────────────────────────────────────────
