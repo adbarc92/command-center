@@ -19,8 +19,10 @@ are frozen history). The front-matter above was read by the Projects board, whic
 **Update (2026-12-02).** PR #100 is **merged** to `main` (`e921450`, 2026-11-30); text below that
 calls it a draft or unmerged is out of date. Two new features are in design with the owner, not yet
 written up or built: **resuming from handoffs** (first), and **a chat view drawn by the app through
-adapters** (second), which reverses the vision's terminal-only decision. Brief:
-[`handoffs/09c43980-7d7a-466a-a870-864baef840d8.md`](handoffs/09c43980-7d7a-466a-a870-864baef840d8.md).
+adapters** (second), which reverses the vision's terminal-only decision. Design of the first is
+paused while an agent in NEXUS runs a cross-repo documentation overhaul that will build the handoff
+status header it needs. Brief:
+[`handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md`](handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md).
 
 **TL;DR (2026-11-30).** **The Command Center is only a session organizer:** a lightweight, free,
 single-window desktop app that organises coding-agent sessions across many project folders, with
@@ -233,6 +235,15 @@ _Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56
 item D in the roadmap, done on the branch, may answer it), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-12-02 (later) — Resume design paused for a documentation overhaul run from NEXUS
+
+Settled: a picked-up handoff stays listed until it closes. The owner then asked for research on
+Obsidian vaults / LLM wikis as a context router; the report (NEXUS, "Build one router, not one
+vault") was accepted, and the overhaul handed to an agent working in NEXUS (branch
+`docs/doc-router-overhaul`). It will add the handoff status header this feature needs. A throwaway
+spike vault was built at `D:\AppLibraries\Obsidian\AgentWiki`. Handoff:
+[`handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md`](handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md).
 
 ### 2026-12-02 — Two new features opened for design: resume from handoffs, and a chat view
 
