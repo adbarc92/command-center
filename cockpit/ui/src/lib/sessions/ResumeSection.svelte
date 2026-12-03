@@ -1,0 +1,202 @@
+<script lang="ts">
+  // The top of the explorer: handoff briefs that agents left with work still to do. Choosing one shows
+  // its text; its Pick up button starts a session that carries on from it. Order and words are
+  // `resumeSection` in explorer.ts. Not shown at all when there are none.
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Play from '@lucide/svelte/icons/play';
+  import { HANDOFFS_KEY, HANDOFFS_SECTION, type ResumeRow, type ResumeSection } from './explorer';
+  import type { ExplorerNav } from './explorer-nav.svelte';
+  import ExplorerActions from './ExplorerActions.svelte';
+  import { displayText } from './format';
+  import type { SessionsStore } from './store.svelte';
+  import type { Handoff } from './types';
+
+  interface Props {
+    store: SessionsStore;
+    nav: ExplorerNav;
+    section: ResumeSection;
+    /** Show a brief's text. */
+    onopen: (h: Handoff) => void;
+    /** Start a session that carries on from it. */
+    onpickup: (h: Handoff) => void;
+  }
+  let { store, nav, section, onopen, onpickup }: Props = $props();
+
+  function tooltip(row: ResumeRow): string {
+    const h = row.handoff;
+    return [
+      displayText(row.goal),
+      row.active ? row.claim : 'Nobody has picked this up yet',
+      `Folder: ${displayText(h.folder)}`,
+      ...(h.branch ? [`Branch: ${displayText(h.branch)}`] : []),
+      `Brief: ${displayText(h.file)}`,
+      `Written: ${row.age}`,
+    ].join('\n');
+  }
+</script>
+
+<section data-testid="section" data-section="handoffs" aria-label={section.label}>
+  <h2 data-row={HANDOFFS_KEY}>
+    <button
+      type="button"
+      class="head"
+      data-nav={HANDOFFS_KEY}
+      tabindex={nav.stop === HANDOFFS_KEY ? 0 : -1}
+      aria-expanded={section.open}
+      onclick={() => store.toggleSection(HANDOFFS_SECTION)}
+    >
+      <ChevronRight class="chev" size={14} aria-hidden="true" />
+      <span class="ui-truncate label">{section.label}</span>
+      <span class="ui-num count">{section.count}</span>
+    </button>
+  </h2>
+  {#if section.open}
+    <ul>
+      {#each section.rows as row (row.key)}
+        <li
+          class="brief"
+          class:active={row.active}
+          data-row={row.key}
+          data-testid="handoff-row"
+          data-handoff-id={row.handoff.id}
+          data-status={row.handoff.status}
+          data-claimant={row.claimant ?? undefined}
+        >
+          <button
+            type="button"
+            class="main"
+            data-nav={row.key}
+            tabindex={nav.stop === row.key ? 0 : -1}
+            title={tooltip(row)}
+            onclick={() => onopen(row.handoff)}
+          >
+            <span class="mark"><FileText size={14} aria-hidden="true" /></span>
+            <span class="lines">
+              <span class="ui-truncate title" dir="auto">{displayText(row.goal)}</span>
+              <span class="second">
+                <span class="ui-truncate place" dir="auto">{row.project}</span>
+                <span class="age">{row.age}</span>
+              </span>
+              {#if row.active}
+                <span class="ui-truncate claim" data-testid="handoff-claim" data-claimant={row.claimant}>{row.claim}</span>
+              {/if}
+            </span>
+          </button>
+          <ExplorerActions
+            stop={nav.stop === row.key}
+            actions={[
+              {
+                label: `${row.pickLabel}: ${row.goal}`,
+                title: row.active ? 'Pick up anyway: start a new session on this brief' : 'Pick up: start a new session on this brief',
+                icon: Play,
+                onclick: () => onpickup(row.handoff),
+              },
+            ]}
+          />
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+<style>
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  h2 {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0;
+    background: var(--surface-1);
+    font-size: var(--fs-sm);
+    font-weight: 400;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    height: var(--section-h);
+    padding: 0 calc(var(--row-inset) + var(--row-pad));
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font-weight: inherit;
+    color: var(--fg-subtle);
+    cursor: pointer;
+  }
+  .head:hover {
+    color: var(--fg);
+  }
+  .head :global(.chev) {
+    flex: none;
+  }
+  .head[aria-expanded='true'] :global(.chev) {
+    transform: rotate(90deg);
+  }
+  .brief {
+    position: relative;
+    margin: 0 var(--row-inset);
+  }
+  .main {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: var(--row-live-h);
+    padding: var(--sp-1) var(--row-pad);
+    border: 0;
+    border-radius: var(--radius-row);
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .brief:hover .main {
+    background: var(--row-hover);
+  }
+  .mark {
+    flex: none;
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    height: var(--lh-row);
+    color: var(--accent);
+  }
+  .active .mark {
+    color: var(--fg-subtle);
+  }
+  .lines {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .title {
+    line-height: var(--lh-row);
+    font-size: var(--fs-row);
+    color: var(--fg);
+  }
+  .active .title {
+    color: var(--fg-muted);
+  }
+  .second {
+    display: flex;
+    gap: var(--sp-2);
+    min-width: 0;
+    line-height: var(--lh-row-sm);
+    font-size: var(--fs-row-sm);
+    color: var(--fg-muted);
+  }
+  .age {
+    flex: none;
+  }
+  .claim {
+    line-height: var(--lh-row-sm);
+    font-size: var(--fs-row-sm);
+    color: var(--fg-subtle);
+  }
+</style>

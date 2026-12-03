@@ -18,6 +18,7 @@
   import { displayHost, displayText, errorText } from '../lib/sessions/format';
   import GroupFrame from '../lib/sessions/GroupFrame.svelte';
   import { byPointer } from '../lib/sessions/guard';
+  import HandoffDialog from '../lib/sessions/HandoffDialog.svelte';
   import History from '../lib/sessions/History.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
@@ -41,7 +42,7 @@
   import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
-  import type { SessionSummary } from '../lib/sessions/types';
+  import type { Handoff, SessionSummary } from '../lib/sessions/types';
   import { workbench } from '../lib/shell/workbench.svelte';
 
   interface Props {
@@ -407,6 +408,37 @@
   const resume = (id: string) => void store?.resume(id);
   const askToEnd = (tab: TabView) => (confirmEnd = tab);
 
+  /** The handoff brief being read, its text once read, and what went wrong with it. */
+  type Brief = { handoff: Handoff; text: string | null; error: string | null; busy: boolean };
+  let brief = $state.raw<Brief | null>(null);
+
+  /** Changes what is shown of the brief `h`, if it is still the one shown. */
+  function editBrief(h: Handoff, change: (b: Brief) => Partial<Brief>) {
+    if (brief?.handoff.id === h.id) brief = { ...brief, ...change(brief) };
+  }
+
+  function openBrief(h: Handoff, error: string | null = null) {
+    brief = { handoff: h, text: null, error, busy: false };
+    store?.readHandoff(h).then(
+      (text) => editBrief(h, () => ({ text })),
+      (err) => editBrief(h, (b) => ({ error: b.error ?? `Could not read the brief: ${errorText(err)}` })),
+    );
+  }
+
+  /** Starts a session on a brief. A failure is shown with the brief. */
+  async function pickUp(h: Handoff) {
+    if (!store) return;
+    editBrief(h, () => ({ busy: true, error: null }));
+    try {
+      await store.pickUp(h.id);
+      if (brief?.handoff.id === h.id) brief = null;
+    } catch (err) {
+      const message = `Could not pick it up: ${errorText(err)}`;
+      if (brief?.handoff.id === h.id) editBrief(h, () => ({ busy: false, error: message }));
+      else openBrief(h, message);
+    }
+  }
+
   async function addFolder() {
     actionError = null;
     try {
@@ -470,6 +502,8 @@
           onaddfolder={addFolder}
           onend={askToEnd}
           onresume={resume}
+          onhandoff={(h) => openBrief(h)}
+          onpickup={(h) => void pickUp(h)}
         />
       </div>
       <div class="resizer">
@@ -645,6 +679,19 @@
         folder={workbench.newSession.folder}
         onclose={() => (workbench.newSession = null)}
         onlatefailure={(message) => (actionError = message)}
+      />
+    {/if}
+
+    {#if brief}
+      {@const open = brief}
+      <HandoffDialog
+        {store}
+        handoff={store.resumable.find((h) => h.id === open.handoff.id) ?? open.handoff}
+        text={open.text}
+        error={open.error}
+        busy={open.busy}
+        onpickup={() => void pickUp(open.handoff)}
+        onclose={() => (brief = null)}
       />
     {/if}
 

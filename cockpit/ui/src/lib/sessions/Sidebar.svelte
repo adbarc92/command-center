@@ -1,22 +1,34 @@
 <script lang="ts">
-  // The explorer: what is running, under Waiting on you, Running and Idle, above the folders with
-  // their past sessions. Each half scrolls by itself, so that what waits stays on screen.
+  // The explorer: briefs ready to resume and what is running, under Waiting on you, Running and Idle,
+  // above the folders with their past sessions. Each half scrolls by itself, so that what waits stays on screen.
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Plus from '@lucide/svelte/icons/plus';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
-  import { countOf, folderBlocks, folderKeys, FOLDERS_KEY, FOLDERS_SECTION, liveKeys, liveSections } from './explorer';
+  import {
+    countOf,
+    folderBlocks,
+    folderKeys,
+    FOLDERS_KEY,
+    FOLDERS_SECTION,
+    liveKeys,
+    liveSections,
+    resumeKeys,
+    resumeSection,
+  } from './explorer';
   import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
   import { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerFolders from './ExplorerFolders.svelte';
   import { displayText } from './format';
   import { isModifier } from './guard';
   import LiveSections from './LiveSections.svelte';
-  import { queryWords } from './search';
+  import ResumeSection from './ResumeSection.svelte';
+  import { matchesWords, queryWords } from './search';
   import type { SessionsStore, TabView } from './store.svelte';
   import type { ProjectNode } from './tree';
+  import type { Handoff } from './types';
 
   interface Props {
     store: SessionsStore;
@@ -26,8 +38,12 @@
     /** Ask to end a running terminal; the view confirms first. */
     onend: (tab: TabView) => void;
     onresume: (sessionId: string) => void;
+    /** Show a handoff brief. */
+    onhandoff: (h: Handoff) => void;
+    /** Start a session that carries on from a brief. */
+    onpickup: (h: Handoff) => void;
   }
-  let { store, onnew, onaddfolder, onend, onresume }: Props = $props();
+  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup }: Props = $props();
 
   let body = $state<HTMLElement | null>(null);
   let filterInput: HTMLInputElement;
@@ -49,6 +65,17 @@
       keep: new Set([store.inFront, nav.at]),
     }),
   );
+  const resume = $derived(
+    resumeSection(store.resumable, {
+      matches: (h) =>
+        words.length === 0 ||
+        matchesWords([h.goal, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
+      collapsed: store.collapsedSections,
+      project: (folder) => store.nameOfFolder(folder),
+      claimant: (id) => store.claimantOf(id),
+      nowMs: store.now,
+    }),
+  );
   const blocks = $derived(
     folderBlocks(tree, {
       showOlder: store.showOlder,
@@ -58,9 +85,11 @@
     }),
   );
   const foldersOpen = $derived(tree.filtering ? !hiddenMatches : !store.collapsedSections.has(FOLDERS_SECTION));
-  const keys: string[] = $derived([...liveKeys(live), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
+  const keys: string[] = $derived([...resumeKeys(resume), ...liveKeys(live), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
   const folders = $derived(tree.projects.length + tree.olderCount);
-  const found = $derived(live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0));
+  const found = $derived(
+    (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0),
+  );
   const nothing = $derived(live.length === 0 && tree.projects.length === 0);
 
   $effect(() => {
@@ -206,6 +235,9 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
     <div class="live" class:alone={!foldersOpen} data-testid="live">
+      {#if resume}
+        <ResumeSection {store} {nav} section={resume} onopen={onhandoff} {onpickup} />
+      {/if}
       {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
         <p class="note">Nothing is waiting on you.</p>
       {/if}
