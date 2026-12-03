@@ -1,0 +1,103 @@
+# Vantage draws its own chat for Claude Code sessions, through the Agent SDK
+
+## Current state
+
+Status: decided 2026-12-03; design in progress, not built.
+
+**Decision:**
+- Vantage is a harness built on Claude Code for now. The app draws its own chat for a Claude Code session
+  instead of showing the agent's terminal. The terminal stays as a fallback.
+- The adapter is a small Node helper process running the official Claude Agent SDK. The SDK drives the
+  installed `claude` program in its structured mode, as the VS Code extension does, so sessions and
+  transcripts stay shared with VS Code and the CLI.
+- **First version:**
+  - typing while the agent is busy (queued);
+  - permission prompts with once / this session / always;
+  - AskUserQuestion as real choices;
+  - Esc to interrupt;
+  - auto / plan / ask modes;
+  - slash commands and skills;
+  - @-mentions of files;
+  - image paste;
+  - subagent progress.
+- Diffs of edits are folded, opened on demand, never shown inline.
+- **Objective:** the owner can work in Vantage full time instead of the VS Code extension's window.
+
+**Open questions:**
+- (2026-12-03) Running from source in dev mode as the owner's daily copy, so changes need no reinstall,
+  was proposed by the agent. The owner has not objected, but has not decided it either.
+
+## History
+
+### 2026-11-29 — decided: the app shows the agent's terminal, not a chat view of its own
+- Who: recorded in the vision; who decided is not recorded here.
+- What: the session organizer hosts each agent's own terminal interface and draws no chat view.
+- Evidence: [`command-center-vision.md`](../command-center-vision.md) line 119: "The app shows the agent's
+  own terminal interface and does not draw its own chat view." The date is the vision's rewrite on
+  2026-11-29; the original date is not recorded.
+
+### 2026-12-02 — reversed: a chat view through adapters
+- Who: Alex decided.
+- What: reverse the terminal-only decision. The app draws its own chat view, with one adapter per agent
+  tool. The agent proposed driving `claude` in its structured mode rather than rebuilding the agent loop.
+- Evidence: handoff [`09c43980-….md`](../handoffs/09c43980-7d7a-466a-a870-864baef840d8.md), quoting
+  Alex: "I want a prettier interface to look at, which means adapters."
+
+### 2026-12-03 — raised: Vantage starts in the CLI and asks for permissions again
+- Who: Alex raised it; the agent found the causes.
+- What: Alex asked why the app switched to the CLI on start and asked for permissions again, and whether
+  it is the same session as VS Code.
+  - **Same session:** it is the same session.
+  - **CLI on start:** the agent had made the terminal the default view without asking.
+  - **Permissions:** the Claude profile starts `claude` with no `--permission-mode`. The VS Code
+    extension remembers auto mode, which ran in 36 of the last 46 VS Code sessions.
+- Evidence: Alex: "Why does it switch from our pretty interface to the ugly, CC CLI on-start? Why do I need
+  to grant permissions again? Aren't we just running the same Claude Code session that VS Code is?"
+
+### 2026-12-03 — decided: build the chat view adapters next; Vantage is a harness on Claude Code
+- Who: Alex decided.
+- What: build the chat view through adapters now. The single objective is working in Vantage full time.
+  Steering, beyond the queueing Claude Code does, goes to the roadmap (O13), as does an orchestration
+  harness (O14).
+- Evidence: Alex: "Let's go ahead with the Chat View adapters, then. I want to be able to work full in this
+  rather than in the VS Code Extension window." Alex: "Vantage should be a harness built atop Claude Code
+  for now."
+
+### 2026-12-03 — options: first-version scope
+- Who: the agent proposed a list; Alex decided.
+- What: the agent proposed:
+  - queued typing while busy;
+  - permission prompts with once / session / always;
+  - AskUserQuestion as choices;
+  - Esc to interrupt;
+  - auto / plan / ask;
+  - slash commands and skills;
+  - @-mentions;
+  - image paste;
+  - diffs on edits;
+  - subagent progress.
+
+  Deferred: steering, voice, and the extension's file and selection context. Alex kept everything except
+  inline diffs, which are folded and opened on demand.
+- Evidence: Alex: "everything is fine except: No diffs on edits. We've talked about what should be shown
+  and what should be expandable. Diffs are one of those."
+
+### 2026-12-03 — options: how the adapter talks to Claude Code
+- Who: the agent offered two options and recommended B; Alex decided B.
+- What:
+  - **A:** Vantage's Rust backend speaks Claude Code's structured protocol directly (stream-json with
+    permission prompts over stdio). Light, but reimplements an only partly documented protocol.
+  - **B:** a small Node helper running the official Claude Agent SDK, the same library the VS Code
+    extension embeds. Kept in step with Claude Code by Anthropic; needs Node at runtime, which is
+    present because Claude Code is installed through npm.
+- Evidence: the VS Code extension 2.1.335 (`extension.js`) passes `--input-format`, `--output-format`,
+  `--permission-prompt-tool=stdio`, `--include-partial-messages` and `--resume`, and uses `control_request`,
+  `can_use_tool`, `interrupt` and `set_permission_mode`. Alex: "B, but we need to start keeping a decision
+  record…"
+
+### 2026-12-03 — raised: iterate without reinstalling
+- Who: Alex raised it; the agent proposed an answer.
+- What: run Vantage from source in dev mode as the daily copy. UI changes apply live; Rust changes rebuild
+  and restart, and chat sessions come back through `--resume`. The installed copy is set aside. This is
+  proposed and not yet decided.
+- Evidence: Alex: "I also want to iterate quickly, not through having to install this every time."
