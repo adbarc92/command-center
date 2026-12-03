@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { pickUpPrompt } from './handoffs';
-import { HANDOFF_SCAN_MS, POLL_MS, SessionsStore } from './store.svelte';
+import { defaultConfig } from '../config.svelte';
+import { HANDOFF_FOLDERS_MAX, HANDOFF_SCAN_MS, POLL_MS, SessionsStore } from './store.svelte';
 import { FakeClock, fakeApi, handoff, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
-import type { AppConfig, Handoff, LiveSession, PtyInfo, PtySpawnRequest, SessionSummary } from './types';
+import type { AppConfig, Handoff, LaunchProfile, LiveSession, PtyInfo, PtySpawnRequest, SessionSummary } from './types';
 
 // Handoff briefs ready to resume: when they are looked for, and what picking one up starts.
 
@@ -85,6 +86,47 @@ describe('looking for briefs', () => {
     expect(scans(api)).toHaveLength(2);
   });
 
+  it('leaves out folders on another machine, unless the operator pinned one or allowed its machine', async () => {
+    const { store, api } = await start({
+      sessions: [
+        summary({ id: 'a', projectDir: 'C:/work/alpha' }),
+        summary({ id: 'b', projectDir: '\\\\host\\share\\proj' }),
+        summary({ id: 'c', projectDir: '//other/share/proj' }),
+      ],
+      config: { workspaces: [{ path: '//pinned/share/repo', name: null, pinned: true, hidden: false }] },
+    });
+    expect([...scans(api)[0][0]].sort()).toEqual(['//pinned/share/repo', 'C:/work/alpha']);
+
+    // Once the operator agrees to contact a machine, its folders are looked in too.
+    const starting = store.startSession({ cwd: '//other/share/new', profileId: 'shell' });
+    await settle();
+    store.networkPrompt!.answer(true);
+    await starting;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(scans(api).at(-1)![0]).toContain('//other/share/proj');
+    expect(scans(api).at(-1)![0].some((f) => f.includes('host'))).toBe(false);
+  });
+
+  it('looks first in workspaces, then running sessions, then the most recent, up to a limit', async () => {
+    const old = Array.from({ length: HANDOFF_FOLDERS_MAX }, (_, i) =>
+      summary({ id: `old-${i}`, projectDir: `C:/old/${String(i).padStart(3, '0')}`, lastActivityMs: T0 - 10 * MIN - i }),
+    );
+    const { api } = await start({
+      sessions: [
+        ...old,
+        summary({ id: 'recent', projectDir: 'C:/zz/recent', lastActivityMs: T0 - MIN }),
+        summary({ id: 'busy', projectDir: 'C:/zz/running', lastActivityMs: T0 - 99 * MIN }),
+      ],
+      ptys: [ptyInfo({ ptyId: 'p-busy', sessionId: 'busy' })],
+      config: { workspaces: [{ path: 'Z:/mine', name: null, pinned: false, hidden: false }] },
+    });
+    const folders = scans(api)[0][0];
+    expect(folders).toHaveLength(HANDOFF_FOLDERS_MAX);
+    expect(folders.slice(0, 3)).toEqual(['Z:/mine', 'C:/zz/running', 'C:/zz/recent']);
+    expect(folders).not.toContain(`C:/old/${String(HANDOFF_FOLDERS_MAX - 1).padStart(3, '0')}`);
+  });
+
   it('keeps what it had when a look fails', async () => {
     const { store, api, poll } = await start({ sessions: [summary()], handoffs: [handoff()] });
     api.handoffsImpl = async () => {
@@ -143,6 +185,22 @@ describe('picking up a brief', () => {
     const [req] = spawned(api);
     expect(req.program).toBe('');
     expect(req.args).toEqual([]);
+  });
+
+  it('does not count it as picked up when the agent was not told about it', async () => {
+    const codex: LaunchProfile = { id: 'codex', label: 'Codex CLI', program: 'codex', newArgs: [], resumeArgs: null, source: 'codex' };
+    const { store, api } = await start({
+      sessions: [summary()],
+      handoffs: [handoff()],
+      config: { profiles: [...defaultConfig().profiles, codex], defaultProfileId: 'codex' },
+    });
+    expect(store.pickUpTells).toBe(false);
+    await store.pickUp('owner/alpha|a.md');
+    const [req] = spawned(api);
+    expect(req.program).toBe('codex');
+    expect(req.args).toEqual([]);
+    expect(req.sessionId).toBe('id-1');
+    expect(store.resumable[0]).toMatchObject({ status: 'open' });
   });
 
   it('is a start of its own beside a new session in the same folder', async () => {

@@ -38,7 +38,7 @@ import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
-import { claimantState, pickUpArgs, type ClaimantState } from './handoffs';
+import { claimantState, isClaudeProgram, pickUpArgs, type ClaimantState } from './handoffs';
 import {
   decodeBase64,
   displayHost,
@@ -119,6 +119,8 @@ export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
 /** Handoff briefs are looked for again at most this often while only the sessions change. */
 export const HANDOFF_SCAN_MS = 30_000;
+/** At most this many folders are looked in for briefs (the backend looks in no more either). */
+export const HANDOFF_FOLDERS_MAX = 400;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 520;
 export const SIDEBAR_DEFAULT = 300;
@@ -538,7 +540,7 @@ export class SessionsStore {
   #pickedUp = $state.raw<ReadonlyMap<string, string>>(new Map());
   #handoffLook = { at: -Infinity, folders: '', data: -1, busy: false };
   /** Hosts the operator has agreed to contact. Never saved. */
-  #allowedHosts = new Set<string>();
+  #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
 
   constructor(options: SessionsStoreOptions) {
@@ -1571,7 +1573,7 @@ export class SessionsStore {
         folder: cwd,
         answer: (allowed) => {
           this.#networkPrompts = this.#networkPrompts.filter((p) => p !== prompt);
-          if (allowed) this.#allowedHosts.add(host);
+          if (allowed) this.#allowedHosts = new Set([...this.#allowedHosts, host]);
           resolve(allowed);
         },
       };
@@ -1648,13 +1650,30 @@ export class SessionsStore {
 
   // ── handoffs ───────────────────────────────────────────────────────────────
 
-  /** Every folder a session has run in, and the operator's workspaces: where briefs are looked for. */
-  readonly #handoffFolders: string = $derived.by(() => {
+  /**
+   * Where briefs are looked for: the operator's workspaces, then the folders of running sessions, then
+   * those of the rest, most recently used first, up to `HANDOFF_FOLDERS_MAX`. A folder on another
+   * machine is left out unless the operator pinned it or agreed to contact that machine, as looking
+   * in it would make the system connect there (and the folder may come from a transcript). `key`
+   * changes only when the set of folders does.
+   */
+  readonly #handoffFolders: { list: string[]; key: string } = $derived.by(() => {
+    const running = this.runningIds;
+    const sessions = [...this.sessions].sort(
+      (a, b) => Number(running.has(b.id)) - Number(running.has(a.id)) || b.lastActivityMs - a.lastActivityMs,
+    );
     const folders = new Map<string, string>();
-    for (const path of [...this.sessions.map((s) => s.projectDir), ...this.workspaces.map((w) => w.path)]) {
-      if (path) folders.set(projectKey(path), normalizePath(path));
-    }
-    return [...folders.values()].sort().join('\n');
+    const add = (path: string, chosen: boolean) => {
+      if (!path || folders.size >= HANDOFF_FOLDERS_MAX) return;
+      const host = networkHost(path);
+      if (host !== null && !chosen && !this.#allowedHosts.has(host)) return;
+      const key = projectKey(path);
+      if (!folders.has(key)) folders.set(key, normalizePath(path));
+    };
+    for (const w of this.workspaces) add(w.path, w.pinned);
+    for (const s of sessions) add(s.projectDir, false);
+    const list = [...folders.values()];
+    return { list, key: [...list].sort().join('\n') };
   });
 
   /** The briefs to show: as the last look found them, with those picked up here counted as taken. */
@@ -1676,7 +1695,7 @@ export class SessionsStore {
    */
   #lookForHandoffs(now = false): void {
     const look = this.#handoffLook;
-    const folders = this.#handoffFolders;
+    const { list, key: folders } = this.#handoffFolders;
     const at = this.#clock.now();
     const due = now || folders !== look.folders || (this.dataNow !== look.data && at - look.at >= HANDOFF_SCAN_MS);
     if (!due || look.busy || this.#stopped || !this.#started) return;
@@ -1687,7 +1706,7 @@ export class SessionsStore {
     }
     look.busy = true;
     this.api
-      .handoffsScan(folders.split('\n'))
+      .handoffsScan(list)
       .then(
         (list) => {
           if (!this.#stopped && Array.isArray(list)) this.#tookHandoffs(list);
@@ -1707,22 +1726,31 @@ export class SessionsStore {
     if (kept.length !== this.#pickedUp.size) this.#pickedUp = new Map(kept);
   }
 
+  /** The profile a brief is picked up with: the default one. */
+  readonly #pickUpProfile: LaunchProfile | undefined = $derived.by(
+    () => this.profile(this.config.defaultProfileId) ?? this.profiles[0],
+  );
+
+  /** Whether picking up a brief tells the agent about it. Only Claude is told. */
+  readonly pickUpTells: boolean = $derived.by(() => !!this.#pickUpProfile && isClaudeProgram(this.#pickUpProfile.program));
+
   /**
    * Starts a successor on a brief: the default profile in the brief's folder, told (when it is Claude)
-   * to read the brief and claim it. Rejects with what went wrong.
+   * to read the brief and claim it. Only then is the brief counted as picked up. Rejects with what
+   * went wrong.
    */
   async pickUp(id: string): Promise<void> {
     const h = this.resumable.find((x) => x.id === id);
-    if (!h) throw new Error('That brief is no longer there. Someone may have finished or closed it.');
-    const profile = this.profile(this.config.defaultProfileId) ?? this.profiles[0];
-    if (!profile) throw new Error('There is no launch profile to start it with. Add one in Settings.');
+    if (!h) throw new Error('that brief is no longer there. Someone may have finished or closed it.');
+    const profile = this.#pickUpProfile;
+    if (!profile) throw new Error('there is no launch profile to start it with. Add one in Settings.');
     const sessionId = await this.#startOnce({
       cwd: h.folder,
       profileId: profile.id,
       tag: `handoff:${h.id}`,
       args: (p, vars) => pickUpArgs(p, vars, h.file),
     });
-    if (sessionId) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
+    if (sessionId && isClaudeProgram(profile.program)) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
   }
 
   /** A brief's text. */

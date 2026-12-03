@@ -73,6 +73,19 @@ describe('reading a brief', () => {
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Pick up' }));
   });
 
+  it('has no warning when the default profile is Claude Code', async () => {
+    await mountView({ ...world(), handoffs: [handoff()], briefs: { 'docs/handoffs/a.md': BRIEF } });
+    await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
+    expect(within(await screen.findByRole('dialog')).queryByTestId('handoff-untold')).toBeNull();
+  });
+
+  it('warns that a profile that is not Claude Code is not told about the brief', async () => {
+    await mountView({ ...world(), handoffs: [handoff()], briefs: { 'docs/handoffs/a.md': BRIEF }, config: { defaultProfileId: 'shell' } });
+    await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByTestId('handoff-untold').textContent).toMatch(/isn't Claude Code/);
+  });
+
   it('says so when the text cannot be read', async () => {
     await mountView({ ...world(), handoffs: [handoff()] });
     await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
