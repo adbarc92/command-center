@@ -16,6 +16,9 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
+**Next (2026-12-03): O2, the watched smoke run on Windows** — brief:
+[`handoffs/2026-12-03-o2-windows-smoke.md`](handoffs/2026-12-03-o2-windows-smoke.md).
+
 **Update (2026-12-02).** PR #100 is **merged** to `main` (`e921450`, 2026-11-30); text below that
 calls it a draft or unmerged is out of date. Two new features are in design with the owner, not yet
 written up or built: **resuming from handoffs** (first), and **a chat view drawn by the app through
