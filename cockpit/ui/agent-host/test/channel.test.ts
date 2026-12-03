@@ -1,0 +1,164 @@
+import { describe, it, expect } from 'vitest';
+import { Channel } from '../src/channel.js';
+import { makeFake, openCmd, sampleMessages } from './fake.js';
+
+const tick = () => new Promise((r) => setTimeout(r, 10));
+
+function setup(replay: any[] = [], cmd = openCmd()) {
+  const events: any[] = [];
+  const fake = makeFake(replay);
+  const ch = new Channel(cmd, (e) => events.push(e), fake.queryFn);
+  ch.start();
+  return { events, fake, ch, q: fake.calls[0].query, params: fake.calls[0].params };
+}
+
+describe('Channel', () => {
+  it('passes the shared options to query()', () => {
+    const { params } = setup();
+    expect(params.options).toMatchObject({
+      settingSources: ['user', 'project', 'local'],
+      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      includePartialMessages: true,
+      pathToClaudeCodeExecutable: 'C:/claude.exe',
+      cwd: 'C:/x', permissionMode: 'auto', sessionId: 's1',
+    });
+    expect(params.options.resume).toBeUndefined();
+    expect(params.options.env).toMatchObject({ A: '1', NoDefaultCurrentDirectoryInExePath: '1' });
+    expect(typeof params.options.canUseTool).toBe('function');
+  });
+
+  it('uses resume instead of sessionId when resuming', () => {
+    const { params } = setup([], openCmd({ resume: true, model: 'm1' }));
+    expect(params.options.resume).toBe('s1');
+    expect(params.options.sessionId).toBeUndefined();
+    expect(params.options.model).toBe('m1');
+  });
+
+  it('open with an unknown option still opens', () => {
+    const { fake } = setup([], openCmd({ futureOption: 42 }));
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it('emits every SDK message as sdk, then closed ended', async () => {
+    const msgs = sampleMessages('p01-queue-interrupt.ndjson', 5);
+    const { events, q } = setup(msgs);
+    await tick();
+    expect(events.filter((e) => e.type === 'sdk').map((e) => e.message)).toEqual(msgs);
+    expect(events.every((e) => e.channelId === 'c1' || e.type === 'pid')).toBe(true);
+    q.end();
+    await tick();
+    expect(events.at(-1)).toEqual({ type: 'closed', channelId: 'c1', reason: 'ended' });
+  });
+
+  it('canUseTool emits permission and waits', async () => {
+    const { events, params, ch } = setup();
+    let done: any;
+    const p = params.options.canUseTool('Bash', { command: 'ls' }, {
+      signal: new AbortController().signal, toolUseID: 't1', title: 'Run ls', blockedPath: 'C:/y', suggestions: [{ a: 1 }],
+    }).then((r: any) => (done = r));
+    await tick();
+    const ev = events.find((e) => e.type === 'permission');
+    expect(ev).toMatchObject({ channelId: 'c1', toolName: 'Bash', input: { command: 'ls' }, toolUseId: 't1',
+      title: 'Run ls', blockedPath: 'C:/y', suggestions: [{ a: 1 }] });
+    expect(done).toBeUndefined();
+    const result = { behavior: 'allow', updatedInput: { command: 'ls' } };
+    ch.answer(ev.requestId, result as any);
+    await p;
+    expect(done).toBe(result);
+  });
+
+  it('AskUserQuestion becomes a question event', async () => {
+    const { events, params, ch } = setup();
+    const qs = [{ question: 'Pick', header: 'h', options: [], multiSelect: false }];
+    const p = params.options.canUseTool('AskUserQuestion', { questions: qs }, {
+      signal: new AbortController().signal, toolUseID: 't2',
+    });
+    await tick();
+    expect(events.some((e) => e.type === 'permission')).toBe(false);
+    const ev = events.find((e) => e.type === 'question');
+    expect(ev).toMatchObject({ channelId: 'c1', toolUseId: 't2', questions: qs });
+    ch.answer(ev.requestId, { behavior: 'allow', updatedInput: {} } as any);
+    await p;
+  });
+
+  it('abort emits withdrawn, and a later answer is ignored', async () => {
+    const { events, params, ch } = setup();
+    const ctl = new AbortController();
+    const p = params.options.canUseTool('Bash', {}, { signal: ctl.signal, toolUseID: 't3' });
+    p.catch(() => {});
+    await tick();
+    const ev = events.find((e) => e.type === 'permission');
+    ctl.abort();
+    await tick();
+    expect(events.at(-1)).toEqual({ type: 'withdrawn', channelId: 'c1', requestId: ev.requestId });
+    const n = events.length;
+    expect(ch.answer(ev.requestId, { behavior: 'allow', updatedInput: {} } as any)).toBe(false);
+    expect(events.length).toBe(n);
+  });
+
+  it('send carries the app uuid', async () => {
+    const { ch, q } = setup();
+    ch.send('u1', 'hello');
+    await tick();
+    expect(q.received).toHaveLength(1);
+    expect(q.received[0]).toMatchObject({ type: 'user', uuid: 'u1', parent_tool_use_id: null,
+      message: { role: 'user', content: 'hello' } });
+  });
+
+  it('interrupt reports stillQueued with the cancelled uuids and passes cancelQueued', async () => {
+    const msgs = sampleMessages('p01-queue-interrupt.ndjson', 3);
+    const { events, ch, q } = setup(msgs);
+    q.interruptResult = { still_queued: [], cancelled: ['u3', 'u4'] };
+    await ch.interrupt();
+    expect(q.interruptArgs).toEqual([{ cancelQueued: true }]);
+    expect(events.find((e) => e.type === 'stillQueued')).toEqual({ type: 'stillQueued', channelId: 'c1', uuids: ['u3', 'u4'] });
+  });
+
+  it('interrupt with no cancelled field reports empty uuids', async () => {
+    const { events, ch, q } = setup();
+    q.interruptResult = undefined;
+    await ch.interrupt();
+    expect(events.find((e) => e.type === 'stillQueued').uuids).toEqual([]);
+  });
+
+  it('query returns queryResult', async () => {
+    const { events, ch } = setup();
+    await ch.runQuery('k1', 'supportedCommands', []);
+    expect(events.at(-1)).toEqual({ type: 'queryResult', channelId: 'c1', callId: 'k1', ok: true, value: [{ name: 'clear' }] });
+    await ch.runQuery('k2', 'rm -rf', []);
+    expect(events.at(-1)).toMatchObject({ type: 'queryResult', callId: 'k2', ok: false });
+    expect(typeof events.at(-1).error).toBe('string');
+  });
+
+  it('close emits closed requested once', async () => {
+    const { events, ch } = setup();
+    await ch.close();
+    await tick();
+    expect(events.filter((e) => e.type === 'closed')).toEqual([{ type: 'closed', channelId: 'c1', reason: 'requested' }]);
+  });
+
+  it('an iteration error emits closed error', async () => {
+    const events: any[] = [];
+    const ch = new Channel(openCmd(), (e) => events.push(e), (() => ({
+      async *[Symbol.asyncIterator]() { throw new Error('boom'); },
+    })) as any);
+    ch.start();
+    await tick();
+    expect(events.at(-1)).toEqual({ type: 'closed', channelId: 'c1', reason: 'error', error: 'boom' });
+  });
+
+  it('reports each claude child pid via spawnClaudeCodeProcess', async () => {
+    const { events, params } = setup();
+    const { EventEmitter } = await import('node:events');
+    const { PassThrough } = await import('node:stream');
+    const child: any = Object.assign(new EventEmitter(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const calls: any[] = [];
+    const ch2 = new Channel(openCmd(), (e) => events.push(e), makeFake().queryFn, ((...a: any[]) => { calls.push(a); return child; }) as any);
+    ch2.start();
+    const spawned = (ch2 as any).spawnForSdk({ command: 'node', args: ['cli.js'], cwd: 'C:/x', env: {}, signal: new AbortController().signal });
+    expect(spawned.stdin).toBe(child.stdin);
+    expect(calls[0][2]).toMatchObject({ windowsHide: true });
+    expect(events).toContainEqual({ type: 'pid', channelId: 'c1', pid: 4242 });
+    expect(typeof params.options.spawnClaudeCodeProcess).toBe('function');
+  });
+});
