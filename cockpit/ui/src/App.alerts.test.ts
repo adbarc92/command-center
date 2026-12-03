@@ -129,14 +129,17 @@ describe('App: telling of a session that waits', () => {
     expect(port.calls).toEqual(['tray 1', 'tray 2']);
   });
 
-  it('opens the session it told of when the operator comes back soon after', async () => {
+  it('leaves what the operator had in front when they come back to the window soon after', async () => {
     const { store, api, clock } = await setup();
+    store.openSession('old');
     await busyFinishes(api, clock);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    expect(store.inFront).not.toBe('s:busy');
+    expect(port.calls).toContain('flash');
+    expect(store.inFront).toBe('s:old');
     window.dispatchEvent(new Event('focus'));
     await settle();
-    expect(store.inFront).toBe('s:busy');
+    expect(store.inFront).toBe('s:old');
+    expect(port.calls).toContain('stop flash');
   });
 
   it('opens it from the tray too', async () => {

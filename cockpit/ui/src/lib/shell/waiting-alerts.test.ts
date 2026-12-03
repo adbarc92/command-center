@@ -141,28 +141,50 @@ describe('waiting alerts', () => {
     expect(calls).toEqual(['tray 0', 'tray 1']);
   });
 
-  it('bring the operator who comes back soon after to what they told of, once', () => {
+  it('leave the selection alone when the operator comes back to the window soon after, and only stop flashing', () => {
     const { alerts, calls } = make();
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)]), ON);
+    vi.advanceTimersByTime(COALESCE_MS + 1000);
+    expect(calls).toContain('flash');
+    focused = true;
+    win.dispatchEvent(new Event('focus'));
+    expect(calls.filter((c) => c.startsWith('go'))).toEqual([]);
+    expect(calls.filter((c) => c === 'stop flash')).toHaveLength(1);
+  });
+
+  it('go to what they told of when the tray is chosen after the window has had the focus back', () => {
+    const { alerts, calls, tray } = make();
+    alerts.update(now([]), ON);
+    alerts.update(now([w('a', T0)]), ON);
+    vi.advanceTimersByTime(COALESCE_MS);
+    win.dispatchEvent(new Event('focus'));
+    tray();
+    expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go a or next']);
+  });
+
+  it('go from the tray soon after to what they told of, once', () => {
+    const { alerts, calls, tray } = make();
     alerts.update(now([]), ON);
     alerts.update(now([w('a', T0)]), ON);
     vi.advanceTimersByTime(COALESCE_MS + RETURN_MS);
-    win.dispatchEvent(new Event('focus'));
-    expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go a']);
+    tray();
+    expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go a or next']);
     vi.advanceTimersByTime(5000);
-    win.dispatchEvent(new Event('focus'));
-    expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go a']);
+    tray();
+    expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go a or next', 'go - or next']);
   });
 
-  it('leave alone an operator who comes back long after', () => {
-    const { alerts, calls } = make();
+  it('go from the tray long after to the next that waits, not to what they told of', () => {
+    const { alerts, calls, tray } = make();
     alerts.update(now([]), ON);
     alerts.update(now([w('a', T0)]), ON);
     vi.advanceTimersByTime(COALESCE_MS + RETURN_MS + 1);
-    win.dispatchEvent(new Event('focus'));
-    expect(calls.filter((c) => c.startsWith('go'))).toEqual([]);
+    tray();
+    expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go - or next']);
   });
 
-  it('go from the tray to what they told of, or else to the next that waits, once per return', () => {
+  it('go from the tray to what they told of, or else to the next that waits', () => {
     const { alerts, calls, tray } = make();
     tray();
     expect(calls).toEqual(['go - or next']);
@@ -174,14 +196,14 @@ describe('waiting alerts', () => {
     tray();
     win.dispatchEvent(new Event('focus'));
     expect(calls.filter((c) => c.startsWith('go'))).toEqual(['go - or next', 'go a or next']);
-    // The focus first, then the tray.
+    // The focus first, then the tray: only the tray goes anywhere.
     vi.advanceTimersByTime(5000);
     alerts.update(now([]), ON);
     alerts.update(now([w('b', Date.now())]), ON);
     vi.advanceTimersByTime(COALESCE_MS);
     win.dispatchEvent(new Event('focus'));
     tray();
-    expect(calls.filter((c) => c.startsWith('go')).slice(2)).toEqual(['go b']);
+    expect(calls.filter((c) => c.startsWith('go')).slice(2)).toEqual(['go b or next']);
   });
 
   it('survive a notification that fails', async () => {
