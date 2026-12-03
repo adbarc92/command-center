@@ -4,10 +4,12 @@
 //! The path is untrusted: a model wrote it, or a program printed it. Three rules keep a click on
 //! it from doing anything but showing a file:
 //!
-//!   1. Only an existing regular file is opened. The path is canonicalised first, and folders,
-//!      devices and anything on another machine (which Windows would connect to, and hand the
-//!      operator's credentials) are refused. That includes a network drive, and a link or
-//!      junction to a share: they are found before anything follows them.
+//!   1. Only an existing regular file or folder on this machine is opened. The path is
+//!      canonicalised first, and devices and anything on another machine (which Windows would
+//!      connect to, and hand the operator's credentials) are refused. That includes a network
+//!      drive, and a link or junction to a share: they are found before anything follows them.
+//!      A path that is not there leads to the nearest folder that is, under the same guards; a
+//!      folder is opened as itself in the file manager.
 //!   2. The file is never handed to the system's default handler, which would run a program, a
 //!      script or a shortcut. It is an argument to the editor the operator chose, or else shown
 //!      in its folder.
@@ -18,7 +20,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::reach::{self, is_network_drive, link_at, root_of, Away, Root};
+use crate::reach::{self, is_network_drive, lexical, link_at, root_of, Away, Root};
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
@@ -106,6 +108,15 @@ pub struct Opened {
     /// Something to tell the operator: it was not opened the way they chose, and why.
     pub note: Option<String>,
 }
+
+/// What the operator calls the program that shows folders.
+const FILE_MANAGER: &str = if cfg!(windows) {
+    "File Explorer"
+} else if cfg!(target_os = "macos") {
+    "Finder"
+} else {
+    "your file manager"
+};
 
 /// The editor to open a file with. `find` says where a preset's program is, if it is anywhere.
 pub fn plan(setting: &EditorSetting, find: impl Fn(Preset) -> Option<PathBuf>) -> Plan {
@@ -222,9 +233,37 @@ fn simplify(path: PathBuf) -> PathBuf {
     }
 }
 
-/// The file a path names: absolute, or relative to `cwd`. Only an existing regular file on this
-/// machine. The error is a sentence for the operator.
-pub fn resolve(raw: &str, cwd: Option<&str>) -> Result<PathBuf, String> {
+/// Where a clicked path leads on this machine.
+#[derive(Debug, PartialEq)]
+pub enum Target {
+    /// The file it names.
+    File(PathBuf),
+    /// The folder it names.
+    Folder(PathBuf),
+    /// It is not there: the nearest folder that is. `parent` when that is the folder it was in.
+    Nearest { folder: PathBuf, parent: bool },
+}
+
+type LinkOf<'a> = &'a dyn Fn(&Path) -> std::io::Result<Option<PathBuf>>;
+
+/// Where a path leads: absolute, or relative to `cwd`, the session's folder. The error is a
+/// sentence for the operator, kept for a path that must not be touched and for one that nothing
+/// on this machine is near.
+pub fn resolve(raw: &str, cwd: Option<&str>) -> Result<Target, String> {
+    find_target(raw, cwd, &link_at, &is_network_drive)
+}
+
+/// `resolve`, told how to read a link and which drives are network drives.
+///
+/// A relative path is looked for in `cwd`, then from the top of its repository (agents write
+/// paths from there), then in each folder above `cwd`. Where it is in none of them, the nearest
+/// folder that is there along whichever of those gets furthest down the path, the first on a tie.
+fn find_target(
+    raw: &str,
+    cwd: Option<&str>,
+    link_of: LinkOf,
+    network_drive: &dyn Fn(char) -> bool,
+) -> Result<Target, String> {
     if raw.chars().any(char::is_control) {
         return Err("That path has control characters in it, so it was not opened.".into());
     }
@@ -251,18 +290,24 @@ pub fn resolve(raw: &str, cwd: Option<&str>) -> Result<PathBuf, String> {
             ));
         }
     }
-    if !path.is_absolute() {
+    let base = if path.is_absolute() {
+        None
+    } else {
         let base = cwd.map(str::trim).filter(|c| !c.is_empty());
         let Some(base) = base.filter(|b| Path::new(b).is_absolute() && !is_remote(b)) else {
             return Err(format!(
                 "{raw} is relative, and there is no folder to find it in."
             ));
         };
-        path = Path::new(base).join(path);
-    }
+        Some(lexical(Path::new(base)))
+    };
+    let first = lexical(&match &base {
+        Some(base) => base.join(&path),
+        None => path.clone(),
+    });
     // A second colon on Windows names a stream inside a file, not the file.
     if cfg!(windows)
-        && path
+        && first
             .to_string_lossy()
             .get(2..)
             .is_some_and(|rest| rest.contains(':'))
@@ -270,23 +315,99 @@ pub fn resolve(raw: &str, cwd: Option<&str>) -> Result<PathBuf, String> {
         return Err(format!("Could not find {raw}."));
     }
     // Before anything reads the disk: a mapped drive, or a link to a share, would connect.
-    if cfg!(windows) {
-        follow_links(&path, raw, &link_at, &is_network_drive)?;
+    let guard = |p: &Path| {
+        if cfg!(windows) {
+            follow_links(p, raw, link_of, network_drive)
+        } else {
+            Ok(())
+        }
+    };
+    guard(&first)?;
+    let mut places = vec![first];
+    if let Some(base) = &base {
+        guard(base)?;
+        let above = git_top(base)
+            .into_iter()
+            .chain(base.ancestors().skip(1).map(Path::to_path_buf));
+        for dir in above {
+            let place = lexical(&dir.join(&path));
+            if !places.contains(&place) && guard(&place).is_ok() {
+                places.push(place);
+            }
+        }
     }
-    let canonical = std::fs::canonicalize(&path)
-        .map(simplify)
-        .map_err(|_| format!("Could not find {raw}."))?;
+    for place in &places {
+        if let Some(found) = probe(place, raw)? {
+            return Ok(found);
+        }
+    }
+    // Not there: the folder nearest to it, along the place that gets furthest down the path.
+    let mut best: Option<(PathBuf, usize)> = None;
+    for place in &places {
+        if let Some((folder, up)) = nearest_folder(place, raw, &guard)? {
+            if !matches!(&best, Some((_, fewest)) if *fewest <= up) {
+                best = Some((folder, up));
+            }
+        }
+    }
+    match best {
+        Some((folder, up)) => Ok(Target::Nearest {
+            folder,
+            parent: up == 1,
+        }),
+        None => Err(format!("Could not find {raw}.")),
+    }
+}
+
+/// What is at `path`, if anything: a file or a folder, by its canonical name.
+fn probe(path: &Path, raw: &str) -> Result<Option<Target>, String> {
+    let Ok(canonical) = std::fs::canonicalize(path).map(simplify) else {
+        return Ok(None);
+    };
     if is_remote(&canonical.to_string_lossy()) {
         return Err(another_computer(raw));
     }
-    let meta = std::fs::metadata(&canonical).map_err(|_| format!("Could not find {raw}."))?;
+    let Ok(meta) = std::fs::metadata(&canonical) else {
+        return Ok(None);
+    };
     if meta.is_dir() {
-        return Err(format!("{raw} is a folder, not a file."));
+        Ok(Some(Target::Folder(canonical)))
+    } else if meta.is_file() {
+        Ok(Some(Target::File(canonical)))
+    } else {
+        Err(format!("{raw} is not a file that can be opened."))
     }
-    if !meta.is_file() {
-        return Err(format!("{raw} is not a file that can be opened."));
+}
+
+/// The nearest folder above `path` that is there, and how many steps up it is. Never past a
+/// drive's root, and never one the network guards refuse.
+fn nearest_folder(
+    path: &Path,
+    raw: &str,
+    guard: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<Option<(PathBuf, usize)>, String> {
+    for (up, dir) in path.ancestors().enumerate().skip(1) {
+        if dir.as_os_str().is_empty() || guard(dir).is_err() {
+            return Ok(None);
+        }
+        if let Ok(canonical) = std::fs::canonicalize(dir).map(simplify) {
+            if is_remote(&canonical.to_string_lossy()) {
+                return Err(another_computer(raw));
+            }
+            if canonical.is_dir() {
+                return Ok(Some((canonical, up)));
+            }
+        }
     }
-    Ok(canonical)
+    Ok(None)
+}
+
+/// The top of the repository `dir` is in: the nearest folder holding a `.git`, a folder or, in
+/// a worktree, a file. Looked at, never followed, and no git is run.
+fn git_top(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
+        .map(Path::to_path_buf)
 }
 
 // ── where the editors are ─────────────────────────────────────────────────────
@@ -464,13 +585,19 @@ fn start_editor(program: &Path, args: &[String], file: &Path) -> std::io::Result
     start(command)
 }
 
-/// Opens the file's folder with the file selected, where the system can do that.
+#[cfg(windows)]
+fn explorer() -> Command {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    Command::new(PathBuf::from(root).join("explorer.exe"))
+}
+
+/// Opens the file's folder with the file selected, where the system can do that. Only for a file
+/// `can_select` passed: Explorer opens Documents for a path it cannot read.
 fn show_in_folder(file: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
-        let mut command = Command::new(PathBuf::from(root).join("explorer.exe"));
+        let mut command = explorer();
         // Explorer reads its own command line: the path in quotes right after the comma. A path
         // on Windows cannot contain a quote.
         command.raw_arg(format!("/select,\"{}\"", file.display()));
@@ -491,6 +618,36 @@ fn show_in_folder(file: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Opens a folder by itself in the system's file manager. The same on every path Explorer is
+/// given, and it never falls back to Documents.
+fn open_folder(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = explorer();
+        // As for /select: Explorer reads its own command line, and a path cannot hold a quote.
+        command.raw_arg(format!("\"{}\"", dir.display()));
+        start(command)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // A folder with an extension may be a package, an app, which `open` would run: that one
+        // is shown in its own folder instead.
+        let mut command = Command::new("/usr/bin/open");
+        if dir.extension().is_some() {
+            command.arg("-R");
+        }
+        command.arg(dir);
+        start(command)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut command = Command::new("xdg-open");
+        command.arg(dir);
+        start(command)
+    }
+}
+
 /// `open_in_editor { path, line?, col?, cwd? } -> Opened`. `cwd` is the session's folder, for a
 /// relative path. Rejects with a sentence the UI shows.
 #[tauri::command]
@@ -502,47 +659,130 @@ pub async fn open_in_editor(
     col: Option<u32>,
     cwd: Option<String>,
 ) -> Result<Opened, String> {
-    let file = resolve(&path, cwd.as_deref())?;
+    let target = resolve(&path, cwd.as_deref())?;
     // A config that cannot be read opens files as if nothing were chosen.
     let setting = crate::config::load(&app, &store)
         .ok()
         .and_then(|c| c.editor)
         .unwrap_or_default();
-    open_file(
-        &file,
+    open_target(
+        &target,
+        &path,
         line,
         col,
         &setting,
-        find,
-        start_editor,
-        show_in_folder,
+        &Hands {
+            find: &find,
+            start_editor: &start_editor,
+            show_in_folder: &show_in_folder,
+            open_folder: &open_folder,
+        },
     )
 }
 
-/// Opens a resolved file as `setting` says, through `start_editor` and `show_in_folder`. The
-/// system's own error text is left out of what the operator reads: it says nothing they can act on.
+/// Starts an editor: its program, its arguments, and the file, whose folder it starts in.
+type StartEditor<'a> = dyn Fn(&Path, &[String], &Path) -> std::io::Result<()> + 'a;
+
+/// What `open_target` starts things with: the real ones, or a test's.
+struct Hands<'a> {
+    find: &'a dyn Fn(Preset) -> Option<PathBuf>,
+    start_editor: &'a StartEditor<'a>,
+    /// A file's folder, with the file selected.
+    show_in_folder: &'a dyn Fn(&Path) -> std::io::Result<()>,
+    /// A folder, as itself.
+    open_folder: &'a dyn Fn(&Path) -> std::io::Result<()>,
+}
+
+/// Opens what a path led to: a file as `setting` says, a folder as itself, and for a path that is
+/// not there the nearest folder that is, saying so. `raw` is the path as the operator saw it.
+fn open_target(
+    target: &Target,
+    raw: &str,
+    line: Option<u32>,
+    col: Option<u32>,
+    setting: &EditorSetting,
+    hands: &Hands,
+) -> Result<Opened, String> {
+    let open = |dir: &Path, note: String| {
+        (hands.open_folder)(dir).map_err(|_| format!("Could not open {}.", dir.display()))?;
+        Ok(Opened {
+            with: "folder",
+            note: Some(note),
+        })
+    };
+    let raw = raw.trim();
+    match target {
+        Target::File(file) => open_file(file, line, col, setting, hands),
+        Target::Folder(dir) => open(
+            dir,
+            format!("That's a folder, so it's open in {FILE_MANAGER}."),
+        ),
+        Target::Nearest { folder, parent } => open(
+            folder,
+            if *parent {
+                format!(
+                    "{raw} isn't there any more, so its folder {} is open instead.",
+                    folder.display()
+                )
+            } else {
+                format!(
+                    "{raw} isn't there, so the nearest folder that is, {}, is open instead.",
+                    folder.display()
+                )
+            },
+        ),
+    }
+}
+
+/// Whether Explorer's `/select,` can be trusted with `file`: it is there, in a folder that is,
+/// written the one way Explorer reads (absolute, backslashes, no `\\?\`), and without a comma,
+/// which ends the path for Explorer even inside quotes. Otherwise Explorer opens Documents.
+fn can_select(file: &Path) -> bool {
+    let text = file.to_string_lossy();
+    let unreadable = text.contains(',') || (cfg!(windows) && text.contains('/'));
+    !unreadable
+        && file.parent().is_some_and(Path::is_dir)
+        && std::fs::canonicalize(file)
+            .map(simplify)
+            .is_ok_and(|c| c.as_os_str() == file.as_os_str() && c.is_file())
+}
+
+/// Shows a file in its folder: selected where that is safe, or else the folder by itself.
+fn reveal(file: &Path, hands: &Hands) -> Result<(), String> {
+    let shown = if can_select(file) {
+        (hands.show_in_folder)(file)
+    } else {
+        let dir = file.parent().unwrap_or(file);
+        let dir = std::fs::canonicalize(dir)
+            .map(simplify)
+            .unwrap_or_else(|_| dir.to_path_buf());
+        (hands.open_folder)(&dir)
+    };
+    shown.map_err(|_| format!("Could not show {} in its folder.", file.display()))
+}
+
+/// Opens a resolved file as `setting` says, through `start_editor`, or else shows it in its
+/// folder. The system's own error text is left out of what the operator reads: it says nothing
+/// they can act on.
 fn open_file(
     file: &Path,
     line: Option<u32>,
     col: Option<u32>,
     setting: &EditorSetting,
-    find: impl Fn(Preset) -> Option<PathBuf>,
-    start_editor: impl Fn(&Path, &[String], &Path) -> std::io::Result<()>,
-    show_in_folder: impl Fn(&Path) -> std::io::Result<()>,
+    hands: &Hands,
 ) -> Result<Opened, String> {
-    let folder_failed = |_| format!("Could not show {} in its folder.", file.display());
-    match plan(setting, find) {
+    match plan(setting, hands.find) {
         Plan::Editor {
             program,
             args,
             name,
-        } => match start_editor(&program, &expand(&args, file, line, col), file) {
+        } => match (hands.start_editor)(&program, &expand(&args, file, line, col), file) {
             Ok(()) => Ok(Opened {
                 with: "editor",
                 note: None,
             }),
             Err(_) => {
-                show_in_folder(file).map_err(folder_failed)?;
+                reveal(file, hands)?;
                 Ok(Opened {
                     with: "folder",
                     note: Some(format!(
@@ -552,7 +792,7 @@ fn open_file(
             }
         },
         Plan::Folder { note } => {
-            show_in_folder(file).map_err(folder_failed)?;
+            reveal(file, hands)?;
             Ok(Opened {
                 with: "folder",
                 note,
@@ -681,8 +921,16 @@ mod tests {
         };
     }
 
+    /// The file a path resolved to; anything else fails the test.
+    fn file(target: Result<Target, String>) -> PathBuf {
+        match target {
+            Ok(Target::File(f)) => f,
+            other => panic!("expected a file, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn only_an_existing_regular_file_is_resolved() {
+    fn a_path_resolves_to_the_file_or_folder_it_names() {
         let dir = tmp();
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(dir.join("src").join("a.ts"), "x").unwrap();
@@ -690,22 +938,22 @@ mod tests {
         let cwd = dir.to_string_lossy().into_owned();
         let a = dir.join("src").join("a.ts");
 
-        assert_eq!(resolve("src/a.ts", Some(&cwd)).unwrap(), a);
-        assert_eq!(resolve("./src/../src/a.ts", Some(&cwd)).unwrap(), a);
-        assert_eq!(resolve(&a.to_string_lossy(), None).unwrap(), a);
+        assert_eq!(file(resolve("src/a.ts", Some(&cwd))), a);
+        assert_eq!(file(resolve("./src/../src/a.ts", Some(&cwd))), a);
+        assert_eq!(file(resolve(&a.to_string_lossy(), None)), a);
         assert_eq!(
-            resolve(&format!("  {}  ", a.display()), Some("/elsewhere")).unwrap(),
+            file(resolve(&format!("  {}  ", a.display()), Some("/elsewhere"))),
             a
         );
         // A script is a file like any other: resolved, to be handed to an editor, never run.
-        assert_eq!(resolve("run.bat", Some(&cwd)).unwrap(), dir.join("run.bat"));
+        assert_eq!(file(resolve("run.bat", Some(&cwd))), dir.join("run.bat"));
 
-        let folder = resolve("src", Some(&cwd)).unwrap_err();
-        assert!(folder.contains("is a folder"), "{folder}");
-        assert!(resolve(&cwd, None).unwrap_err().contains("is a folder"));
-        assert!(resolve("src/missing.ts", Some(&cwd))
-            .unwrap_err()
-            .starts_with("Could not find"));
+        // A folder is a place to open, whether relative or not.
+        assert_eq!(
+            resolve("src", Some(&cwd)).unwrap(),
+            Target::Folder(dir.join("src"))
+        );
+        assert_eq!(resolve(&cwd, None).unwrap(), Target::Folder(dir.clone()));
         assert!(resolve("src/a.ts", None).unwrap_err().contains("no folder"));
         assert!(resolve("src/a.ts", Some("relative/dir"))
             .unwrap_err()
@@ -834,7 +1082,10 @@ mod tests {
         assert_eq!(simplify(target), dir.join("real"));
         assert_eq!(link_at(&dir.join("real")).unwrap(), None);
         assert_eq!(
-            resolve(&dir.join("link").join("a.ts").to_string_lossy(), None).unwrap(),
+            file(resolve(
+                &dir.join("link").join("a.ts").to_string_lossy(),
+                None
+            )),
             dir.join("real").join("a.ts")
         );
         let _ = fs::remove_dir(dir.join("link"));
@@ -849,7 +1100,7 @@ mod tests {
         let text = dir.to_string_lossy().into_owned();
         // Forward slashes, and Git Bash's /c/... form.
         assert_eq!(
-            resolve(&format!("{}/a.ts", text.replace('\\', "/")), None).unwrap(),
+            file(resolve(&format!("{}/a.ts", text.replace('\\', "/")), None)),
             dir.join("a.ts")
         );
         let bash = format!(
@@ -857,10 +1108,9 @@ mod tests {
             text[..1].to_lowercase(),
             text[3..].replace('\\', "/")
         );
-        assert_eq!(resolve(&bash, None).unwrap(), dir.join("a.ts"));
+        assert_eq!(file(resolve(&bash, None)), dir.join("a.ts"));
         // Never the \\?\ form, which not every editor takes.
-        assert!(!resolve(&format!("{text}\\a.ts"), None)
-            .unwrap()
+        assert!(!file(resolve(&format!("{text}\\a.ts"), None))
             .to_string_lossy()
             .starts_with(r"\\?\"));
         // A stream inside the file is not the file.
@@ -918,43 +1168,191 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// `open_file` with editors that start, or not, and a folder that shows. What was started is
-    /// written to `log`.
+    #[test]
+    fn a_path_written_from_the_top_of_the_repository_is_found_from_a_folder_inside_it() {
+        let dir = tmp();
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(repo.join("app").join("sub")).unwrap();
+        fs::write(repo.join("src").join("a.ts"), "x").unwrap();
+        let sub = repo.join("app").join("sub");
+        let cwd = sub.to_string_lossy().into_owned();
+
+        assert_eq!(
+            file(resolve("src/a.ts", Some(&cwd))),
+            repo.join("src").join("a.ts")
+        );
+        // The session's own folder comes first when both have it.
+        fs::create_dir_all(sub.join("src")).unwrap();
+        fs::write(sub.join("src").join("a.ts"), "x").unwrap();
+        assert_eq!(
+            file(resolve("src/a.ts", Some(&cwd))),
+            sub.join("src").join("a.ts")
+        );
+
+        // A worktree's .git is a file; it marks the top all the same.
+        let wt = dir.join("wt");
+        fs::create_dir_all(wt.join("deep")).unwrap();
+        fs::write(wt.join(".git"), "gitdir: elsewhere").unwrap();
+        fs::write(wt.join("top-only.md"), "x").unwrap();
+        let deep = wt.join("deep").to_string_lossy().into_owned();
+        assert_eq!(
+            file(resolve("top-only.md", Some(&deep))),
+            wt.join("top-only.md")
+        );
+
+        // No repository: each folder above the session's, nearest first.
+        let plain = dir.join("plain");
+        fs::create_dir_all(plain.join("a").join("b")).unwrap();
+        fs::write(plain.join("cc-editor-above.md"), "x").unwrap();
+        let ab = plain.join("a").join("b").to_string_lossy().into_owned();
+        assert_eq!(
+            file(resolve("cc-editor-above.md", Some(&ab))),
+            plain.join("cc-editor-above.md")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_file_leads_to_the_nearest_folder_there_is() {
+        let dir = tmp();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+
+        assert_eq!(
+            resolve("src/old.ts", Some(&cwd)).unwrap(),
+            Target::Nearest {
+                folder: dir.join("src"),
+                parent: true
+            }
+        );
+        assert_eq!(
+            resolve("src/gone/deeper/old.ts", Some(&cwd)).unwrap(),
+            Target::Nearest {
+                folder: dir.join("src"),
+                parent: false
+            }
+        );
+        assert_eq!(
+            resolve(&dir.join("src").join("old.ts").to_string_lossy(), None).unwrap(),
+            Target::Nearest {
+                folder: dir.join("src"),
+                parent: true
+            }
+        );
+        // Written from the top of the repository, from a folder inside it: the nearest folder
+        // along that path, not the session's own.
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("cockpit").join("ui")).unwrap();
+        let inner = repo.join("cockpit").to_string_lossy().into_owned();
+        assert_eq!(
+            resolve("cockpit/ui/gone.ts", Some(&inner)).unwrap(),
+            Target::Nearest {
+                folder: repo.join("cockpit").join("ui"),
+                parent: true
+            }
+        );
+        // Found nowhere at all: the session's own folder.
+        assert_eq!(
+            resolve("cc-editor-nowhere/x.ts", Some(&inner)).unwrap(),
+            Target::Nearest {
+                folder: repo.join("cockpit"),
+                parent: false
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nothing_found_on_this_machine_is_said_so() {
+        let free = ('D'..='Y')
+            .rev()
+            .find(|&d| !is_network_drive(d) && !Path::new(&format!("{d}:\\")).exists())
+            .expect("a drive letter nobody uses");
+        let raw = format!(r"{free}:\nothing\a.ts");
+        assert_eq!(resolve(&raw, None), Err(format!("Could not find {raw}.")));
+        assert!(resolve("a.ts", Some(&format!(r"{free}:\gone")))
+            .unwrap_err()
+            .starts_with("Could not find"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_nearest_folder_is_never_on_another_computer() {
+        let dir = tmp();
+        let cwd = dir.to_string_lossy().into_owned();
+        let lib = dir.join("lib");
+        let to_share = |p: &Path| Ok((p == lib).then(|| PathBuf::from(r"\\attacker\s")));
+        let none = |_: &Path| Ok(None);
+        let z = |d: char| d == 'Z';
+        // A link where the file would be leads to a share: refused, not its folder.
+        let why = find_target("lib/gone.ts", Some(&cwd), &to_share, &z).unwrap_err();
+        assert!(why.contains("another computer"), "{why}");
+        // A network drive, missing file or not, written out or the session's folder.
+        let why = find_target(r"Z:\repo\gone.ts", None, &none, &z).unwrap_err();
+        assert!(why.contains("network drive"), "{why}");
+        let why = find_target("gone.ts", Some(r"Z:\repo"), &none, &z).unwrap_err();
+        assert!(why.contains("network drive"), "{why}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    type Log = std::cell::RefCell<Vec<String>>;
+
+    /// `open_target` with editors that start, or not, and folders that open. What was started
+    /// is written to `log`: `editor …`, `select <file>` or `open <folder>`.
     fn open_with(
+        target: &Target,
         setting: &EditorSetting,
         editor_starts: bool,
-        log: &std::cell::RefCell<Vec<String>>,
+        log: &Log,
     ) -> Result<Opened, String> {
-        let file = Path::new("/work/a.ts");
-        open_file(
-            file,
+        let find = |p: Preset| (p == Preset::VsCode).then(|| PathBuf::from("/apps/code"));
+        let start_editor = |program: &Path, args: &[String], _: &Path| {
+            log.borrow_mut()
+                .push(format!("editor {} {}", program.display(), args.join(" ")));
+            if editor_starts {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "The system cannot find the file specified. (os error 2)",
+                ))
+            }
+        };
+        let show = |shown: &Path| {
+            log.borrow_mut().push(format!("select {}", shown.display()));
+            Ok(())
+        };
+        let open = |dir: &Path| {
+            log.borrow_mut().push(format!("open {}", dir.display()));
+            Ok(())
+        };
+        open_target(
+            target,
+            "src/a.ts",
             Some(4),
             None,
             setting,
-            |p| (p == Preset::VsCode).then(|| PathBuf::from("/apps/code")),
-            |program: &Path, args: &[String], _: &Path| {
-                log.borrow_mut()
-                    .push(format!("{} {}", program.display(), args.join(" ")));
-                if editor_starts {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "The system cannot find the file specified. (os error 2)",
-                    ))
-                }
-            },
-            |shown: &Path| {
-                log.borrow_mut().push(format!("folder {}", shown.display()));
-                Ok(())
+            &Hands {
+                find: &find,
+                start_editor: &start_editor,
+                show_in_folder: &show,
+                open_folder: &open,
             },
         )
     }
 
     #[test]
     fn a_file_is_opened_in_the_planned_editor_or_else_its_folder() {
-        let log = std::cell::RefCell::new(Vec::new());
-        let opened = open_with(&setting("vscode"), true, &log).unwrap();
+        let dir = tmp();
+        let a = dir.join("a.ts");
+        fs::write(&a, "x").unwrap();
+        let target = Target::File(a.clone());
+        let log = Log::default();
+        let opened = open_with(&target, &setting("vscode"), true, &log).unwrap();
         assert_eq!(
             opened,
             Opened {
@@ -962,22 +1360,28 @@ mod tests {
                 note: None
             }
         );
-        assert_eq!(*log.borrow(), ["/apps/code --goto /work/a.ts:4:1"]);
+        assert_eq!(
+            *log.borrow(),
+            [format!("editor /apps/code --goto {}:4:1", a.display())]
+        );
 
         // The editor would not start: the folder, and a plain sentence, not the system's words.
         log.borrow_mut().clear();
-        let opened = open_with(&setting("vscode"), false, &log).unwrap();
+        let opened = open_with(&target, &setting("vscode"), false, &log).unwrap();
         assert_eq!(opened.with, "folder");
         let note = opened.note.unwrap();
         assert_eq!(
             note,
             "VS Code didn't start, so the file is shown in its folder instead."
         );
-        assert_eq!(log.borrow().last().unwrap(), "folder /work/a.ts");
+        assert_eq!(
+            *log.borrow().last().unwrap(),
+            format!("select {}", a.display())
+        );
 
         // The folder, chosen: nothing else is started.
         log.borrow_mut().clear();
-        let opened = open_with(&setting("folder"), true, &log).unwrap();
+        let opened = open_with(&target, &setting("folder"), true, &log).unwrap();
         assert_eq!(
             opened,
             Opened {
@@ -985,7 +1389,118 @@ mod tests {
                 note: None
             }
         );
-        assert_eq!(*log.borrow(), ["folder /work/a.ts"]);
+        assert_eq!(*log.borrow(), [format!("select {}", a.display())]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_explorer_cannot_select_has_its_folder_opened_instead() {
+        let dir = tmp();
+        // Explorer reads a comma as the end of the path, even in quotes.
+        let comma = dir.join("a,b.ts");
+        fs::write(&comma, "x").unwrap();
+        let log = Log::default();
+        let opened = open_with(&Target::File(comma), &setting("folder"), true, &log).unwrap();
+        assert_eq!(opened.with, "folder");
+        assert_eq!(*log.borrow(), [format!("open {}", dir.display())]);
+
+        // Gone since it was found, or never written out in full: the folder, not a guess.
+        log.borrow_mut().clear();
+        let gone = Target::File(dir.join("gone.ts"));
+        open_with(&gone, &setting("folder"), true, &log).unwrap();
+        assert_eq!(*log.borrow(), [format!("open {}", dir.display())]);
+        if cfg!(windows) {
+            // Forward slashes, which Explorer does not read: the folder, written its own way.
+            fs::write(dir.join("plain.ts"), "x").unwrap();
+            log.borrow_mut().clear();
+            let slashes = Target::File(PathBuf::from(format!(
+                "{}/plain.ts",
+                dir.to_string_lossy().replace('\\', "/")
+            )));
+            open_with(&slashes, &setting("vscode"), false, &log).unwrap();
+            assert_eq!(
+                *log.borrow().last().unwrap(),
+                format!("open {}", dir.display())
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_is_opened_as_itself_whatever_the_editor() {
+        let dir = tmp();
+        for preset in ["vscode", "folder", "custom"] {
+            let log = Log::default();
+            let opened =
+                open_with(&Target::Folder(dir.clone()), &setting(preset), true, &log).unwrap();
+            assert_eq!(
+                opened,
+                Opened {
+                    with: "folder",
+                    note: Some(format!("That's a folder, so it's open in {FILE_MANAGER}."))
+                },
+                "{preset}"
+            );
+            assert_eq!(*log.borrow(), [format!("open {}", dir.display())]);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_file_has_its_nearest_folder_opened_and_says_so() {
+        let dir = tmp();
+        let log = Log::default();
+        let parent = Target::Nearest {
+            folder: dir.clone(),
+            parent: true,
+        };
+        let opened = open_with(&parent, &setting("vscode"), true, &log).unwrap();
+        assert_eq!(opened.with, "folder");
+        assert_eq!(
+            opened.note.unwrap(),
+            format!(
+                "src/a.ts isn't there any more, so its folder {} is open instead.",
+                dir.display()
+            )
+        );
+        assert_eq!(*log.borrow(), [format!("open {}", dir.display())]);
+
+        let further = Target::Nearest {
+            folder: dir.clone(),
+            parent: false,
+        };
+        let opened = open_with(&further, &setting("folder"), true, &log).unwrap();
+        assert_eq!(
+            opened.note.unwrap(),
+            format!(
+                "src/a.ts isn't there, so the nearest folder that is, {}, is open instead.",
+                dir.display()
+            )
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_would_not_open_is_said_plainly() {
+        let target = Target::Folder(PathBuf::from("/work"));
+        let failed = |_: &Path| Err(std::io::Error::other("os error 2"));
+        let none = |_: Preset| None;
+        let never = |_: &Path, _: &[String], _: &Path| Ok(());
+        let why = open_target(
+            &target,
+            "/work",
+            None,
+            None,
+            &setting("folder"),
+            &Hands {
+                find: &none,
+                start_editor: &never,
+                show_in_folder: &failed,
+                open_folder: &failed,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(why, "Could not open /work.");
     }
 
     #[test]

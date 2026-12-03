@@ -3,7 +3,8 @@
 //
 // What is found here is only text that looks like a path. Whether it is a file, and which one, is
 // the backend's to say (`open_in_editor`): it resolves a relative path against the session's
-// folder, and opens nothing but an existing regular file, and that only in an editor.
+// folder and the folders above it, opens an existing file only in an editor or its folder, and
+// for a folder, or a path that is not there, opens the nearest folder in the file manager.
 
 export interface FileLink {
   /** As written: absolute, or relative to the session's folder. Either slash. */

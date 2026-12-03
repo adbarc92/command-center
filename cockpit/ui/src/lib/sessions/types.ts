@@ -271,7 +271,7 @@ export type EditorPreset = 'vscode' | 'cursor' | 'notepadpp' | 'notepad' | 'fold
 /** What `open_in_editor` did. */
 export interface OpenedFile {
   with: 'editor' | 'folder';
-  /** For the operator: it was not opened the way they chose, and why. */
+  /** For the operator: it was not opened the way they chose, or a folder was opened in its place, and why. */
   note: string | null;
 }
 
