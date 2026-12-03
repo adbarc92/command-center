@@ -312,6 +312,24 @@ via a token was the first ask. The owner, 2026-12-03: *"If we need to wrap Antig
 without violating Google TOS, so be it."* Postponed until the initial feature set is in use. Relates to O6,
 O9 and O14.
 
+### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
+
+The only main objective now is that the owner can work in Vantage full time (O12). After that, in no set order:
+
+- **Mobile client integration** (see R, Remote Control).
+- **Hotkeys**: more and better keyboard control.
+- **Automatic session handoff**: a session hands itself off when it should, without being asked (relates to
+  O11 and the cache-expiry handoff hook).
+- **Plan ahead and work-graph construction**: lay out work as a graph before running it (relates to O14).
+- **UI changes**, expected to come out of daily use.
+- **Mining for ideas**:
+  1. the earlier Command Center implementation (fleet engine, Projects board, plugin runtime, in git
+     history and the extracted engine repository), and the owner's development philosophy;
+  2. then the owner's past transcripts, for what they keep doing by hand.
+
+**Direction (owner, 2026-12-03):** Vantage is a harness built on Claude Code for now. It changes gradually
+from there.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
