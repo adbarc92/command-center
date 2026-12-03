@@ -342,6 +342,9 @@ minimised window.
 Without Claude Code's own record the state is an estimate (section 5). Hover the row for the
 reason it gives.
 
+**An older "Command Center" app is still installed.**
+Uninstall it; your settings carry over to Vantage because the app identifier is unchanged.
+
 ---
 
 ## Useful npm scripts (`cockpit/ui`)
