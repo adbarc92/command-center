@@ -41,6 +41,10 @@ roadmap items in the `product` lane.
 
 ### Build order (set 2026-11-29)
 
+> **Now (owner, 2026-12-03):** the only main objective is that the owner can work in Vantage full time:
+> the chat view through adapters (**O12**), run from source so changes need no reinstall. Next after that, a
+> priority: **spawning separate agent sessions into new tabs** (**O17**). Everything else in O16 waits.
+
 1. **The session organizer's first build** (**O1**) — the new shell, the session index, hosted
    terminals, and the cache and status indicators. 🛠️ **Built on `feat/session-organizer` (not
    merged) and reviewed by several independent automated passes. Not operated by a person; no
@@ -312,6 +316,14 @@ via a token was the first ask. The owner, 2026-12-03: *"If we need to wrap Antig
 without violating Google TOS, so be it."* Postponed until the initial feature set is in use. Relates to O6,
 O9 and O14.
 
+### O17. Spawn separate agent sessions into new tabs  ·  ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
+
+When something comes up mid-session that deserves its own agent, start a separate session for it that
+opens in a new tab, without leaving the current one. The owner: *"It would be nice if I could spawn separate
+agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
+prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
+both), and what the new session is told.
+
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 
 The only main objective now is that the owner can work in Vantage full time (O12). After that, in no set order:
@@ -332,7 +344,12 @@ from there.
 
 ---
 
-## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
+## 1. Cache-aware approval timer  ·  🗑️ removed from the owner's machine 2026-12-03  ·  lane: workflow
+
+> **2026-12-03:** removed at the owner's word ("We won't be long for the CLI"): status line, its two hooks and
+> its state files. It assumed a 5-minute cache, while the owner's sessions use the 1-hour cache, so it said
+> "cold" for most of an hour while the cache was warm. The app's countdown reads the lifetime from the
+> transcript and is the one kept. Source stays at github.com/adbarc92/claude-cache-countdown.
 
 > **2026-11-29:** the cache countdown is now also a feature of the app (O1, 🛠️ built, not yet watched by a person), shown per
 > session in the sidebar and read from the transcript. The hook-based tool described here is
