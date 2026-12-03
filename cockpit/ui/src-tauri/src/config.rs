@@ -34,6 +34,9 @@ pub struct AppConfig {
     pub profiles: Vec<LaunchProfile>,
     pub default_profile_id: String,
     pub ui: Map<String, Value>,
+    /// What opens a file named in the app (`open_in_editor`). None until the operator chooses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<crate::editor::EditorSetting>,
     /// Fields this build does not know, kept so a round trip does not lose them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -90,6 +93,7 @@ impl Default for AppConfig {
             ],
             default_profile_id: "claude".into(),
             ui: Map::new(),
+            editor: None,
             extra: Map::new(),
         }
     }
@@ -242,7 +246,12 @@ pub async fn config_get(
     app: AppHandle,
     store: tauri::State<'_, ConfigStore>,
 ) -> Result<AppConfig, String> {
-    let dir = config_dir(&app)?;
+    load(&app, &store)
+}
+
+/// The saved config, read as `config_get` reads it. For commands that act on a setting.
+pub fn load(app: &AppHandle, store: &ConfigStore) -> Result<AppConfig, String> {
+    let dir = config_dir(app)?;
     let _reading = store.write_lock.lock().unwrap();
     load_from(&dir)
 }
@@ -478,6 +487,20 @@ mod tests {
         assert_eq!(on_disk["workspaces"][0]["hidden"], false);
         assert_eq!(on_disk["profiles"][0]["env"]["A"], "b");
         assert_eq!(on_disk["ui"]["sidebarWidth"], 320);
+        assert!(
+            on_disk.get("editor").is_none(),
+            "no editor until one is chosen"
+        );
+
+        config.editor = Some(crate::editor::EditorSetting {
+            preset: "notepadpp".into(),
+            ..Default::default()
+        });
+        save_to(&dir, &config).unwrap();
+        assert_eq!(load_from(&dir).unwrap(), config);
+        let on_disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(on_disk["editor"]["preset"], "notepadpp");
     }
 
     #[test]
