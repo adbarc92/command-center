@@ -197,4 +197,36 @@ describe('the Changes view', () => {
     expect(api.callsTo('gitChanges')).toEqual([[remote]]);
   });
 
+  it('opens the chosen file in the editor, found from the top of its repository', async () => {
+    const { api } = await mountWithChanges({ 'C:/work/alpha': { ...ALPHA, root: 'C:/work' } });
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(fileButton('src/server.ts')).toBeTruthy());
+    await fireEvent.click(fileButton('src/server.ts'));
+    const diff = within(screen.getByTestId('changes-diff'));
+    await fireEvent.click(diff.getByRole('button', { name: 'Open src/server.ts in your editor' }));
+    await settle();
+    expect(api.callsTo('openInEditor')).toEqual([['src/server.ts', undefined, undefined, 'C:/work']]);
+    expect(screen.queryByTestId('changes-open-note')).toBeNull();
+  });
+
+  it('says so when the file could not be opened as chosen', async () => {
+    const { api } = await mountWithChanges();
+    api.openImpl = async () => ({ with: 'folder', note: 'VS Code was not found, so the file is shown in its folder.' });
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(fileButton('docs/notes.md')).toBeTruthy());
+    await fireEvent.click(within(screen.getByTestId('changes-diff')).getByRole('button', { name: /^Open / }));
+    await waitFor(() => expect(screen.getByTestId('changes-open-note').textContent).toContain('VS Code was not found'));
+    // Another file clears it.
+    await fireEvent.click(fileButton('logo.png'));
+    expect(screen.queryByTestId('changes-open-note')).toBeNull();
+  });
+
+  it('offers no Open for a file that was deleted', async () => {
+    const gone = { path: 'old.ts', status: 'deleted', staged: false, unstaged: true, added: 0, removed: 3, binary: false } as const;
+    const { api } = await mountWithChanges({ 'C:/work/alpha': { ...ALPHA, files: [gone] } });
+    api.diffs['old.ts'] = { path: 'old.ts', text: lines('--- a/old.ts', '+++ /dev/null', '@@ -1,1 +0,0 @@', '-x'), binary: false, truncated: false };
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    expect(within(screen.getByTestId('changes-diff')).queryByRole('button', { name: /^Open / })).toBeNull();
+  });
 });

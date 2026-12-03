@@ -143,7 +143,7 @@ bash or zsh" elsewhere. The command is quoted for that shell, so paste it into t
 in the repository the session's folder is in since the last commit, staged or not, and new files git does
 not track yet, with lines added and removed. When the folder is below the top of its repository, the view
 is named after the repository and shows where its top is. Pick a file to see its diff. It is read when it opens and when you press
-Refresh. Nothing in it can be changed.
+Refresh. Nothing in it can be changed; "Open" beside a file's name opens it in your editor.
 
 **Go through what waits on you.** "Next:" in the status bar names the most urgent session that is
 waiting on you, with the time its cache has left and its place, such as "1 of 3". Press its key

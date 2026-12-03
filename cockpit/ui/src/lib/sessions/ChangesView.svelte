@@ -27,6 +27,8 @@
   let chosen = $state<string | null>(null);
   let diffs = $state.raw<ReadonlyMap<string, Shown>>(new Map());
   let list = $state<HTMLElement | null>(null);
+  /** What to tell the operator about the last file opened from here, when it did not open as they chose. */
+  let openNote = $state<string | null>(null);
   /** Counts the reads, so that an answer to one that was overtaken is dropped. */
   let round = 0;
   /** A file come to by the arrow keys is read after this pause: a held key starts one git, not one per file. */
@@ -78,6 +80,7 @@
   }
 
   function choose(f: ChangedFile, { soon = false } = {}) {
+    if (chosen !== f.path) openNote = null;
     chosen = f.path;
     stopWaiting();
     if (diffs.has(f.path)) return;
@@ -86,6 +89,14 @@
       waiting = null;
       if (chosen === f.path && !diffs.has(f.path)) void readDiff(f);
     }, KEY_PAUSE_MS);
+  }
+
+  /** Opens a file in the operator's editor. Git lists it from the top of the repository. */
+  async function openInEditor(f: ChangedFile) {
+    const at = f.path;
+    openNote = null;
+    const note = await store.openFile({ path: f.path }, changes?.root || target.folder);
+    if (chosen === at) openNote = note;
   }
 
   onDestroy(stopWaiting);
@@ -203,7 +214,22 @@
             <header class="file-head">
               <span class="ui-truncate path" title={displayText(file.path)}>{displayText(file.path)}</span>
               <span class="status" data-status={file.status}>{statusWords(file.status)}</span>
+              {#if file.status !== 'deleted'}
+                {@const f = file}
+                <button
+                  type="button"
+                  class="ui-btn small ghost open"
+                  aria-label={`Open ${displayText(f.path)} in your editor`}
+                  title="Open this file in your editor"
+                  onclick={() => void openInEditor(f)}
+                >
+                  Open
+                </button>
+              {/if}
             </header>
+            {#if openNote}
+              <p class="ui-notice" data-tone="info" role="status" data-testid="changes-open-note">{openNote}</p>
+            {/if}
             {#if !shown}
               <p class="quiet" role="status">Reading the changes…</p>
             {:else if shown.error}
@@ -377,6 +403,10 @@
   .status {
     flex: none;
     color: var(--fg-subtle);
+  }
+  .open {
+    flex: none;
+    margin-left: auto;
   }
   .diff .ui-notice {
     margin: var(--sp-2) var(--sp-3) 0;
