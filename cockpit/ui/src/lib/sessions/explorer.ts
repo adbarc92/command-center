@@ -1,14 +1,82 @@
-// What the explorer lists and in what order, as plain data: the three sections of what is running,
-// the folder tree as blocks of equal rows, which of those are in view, and the words on a row. Pure.
+// What the explorer lists and in what order, as plain data: the briefs ready to resume, the three
+// sections of what is running, the folder tree as blocks of equal rows, which of those are in view, and
+// the words on a row. Pure.
 //
-// Everything the arrow keys walk has a key: a section or fold, a session or terminal (its tab key),
-// a folder, or one of the lines under the folders.
+// Everything the arrow keys walk has a key: a section or fold, a brief, a session or terminal (its tab
+// key), a folder, or one of the lines under the folders.
 
 import { isColdTurn, stateWords, type SectionId, type Sections, type Standing } from './attention';
 import { relativeTime } from './format';
+import { claimWords, handoffAgeMs, handoffGoal, type ClaimantState } from './handoffs';
 import type { FolderLive } from './store.svelte';
 import { RECENT_WINDOW_MS, type ProjectNode, type ProjectTree } from './tree';
-import type { PtyInfo } from './types';
+import type { Handoff, PtyInfo } from './types';
+
+// ── ready to resume ──────────────────────────────────────────────────────────
+
+/** In `collapsedSections` while Ready to resume is folded. */
+export const HANDOFFS_SECTION = 'handoffs';
+export const HANDOFFS_KEY = 'sec:handoffs';
+export const handoffKey = (id: string) => `h:${id}`;
+
+export interface ResumeRow {
+  key: string;
+  handoff: Handoff;
+  /** The folder's name. */
+  project: string;
+  goal: string;
+  /** "2 h ago". */
+  age: string;
+  /** Someone has picked it up. */
+  active: boolean;
+  /** How that session is doing, when it is active. */
+  claimant: ClaimantState | null;
+  /** What the row says about that, or ''. */
+  claim: string;
+  pickLabel: string;
+}
+
+export interface ResumeSection {
+  label: string;
+  open: boolean;
+  count: number;
+  rows: ResumeRow[];
+}
+
+export interface ResumeOptions {
+  matches: (h: Handoff) => boolean;
+  collapsed: ReadonlySet<string>;
+  project: (folder: string) => string;
+  /** How the session with this id is doing. */
+  claimant: (sessionId: string) => ClaimantState;
+  nowMs: number;
+}
+
+/** Briefs that are open or picked up, newest first as given; null when there are none to show. */
+export function resumeSection(handoffs: readonly Handoff[], { matches, collapsed, project, claimant, nowMs }: ResumeOptions): ResumeSection | null {
+  const rows = handoffs.filter(matches).map((h): ResumeRow => {
+    const active = h.status === 'active';
+    const state = active ? (h.claimedBy ? claimant(h.claimedBy) : 'gone') : null;
+    return {
+      key: handoffKey(h.id),
+      handoff: h,
+      project: project(h.folder),
+      goal: handoffGoal(h),
+      age: relativeTime(handoffAgeMs(h), nowMs),
+      active,
+      claimant: state,
+      claim: state ? claimWords(state) : '',
+      pickLabel: active ? 'Pick up anyway' : 'Pick up',
+    };
+  });
+  if (rows.length === 0) return null;
+  return { label: 'Ready to resume', open: !collapsed.has(HANDOFFS_SECTION), count: rows.length, rows };
+}
+
+export function resumeKeys(section: ResumeSection | null): string[] {
+  if (!section) return [];
+  return section.open ? [HANDOFFS_KEY, ...section.rows.map((r) => r.key)] : [HANDOFFS_KEY];
+}
 
 // ── what is running ──────────────────────────────────────────────────────────
 

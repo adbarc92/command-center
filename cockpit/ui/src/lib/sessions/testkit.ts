@@ -9,6 +9,7 @@ import type { Clock } from './store.svelte';
 import type { TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize } from './terminal';
 import type {
   AppConfig,
+  Handoff,
   LiveSession,
   PtyDataEvent,
   PtyExitEvent,
@@ -66,6 +67,24 @@ export function ptyInfo(over: Partial<PtyInfo> = {}): PtyInfo {
 /** A session an agent process reports it is running. */
 export function liveSession(over: Partial<LiveSession> = {}): LiveSession {
   return { sessionId: 'sess-1', status: 'idle', statusSinceMs: T0 - 60_000, cwd: 'C:/work/alpha', entrypoint: 'cli', ptyId: null, ...over };
+}
+
+/** A brief ready to pick up, two hours old. */
+export function handoff(over: Partial<Handoff> = {}): Handoff {
+  return {
+    id: 'owner/alpha|a.md',
+    folder: 'C:/work/alpha',
+    file: 'docs/handoffs/a.md',
+    status: 'open',
+    goal: 'Finish the login page',
+    session: 'writer-1',
+    claimedBy: null,
+    repo: 'owner/alpha',
+    branch: 'feat/login',
+    updated: '2026-11-29',
+    mtimeMs: T0 - 2 * 3_600_000,
+    ...over,
+  };
 }
 
 export interface Deferred<T> {
@@ -136,6 +155,10 @@ export interface FakeApi extends SessionsApi {
   transcripts: Record<string, TranscriptEntry[]>;
   agents: Record<string, SessionAgent[]>;
   snapshots: Record<string, string>;
+  /** What `handoffs_scan` finds, whatever folders it is given. */
+  handoffs: Handoff[];
+  /** Each brief's text, by its file. */
+  briefs: Record<string, string>;
   calls: { name: string; args: unknown[] }[];
   /** Replace to control a call: return a pending promise, reject, and so on. */
   scanImpl: (modifiedSinceMs?: number) => Promise<SessionSummary[]>;
@@ -145,6 +168,7 @@ export interface FakeApi extends SessionsApi {
   writeImpl: (ptyId: string, data: string) => Promise<void>;
   resizeImpl: (ptyId: string, cols: number, rows: number) => Promise<void>;
   pickImpl: () => Promise<string | null>;
+  handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
   callsTo(name: string): unknown[][];
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
@@ -168,6 +192,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     transcripts: {},
     agents: {},
     snapshots: {},
+    handoffs: [],
+    briefs: {},
     calls: [],
     scanImpl: async (since) =>
       structuredClone(since === undefined ? api.sessions : api.sessions.filter((s) => s.fileMtimeMs >= since)),
@@ -188,6 +214,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     writeImpl: async () => {},
     resizeImpl: async () => {},
     pickImpl: async () => 'C:/work/picked',
+    handoffsImpl: async () => structuredClone(api.handoffs),
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
     emitData(ptyId, text, offset = position(ptyId)) {
       emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
@@ -242,6 +269,16 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     pickFolder() {
       api.calls.push({ name: 'pickFolder', args: [] });
       return api.pickImpl();
+    },
+    handoffsScan(folders) {
+      api.calls.push({ name: 'handoffsScan', args: [folders] });
+      return api.handoffsImpl(folders);
+    },
+    async handoffRead(folder, file) {
+      api.calls.push({ name: 'handoffRead', args: [folder, file] });
+      const text = api.briefs[file];
+      if (text === undefined) throw new Error(`no such brief: ${file}`);
+      return text;
     },
     onPtyData(handler) {
       dataHandlers.add(handler);

@@ -238,3 +238,14 @@ describe('the mock backend: the cast', () => {
     expect(store.folders.olderCount).toBeGreaterThan(200);
   });
 });
+
+describe('the mock backend: briefs ready to resume', () => {
+  it('has one nobody has and one a running session picked up, each with text to read', async () => {
+    const { store } = await startOnMock();
+    await settle();
+    expect(store.resumable.map((h) => h.status)).toEqual(['open', 'active']);
+    const active = store.resumable[1];
+    expect(store.claimantOf(active.claimedBy!)).not.toBe('gone');
+    for (const h of store.resumable) expect(await store.readHandoff(h)).toContain('# Handoff');
+  });
+});

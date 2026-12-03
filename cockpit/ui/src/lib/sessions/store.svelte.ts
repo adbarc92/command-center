@@ -34,10 +34,11 @@
 
 import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
-import { resumeProfileFor, substituteArgs } from './args';
+import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
+import { claimantState, pickUpArgs, type ClaimantState } from './handoffs';
 import {
   decodeBase64,
   displayHost,
@@ -90,6 +91,7 @@ import { emptyTrail, peek, renameCycle, renameRecent, renameTrail, startCycle, s
 import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
+  Handoff,
   LaunchProfile,
   LiveSession,
   PtyDataEvent,
@@ -101,9 +103,22 @@ import type {
 } from './types';
 import { advance, nextTarget, renameOrigin, type Place, type Walk } from './walk';
 
+interface StartOptions {
+  cwd: string;
+  profileId: string;
+  /** The operator chose the folder in the system's own dialog. */
+  picked?: boolean;
+  /** Tells this start from others in the same folder with the same profile. */
+  tag?: string;
+  /** The arguments, instead of the profile's own for a new session. */
+  args?: (profile: LaunchProfile, vars: ArgVars) => string[];
+}
+
 export const POLL_MS = 3000;
 export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
+/** Handoff briefs are looked for again at most this often while only the sessions change. */
+export const HANDOFF_SCAN_MS = 30_000;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 520;
 export const SIDEBAR_DEFAULT = 300;
@@ -515,8 +530,13 @@ export class SessionsStore {
   #earlyExits = new Map<string, number | null>();
   /** Sessions being started or resumed right now. */
   #launching = new Set<string>();
-  /** New sessions being started right now, by folder and profile. */
-  #starting = new Map<string, Promise<void>>();
+  /** New sessions being started right now, by folder and profile (and brief), with their session ids. */
+  #starting = new Map<string, Promise<string | null>>();
+  /** Open and active handoff briefs, as the last look found them. */
+  handoffs = $state.raw<Handoff[]>([]);
+  /** Briefs picked up here, with the session started for each, until a look shows a claim. */
+  #pickedUp = $state.raw<ReadonlyMap<string, string>>(new Map());
+  #handoffLook = { at: -Infinity, folders: '', data: -1, busy: false };
   /** Hosts the operator has agreed to contact. Never saved. */
   #allowedHosts = new Set<string>();
   #lastSize = DEFAULT_SIZE;
@@ -955,7 +975,10 @@ export class SessionsStore {
       this.api.onPtyExit((e) => this.#onExit(e)),
     );
     if (typeof document !== 'undefined') {
-      const onVisibility = () => this.#syncTick();
+      const onVisibility = () => {
+        this.#syncTick();
+        if (!document.hidden) this.#lookForHandoffs(true);
+      };
       document.addEventListener('visibilitychange', onVisibility);
       this.#unsubs.push(() => document.removeEventListener('visibilitychange', onVisibility));
     }
@@ -1052,6 +1075,7 @@ export class SessionsStore {
       if (!this.ready) this.#settleAttached();
       this.now = this.#clock.now();
       this.#settleAside();
+      this.#lookForHandoffs();
     }
   }
 
@@ -1576,7 +1600,12 @@ export class SessionsStore {
    * `picked` says the operator chose the folder in the system's own dialog.
    */
   startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
-    const key = `${opts.profileId}\n${projectKey(opts.cwd)}`;
+    return this.#startOnce(opts).then(() => undefined);
+  }
+
+  /** One start per folder, profile and `tag` at a time. Resolves to the new session's id, if it has one. */
+  #startOnce(opts: StartOptions): Promise<string | null> {
+    const key = [opts.profileId, projectKey(opts.cwd), ...(opts.tag ? [opts.tag] : [])].join('\n');
     let starting = this.#starting.get(key);
     if (!starting) {
       starting = this.#startSession(opts).finally(() => this.#starting.delete(key));
@@ -1585,7 +1614,7 @@ export class SessionsStore {
     return starting;
   }
 
-  async #startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
+  async #startSession(opts: StartOptions): Promise<string | null> {
     const profile = this.profile(opts.profileId);
     if (!profile) throw new Error('That launch profile no longer exists. Pick another one.');
     const cwd = normalizePath(opts.cwd);
@@ -1601,7 +1630,7 @@ export class SessionsStore {
       info = await this.#spawn({
         cwd,
         program: profile.program,
-        args: substituteArgs(profile.newArgs, { sessionId: sessionId ?? '', cwd }),
+        args: (opts.args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
         env: profile.env,
         sessionId,
         profileId: profile.id,
@@ -1614,6 +1643,91 @@ export class SessionsStore {
     if (sessionId) this.#firstTurn = new Set([...this.#firstTurn, info.ptyId]);
     this.#unhide(cwd);
     this.#openStarted(this.#tabOf(info), at);
+    return sessionId;
+  }
+
+  // ── handoffs ───────────────────────────────────────────────────────────────
+
+  /** Every folder a session has run in, and the operator's workspaces: where briefs are looked for. */
+  readonly #handoffFolders: string = $derived.by(() => {
+    const folders = new Map<string, string>();
+    for (const path of [...this.sessions.map((s) => s.projectDir), ...this.workspaces.map((w) => w.path)]) {
+      if (path) folders.set(projectKey(path), normalizePath(path));
+    }
+    return [...folders.values()].sort().join('\n');
+  });
+
+  /** The briefs to show: as the last look found them, with those picked up here counted as taken. */
+  readonly resumable: Handoff[] = $derived.by(() =>
+    this.handoffs.map((h) => {
+      const by = this.#pickedUp.get(h.id);
+      return by && !h.claimedBy ? { ...h, status: 'active' as const, claimedBy: by } : h;
+    }),
+  );
+
+  /** How the session with this id is doing, for a brief it has claimed. */
+  claimantOf(sessionId: string): ClaimantState {
+    return claimantState(this.standings.get(sessionId)?.section);
+  }
+
+  /**
+   * Looks for briefs when there are new folders, when asked to (`now`), or when the sessions have
+   * changed and the last look is old enough. Never two at once; a failed look keeps what was found.
+   */
+  #lookForHandoffs(now = false): void {
+    const look = this.#handoffLook;
+    const folders = this.#handoffFolders;
+    const at = this.#clock.now();
+    const due = now || folders !== look.folders || (this.dataNow !== look.data && at - look.at >= HANDOFF_SCAN_MS);
+    if (!due || look.busy || this.#stopped || !this.#started) return;
+    Object.assign(look, { at, folders, data: this.dataNow });
+    if (!folders) {
+      this.#tookHandoffs([]);
+      return;
+    }
+    look.busy = true;
+    this.api
+      .handoffsScan(folders.split('\n'))
+      .then(
+        (list) => {
+          if (!this.#stopped && Array.isArray(list)) this.#tookHandoffs(list);
+        },
+        () => undefined,
+      )
+      .finally(() => (look.busy = false));
+  }
+
+  #tookHandoffs(list: readonly Handoff[]): void {
+    const valid = list.filter(
+      (h) => typeof h?.id === 'string' && typeof h.folder === 'string' && typeof h.file === 'string' && (h.status === 'open' || h.status === 'active'),
+    );
+    if (JSON.stringify(valid) !== JSON.stringify(this.handoffs)) this.handoffs = valid;
+    const byId = new Map(valid.map((h) => [h.id, h]));
+    const kept = [...this.#pickedUp].filter(([id]) => byId.has(id) && !byId.get(id)!.claimedBy);
+    if (kept.length !== this.#pickedUp.size) this.#pickedUp = new Map(kept);
+  }
+
+  /**
+   * Starts a successor on a brief: the default profile in the brief's folder, told (when it is Claude)
+   * to read the brief and claim it. Rejects with what went wrong.
+   */
+  async pickUp(id: string): Promise<void> {
+    const h = this.resumable.find((x) => x.id === id);
+    if (!h) throw new Error('That brief is no longer there. Someone may have finished or closed it.');
+    const profile = this.profile(this.config.defaultProfileId) ?? this.profiles[0];
+    if (!profile) throw new Error('There is no launch profile to start it with. Add one in Settings.');
+    const sessionId = await this.#startOnce({
+      cwd: h.folder,
+      profileId: profile.id,
+      tag: `handoff:${h.id}`,
+      args: (p, vars) => pickUpArgs(p, vars, h.file),
+    });
+    if (sessionId) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
+  }
+
+  /** A brief's text. */
+  readHandoff(h: Pick<Handoff, 'folder' | 'file'>): Promise<string> {
+    return this.api.handoffRead(h.folder, h.file);
   }
 
   /** Starting work in a folder the operator had hidden brings it back. */

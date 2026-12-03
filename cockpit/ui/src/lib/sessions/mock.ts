@@ -8,12 +8,14 @@
 // for an approval, which 1, 2 or 3 answers. With `big` (`?mock=big` in the address) there are
 // 250 folders and 5,000 sessions. A fake agent session also writes a "transcript" a moment after it starts, so the
 // provisional row can be watched turning into a real one, and starts over as another session
-// on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`.
+// on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`. Two
+// handoff briefs are ready to resume, one of them picked up by a session that is running.
 
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
 import { mockAgents, mockTranscript, type MockEnding } from './mock-transcript';
 import type {
+  Handoff,
   LastEntryKind,
   LiveSession,
   PtyDataEvent,
@@ -324,6 +326,41 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     }
   }
 
+  // Two briefs ready to resume: one nobody has, and one a session that is running here picked up.
+  const claimant = [...live.keys()][0] ?? null;
+  const handoffs: Handoff[] = [
+    {
+      id: 'dev/billing-service|2026-12-02-invoice-retries.md',
+      folder: `${ROOT}/billing-service`,
+      file: 'docs/handoffs/2026-12-02-invoice-retries.md',
+      status: 'open',
+      goal: 'Finish retrying failed invoice webhooks, then run the whole suite',
+      session: 'mock-writer-1',
+      claimedBy: null,
+      repo: 'dev/billing-service',
+      branch: 'feat/invoice-retries',
+      updated: new Date(t0 - 3 * HOUR).toISOString().slice(0, 10),
+      mtimeMs: t0 - 3 * HOUR,
+    },
+    {
+      id: 'dev/docs-site|search-box.md',
+      folder: `${ROOT}/docs-site`,
+      file: 'docs/handoffs/search-box.md',
+      status: 'active',
+      goal: 'Ship the search box on the docs home page',
+      session: 'mock-writer-2',
+      claimedBy: claimant,
+      repo: 'dev/docs-site',
+      branch: 'feat/search-box',
+      updated: new Date(t0 - DAY).toISOString().slice(0, 10),
+      mtimeMs: t0 - DAY,
+    },
+  ];
+  const briefText = (h: Handoff) =>
+    `---\ntype: handoff\nstatus: ${h.status}\nrepo: ${h.repo}\nbranch: ${h.branch}\ngoal: "${h.goal}"\nupdated: ${h.updated}\n---\n\n` +
+    `# Handoff — ${h.goal}\n\n**Branch:** \`${h.branch}\`\n\n## State\n\n- The happy path works and has tests.\n- Retries back off, but the limit is not settled.\n\n` +
+    `## Successor next action\n\n1. Read the open questions below.\n2. Run \`npm test\` and fix what fails.\n\n## Open questions\n\n- Should a retry give up after five tries or ten?\n`;
+
   /** The mock keeps everything, so the stream position is what it holds. */
   function emitted(pty: MockPty): number {
     return pty.output.reduce((n, b) => n + b.length, 0);
@@ -591,6 +628,17 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
         at += b.length;
       }
       return { dataB64: encodeBase64(all), endOffset: total };
+    },
+
+    async handoffsScan(folders) {
+      const known = new Set(folders);
+      return structuredClone(handoffs.filter((h) => known.has(h.folder)));
+    },
+
+    async handoffRead(folder, file) {
+      const h = handoffs.find((x) => x.folder === folder && x.file === file);
+      if (!h) throw `No such brief: ${file}`;
+      return briefText(h);
     },
 
     async pickFolder() {

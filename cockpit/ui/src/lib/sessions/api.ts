@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { inTauri } from '../config.svelte';
 import { mockFlags } from './mock-flags';
 import type {
+  Handoff,
   LiveSession,
   PtyDataEvent,
   PtyExitEvent,
@@ -30,6 +31,10 @@ export interface SessionsApi {
   ptyList(): Promise<PtyInfo[]>;
   ptySnapshot(ptyId: string): Promise<PtySnapshot>;
   pickFolder(): Promise<string | null>;
+  /** Open and active handoff briefs in these folders' repos, newest first. */
+  handoffsScan(folders: string[]): Promise<Handoff[]>;
+  /** A brief's text. `file` is `docs/handoffs/<name>.md` under `folder`. */
+  handoffRead(folder: string, file: string): Promise<string>;
   /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
   onPtyData(handler: (event: PtyDataEvent) => void): () => void;
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
@@ -69,6 +74,8 @@ export function createTauriApi(): SessionsApi {
     ptyList: () => invoke<PtyInfo[]>('pty_list'),
     ptySnapshot: (ptyId) => invoke<PtySnapshot>('pty_snapshot', { ptyId }),
     pickFolder: () => invoke<string | null>('pick_folder'),
+    handoffsScan: (folders) => invoke<Handoff[]>('handoffs_scan', { folders }),
+    handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
     ready: async () => {

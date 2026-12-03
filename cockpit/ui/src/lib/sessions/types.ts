@@ -1,4 +1,4 @@
-// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config}`) and the UI.
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs}`) and the UI.
 //
 // Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
 // is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
@@ -21,6 +21,8 @@
 //   config_set         { config: AppConfig }                        -> void
 //   pick_folder        {}                                           -> string | null
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
+//   handoffs_scan      { folders: string[] }                        -> Handoff[] (open and active, newest first)
+//   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
 //
 // Events
 //   pty://data  PtyDataEvent
@@ -242,4 +244,26 @@ export interface AppConfig {
   defaultProfileId: string;
   /** UI state the shell wants back after a restart (selection, pane sizes, open tabs). */
   ui: Record<string, unknown>;
+}
+
+/** A handoff brief that is open or active (`handoffs_scan`). One per brief, however many worktrees hold it. */
+export interface Handoff {
+  /** The same for every copy of the brief: its repo and file name. */
+  id: string;
+  /** Where its successor starts: the worktree with the newest copy. */
+  folder: string;
+  /** Relative to `folder`, with forward slashes: `docs/handoffs/<name>.md`. */
+  file: string;
+  status: 'open' | 'active';
+  goal: string | null;
+  /** The session that wrote it. */
+  session: string | null;
+  /** The successor's session, while it is active. */
+  claimedBy: string | null;
+  /** GitHub `owner/name`. */
+  repo: string | null;
+  branch: string | null;
+  /** `YYYY-MM-DD`. */
+  updated: string | null;
+  mtimeMs: number;
 }
