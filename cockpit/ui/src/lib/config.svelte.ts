@@ -77,6 +77,10 @@ export function normalizeConfig(saved: unknown): AppConfig {
   if (!Array.isArray(config.profiles) || config.profiles.length === 0) config.profiles = defaults.profiles;
   if (typeof config.defaultProfileId !== 'string') config.defaultProfileId = defaults.defaultProfileId;
   if (typeof config.ui !== 'object' || config.ui === null) config.ui = defaults.ui;
+  const editor: unknown = config.editor;
+  if (editor !== undefined && (typeof editor !== 'object' || editor === null || typeof (editor as { preset?: unknown }).preset !== 'string')) {
+    delete config.editor; // as if none were chosen
+  }
   return config;
 }
 

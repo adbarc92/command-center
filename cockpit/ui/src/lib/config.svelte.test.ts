@@ -154,6 +154,13 @@ describe('AppConfigStore.load', () => {
     expect(normalizeConfig({ workspaces: 'nope' }).workspaces).toEqual([]);
   });
 
+  it('keeps the editor that was chosen, and forgets one that is not a choice', () => {
+    expect(normalizeConfig({ editor: { preset: 'cursor' } }).editor).toEqual({ preset: 'cursor' });
+    for (const editor of ['vscode', null, 3, {}, { preset: 1 }]) {
+      expect('editor' in normalizeConfig({ editor }), JSON.stringify(editor)).toBe(false);
+    }
+  });
+
   it('loads a config that carries fields this build no longer has, and saves them back untouched', async () => {
     const retired = { scanRoots: ['D:/work'], fleetAutostart: true };
     const backend = fakeBackend({ ...saved(), ...retired });

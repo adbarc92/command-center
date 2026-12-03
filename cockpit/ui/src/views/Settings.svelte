@@ -10,6 +10,7 @@
   import { Preferences } from '../lib/preferences.svelte';
   import { workbench } from '../lib/shell/workbench.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
+  import EditorSettings from './settings/EditorSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
@@ -19,6 +20,7 @@
   const SECTIONS = [
     { id: 'set-profiles', label: 'Launch profiles' },
     { id: 'set-appearance', label: 'Appearance' },
+    { id: 'set-editor', label: 'Opening files' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
   ];
@@ -108,6 +110,7 @@
         {:else}
           <div class="group"><ProfileSettings /></div>
           <div class="group"><AppearanceSettings {prefs} /></div>
+          <div class="group"><EditorSettings /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
         {/if}
