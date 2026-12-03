@@ -9,6 +9,9 @@
 //! external diff program, no text conversion filter, and no clean or smudge filter that the
 //! repository's own config defines (git would otherwise run one while comparing files, whichever
 //! attributes file names it). It does not look inside submodules, which have config of their own.
+//! Nor does it fetch an object a partial clone is missing: that would reach the network, with a
+//! command (`core.sshCommand`) or a transport the repository's config may name. Git is allowed no
+//! transport at all.
 //! Filters from the operator's own system and global config, such as Git LFS, still run, as they
 //! would for the operator's own git. Git is also told not to take the optional index lock, so
 //! looking never gets in the way of an agent that is committing.
@@ -142,6 +145,9 @@ fn git(cwd: &Path) -> Command {
         .args(SAFE)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // A list of protocols overrides the config's; there is none named this.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .env("LC_ALL", "C")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -946,6 +952,55 @@ mod tests {
         let d = diff(&dir, "fresh.txt", true).unwrap();
         assert!(d.text.contains("+new\n"), "{}", d.text);
         assert!(!marker.exists(), "the repository's filter ran");
+    }
+
+    #[test]
+    fn a_missing_object_is_not_fetched_with_a_command_the_repository_names() {
+        let Some(dir) = repo() else { return };
+        let marker = tmp().join("ran.log");
+        let at = marker.to_string_lossy().replace('\\', "/");
+        // A partial clone whose remote is reached with a command of the repository's choosing.
+        sh(&dir, &["config", "core.repositoryformatversion", "1"]);
+        sh(&dir, &["config", "extensions.partialClone", "origin"]);
+        sh(&dir, &["config", "remote.origin.promisor", "true"]);
+        sh(
+            &dir,
+            &["config", "remote.origin.url", "ssh://example.invalid/x"],
+        );
+        sh(
+            &dir,
+            &[
+                "config",
+                "core.sshCommand",
+                &format!("echo ran >> '{at}'; false"),
+            ],
+        );
+        // a.txt as committed is not here, so comparing with it would fetch it.
+        let blob = Command::new("git")
+            .current_dir(&dir)
+            .args(["rev-parse", "HEAD:a.txt"])
+            .output()
+            .unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let blob = blob.trim();
+        fs::remove_file(dir.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+
+        // Git left to itself runs it.
+        let _ = Command::new("git")
+            .current_dir(&dir)
+            .args(["diff", "--numstat", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(
+            marker.exists(),
+            "the command never ran, so this test shows nothing"
+        );
+        fs::remove_file(&marker).unwrap();
+
+        let _ = changes(&dir);
+        let _ = diff(&dir, "a.txt", false);
+        assert!(!marker.exists(), "the repository's command ran");
     }
 
     #[test]
