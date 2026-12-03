@@ -46,6 +46,8 @@
     <span>{relativeTime(handoffAgeMs(h), store.now)}</span>
     {#if active}<span class="claim">{claim}</span>{/if}
   </p>
+  <!-- Its links take the keys themselves: a click on one comes here. It takes the focus to scroll. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <div
     class="brief"
     data-testid="handoff-text"
