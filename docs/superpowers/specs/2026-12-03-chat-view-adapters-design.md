@@ -210,15 +210,15 @@ The default view for Claude-profile sessions, in place of the terminal.
   - Enter sends; Shift+Enter is a new line.
   - It always accepts input. While the agent is busy it says when the message will be read.
   - Esc interrupts while the agent is busy, and the composer keeps its text.
-  - **The  menu** (owner, 2026-12-03: "more sophisticated but simple UI") is one list. It holds the
+  - **The `/` menu** (owner, 2026-12-03: "more sophisticated but simple UI") is one list. It holds the
     owner's skills and commands and Claude Code's built-ins, each with its one-line description.
     - Built-ins that the SDK serves open a small native panel:
-      - : a picker,  → ; also reachable from the status line.
-      - : what fills the context, from .
-      - : the MCP servers with their status, plus reconnect and on/off, from ,
-         and .
-      - : the subagents, from .
-    -  and  run directly, sent as text.
+      - `/model`: a picker, `supportedModels()` → `setModel`; also reachable from the status line.
+      - `/context`: what fills the context, from `getContextUsage()`.
+      - `/mcp`: the MCP servers with their status, plus reconnect and on/off, from `mcpServerStatus()`,
+        `reconnectMcpServer` and `toggleMcpServer`.
+      - `/agents`: the subagents, from `supportedAgents()`.
+    - `/clear` and `/compact` run directly, sent as text.
     - Skills and custom commands are sent as text.
     - Any other built-in is shown greyed, with "not in chat yet". It is never a redirect to the terminal,
       and each is a candidate for a later panel.
