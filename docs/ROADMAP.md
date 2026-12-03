@@ -284,6 +284,34 @@ Design (approved by the owner 2026-12-03):
 Needs the writer side, claude-kit PR #50, for briefs to carry front matter. Still to do: a person picks up a
 real brief in the app and watches the successor claim it.
 
+### O12. Chat view through adapters  ·  🧭 in design 2026-12-03  ·  lane: product
+
+The app draws its own chat for an agent session instead of showing the agent's terminal, so the owner can
+work fully in Vantage rather than in the VS Code extension's window. For Claude Code the adapter drives the
+same `claude` program in its structured mode, as the VS Code extension itself does (the Agent SDK's
+`--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`), so sessions and
+transcripts stay shared with VS Code and the CLI. This reverses the vision's "terminal, not a chat view"
+decision (owner, 2026-12-02). Design to come in `superpowers/specs/`.
+
+### O13. Steering a running agent, not only queueing  ·  💡 requested by the owner 2026-12-03, not designed  ·  lane: product
+
+Claude Code only queues a message sent while it works; the message is read at the next turn boundary. The
+owner wants to steer: to change what the agent is doing mid-turn. Likely needs the second-layer harness of
+O14 (for example, interrupt and resume with the new instruction, or a harness that owns the agent loop).
+
+### O14. A second-layer orchestration harness around Claude Code  ·  💡 named by the owner 2026-12-03, not designed  ·  lane: product
+
+The owner expects Vantage to grow into an orchestration layer around Claude Code: owning the session's
+loop well enough to steer (O13), verify and route work. Relates to the separate private orchestrator,
+which today owns orchestration; where the line between them falls is open.
+
+### O15. Cross-provider verification and convergence (Gemini first)  ·  💡 postponed by the owner 2026-12-03  ·  lane: product
+
+The end goal: several providers' agents check each other's work and converge, under orchestration. Gemini
+via a token was the first ask. The owner, 2026-12-03: *"If we need to wrap Antigravity to make that happen
+without violating Google TOS, so be it."* Postponed until the initial feature set is in use. Relates to O6,
+O9 and O14.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
