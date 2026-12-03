@@ -38,6 +38,8 @@ export interface TerminalAdapter {
   scroll?(event: Pick<WheelEvent, 'deltaY' | 'deltaMode'>): void;
   /** Forgets text that its own field has been given and it has not sent on. */
   clearInput?(): void;
+  /** Types text in as a paste: it arrives through `onInput`, bracketed when the program asks for that. */
+  paste?(text: string): void;
   /** The look has changed while it runs, its font size too. Fit it afterwards. */
   setTheme?(theme: TerminalTheme): void;
   /**
@@ -460,6 +462,9 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
     },
     clearInput() {
       if (term.textarea) term.textarea.value = '';
+    },
+    paste(text) {
+      term.paste(text);
     },
     setTheme(next) {
       dimStyles(next);

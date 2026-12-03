@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { deliverDrop } from '../lib/sessions/file-drop';
 import { SessionsStore } from '../lib/sessions/store.svelte';
 import { FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
 import type { TranscriptEntry } from '../lib/sessions/types';
@@ -50,6 +51,15 @@ describe('Sessions view: tabs and the main area', () => {
 
     term.type('ls\r');
     expect(api.callsTo('ptyWrite')).toEqual([['p-live', 'ls\r']]);
+  });
+
+  it('types the paths of files dropped on a terminal into its process', async () => {
+    const { api, terminals } = await mountView(world());
+    await fireEvent.click(rowButton('live'));
+    await waitFor(() => expect(terminals.made[0]?.container).not.toBeNull());
+    await settle();
+    expect(deliverDrop(terminals.made[0].container, ['C:\shots\a b.png'])).toBe(true);
+    expect(api.callsTo('ptyWrite')).toEqual([['p-live', '"C:\shots\a b.png"']]);
   });
 
   it('does not type answers to the queries in a replayed snapshot into the running process', async () => {

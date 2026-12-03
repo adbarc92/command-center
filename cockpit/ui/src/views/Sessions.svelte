@@ -18,6 +18,7 @@
   import Divider from '../lib/sessions/Divider.svelte';
   import { displayHost, displayText, errorText } from '../lib/sessions/format';
   import GroupFrame from '../lib/sessions/GroupFrame.svelte';
+  import { listenForFileDrops } from '../lib/sessions/file-drop';
   import { byPointer } from '../lib/sessions/guard';
   import HandoffDialog from '../lib/sessions/HandoffDialog.svelte';
   import History from '../lib/sessions/History.svelte';
@@ -72,6 +73,9 @@
   let keepButton = $state<HTMLButtonElement | null>(null);
   /** The terminal the switcher was opened from. */
   let switcherFrom = $state<string | null>(null);
+
+  // Files dragged onto a terminal or a reply are typed in there.
+  onMount(listenForFileDrops);
 
   onMount(() => {
     let cancelled = false;

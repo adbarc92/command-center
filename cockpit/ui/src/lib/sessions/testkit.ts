@@ -408,6 +408,12 @@ export class FakeTerminal implements TerminalAdapter {
   type(data: string): void {
     for (const h of this.#handlers) h(data);
   }
+  /** What was pasted into it, in order. Pasted text arrives as typed. */
+  pasted: string[] = [];
+  paste(text: string): void {
+    this.pasted.push(text);
+    this.type(text);
+  }
 }
 
 export function fakeTerminals(): { made: FakeTerminal[]; factory: TerminalFactory } {

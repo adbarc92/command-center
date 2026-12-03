@@ -18,6 +18,7 @@
   import { fileLinkText, type FileLink } from './file-links';
   import { commandFor, platformOf } from './keys';
   import type { ByPointer, SessionsStore } from './store.svelte';
+  import { FILE_DROP_EVENT } from './file-drop';
   import { readTerminalTheme, type FindResult, type TerminalAdapter, type TerminalFactory, type TerminalTheme } from './terminal';
   import type { PtyInfo } from './types';
 
@@ -146,11 +147,19 @@
     for (const type of ['beforeinput', 'input']) host.addEventListener(type, onheldinput, true);
     // Ctrl+Shift+F in a terminal: see the filter command in Sessions.svelte.
     pane.addEventListener('terminal-find', openFind);
+    // Files dropped on it are typed in (see file-drop.ts), unless something covers it.
+    const ondrop = (event: Event) => {
+      if (!term?.paste || !bare) return;
+      event.preventDefault();
+      term.paste((event as CustomEvent<string>).detail);
+    };
+    pane.addEventListener(FILE_DROP_EVENT, ondrop);
 
     return () => {
       disposed = true;
       clearTimeout(fileNoteTimer);
       pane.removeEventListener('terminal-find', openFind);
+      pane.removeEventListener(FILE_DROP_EVENT, ondrop);
       if (timer) clearTimeout(timer);
       observer?.disconnect();
       detach();
