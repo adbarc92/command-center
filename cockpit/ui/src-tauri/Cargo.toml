@@ -51,8 +51,11 @@ libc = "0.2"
 # directory the pty host starts interpreters from.
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  # CHAT VIEW: the kill-on-close job the agent helper and everything it starts run in.
+  "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",

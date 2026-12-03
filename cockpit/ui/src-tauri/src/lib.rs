@@ -51,6 +51,11 @@ mod recovery;
 mod sessions;
 mod tray;
 
+/// CHAT VIEW: the agent helper, for `examples/job_probe.rs`, which starts it outside the app to
+/// check that a hard kill ends everything under it.
+#[doc(hidden)]
+pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperProcess};
+
 /// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
 /// ending the app does not): end whatever is still running. After the teardown below has run,
 /// that is nothing.

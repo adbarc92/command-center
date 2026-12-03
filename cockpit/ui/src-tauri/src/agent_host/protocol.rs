@@ -1,0 +1,268 @@
+//! The helper's wire contract, mirrored from `agent-host/src/protocol.ts`: one JSON object per
+//! line, `HostCommand`s on its stdin and `HostEvent`s on its stdout. Field names are camelCase on
+//! the wire.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    Auto,
+    Plan,
+    Default,
+    AcceptEdits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueryMethod {
+    SupportedCommands,
+    SupportedModels,
+    SupportedAgents,
+    GetContextUsage,
+    McpServerStatus,
+    ReconnectMcpServer,
+    ToggleMcpServer,
+}
+
+/// Rust to helper. The first line written is always [`HostCommand::Go`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HostCommand {
+    Go,
+    Open {
+        channel_id: String,
+        session_id: String,
+        resume: bool,
+        cwd: String,
+        permission_mode: PermissionMode,
+        claude_path: String,
+        env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    Send {
+        channel_id: String,
+        uuid: String,
+        text: String,
+    },
+    Interrupt {
+        channel_id: String,
+    },
+    SetMode {
+        channel_id: String,
+        mode: PermissionMode,
+    },
+    SetModel {
+        channel_id: String,
+        model: String,
+    },
+    Answer {
+        channel_id: String,
+        request_id: String,
+        /// The SDK's own `PermissionResult`, passed through unchanged.
+        result: Value,
+    },
+    Query {
+        channel_id: String,
+        call_id: String,
+        method: QueryMethod,
+        args: Vec<Value>,
+    },
+    Close {
+        channel_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClosedReason {
+    Requested,
+    Ended,
+    Error,
+}
+
+/// Helper to Rust.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HostEvent {
+    Ready {
+        sdk_version: String,
+        claude_version: Option<String>,
+    },
+    /// A raw `SDKMessage`; `convert` turns it into what the UI draws.
+    Sdk {
+        channel_id: String,
+        #[serde(default)]
+        message: Value,
+    },
+    Permission {
+        channel_id: String,
+        request_id: String,
+        tool_name: String,
+        #[serde(default)]
+        input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggestions: Option<Vec<Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suppress_always_allow_rule: Option<bool>,
+        tool_use_id: String,
+    },
+    Question {
+        channel_id: String,
+        request_id: String,
+        tool_use_id: String,
+        questions: Vec<Value>,
+    },
+    Withdrawn {
+        channel_id: String,
+        request_id: String,
+    },
+    /// From `interrupt()`: the sent messages it took back unread.
+    StillQueued {
+        channel_id: String,
+        uuids: Vec<String>,
+    },
+    QueryResult {
+        channel_id: String,
+        call_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Closed {
+        channel_id: String,
+        reason: ClosedReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Each `claude` process a channel starts.
+    Pid { channel_id: String, pid: u32 },
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel_id: Option<String>,
+        message: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn commands_are_written_with_the_wire_names() {
+        assert_eq!(
+            serde_json::to_value(HostCommand::Go).unwrap(),
+            json!({"type": "go"})
+        );
+        let set_mode = HostCommand::SetMode {
+            channel_id: "c1".into(),
+            mode: PermissionMode::AcceptEdits,
+        };
+        assert_eq!(
+            serde_json::to_value(set_mode).unwrap(),
+            json!({"type": "setMode", "channelId": "c1", "mode": "acceptEdits"})
+        );
+        let open = HostCommand::Open {
+            channel_id: "c1".into(),
+            session_id: "s1".into(),
+            resume: false,
+            cwd: "C:/w".into(),
+            permission_mode: PermissionMode::Auto,
+            claude_path: "C:/claude.exe".into(),
+            env: BTreeMap::new(),
+            model: None,
+        };
+        assert_eq!(
+            serde_json::to_value(open).unwrap(),
+            json!({"type": "open", "channelId": "c1", "sessionId": "s1", "resume": false,
+                   "cwd": "C:/w", "permissionMode": "auto", "claudePath": "C:/claude.exe", "env": {}})
+        );
+        let query = HostCommand::Query {
+            channel_id: "c1".into(),
+            call_id: "q1".into(),
+            method: QueryMethod::McpServerStatus,
+            args: vec![],
+        };
+        assert_eq!(
+            serde_json::to_value(query).unwrap(),
+            json!({"type": "query", "channelId": "c1", "callId": "q1",
+                   "method": "mcpServerStatus", "args": []})
+        );
+    }
+
+    #[test]
+    fn events_are_read_with_the_wire_names() {
+        let read = |v: Value| serde_json::from_value::<HostEvent>(v).unwrap();
+        assert_eq!(
+            read(json!({"type": "ready", "sdkVersion": "0.3.336", "claudeVersion": null})),
+            HostEvent::Ready {
+                sdk_version: "0.3.336".into(),
+                claude_version: None
+            }
+        );
+        assert_eq!(
+            read(json!({"type": "stillQueued", "channelId": "c", "uuids": ["u"]})),
+            HostEvent::StillQueued {
+                channel_id: "c".into(),
+                uuids: vec!["u".into()]
+            }
+        );
+        assert_eq!(
+            read(json!({"type": "pid", "channelId": "c", "pid": 4242})),
+            HostEvent::Pid {
+                channel_id: "c".into(),
+                pid: 4242
+            }
+        );
+        assert_eq!(
+            read(json!({"type": "closed", "channelId": "c", "reason": "ended"})),
+            HostEvent::Closed {
+                channel_id: "c".into(),
+                reason: ClosedReason::Ended,
+                error: None
+            }
+        );
+        // `input: unknown` may be left out by JSON.stringify when it is undefined.
+        let permission = read(
+            json!({"type": "permission", "channelId": "c", "requestId": "r",
+                                     "toolName": "Bash", "toolUseId": "t", "blockedPath": "/x"}),
+        );
+        let HostEvent::Permission {
+            input,
+            blocked_path,
+            ..
+        } = permission
+        else {
+            panic!("not a permission event");
+        };
+        assert_eq!((input, blocked_path), (Value::Null, Some("/x".into())));
+        assert_eq!(
+            read(json!({"type": "error", "message": "m"})),
+            HostEvent::Error {
+                channel_id: None,
+                message: "m".into()
+            }
+        );
+    }
+}
