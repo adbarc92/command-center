@@ -90,7 +90,7 @@ describe('picking up a brief', () => {
     await settle();
     const [req] = spawned(api);
     expect(req.cwd).toBe('C:/work/alpha-wt');
-    expect(req.args).toEqual(['--session-id', req.sessionId, pickUpPrompt('docs/handoffs/a.md', req.sessionId)]);
+    expect(req.args).toEqual(['--session-id', req.sessionId, pickUpPrompt('docs/handoffs/a.md', req.sessionId ?? null)]);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(tabs().some((t) => t.dataset.tabKey === `s:${req.sessionId}`)).toBe(true);
     // Until it claims the brief, the row says the new session has it.
