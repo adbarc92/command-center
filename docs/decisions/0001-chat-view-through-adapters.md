@@ -2,7 +2,7 @@
 
 ## Current state
 
-Status: decided 2026-12-03; design in progress, not built.
+Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/specs/2026-12-03-chat-view-adapters-design.md)); not built.
 
 **Decision:**
 - Vantage is a harness built on Claude Code for now. The app draws its own chat for a Claude Code session
@@ -117,3 +117,14 @@ Status: decided 2026-12-03; design in progress, not built.
   folders, and their transcripts are deleted afterwards. Agents pause for the owner at three steps:
   resuming a probe session in VS Code, uninstalling the installed Vantage, and the switch.
 - Evidence: Alex chose "Real account, clean up" and "Yes, pause and ask me" (2026-12-03).
+
+### 2026-12-03 — decided: the design is approved, with built-in commands given native panels
+- Who: Alex decided; the agent proposed the replacement for call 6.
+- What:
+  - The design was approved with all of the agent's calls but one.
+  - Call 6 sent built-in commands that the SDK doesn't serve to the terminal. It is replaced: the `/` menu
+    is one list, and built-ins get small native panels (model, context, MCP, agents). Others are shown
+    greyed with "not in chat yet".
+  - Windows-only chat is approved; macOS and Linux stay on the roadmap at lower priority.
+- Evidence: Alex: "Those are all good except 6. We should have more sophisticated but simple UI for this.
+  Expanding 7 should stay on the roadmap, but is lower priority. Otherwise approved".

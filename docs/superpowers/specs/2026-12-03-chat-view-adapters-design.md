@@ -1,6 +1,6 @@
 # Chat view through adapters — design
 
-**Date:** 2026-12-03 · **Status:** draft for the owner's approval · **Roadmap:** O12 · **Decision record:**
+**Date:** 2026-12-03 · **Status:** approved by the owner 2026-12-03 · **Roadmap:** O12 · **Decision record:**
 [`../../decisions/0001-chat-view-through-adapters.md`](../../decisions/0001-chat-view-through-adapters.md)
 
 ## Intent
@@ -210,10 +210,18 @@ The default view for Claude-profile sessions, in place of the terminal.
   - Enter sends; Shift+Enter is a new line.
   - It always accepts input. While the agent is busy it says when the message will be read.
   - Esc interrupts while the agent is busy, and the composer keeps its text.
-  - **`/` completion** lists what `supportedCommands()` returns.
-    - `/model` is the status line's model picker, which calls `setModel`.
-    - `/clear` and `/compact` are sent as text.
-    - Any other built-in command that isn't listed gets "This one runs in the terminal (Ctrl+Shift+T)".
+  - **The  menu** (owner, 2026-12-03: "more sophisticated but simple UI") is one list. It holds the
+    owner's skills and commands and Claude Code's built-ins, each with its one-line description.
+    - Built-ins that the SDK serves open a small native panel:
+      - : a picker,  → ; also reachable from the status line.
+      - : what fills the context, from .
+      - : the MCP servers with their status, plus reconnect and on/off, from ,
+         and .
+      - : the subagents, from .
+    -  and  run directly, sent as text.
+    - Skills and custom commands are sent as text.
+    - Any other built-in is shown greyed, with "not in chat yet". It is never a redirect to the terminal,
+      and each is a candidate for a later panel.
   - A **mode chip** sits beside it.
 - **Permission card:**
   - what the tool wants, as the command, path or URL, plus Claude Code's reason;
@@ -302,7 +310,8 @@ these with a short instruction:
 2. Uninstalling the installed Vantage when the daily copy is ready.
 3. The switch.
 
-**Windows only in this version** (agent's call). Chat needs the Job Object containment, so on macOS and
+**Windows only in this version** (agent's call, approved; macOS and Linux are on the roadmap at low
+priority). Chat needs the Job Object containment, so on macOS and
 Linux Claude sessions keep the terminal behind a platform check. The installed Claude Code updates itself
 (already 2.1.336), so the SDK's version and the CLI's will drift; both are logged.
 
@@ -328,8 +337,8 @@ Linux Claude sessions keep the terminal behind a platform check. The installed C
 5. **The daily copy:** a launcher builds debug exes from the integration worktree on request, keeps the
    previous one, and the installed copy goes.
 6. **The order:** probes, then milestone 1 (including a status line and a failure band), then milestone 2.
-7. **`/model` is a picker in the status line;** other built-in commands that the SDK doesn't list point to
-   the terminal.
+7. **The `/` menu with native panels** for model, context, MCP and agents. The owner replaced the
+   agent's first call, which pointed other built-ins to the terminal.
 
 ## Design Critique Log
 

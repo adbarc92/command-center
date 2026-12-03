@@ -288,14 +288,14 @@ Design (approved by the owner 2026-12-03):
 Needs the writer side, claude-kit PR #50, for briefs to carry front matter. Still to do: a person picks up a
 real brief in the app and watches the successor claim it.
 
-### O12. Chat view through adapters  ·  🧭 in design 2026-12-03  ·  lane: product
+### O12. Chat view through adapters  ·  ✅ design approved 2026-12-03, not built  ·  lane: product
 
 The app draws its own chat for an agent session instead of showing the agent's terminal, so the owner can
 work fully in Vantage rather than in the VS Code extension's window. For Claude Code the adapter drives the
 same `claude` program in its structured mode, as the VS Code extension itself does (the Agent SDK's
 `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`), so sessions and
 transcripts stay shared with VS Code and the CLI. This reverses the vision's "terminal, not a chat view"
-decision (owner, 2026-12-02). Design to come in `superpowers/specs/`.
+decision (owner, 2026-12-02). Design: [`superpowers/specs/2026-12-03-chat-view-adapters-design.md`](superpowers/specs/2026-12-03-chat-view-adapters-design.md).
 
 ### O13. Steering a running agent, not only queueing  ·  💡 requested by the owner 2026-12-03, not designed  ·  lane: product
 
@@ -323,6 +323,13 @@ opens in a new tab, without leaving the current one. The owner: *"It would be ni
 agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
 prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
 both), and what the new session is told.
+
+### O18. Chat view on macOS and Linux  ·  💡 lower priority (owner, 2026-12-03)  ·  lane: product
+
+The first chat view (O12) is Windows-only, because it relies on a Windows Job Object to end every process
+it started. On macOS and Linux, Claude sessions keep the terminal until process-group containment and
+cross-platform tests are added. The owner: *"Expanding 7 should stay on the roadmap, but is lower
+priority."*
 
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 
