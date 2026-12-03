@@ -17,9 +17,16 @@ async function prefsOver(ui: Record<string, unknown> = {}) {
 
 describe('preferences', () => {
   it('have defaults, also where what was saved is not one', async () => {
-    for (const workbench of [undefined, null, 'x', [], { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x' }]) {
+    for (const workbench of [
+      undefined,
+      null,
+      'x',
+      [],
+      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', notifications: 'no', notifyOnlyInBackground: 0 },
+    ]) {
       const { prefs } = await prefsOver({ workbench });
       expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs]).toEqual(['system', 'ink', 'comfortable', 'approval', {}]);
+      expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([true, true]);
     }
   });
 
@@ -31,12 +38,24 @@ describe('preferences', () => {
     prefs.setGuard('every');
     prefs.setKey('switcher', { terminal: true });
     prefs.setKey('switcher', { chord: 'Ctrl+Shift+K' });
+    prefs.setNotifications(false);
+    prefs.setNotifyOnlyInBackground(false);
     await store.flush();
     expect(saved().ui).toEqual({
       other: 1,
-      workbench: { later: true, theme: 'light', palette: 'plum', density: 'compact', guard: 'every', keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } } },
+      workbench: {
+        later: true,
+        theme: 'light',
+        palette: 'plum',
+        density: 'compact',
+        guard: 'every',
+        keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } },
+        notifications: false,
+        notifyOnlyInBackground: false,
+      },
     });
     expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual(['light', 'plum', 'compact', 'every', 'Ctrl+Shift+K', true]);
+    expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([false, false]);
   });
 
   it('are the same however many look at one config', async () => {

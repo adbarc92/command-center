@@ -1,5 +1,5 @@
 // What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, the
-// colours, how much room things take, which keyboard jumps are held, and the keys. A view over the one config store, so every instance made
+// colours, how much room things take, which keyboard jumps are held, the keys, and notifications. A view over the one config store, so every instance made
 // over the same store sees the same values; nothing is cached.
 
 import { GUARD_MODES, type GuardMode } from './sessions/guard';
@@ -34,6 +34,8 @@ function oneOf<T extends string>(value: unknown, choices: readonly T[], fallback
   return choices.find((c) => c === value) ?? fallback;
 }
 
+const flag = (value: unknown, fallback: boolean): boolean => (typeof value === 'boolean' ? value : fallback);
+
 export class Preferences {
   #config: PreferencesPort;
   readonly platform: Platform;
@@ -51,6 +53,10 @@ export class Preferences {
   readonly guard: GuardMode = $derived.by(() => oneOf(this.#saved.guard, GUARD_MODES, 'approval'));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
+  /** Tell the operator, outside the window, when a session starts waiting for them. */
+  readonly notifications: boolean = $derived.by(() => flag(this.#saved.notifications, true));
+  /** Only while the window does not have the focus; otherwise also for a session out of sight. */
+  readonly notifyOnlyInBackground: boolean = $derived.by(() => flag(this.#saved.notifyOnlyInBackground, true));
 
   setTheme(theme: ThemeChoice): void {
     this.#set({ theme });
@@ -66,6 +72,14 @@ export class Preferences {
 
   setGuard(guard: GuardMode): void {
     this.#set({ guard });
+  }
+
+  setNotifications(notifications: boolean): void {
+    this.#set({ notifications });
+  }
+
+  setNotifyOnlyInBackground(notifyOnlyInBackground: boolean): void {
+    this.#set({ notifyOnlyInBackground });
   }
 
   setKey(id: CommandId, change: KeyPref): void {

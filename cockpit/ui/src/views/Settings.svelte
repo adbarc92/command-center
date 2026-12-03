@@ -12,6 +12,7 @@
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
+  import NotificationSettings from './settings/NotificationSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
 
   const prefs = new Preferences(appConfig);
@@ -19,6 +20,7 @@
   const SECTIONS = [
     { id: 'set-profiles', label: 'Launch profiles' },
     { id: 'set-appearance', label: 'Appearance' },
+    { id: 'set-notifications', label: 'Notifications' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
   ];
@@ -108,6 +110,7 @@
         {:else}
           <div class="group"><ProfileSettings /></div>
           <div class="group"><AppearanceSettings {prefs} /></div>
+          <div class="group"><NotificationSettings {prefs} /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
         {/if}
