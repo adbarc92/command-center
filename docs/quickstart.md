@@ -1,4 +1,4 @@
-# Command Center — Day-1 Quickstart
+# Vantage — Day-1 Quickstart
 
 > For a developer who has just cloned the repository and wants to see it work. The
 > [README](../README.md) says what the product is and why, and
@@ -19,7 +19,7 @@
 
 ---
 
-Command Center is a single-window desktop app that keeps your coding-agent sessions from
+Vantage is a single-window desktop app that keeps your coding-agent sessions from
 every project folder in one place. A **session** is one conversation with a coding
 agent, together with its saved history (its *transcript*). The **operator** is the
 person using the app. [Claude Code](https://claude.com/claude-code) is the first agent
@@ -57,7 +57,7 @@ Nothing is read from your disk.
 
 ## 3. What you should see
 
-A window titled "Command Center", opened on the Sessions view:
+A window titled "Vantage", opened on the Sessions view:
 
 - **The top bar**: a button that shows or hides the explorer; Back and Forward; and the field "Go to a
   session, folder or command".
@@ -220,11 +220,11 @@ running here" otherwise.
 While any terminal the app hosts is still running, closing the window does not end it.
 
 - **On Windows and macOS** the window is hidden and an icon appears in the system tray (the menu
-  bar on macOS). Click the icon to bring the window back. Its right-click menu has "Show Command
-  Center" and a Quit item that says how many live sessions quitting will end, such as "Quit (ends
+  bar on macOS). Click the icon to bring the window back. Its right-click menu has "Show Vantage"
+  and a Quit item that says how many live sessions quitting will end, such as "Quit (ends
   2 live sessions)". On macOS a click on the Dock icon also brings the window back.
-- **On Linux**, always, and elsewhere if no tray icon can be shown, the app asks: "Quit Command
-  Center?". "Keep running" leaves the window minimised with the sessions running; the other
+- **On Linux**, always, and elsewhere if no tray icon can be shown, the app asks: "Quit Vantage?".
+  "Keep running" leaves the window minimised with the sessions running; the other
   button quits and ends them.
 
 Starting the app while it is already running brings the first window back instead of opening a
@@ -334,13 +334,16 @@ The message under it says why. The usual causes are that the session's folder wa
 or deleted, or that no launch profile has resume arguments for it.
 
 **The window disappeared when I closed it.**
-A session was still running, so the window was hidden. Look for the Command Center icon in the
+A session was still running, so the window was hidden. Look for the Vantage icon in the
 system tray (section 6), or start the app again. If you chose "Keep running", look for the
 minimised window.
 
 **The state of a session looks wrong.**
 Without Claude Code's own record the state is an estimate (section 5). Hover the row for the
 reason it gives.
+
+**An older "Command Center" app is still installed.**
+Uninstall it; your settings carry over to Vantage because the app identifier is unchanged.
 
 ---
 
