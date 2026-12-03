@@ -9,6 +9,8 @@ import type { Clock } from './store.svelte';
 import type { TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize } from './terminal';
 import type {
   AppConfig,
+  FileDiff,
+  GitChanges,
   Handoff,
   LiveSession,
   PtyDataEvent,
@@ -159,6 +161,10 @@ export interface FakeApi extends SessionsApi {
   handoffs: Handoff[];
   /** Each brief's text, by its file. */
   briefs: Record<string, string>;
+  /** What `git_changes` finds, by folder; a folder not here is not a repository. */
+  changes: Record<string, GitChanges>;
+  /** What `git_diff` returns, by path, whatever the folder. */
+  diffs: Record<string, FileDiff>;
   calls: { name: string; args: unknown[] }[];
   /** Replace to control a call: return a pending promise, reject, and so on. */
   scanImpl: (modifiedSinceMs?: number) => Promise<SessionSummary[]>;
@@ -169,6 +175,8 @@ export interface FakeApi extends SessionsApi {
   resizeImpl: (ptyId: string, cols: number, rows: number) => Promise<void>;
   pickImpl: () => Promise<string | null>;
   handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
+  changesImpl: (folder: string) => Promise<GitChanges>;
+  diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
   callsTo(name: string): unknown[][];
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
@@ -194,6 +202,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     snapshots: {},
     handoffs: [],
     briefs: {},
+    changes: {},
+    diffs: {},
     calls: [],
     scanImpl: async (since) =>
       structuredClone(since === undefined ? api.sessions : api.sessions.filter((s) => s.fileMtimeMs >= since)),
@@ -215,6 +225,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     resizeImpl: async () => {},
     pickImpl: async () => 'C:/work/picked',
     handoffsImpl: async () => structuredClone(api.handoffs),
+    changesImpl: async (folder) =>
+      structuredClone(api.changes[folder] ?? { repo: false, root: '', branch: null, unborn: false, files: [], more: false }),
+    diffImpl: async (_folder, path) => {
+      const diff = api.diffs[path];
+      if (!diff) throw new Error(`no diff for ${path}`);
+      return structuredClone(diff);
+    },
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
     emitData(ptyId, text, offset = position(ptyId)) {
       emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
@@ -279,6 +296,14 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       const text = api.briefs[file];
       if (text === undefined) throw new Error(`no such brief: ${file}`);
       return text;
+    },
+    gitChanges(folder) {
+      api.calls.push({ name: 'gitChanges', args: [folder] });
+      return api.changesImpl(folder);
+    },
+    gitDiff(folder, path, untracked) {
+      api.calls.push({ name: 'gitDiff', args: [folder, path, untracked] });
+      return api.diffImpl(folder, path, untracked);
     },
     onPtyData(handler) {
       dataHandlers.add(handler);

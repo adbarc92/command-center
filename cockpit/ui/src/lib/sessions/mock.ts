@@ -9,12 +9,15 @@
 // 250 folders and 5,000 sessions. A fake agent session also writes a "transcript" a moment after it starts, so the
 // provisional row can be watched turning into a real one, and starts over as another session
 // on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`. Two
-// handoff briefs are ready to resume, one of them picked up by a session that is running.
+// handoff briefs are ready to resume, one of them picked up by a session that is running. Every
+// folder has the same few changes since its last commit, but for `scratch`, which is not a repository.
 
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
 import { mockAgents, mockTranscript, type MockEnding } from './mock-transcript';
 import type {
+  FileDiff,
+  GitChanges,
   Handoff,
   LastEntryKind,
   LiveSession,
@@ -641,6 +644,16 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return briefText(h);
     },
 
+    async gitChanges(folder) {
+      return mockChanges(folder);
+    },
+
+    async gitDiff(_folder, path) {
+      const diff = MOCK_DIFFS[path];
+      if (diff === undefined) throw `No changes in ${path}`;
+      return structuredClone(diff);
+    },
+
     async pickFolder() {
       picked++;
       return `${ROOT}/picked-folder-${picked}`;
@@ -659,3 +672,81 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     async ready() {},
   };
 }
+
+// ── changes ─────────────────────────────────────────────────────────────────
+
+function mockChanges(folder: string): GitChanges {
+  if (/scratch\/?$/i.test(folder)) return { repo: false, root: '', branch: null, unborn: false, files: [], more: false };
+  const file = (path: string, status: GitChanges['files'][number]['status'], added: number | null, removed: number | null) => ({
+    path,
+    status,
+    staged: status === 'added',
+    unstaged: status !== 'added',
+    added,
+    removed,
+    binary: added === null,
+  });
+  return {
+    repo: true,
+    root: folder,
+    branch: 'feat/rate-limits',
+    unborn: false,
+    files: [
+      file('docs/limits.md', 'untracked', 3, 0),
+      file('src/limits.ts', 'added', 6, 0),
+      file('src/logo.png', 'modified', null, null),
+      file('src/server.ts', 'modified', 3, 2),
+    ],
+    more: false,
+  };
+}
+
+const lines = (...all: string[]) => all.map((l) => `${l}\n`).join('');
+
+const MOCK_DIFFS: Record<string, FileDiff> = {
+  'docs/limits.md': {
+    path: 'docs/limits.md',
+    text: lines('--- /dev/null', '+++ b/docs/limits.md', '@@ -0,0 +1,3 @@', '+# Rate limits', '+', '+Each client may make 100 requests a minute.'),
+    binary: false,
+    truncated: false,
+  },
+  'src/limits.ts': {
+    path: 'src/limits.ts',
+    text: lines(
+      'diff --git a/src/limits.ts b/src/limits.ts',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/src/limits.ts',
+      '@@ -0,0 +1,6 @@',
+      '+export const PER_MINUTE = 100;',
+      '+',
+      '+export function allowed(count: number): boolean {',
+      '+  return count < PER_MINUTE;',
+      '+}',
+      '+',
+    ),
+    binary: false,
+    truncated: false,
+  },
+  'src/logo.png': { path: 'src/logo.png', text: '', binary: true, truncated: false },
+  'src/server.ts': {
+    path: 'src/server.ts',
+    text: lines(
+      'diff --git a/src/server.ts b/src/server.ts',
+      '--- a/src/server.ts',
+      '+++ b/src/server.ts',
+      '@@ -1,6 +1,7 @@',
+      " import { createServer } from 'node:http';",
+      "+import { allowed } from './limits';",
+      ' ',
+      ' const counts = new Map<string, number>();',
+      '-const server = createServer((req, res) => {',
+      "-  res.end('ok');",
+      '+const server = createServer((req, res) => {',
+      "+  res.end(allowed(counts.size) ? 'ok' : 'slow down');",
+      ' });',
+    ),
+    binary: false,
+    truncated: false,
+  },
+};
