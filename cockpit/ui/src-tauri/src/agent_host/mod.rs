@@ -8,6 +8,8 @@
 // Nothing outside the tests uses it until the bridge does.
 #[allow(dead_code)]
 pub mod convert;
+// Only the Windows `spawn` reads the helper's stdout.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub mod framing;
 #[cfg(windows)]
 mod job;
