@@ -6,8 +6,12 @@
 //! is killed, and the view is told so instead of waiting.
 //!
 //! Git is told not to start anything of the repository's choosing: no file-system monitor, no
-//! external diff program, no text conversion filter. It is also told not to take the optional
-//! index lock, so looking never gets in the way of an agent that is committing.
+//! external diff program, no text conversion filter, and no clean or smudge filter that the
+//! repository's own config defines (git would otherwise run one while comparing files, whichever
+//! attributes file names it). It does not look inside submodules, which have config of their own.
+//! Filters from the operator's own system and global config, such as Git LFS, still run, as they
+//! would for the operator's own git. Git is also told not to take the optional index lock, so
+//! looking never gets in the way of an agent that is committing.
 //!
 //! The view decides whether a folder may be looked at: a folder on another computer is only
 //! passed here once the operator has agreed to connect to that computer.
@@ -40,7 +44,8 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 /// What is kept of what git says on stderr.
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 
-/// Options that keep git from running anything the repository's config names.
+/// Options for every run; with `DIFF` and `without_filters`, they keep git from running anything
+/// the repository's config names.
 const SAFE: [&str; 6] = [
     "-c",
     "core.fsmonitor=false",
@@ -50,11 +55,13 @@ const SAFE: [&str; 6] = [
     "color.ui=false",
 ];
 /// The diff options every diff here is made with.
-const DIFF: [&str; 6] = [
+const DIFF: [&str; 7] = [
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
     "--no-renames",
+    // Looking into a submodule's work tree means running git there, under its own config.
+    "--ignore-submodules=dirty",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
@@ -247,6 +254,76 @@ fn repo_root(folder: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(PathBuf::from(top)))
 }
 
+/// The filter drivers that the repository's own config defines (its config, the files that includes,
+/// and its worktree's): git runs their commands while it compares files.
+fn repo_filters(root: &Path) -> Result<Vec<String>, String> {
+    let mut command = git(root);
+    command.args([
+        "config",
+        "--show-scope",
+        "--name-only",
+        "-z",
+        "--get-regexp",
+        r"^filter\.",
+    ]);
+    let run = run(command, MAX_LISTING_BYTES, GIT_TIMEOUT)?;
+    // 1: none is set.
+    let none = run.status.code() == Some(1) && run.stdout.is_empty() && run.stderr.is_empty();
+    if none {
+        return Ok(Vec::new());
+    }
+    if !run.status.success() || run.cut {
+        return Err(failure(&run));
+    }
+    parse_filters(&run.stdout)
+}
+
+/// `git config --show-scope --name-only -z`: the names of the filters not set by the operator.
+fn parse_filters(out: &[u8]) -> Result<Vec<String>, String> {
+    let text = std::str::from_utf8(out)
+        .map_err(|_| "The repository's settings name a filter that can't be read.".to_string())?;
+    let mut fields = text.split('\0');
+    let mut names: Vec<String> = Vec::new();
+    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
+        if matches!(scope, "system" | "global" | "command") {
+            continue;
+        }
+        let name = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.'));
+        if let Some((name, _)) = name {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Switches the filters named off for one run of git: with nothing to run, a filter does nothing.
+/// The config comes from the environment, so no name can be mistaken for another option.
+fn without_filters(command: &mut Command, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let mut n = 0;
+    for name in names {
+        for (var, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            command
+                .env(
+                    format!("GIT_CONFIG_KEY_{n}"),
+                    format!("filter.{name}.{var}"),
+                )
+                .env(format!("GIT_CONFIG_VALUE_{n}"), value);
+            n += 1;
+        }
+    }
+    command.env("GIT_CONFIG_COUNT", n.to_string());
+}
+
 /// What to compare with: the last commit, or for a repository without one, the empty tree.
 fn base(root: &Path, unborn: Option<bool>) -> Result<String, String> {
     let unborn = match unborn {
@@ -429,6 +506,7 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
         });
     };
 
+    let filters = repo_filters(&root)?;
     let mut command = git(&root);
     command.args([
         "status",
@@ -437,7 +515,9 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
         "--branch",
         "--untracked-files=all",
         "--no-renames",
+        "--ignore-submodules=dirty",
     ]);
+    without_filters(&mut command, &filters);
     let listed = run(command, MAX_LISTING_BYTES, GIT_TIMEOUT)?;
     if !listed.status.success() && !listed.cut {
         return Err(failure(&listed));
@@ -453,6 +533,7 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
         .args(["diff", "--numstat", "-z"])
         .args(DIFF)
         .arg(base(&root, Some(unborn))?);
+    without_filters(&mut command, &filters);
     let counted = run(command, MAX_LISTING_BYTES, GIT_TIMEOUT)?;
     if !counted.status.success() && !counted.cut {
         return Err(failure(&counted));
@@ -502,7 +583,9 @@ pub fn diff(folder: &Path, path: &str, untracked: bool) -> Result<FileDiff, Stri
     let Some(root) = repo_root(folder)? else {
         return Err("This folder isn't in a git repository.".into());
     };
+    let filters = repo_filters(&root)?;
     let mut command = git(&root);
+    without_filters(&mut command, &filters);
     if untracked {
         if root.join(rel).is_dir() {
             return Err(
@@ -815,6 +898,107 @@ mod tests {
         };
         assert!(err.contains("too long"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A filter whose clean command notes in `marker` that it ran.
+    fn noting_filter(marker: &Path) -> String {
+        let at = marker.to_string_lossy().replace('\\', "/");
+        format!("sh -c \"echo ran >> '{at}'; cat\"")
+    }
+
+    #[test]
+    fn a_filter_the_repository_names_is_not_run() {
+        let Some(dir) = repo() else { return };
+        let marker = tmp().join("ran.log");
+        // Defined in a file the repository's config includes, and named outside the tree.
+        let extra = tmp().join("extra.cfg");
+        let extra = extra.to_string_lossy();
+        let filter = noting_filter(&marker);
+        sh(
+            &dir,
+            &["config", "-f", &extra, "filter.evil.clean", &filter],
+        );
+        sh(
+            &dir,
+            &["config", "-f", &extra, "filter.evil.required", "true"],
+        );
+        sh(&dir, &["config", "include.path", &extra]);
+        let info = dir.join(".git").join("info");
+        fs::create_dir_all(&info).unwrap();
+        fs::write(info.join("attributes"), "*.txt filter=evil\n").unwrap();
+        // The same size, so that git has to look at what is in it.
+        fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        fs::write(dir.join("fresh.txt"), "new\n").unwrap();
+
+        // Git left to itself runs it.
+        sh(&dir, &["diff", "HEAD"]);
+        assert!(
+            marker.exists(),
+            "the filter never ran, so this test shows nothing"
+        );
+        fs::remove_file(&marker).unwrap();
+
+        let c = changes(&dir).unwrap();
+        let a = file(&c, "a.txt");
+        assert_eq!((a.added, a.removed), (Some(1), Some(1)));
+        let d = diff(&dir, "a.txt", false).unwrap();
+        assert!(d.text.contains("-two\n+TWO\n"), "{}", d.text);
+        let d = diff(&dir, "fresh.txt", true).unwrap();
+        assert!(d.text.contains("+new\n"), "{}", d.text);
+        assert!(!marker.exists(), "the repository's filter ran");
+    }
+
+    #[test]
+    fn a_submodule_is_not_looked_into() {
+        let Some(inner) = repo() else { return };
+        let Some(dir) = repo() else { return };
+        let inner = inner.to_string_lossy().replace('\\', "/");
+        sh(
+            &dir,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &inner,
+                "sub",
+            ],
+        );
+        sh(&dir, &["commit", "-q", "-m", "sub"]);
+        let marker = tmp().join("ran.log");
+        let sub = dir.join("sub");
+        sh(
+            &sub,
+            &["config", "filter.evil.clean", &noting_filter(&marker)],
+        );
+        let info = dir.join(".git").join("modules").join("sub").join("info");
+        fs::create_dir_all(&info).unwrap();
+        fs::write(info.join("attributes"), "*.txt filter=evil\n").unwrap();
+        fs::write(sub.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+
+        // Git left to itself looks inside, and runs it.
+        sh(&dir, &["status", "--porcelain=v2"]);
+        assert!(
+            marker.exists(),
+            "the filter never ran, so this test shows nothing"
+        );
+        fs::remove_file(&marker).unwrap();
+
+        let c = changes(&dir).unwrap();
+        assert!(c.files.is_empty(), "{:?}", c.files);
+        assert!(diff(&dir, "sub", false).unwrap().text.is_empty());
+        assert!(!marker.exists(), "the submodule's filter ran");
+    }
+
+    #[test]
+    fn only_the_repositorys_own_filters_are_switched_off() {
+        let out =
+            b"system\0filter.lfs.clean\0global\0filter.lfs.process\0command\0filter.mine.clean\0\
+local\0filter.evil.clean\0local\0filter.evil.required\0worktree\0filter.a.b=c.smudge\0\
+local\0filter.clean\0";
+        assert_eq!(parse_filters(out).unwrap(), ["evil", "a.b=c"]);
+        assert!(parse_filters(b"local\0filter.\xff.clean\0").is_err());
     }
 
     #[test]
