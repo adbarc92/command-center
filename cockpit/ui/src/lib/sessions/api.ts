@@ -109,3 +109,8 @@ export async function openExternal(url: string): Promise<boolean> {
     return false;
   }
 }
+
+/** Tells the tray how many sessions wait for the operator (`tray_set_waiting`). Nothing outside the desktop app. */
+export async function setTrayWaiting(count: number): Promise<void> {
+  if (inTauri()) await invoke('tray_set_waiting', { count });
+}

@@ -1,4 +1,4 @@
-// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs}`) and the UI.
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,tray}`) and the UI.
 //
 // Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
 // is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
@@ -23,6 +23,7 @@
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
 //   handoffs_scan      { folders: string[] }                        -> Handoff[] (open and active, newest first)
 //   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
+//   tray_set_waiting   { count: number }                            -> void   (sessions waiting on you, for the tray)
 //
 // Events
 //   pty://data  PtyDataEvent

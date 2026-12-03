@@ -136,6 +136,7 @@ pub fn run() {
             config::config_set,
             config::pick_folder,
             external::open_external,
+            tray::tray_set_waiting,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired

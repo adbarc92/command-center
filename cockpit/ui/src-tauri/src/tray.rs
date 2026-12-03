@@ -13,8 +13,11 @@
 //! that the taskbar does not have it. On Linux the question is always asked, the window stays, and
 //! no icon is ever made: one can be created without an error on a desktop that shows none, and
 //! without an indicator library creating one panics.
+//!
+//! The icon's tooltip and its menu also say how many sessions are waiting for the operator. The
+//! page works that out (`tray_set_waiting`); this only shows it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
@@ -27,17 +30,20 @@ use crate::recovery;
 
 const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
+const WAITING_ID: &str = "tray-waiting";
 const QUIT_ID: &str = "tray-quit";
 const APP_NAME: &str = "Command Center";
 /// Whether a tray icon that `show_tray` has shown without an error can be seen. On Linux that takes
 /// an app-indicator host, which many desktops do not run, and nothing reports that there is none.
 const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
 
-/// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, and
-/// whether the quit question is open.
+/// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, the
+/// waiting item and count likewise, and whether the quit question is open.
 #[derive(Default)]
 pub struct TrayState {
     quit_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    waiting_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    waiting: AtomicUsize,
     asking: Asking,
 }
 
@@ -50,12 +56,38 @@ pub fn quit_label(live_sessions: usize) -> String {
     }
 }
 
-fn tooltip(live_sessions: usize) -> String {
-    match live_sessions {
+/// The waiting item's label. It brings the window back, so it is only offered with something there.
+fn waiting_label(waiting: usize) -> String {
+    match waiting {
+        0 => "Nothing waiting for you".to_owned(),
+        n => format!("{n} waiting for you"),
+    }
+}
+
+fn tooltip(live_sessions: usize, waiting: usize) -> String {
+    let live = match live_sessions {
         0 => APP_NAME.to_owned(),
         1 => format!("{APP_NAME} — 1 live session"),
         n => format!("{APP_NAME} — {n} live sessions"),
+    };
+    match (live_sessions, waiting) {
+        (_, 0) => live,
+        (0, n) => format!("{APP_NAME} — {n} waiting"),
+        (_, n) => format!("{live}, {n} waiting"),
     }
+}
+
+fn waiting(app: &AppHandle) -> usize {
+    app.state::<TrayState>().waiting.load(Ordering::SeqCst)
+}
+
+/// The page's count of sessions waiting for the operator, for the tooltip and the menu.
+#[tauri::command]
+pub async fn tray_set_waiting(app: AppHandle, count: usize) {
+    app.state::<TrayState>()
+        .waiting
+        .store(count, Ordering::SeqCst);
+    refresh(&app);
 }
 
 fn live_sessions(app: &AppHandle) -> usize {
@@ -281,17 +313,25 @@ fn check_registered<R>(
 }
 
 fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
+    let waiting = waiting(app);
+    let waiting_item = MenuItem::with_id(
+        app,
+        WAITING_ID,
+        waiting_label(waiting),
+        waiting > 0,
+        None::<&str>,
+    )?;
     let show = MenuItem::with_id(app, SHOW_ID, format!("Show {APP_NAME}"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, quit_label(live), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&waiting_item, &show, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(tooltip(live))
+        .tooltip(tooltip(live, waiting))
         .menu(&menu)
         // A left click brings the window back; the menu is on the right click.
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            SHOW_ID => show_main_window(app),
+            SHOW_ID | WAITING_ID => show_main_window(app),
             // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
             QUIT_ID => app.exit(0),
             _ => {}
@@ -311,7 +351,9 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
     }
     let tray = builder.build(app)?;
 
-    *app.state::<TrayState>().quit_item.lock().unwrap() = Some(quit);
+    let state = app.state::<TrayState>();
+    *state.quit_item.lock().unwrap() = Some(quit);
+    *state.waiting_item.lock().unwrap() = Some(waiting_item);
     Ok(tray)
 }
 
@@ -332,21 +374,29 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Bring the Quit label and the tooltip up to date. Called whenever a session starts or ends;
-/// a no-op until the tray has been created.
+/// Bring the Quit label, the waiting item and the tooltip up to date. Called whenever a session
+/// starts or ends, and whenever the count of those waiting changes; a no-op until the tray has been
+/// created.
 pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     let live = live_sessions(app);
-    // Take the item out from under the lock first. Menu and tray calls run on the main thread
+    let waiting = waiting(app);
+    // Take the items out from under the locks first. Menu and tray calls run on the main thread
     // and block the caller until they have; this is called from pty threads, and the main
-    // thread takes the same lock in `show_tray`. Holding it across the call would deadlock.
-    let quit = app.state::<TrayState>().quit_item.lock().unwrap().clone();
+    // thread takes the same locks in `show_tray`. Holding one across the call would deadlock.
+    let state = app.state::<TrayState>();
+    let quit = state.quit_item.lock().unwrap().clone();
+    let waiting_item = state.waiting_item.lock().unwrap().clone();
     if let Some(quit) = quit {
         let _ = quit.set_text(quit_label(live));
     }
-    let _ = tray.set_tooltip(Some(tooltip(live)));
+    if let Some(item) = waiting_item {
+        let _ = item.set_text(waiting_label(waiting));
+        let _ = item.set_enabled(waiting > 0);
+    }
+    let _ = tray.set_tooltip(Some(tooltip(live, waiting)));
 }
 
 #[cfg(test)]
@@ -476,8 +526,23 @@ mod tests {
 
     #[test]
     fn the_tooltip_names_the_app_and_its_live_sessions() {
-        assert_eq!(tooltip(0), "Command Center");
-        assert_eq!(tooltip(1), "Command Center — 1 live session");
-        assert_eq!(tooltip(3), "Command Center — 3 live sessions");
+        assert_eq!(tooltip(0, 0), "Command Center");
+        assert_eq!(tooltip(1, 0), "Command Center — 1 live session");
+        assert_eq!(tooltip(3, 0), "Command Center — 3 live sessions");
+    }
+
+    #[test]
+    fn the_tooltip_says_how_many_are_waiting_for_you() {
+        assert_eq!(tooltip(1, 1), "Command Center — 1 live session, 1 waiting");
+        assert_eq!(tooltip(3, 2), "Command Center — 3 live sessions, 2 waiting");
+        // Waiting in another window, with nothing running here.
+        assert_eq!(tooltip(0, 2), "Command Center — 2 waiting");
+    }
+
+    #[test]
+    fn the_waiting_item_says_how_many_are_waiting_for_you() {
+        assert_eq!(waiting_label(0), "Nothing waiting for you");
+        assert_eq!(waiting_label(1), "1 waiting for you");
+        assert_eq!(waiting_label(4), "4 waiting for you");
     }
 }
