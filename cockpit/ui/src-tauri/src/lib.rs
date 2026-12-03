@@ -32,6 +32,7 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 //  - `tray`: closing the window hides it behind a tray icon while sessions are live.
 //  - `changes`: what git says has changed in a session's folder since the last commit.
 //  - `recovery`: bringing the main window's page back after the web view's processes have died.
+mod agent_host;
 mod agents;
 mod changes;
 mod config;

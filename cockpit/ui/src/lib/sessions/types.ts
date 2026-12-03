@@ -145,6 +145,8 @@ export interface TranscriptEntry {
   userKind?: UserLineKind | null;
   /** The agent's program wrote this in place of an answer. */
   apiError?: boolean;
+  /** What tells the entry apart, the same from the transcript file and the live stream. */
+  key?: string;
 }
 
 /** An agent that the session's own agent started. All of it is undocumented, so any part may be missing. */

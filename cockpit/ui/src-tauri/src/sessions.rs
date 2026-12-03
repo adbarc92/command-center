@@ -66,7 +66,7 @@ const SHALLOW_MAX_VALUES: usize = 20_000;
 const TITLE_MAX_CHARS: usize = 120;
 const PREVIEW_MAX_CHARS: usize = 2000;
 /// One text or thinking block, marker included.
-const TEXT_MAX_CHARS: usize = 64 * 1024;
+pub(crate) const TEXT_MAX_CHARS: usize = 64 * 1024;
 /// How a cut text or thinking block ends.
 const TRUNCATED_MARKER: &str = "\n[… truncated]";
 /// What a tool call is about, in one line.
@@ -240,6 +240,10 @@ pub struct TranscriptEntry {
     pub user_kind: Option<UserLineKind>,
     /// The agent's program wrote this in place of an answer.
     pub api_error: bool,
+    /// What the entry is told apart by, the same from the transcript file and from the live
+    /// stream (see [`dedupe_key`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1462,7 +1466,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// A transcript line with its content kept as JSON: the reader builds display blocks from it.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct TranscriptLine {
+pub(crate) struct TranscriptLine {
     #[serde(rename = "type")]
     kind: Option<String>,
     uuid: Option<String>,
@@ -1484,6 +1488,7 @@ struct TranscriptLine {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct TranscriptMessage {
+    id: Option<String>,
     model: Option<String>,
     stop_reason: Option<Content>,
     content: Option<Content>,
@@ -1693,7 +1698,7 @@ impl<'de> Visitor<'de> for ShallowSeed<'_> {
 ///
 /// Read backwards from the end in growing windows, so a 50 MB transcript costs what its last
 /// few hundred entries cost.
-fn read_transcript(
+pub(crate) fn read_transcript(
     path: &Path,
     max_entries: Option<usize>,
 ) -> Result<Vec<TranscriptEntry>, String> {
@@ -1794,10 +1799,64 @@ fn limit_blocks(mut blocks: Vec<TranscriptBlock>) -> Vec<TranscriptBlock> {
     blocks
 }
 
-fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
+/// A transcript line, or a message of the Agent SDK's stream (which has the same shape), as the
+/// reader sees it.
+pub(crate) fn line_from_value(v: &Value) -> Option<TranscriptLine> {
+    TranscriptLine::deserialize(v).ok()
+}
+
+/// What tells an entry apart, the same whether it comes from the transcript file or from the
+/// live stream:
+///
+/// - a user line: its `uuid` (the one the sender gave it, for a message the app sent);
+/// - a message sent mid-turn, which the transcript holds as a `queued_command` attachment: that
+///   attachment's `source_uuid`;
+/// - a tool result: its `tool_use_id`;
+/// - an assistant line: its `uuid`, or, with none, the message id and the block's place.
+///
+/// `block_index` picks the block of a line that holds several.
+pub(crate) fn dedupe_key(line: &TranscriptLine, block_index: usize) -> String {
+    let uuid = line.uuid.as_deref().unwrap_or_default();
+    let content = line
+        .message
+        .as_ref()
+        .and_then(|message| message.content.as_ref())
+        .map(|content| &content.0);
+    match line.kind.as_deref() {
+        Some("attachment") => line
+            .attachment
+            .as_ref()
+            .and_then(|attachment| attachment.0.get("source_uuid")?.as_str())
+            .unwrap_or(uuid)
+            .to_owned(),
+        Some("user") => {
+            let blocks = content
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let id_of = |block: &Value| {
+                (block.get("type")?.as_str()? == "tool_result")
+                    .then(|| block.get("tool_use_id")?.as_str().map(str::to_owned))
+                    .flatten()
+            };
+            blocks
+                .get(block_index)
+                .and_then(id_of)
+                .or_else(|| blocks.iter().find_map(id_of))
+                .unwrap_or_else(|| uuid.to_owned())
+        }
+        Some("assistant") if uuid.is_empty() => {
+            let id = line.message.as_ref().and_then(|m| m.id.as_deref());
+            format!("{}:{block_index}", id.unwrap_or_default())
+        }
+        _ => uuid.to_owned(),
+    }
+}
+
+pub(crate) fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
     if line.is_sidechain == Some(true) {
         return None;
     }
+    let key = dedupe_key(&line, 0);
     let is_meta = line.is_meta == Some(true);
     let is_assistant = line.kind.as_deref() == Some("assistant");
     let message = line.message.unwrap_or_default();
@@ -1847,6 +1906,7 @@ fn transcript_entry(line: TranscriptLine) -> Option<TranscriptEntry> {
             .map(label),
         user_kind,
         api_error: is_assistant && is_true(&line.is_api_error_message),
+        key: Some(key),
     })
 }
 
@@ -2900,6 +2960,7 @@ mod tests {
     #[test]
     fn transcript_blocks_serialise_to_the_contract_shape() {
         let entry = TranscriptEntry {
+            key: None,
             uuid: "u".into(),
             timestamp_ms: Some(5),
             role: "assistant",
