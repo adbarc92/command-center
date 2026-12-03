@@ -24,8 +24,9 @@ Status: decided 2026-12-03; design in progress, not built.
 - **Objective:** the owner can work in Vantage full time instead of the VS Code extension's window.
 
 **Open questions:**
-- (2026-12-03) Running from source in dev mode as the owner's daily copy, so changes need no reinstall,
-  was proposed by the agent. The owner has not objected, but has not decided it either.
+- (2026-12-03) How the owner runs a daily copy that needs no reinstalling. The agent first proposed dev
+  mode. After review it proposes a launcher that builds debug exes on request and keeps the previous one
+  (design §5). The owner has not decided.
 
 ## History
 
@@ -101,3 +102,18 @@ Status: decided 2026-12-03; design in progress, not built.
   and restart, and chat sessions come back through `--resume`. The installed copy is set aside. This is
   proposed and not yet decided.
 - Evidence: Alex: "I also want to iterate quickly, not through having to install this every time."
+
+### 2026-12-03 — refined: the daily copy is a launcher of debug builds, not dev mode
+- Who: proposed by the agent after three independent design critiques; the owner has not decided yet.
+- What: `tauri dev` can't serve as a daily copy on Windows: a running exe is locked, and Vite dies with the
+  app. Proposed instead: `scripts/vantage-daily.ps1` builds a debug exe from the integration worktree on
+  request, keeps the previous build as a fallback, and the installed copy is uninstalled.
+- Evidence: design `docs/superpowers/specs/2026-12-03-chat-view-adapters-design.md` §5 and its Critique
+  Rounds 2 and 3.
+
+### 2026-12-03 — decided: probes run on the real account; the owner does three steps
+- Who: the agent asked; Alex decided.
+- What: the milestone-0 probes run real Claude sessions on the owner's account and `~/.claude`, in scratch
+  folders, and their transcripts are deleted afterwards. Agents pause for the owner at three steps:
+  resuming a probe session in VS Code, uninstalling the installed Vantage, and the switch.
+- Evidence: Alex chose "Real account, clean up" and "Yes, pause and ask me" (2026-12-03).
