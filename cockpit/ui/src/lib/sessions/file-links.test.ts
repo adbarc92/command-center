@@ -56,6 +56,12 @@ describe('paths in terminal output', () => {
     ]);
   });
 
+  it('does not take a share on another machine for a path, however its slashes are written', () => {
+    for (const text of [String.raw`see \\srv\share\a.ts`, 'see //srv/share/a.ts:3', String.raw`see /\srv\share\a.ts`, String.raw`see \/srv/share/a.ts`]) {
+      expect(paths(text), text).toEqual([]);
+    }
+  });
+
   it('does not take a web address, or part of one, for a path', () => {
     expect(paths('https://example.com/src/a.ts')).toEqual([]);
     expect(paths('see http://localhost:5173/src/main.ts:12 and src/b.ts')).toEqual(['src/b.ts']);
@@ -107,6 +113,25 @@ describe('file links in a conversation', () => {
     for (const href of ['', '#top', '#L12', 'https://example.com/a.ts', 'mailto:a@b.c', 'javascript:alert(1)', 'file:///C:/x.ts', 'vscode://file/c:/x', '//example.com/a.ts', 'a.ts?x=1', 'src/a.ts\n', 'data:text/plain,hi', 'src/', '..']) {
       expect(fileLinkOf(href), JSON.stringify(href)).toBeNull();
     }
+  });
+
+  it('is never a share on another machine, however its slashes are written', () => {
+    for (const href of [
+      '\\\\srv\\share\\a.ts',
+      '//srv/share/a.ts',
+      '/\\srv\\share\\a.ts',
+      '\\/srv/share/a.ts',
+      '/%5Csrv%5Cshare%5Ca.ts',
+      '%5C%5Csrv%5Cshare%5Ca.ts',
+      '%5C/srv/share/a.ts',
+    ]) {
+      expect(fileLinkOf(href), JSON.stringify(href)).toBeNull();
+    }
+    // An encoded slash stays encoded: a name in the session's folder, not a share.
+    expect(fileLinkOf('%2F%2Fsrv/a.ts')).toEqual({ path: '%2F%2Fsrv/a.ts' });
+    // One slash is a path on this machine.
+    expect(fileLinkOf('/srv/share/a.ts')).toEqual({ path: '/srv/share/a.ts' });
+    expect(fileLinkOf('\\srv\\share\\a.ts')).toEqual({ path: '\\srv\\share\\a.ts' });
   });
 
   it('is written back as it is read', () => {

@@ -101,6 +101,8 @@ export function findFileLinks(text: string): FoundFileLink[] {
 /** `#L12`, `#L12C4` and `#L12-L20`, as GitHub and VS Code write a place in a file. */
 const LINE_FRAGMENT = /^L(\d{1,9})(?:C(\d{1,9}))?(?:-.*)?$/;
 const LINE_SUFFIX = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?$/s;
+/** `\\server\share`, `//server`, and the same with the slashes mixed: Windows reads `/\server` too. */
+const TWO_SLASHES = /^[\\/]{2}/;
 
 /**
  * The file a link in a conversation points to, or null when its address is not a path: a web
@@ -109,7 +111,7 @@ const LINE_SUFFIX = /^(.*?)(?::(\d{1,9})(?::(\d{1,9}))?)?$/s;
 export function fileLinkOf(href: string): FileLink | null {
   if (/\p{Cc}/u.test(href)) return null;
   const raw = href.trim();
-  if (!raw || raw.startsWith('//') || raw.startsWith('\\\\') || raw.includes('?')) return null;
+  if (!raw || TWO_SLASHES.test(raw) || raw.includes('?')) return null;
   const hash = raw.indexOf('#');
   const fragment = hash < 0 ? '' : raw.slice(hash + 1);
   let path = hash < 0 ? raw : raw.slice(0, hash);
@@ -119,7 +121,7 @@ export function fileLinkOf(href: string): FileLink | null {
     // Left as it is written.
   }
   if (/^[A-Za-z][A-Za-z0-9+.-]+:/.test(path) || /^[A-Za-z]:(?![\\/])/.test(path)) return null; // a scheme
-  if (path.startsWith('//') || path.startsWith('\\\\') || /\p{Cc}/u.test(path)) return null;
+  if (TWO_SLASHES.test(path) || /\p{Cc}/u.test(path)) return null;
   const [, file, lineText, colText] = LINE_SUFFIX.exec(path)!;
   const last = file.split(/[\\/]/).pop() ?? '';
   if (!last || /^\.+$/.test(last)) return null;
