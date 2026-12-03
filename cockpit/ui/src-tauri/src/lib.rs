@@ -35,6 +35,8 @@ mod agents;
 mod config;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// Handoff briefs in the known folders that are ready to be picked up.
+mod handoffs;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 mod pty;
@@ -104,6 +106,7 @@ pub fn run() {
         // to the blocking pool.
         .manage(Arc::new(sessions::SessionIndex::default()))
         .manage(Arc::new(pty::PtyHost::default()))
+        .manage(Arc::new(handoffs::HandoffIndex::default()))
         .manage(config::ConfigStore::default())
         .manage(tray::TrayState::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
@@ -120,6 +123,8 @@ pub fn run() {
             sessions::session_transcript,
             sessions::session_agents,
             live::sessions_live,
+            handoffs::handoffs_scan,
+            handoffs::handoff_read,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

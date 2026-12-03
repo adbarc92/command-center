@@ -1,0 +1,971 @@
+//! Handoff briefs that are ready to be picked up.
+//!
+//! An agent that stops with work left writes a brief to `<repo>/docs/handoffs/*.md` with flat YAML
+//! front matter (written by `repo-state` in claude-kit): `type: handoff`, `status: open|active|closed`,
+//! `session`, `claimed_by`, `repo`, `branch`, `goal`, `superseded_by`, `updated`. The view passes
+//! every folder it knows; this lists the briefs there that are open or active, one per brief however
+//! many worktrees carry a copy of it.
+//!
+//! Nothing here fails because of one file: a brief that cannot be read, has no front matter, or
+//! has a status other than those three is left out.
+
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+/// Markdown files read per folder.
+pub const MAX_FILES_PER_FOLDER: usize = 200;
+/// Larger files are not briefs, or not ones to read here.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+/// Folders looked at per scan.
+pub const MAX_FOLDERS: usize = 400;
+/// How far up from a folder its worktree's root is looked for.
+const MAX_DEPTH: usize = 64;
+
+const HANDOFFS_DIR: &str = "docs/handoffs";
+
+/// One brief that is open or active. `folder` is where to start its successor.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Handoff {
+    /// The same for every copy of the brief: its repo and its file name.
+    pub id: String,
+    pub folder: String,
+    /// Relative to `folder`, with forward slashes: `docs/handoffs/<name>.md`.
+    pub file: String,
+    pub status: String,
+    pub goal: Option<String>,
+    pub session: Option<String>,
+    pub claimed_by: Option<String>,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub updated: Option<String>,
+    pub mtime_ms: i64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Front matter
+// ---------------------------------------------------------------------------------------------
+
+/// Flat `key: value` lines between `---` lines at the top, read as `repo-state` reads them: quoted
+/// values unquoted, a trailing ` # comment` dropped, any other line ignored. None without a block.
+pub fn parse_front_matter(text: &str) -> Option<HashMap<String, String>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    if lines.next()? != "---" {
+        return None;
+    }
+    let mut data = HashMap::new();
+    for line in lines {
+        if line.trim_end_matches([' ', '\t']) == "---" {
+            return Some(data);
+        }
+        if let Some((key, value)) = key_value(line) {
+            data.insert(key.to_string(), parse_scalar(value));
+        }
+    }
+    None
+}
+
+fn key_value(line: &str) -> Option<(&str, &str)> {
+    let (key, rest) = line.split_once(':')?;
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some((key, rest))
+}
+
+fn parse_scalar(raw: &str) -> String {
+    let v = raw.trim();
+    if v.starts_with('"') {
+        if let Some(end) = closing_double_quote(v) {
+            if let Ok(s) = serde_json::from_str::<String>(&v[..=end]) {
+                return s;
+            }
+        }
+    }
+    if let Some(inner) = v.strip_prefix('\'') {
+        let mut out = String::new();
+        let mut chars = inner.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '\'' {
+                out.push(c);
+            } else if chars.peek() == Some(&'\'') {
+                out.push('\'');
+                chars.next();
+            } else {
+                return out;
+            }
+        }
+    }
+    let cut = v
+        .char_indices()
+        .find(|&(i, c)| c == '#' && i > 0 && v[..i].ends_with(char::is_whitespace))
+        .map_or(v.len(), |(i, _)| i);
+    v[..cut].trim().to_string()
+}
+
+/// The index of the quote that ends a double-quoted string starting at 0.
+fn closing_double_quote(v: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in v.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The fields that make a file a brief, or None when it is not one this lists or hides.
+#[derive(Debug, Clone)]
+struct Brief {
+    status: String,
+    goal: Option<String>,
+    session: Option<String>,
+    claimed_by: Option<String>,
+    repo: Option<String>,
+    branch: Option<String>,
+    updated: Option<String>,
+}
+
+fn brief_of(text: &str) -> Option<Brief> {
+    let data = parse_front_matter(text)?;
+    let field = |key: &str| {
+        data.get(key)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty() && v != "null" && v != "~")
+    };
+    let status = field("status")?;
+    match field("type").as_deref() {
+        None | Some("handoff") => {}
+        Some(_) => return None,
+    }
+    if !matches!(status.as_str(), "open" | "active" | "closed") {
+        return None;
+    }
+    Some(Brief {
+        status,
+        goal: field("goal"),
+        session: field("session"),
+        claimed_by: field("claimed_by"),
+        repo: field("repo"),
+        branch: field("branch"),
+        updated: field("updated"),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where a folder's briefs are
+// ---------------------------------------------------------------------------------------------
+
+/// A folder's git worktree: its root, the repo it belongs to, and the branch it has out.
+#[derive(Debug, Clone)]
+struct Place {
+    root: PathBuf,
+    /// The repo, lower case: `owner/name` from the `origin` remote, else the main checkout's folder
+    /// name, else (no git) the folder itself.
+    repo_key: String,
+    branch: Option<String>,
+}
+
+fn place_of(folder: &Path) -> Place {
+    let mut dir = folder;
+    for _ in 0..MAX_DEPTH {
+        let dot_git = dir.join(".git");
+        if let Some(place) = git_place(dir, &dot_git) {
+            return place;
+        }
+        match dir.parent() {
+            Some(parent) if parent != dir => dir = parent,
+            _ => break,
+        }
+    }
+    Place {
+        root: folder.to_path_buf(),
+        repo_key: path_key(folder),
+        branch: None,
+    }
+}
+
+fn git_place(dir: &Path, dot_git: &Path) -> Option<Place> {
+    let meta = fs::metadata(dot_git).ok()?;
+    let git_dir = if meta.is_dir() {
+        dot_git.to_path_buf()
+    } else {
+        let text = fs::read_to_string(dot_git).ok()?;
+        let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+        dir.join(target)
+    };
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(rel) => git_dir.join(rel.trim()),
+        Err(_) => git_dir.clone(),
+    };
+    let branch = fs::read_to_string(git_dir.join("HEAD")).ok().and_then(|h| {
+        h.trim()
+            .strip_prefix("ref: refs/heads/")
+            .map(str::to_string)
+    });
+    let repo_key = fs::read_to_string(common.join("config"))
+        .ok()
+        .and_then(|c| origin_slug(&c))
+        .unwrap_or_else(|| {
+            let common = normalize(&common);
+            let main = if common.file_name().is_some_and(|n| n == ".git") {
+                common.parent().map(Path::to_path_buf).unwrap_or(common)
+            } else {
+                common
+            };
+            main.file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|| path_key(&main))
+        });
+    Some(Place {
+        root: dir.to_path_buf(),
+        repo_key,
+        branch,
+    })
+}
+
+/// Takes out `.` and `..`, so `wt/.git/../../main/.git` names its folder.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `owner/name`, lower case, from the `origin` remote of a git config when it is on GitHub.
+fn origin_slug(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line.replace(' ', "") == "[remote\"origin\"]";
+            continue;
+        }
+        if !in_origin {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "url" {
+            continue;
+        }
+        let url = value.trim();
+        let at = url.to_ascii_lowercase().find("github.com")?;
+        let rest = url[at + "github.com".len()..].trim_start_matches([':', '/']);
+        let rest = rest.trim_end_matches('/');
+        let rest = rest.strip_suffix(".git").unwrap_or(rest);
+        let (owner, name) = rest.split_once('/')?;
+        if owner.is_empty() || name.is_empty() || name.contains('/') {
+            return None;
+        }
+        return Some(format!("{owner}/{name}").to_lowercase());
+    }
+    None
+}
+
+/// A path as a key: forward slashes, and on Windows lower case.
+fn path_key(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.trim_end_matches('/').to_string();
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scan
+// ---------------------------------------------------------------------------------------------
+
+struct Cached {
+    mtime_ms: i64,
+    size: u64,
+    brief: Option<Brief>,
+}
+
+/// Remembers what each brief said at a given size and time, so a scan reads only what changed.
+#[derive(Default)]
+pub struct HandoffIndex {
+    cache: Mutex<HashMap<PathBuf, Cached>>,
+}
+
+struct Copy {
+    place: Place,
+    name: String,
+    brief: Brief,
+    mtime_ms: i64,
+    order: usize,
+}
+
+impl HandoffIndex {
+    /// Open and active briefs in `folders`, newest first.
+    pub fn scan(&self, folders: &[PathBuf]) -> Vec<Handoff> {
+        let mut seen_roots = HashSet::new();
+        let mut seen_files = HashSet::new();
+        let mut copies: Vec<Copy> = Vec::new();
+        for folder in folders.iter().take(MAX_FOLDERS) {
+            let place = place_of(folder);
+            if !seen_roots.insert(path_key(&place.root)) {
+                continue;
+            }
+            for (path, name, mtime_ms) in brief_files(&place.root) {
+                seen_files.insert(path.clone());
+                if let Some(brief) = self.brief_at(&path, mtime_ms) {
+                    let order = copies.len();
+                    copies.push(Copy {
+                        place: place.clone(),
+                        name,
+                        brief,
+                        mtime_ms,
+                        order,
+                    });
+                }
+            }
+        }
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.retain(|path, _| seen_files.contains(path));
+        }
+        newest_copies(copies)
+    }
+
+    fn brief_at(&self, path: &Path, mtime_ms: i64) -> Option<Brief> {
+        let size = fs::metadata(path).ok()?.len();
+        if size > MAX_FILE_BYTES {
+            return None;
+        }
+        if let Ok(cache) = self.cache.lock() {
+            if let Some(c) = cache
+                .get(path)
+                .filter(|c| c.mtime_ms == mtime_ms && c.size == size)
+            {
+                return c.brief.clone();
+            }
+        }
+        let bytes = fs::read(path).ok()?;
+        let brief = brief_of(&String::from_utf8_lossy(&bytes));
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(
+                path.to_path_buf(),
+                Cached {
+                    mtime_ms,
+                    size,
+                    brief: brief.clone(),
+                },
+            );
+        }
+        brief
+    }
+}
+
+/// The Markdown files in a worktree's `docs/handoffs`, at most `MAX_FILES_PER_FOLDER`, by name.
+fn brief_files(root: &Path) -> Vec<(PathBuf, String, i64)> {
+    let Ok(entries) = fs::read_dir(root.join(HANDOFFS_DIR)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(PathBuf, String, i64)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.to_ascii_lowercase().ends_with(".md") {
+                return None;
+            }
+            let meta = e.metadata().ok().filter(|m| m.is_file())?;
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64);
+            Some((e.path(), name, mtime_ms))
+        })
+        .collect();
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    files.truncate(MAX_FILES_PER_FOLDER);
+    files
+}
+
+/// One per brief: the newest copy by `updated`, then file time, then the copy on the brief's own
+/// branch, then the first. Copies are compared before the status is, so a newer copy that says
+/// `closed` hides an older one that still says `open`.
+fn newest_copies(copies: Vec<Copy>) -> Vec<Handoff> {
+    let mut best: HashMap<String, Copy> = HashMap::new();
+    for copy in copies {
+        let id = brief_id(&copy);
+        let better = match best.get(&id) {
+            None => true,
+            Some(held) => rank(&copy) > rank(held),
+        };
+        if better {
+            best.insert(id, copy);
+        }
+    }
+    let mut list: Vec<Handoff> = best
+        .into_iter()
+        .filter(|(_, c)| matches!(c.brief.status.as_str(), "open" | "active"))
+        .map(|(id, c)| Handoff {
+            id,
+            folder: c.place.root.to_string_lossy().into_owned(),
+            file: format!("{HANDOFFS_DIR}/{}", c.name),
+            status: c.brief.status,
+            goal: c.brief.goal,
+            session: c.brief.session,
+            claimed_by: c.brief.claimed_by,
+            repo: c.brief.repo,
+            branch: c.brief.branch,
+            updated: c.brief.updated,
+            mtime_ms: c.mtime_ms,
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.updated
+            .cmp(&a.updated)
+            .then(b.mtime_ms.cmp(&a.mtime_ms))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    list
+}
+
+fn brief_id(copy: &Copy) -> String {
+    let repo = copy
+        .brief
+        .repo
+        .as_deref()
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| copy.place.repo_key.clone());
+    format!("{repo}|{}", copy.name)
+}
+
+type Rank<'a> = (Option<&'a str>, i64, bool, std::cmp::Reverse<usize>);
+
+fn rank(copy: &Copy) -> Rank<'_> {
+    let on_branch = copy.brief.branch.is_some() && copy.brief.branch == copy.place.branch;
+    (
+        copy.brief.updated.as_deref(),
+        copy.mtime_ms,
+        on_branch,
+        std::cmp::Reverse(copy.order),
+    )
+}
+
+/// The text of one brief: `file` must be `docs/handoffs/<name>.md` under `folder`.
+pub fn read_brief(folder: &Path, file: &str) -> Result<String, String> {
+    let name = file
+        .replace('\\', "/")
+        .strip_prefix(&format!("{HANDOFFS_DIR}/"))
+        .map(str::to_string)
+        .ok_or_else(|| "that is not a handoff brief".to_string())?;
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains("..")
+        || !name.to_ascii_lowercase().ends_with(".md")
+    {
+        return Err("that is not a handoff brief".into());
+    }
+    let path = folder.join(HANDOFFS_DIR).join(&name);
+    let meta = fs::metadata(&path).map_err(|e| format!("could not read the brief: {e}"))?;
+    if !meta.is_file() {
+        return Err("that is not a handoff brief".into());
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err("the brief is too large to show here".into());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("could not read the brief: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------
+
+/// `handoffs_scan { folders } -> Handoff[]`, newest first.
+#[tauri::command]
+pub async fn handoffs_scan(
+    index: tauri::State<'_, Arc<HandoffIndex>>,
+    folders: Vec<String>,
+) -> Result<Vec<Handoff>, String> {
+    let index = Arc::clone(index.inner());
+    let folders: Vec<PathBuf> = folders
+        .into_iter()
+        .filter(|f| !f.trim().is_empty())
+        .map(PathBuf::from)
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || index.scan(&folders))
+        .await
+        .map_err(|e| format!("handoff scan failed: {e}"))
+}
+
+/// `handoff_read { folder, file } -> string`.
+#[tauri::command]
+pub async fn handoff_read(folder: String, file: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_brief(Path::new(&folder), &file))
+        .await
+        .map_err(|e| format!("handoff read failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    fn tmp() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("cc-handoffs-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn brief(fields: &[(&str, &str)]) -> String {
+        let lines: Vec<String> = fields.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        format!(
+            "---\n{}\n---\n\n# Handoff — test\n\nBody.\n",
+            lines.join("\n")
+        )
+    }
+
+    fn write(root: &Path, name: &str, text: &str) -> PathBuf {
+        let dir = root.join(HANDOFFS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn touch(path: &Path, secs_ago: u64) {
+        touch_at(path, SystemTime::now() - Duration::from_secs(secs_ago));
+    }
+
+    fn touch_at(path: &Path, t: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    fn scan(folders: &[&Path]) -> Vec<Handoff> {
+        let folders: Vec<PathBuf> = folders.iter().map(|p| p.to_path_buf()).collect();
+        HandoffIndex::default().scan(&folders)
+    }
+
+    /// A main checkout with `origin` on GitHub, and a worktree of it on `branch`.
+    fn repo_with_worktree(base: &Path, origin: Option<&str>) -> (PathBuf, PathBuf) {
+        let main = base.join("main");
+        let git = main.join(".git");
+        fs::create_dir_all(git.join("worktrees").join("wt")).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let config = match origin {
+            Some(url) => format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"),
+            None => "[core]\n\tbare = false\n".into(),
+        };
+        fs::write(git.join("config"), config).unwrap();
+        let wt = base.join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        let wt_git = git.join("worktrees").join("wt");
+        fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+        fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+        fs::write(wt_git.join("HEAD"), "ref: refs/heads/feat/x\n").unwrap();
+        (main, wt)
+    }
+
+    #[test]
+    fn lists_an_open_brief_with_its_fields() {
+        let root = tmp();
+        write(
+            &root,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("repo", "owner/proj"),
+                ("branch", "feat/x"),
+                ("session", "s-1"),
+                ("goal", "\"Finish the thing: carefully.\""),
+                ("updated", "2026-12-02"),
+            ]),
+        );
+        let list = scan(&[&root]);
+        assert_eq!(list.len(), 1);
+        let h = &list[0];
+        assert_eq!(h.status, "open");
+        assert_eq!(h.file, "docs/handoffs/a.md");
+        assert_eq!(h.folder, root.to_string_lossy());
+        assert_eq!(h.goal.as_deref(), Some("Finish the thing: carefully."));
+        assert_eq!(h.repo.as_deref(), Some("owner/proj"));
+        assert_eq!(h.branch.as_deref(), Some("feat/x"));
+        assert_eq!(h.session.as_deref(), Some("s-1"));
+        assert_eq!(h.claimed_by, None);
+        assert_eq!(h.updated.as_deref(), Some("2026-12-02"));
+        assert!(h.mtime_ms > 0);
+    }
+
+    #[test]
+    fn lists_an_active_brief_with_who_claimed_it() {
+        let root = tmp();
+        write(
+            &root,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "active"),
+                ("claimed_by", "s-2"),
+            ]),
+        );
+        let list = scan(&[&root]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, "active");
+        assert_eq!(list[0].claimed_by.as_deref(), Some("s-2"));
+    }
+
+    #[test]
+    fn leaves_out_closed_briefs_and_those_without_front_matter() {
+        let root = tmp();
+        write(
+            &root,
+            "closed.md",
+            &brief(&[("type", "handoff"), ("status", "closed")]),
+        );
+        write(
+            &root,
+            "old.md",
+            "# Handoff — an old one\n\n**Branch:** `main`\n",
+        );
+        write(
+            &root,
+            "open.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let names: Vec<String> = scan(&[&root]).into_iter().map(|h| h.file).collect();
+        assert_eq!(names, vec!["docs/handoffs/open.md"]);
+    }
+
+    #[test]
+    fn skips_bad_front_matter_without_failing_the_scan() {
+        let root = tmp();
+        write(
+            &root,
+            "unclosed.md",
+            "---\ntype: handoff\nstatus: open\n\n# never closed\n",
+        );
+        write(
+            &root,
+            "unknown.md",
+            &brief(&[("type", "handoff"), ("status", "maybe")]),
+        );
+        write(
+            &root,
+            "nostatus.md",
+            &brief(&[("type", "handoff"), ("goal", "x")]),
+        );
+        write(&root, "garbage.md", "---\n: : :\n\t- [\n---\n");
+        write(&root, "binary.md", "\u{0}\u{1}---");
+        write(
+            &root,
+            "note.md",
+            &brief(&[("type", "note"), ("status", "open")]),
+        );
+        write(&root, "untyped.md", &brief(&[("status", "open")]));
+        write(
+            &root,
+            "good.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let mut names: Vec<String> = scan(&[&root]).into_iter().map(|h| h.file).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["docs/handoffs/good.md", "docs/handoffs/untyped.md"]
+        );
+    }
+
+    #[test]
+    fn reads_quoted_values_and_drops_comments() {
+        let fm = parse_front_matter(
+            "---\r\ngoal: 'it''s here'\r\nb: plain # note\r\nc: \"a \\\"q\\\"\"\r\nd:\r\n  nested: x\r\n---\r\nbody",
+        )
+        .unwrap();
+        assert_eq!(fm["goal"], "it's here");
+        assert_eq!(fm["b"], "plain");
+        assert_eq!(fm["c"], "a \"q\"");
+        assert_eq!(fm["d"], "");
+        assert!(!fm.contains_key("nested"));
+    }
+
+    #[test]
+    fn missing_folders_are_fine() {
+        let root = tmp();
+        write(
+            &root,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let gone = root.join("no-such-folder");
+        let list = scan(&[&gone, &root]);
+        assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn a_subfolder_finds_its_worktree_root() {
+        let base = tmp();
+        let (main, _wt) = repo_with_worktree(&base, Some("git@github.com:Owner/Proj.git"));
+        write(
+            &main,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let sub = main.join("cockpit").join("ui");
+        fs::create_dir_all(&sub).unwrap();
+        let list = scan(&[&sub]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].folder, main.to_string_lossy());
+    }
+
+    #[test]
+    fn worktrees_of_one_repo_give_one_brief_from_the_newest_copy() {
+        let base = tmp();
+        let (main, wt) = repo_with_worktree(&base, Some("https://github.com/owner/proj.git"));
+        // No `repo` field: the remote says these are one repo.
+        write(
+            &main,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("updated", "2026-12-01"),
+            ]),
+        );
+        write(
+            &wt,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "active"),
+                ("claimed_by", "s-9"),
+                ("updated", "2026-12-02"),
+            ]),
+        );
+        let list = scan(&[&main, &wt]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, "active");
+        assert_eq!(list[0].folder, wt.to_string_lossy());
+        assert_eq!(list[0].id, "owner/proj|a.md");
+    }
+
+    #[test]
+    fn a_newer_closed_copy_hides_an_older_open_one() {
+        let base = tmp();
+        let (main, wt) = repo_with_worktree(&base, None);
+        write(
+            &main,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("updated", "2026-12-01"),
+            ]),
+        );
+        write(
+            &wt,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "closed"),
+                ("updated", "2026-12-02"),
+            ]),
+        );
+        assert!(scan(&[&main, &wt]).is_empty());
+    }
+
+    #[test]
+    fn file_time_breaks_a_tie_on_updated_then_the_branch() {
+        let base = tmp();
+        let (main, wt) = repo_with_worktree(&base, None);
+        let fields = [
+            ("type", "handoff"),
+            ("status", "open"),
+            ("branch", "feat/x"),
+            ("updated", "2026-12-02"),
+        ];
+        let a = write(&main, "a.md", &brief(&fields));
+        let b = write(&wt, "a.md", &brief(&fields));
+        touch(&a, 10);
+        touch(&b, 500);
+        assert_eq!(
+            scan(&[&main, &wt])[0].folder,
+            main.to_string_lossy(),
+            "the newer file"
+        );
+        let same = SystemTime::now() - Duration::from_secs(500);
+        touch_at(&a, same);
+        touch_at(&b, same);
+        assert_eq!(
+            scan(&[&main, &wt])[0].folder,
+            wt.to_string_lossy(),
+            "the worktree on feat/x"
+        );
+    }
+
+    #[test]
+    fn the_repo_field_joins_copies_in_unrelated_folders() {
+        let one = tmp();
+        let two = tmp();
+        write(
+            &one,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("repo", "Owner/Proj"),
+                ("updated", "2026-12-01"),
+            ]),
+        );
+        write(
+            &two,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("repo", "owner/proj"),
+                ("updated", "2026-12-03"),
+            ]),
+        );
+        let list = scan(&[&one, &two]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].folder, two.to_string_lossy());
+    }
+
+    #[test]
+    fn folders_without_git_or_repo_stay_apart() {
+        let one = tmp();
+        let two = tmp();
+        write(
+            &one,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        write(
+            &two,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        assert_eq!(scan(&[&one, &two]).len(), 2);
+    }
+
+    #[test]
+    fn reads_at_most_so_many_files_and_skips_big_ones() {
+        let root = tmp();
+        for i in 0..MAX_FILES_PER_FOLDER + 5 {
+            write(
+                &root,
+                &format!("{i:04}.md"),
+                &brief(&[("type", "handoff"), ("status", "open")]),
+            );
+        }
+        assert_eq!(scan(&[&root]).len(), MAX_FILES_PER_FOLDER);
+
+        let other = tmp();
+        let big = brief(&[("type", "handoff"), ("status", "open")])
+            + &"x".repeat(MAX_FILE_BYTES as usize);
+        write(&other, "big.md", &big);
+        write(
+            &other,
+            "small.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let names: Vec<String> = scan(&[&other]).into_iter().map(|h| h.file).collect();
+        assert_eq!(names, vec!["docs/handoffs/small.md"]);
+    }
+
+    #[test]
+    fn a_changed_brief_is_read_again() {
+        let root = tmp();
+        let path = write(
+            &root,
+            "a.md",
+            &brief(&[("type", "handoff"), ("status", "open")]),
+        );
+        let index = HandoffIndex::default();
+        assert_eq!(index.scan(std::slice::from_ref(&root)).len(), 1);
+        fs::write(&path, brief(&[("type", "handoff"), ("status", "closed")])).unwrap();
+        touch(&path, 0);
+        assert!(index.scan(std::slice::from_ref(&root)).is_empty());
+    }
+
+    #[test]
+    fn newest_first() {
+        let root = tmp();
+        write(
+            &root,
+            "a.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("updated", "2026-11-30"),
+            ]),
+        );
+        write(
+            &root,
+            "b.md",
+            &brief(&[
+                ("type", "handoff"),
+                ("status", "open"),
+                ("updated", "2026-12-02"),
+            ]),
+        );
+        let names: Vec<String> = scan(&[&root]).into_iter().map(|h| h.file).collect();
+        assert_eq!(names, vec!["docs/handoffs/b.md", "docs/handoffs/a.md"]);
+    }
+
+    #[test]
+    fn reads_a_brief_and_nothing_else() {
+        let root = tmp();
+        write(&root, "a.md", "# Hello\n");
+        fs::write(root.join("secret.md"), "no").unwrap();
+        assert_eq!(
+            read_brief(&root, "docs/handoffs/a.md").unwrap(),
+            "# Hello\n"
+        );
+        assert_eq!(
+            read_brief(&root, "docs\\handoffs\\a.md").unwrap(),
+            "# Hello\n"
+        );
+        for bad in [
+            "docs/handoffs/../../secret.md",
+            "docs/handoffs/../a.md",
+            "secret.md",
+            "docs/handoffs/",
+            "docs/handoffs/sub/a.md",
+            "docs/handoffs/a.txt",
+            "docs/handoffs/missing.md",
+        ] {
+            assert!(read_brief(&root, bad).is_err(), "{bad}");
+        }
+    }
+}
