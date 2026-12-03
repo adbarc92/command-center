@@ -425,6 +425,8 @@ describe('Settings: appearance and holding keys', () => {
     expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['terminal', 'conversation']);
     expect(choice(group, 'terminal').checked).toBe(true);
     expect(within(group).getByRole('radio', { name: 'Terminal' })).toBe(choice(group, 'terminal'));
+    // A new session does not switch by itself: its conversation is only offered.
+    expect(group.textContent).toContain('A new session starts in its terminal; once it has answered, “Show conversation” is offered.');
     await fireEvent.click(choice(group, 'conversation'));
     expect(appConfig.value.ui.workbench).toMatchObject({ openIn: 'conversation' });
     expect(choice(group, 'conversation').checked).toBe(true);
