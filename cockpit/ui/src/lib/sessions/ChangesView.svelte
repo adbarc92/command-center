@@ -1,12 +1,13 @@
 <script lang="ts">
-  // What has changed in a session's folder since the last commit: the files on the left, the chosen
-  // one's diff on the right. Read-only. It is read when it opens and when Refresh is pressed, never
-  // by itself: git in a big repository takes a moment, and the list must not move while it is read.
+  // What has changed since the last commit in the repository a session's folder is in: the files on
+  // the left, the chosen one's diff on the right. Read-only. It is read when it opens and when Refresh
+  // is pressed, never by itself: git in a big repository takes a moment, and the list must not move
+  // while it is read.
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import { tick, untrack } from 'svelte';
-  import { parseDiff, splitPath, statusLetter, statusWords, totals } from './changes';
-  import { displayText, errorText } from './format';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { nothingToShow, parseDiff, splitPath, statusLetter, statusWords, totals } from './changes';
+  import { displayText, errorText, projectKey } from './format';
   import Modal from './Modal.svelte';
   import type { ChangesTarget, SessionsStore } from './store.svelte';
   import type { ChangedFile, FileDiff, GitChanges } from './types';
@@ -28,15 +29,26 @@
   let list = $state<HTMLElement | null>(null);
   /** Counts the reads, so that an answer to one that was overtaken is dropped. */
   let round = 0;
+  /** A file come to by the arrow keys is read after this pause: a held key starts one git, not one per file. */
+  const KEY_PAUSE_MS = 100;
+  let waiting: ReturnType<typeof setTimeout> | null = null;
 
   const files = $derived(changes?.files ?? []);
   const file = $derived(files.find((f) => f.path === chosen) ?? null);
   const shown = $derived(chosen === null ? undefined : diffs.get(chosen));
   const rows = $derived(shown?.diff ? parseDiff(shown.diff.text) : []);
   const sum = $derived(totals(files));
-  const name = $derived(store.nameOfFolder(target.folder));
+  /** Git lists the whole repository the folder is in; its top, when that is not the folder itself. */
+  const repoTop = $derived(changes?.repo && changes.root && projectKey(changes.root) !== projectKey(target.folder) ? changes.root : null);
+  const name = $derived(store.nameOfFolder(repoTop ?? target.folder));
+
+  function stopWaiting() {
+    if (waiting !== null) clearTimeout(waiting);
+    waiting = null;
+  }
 
   async function read() {
+    stopWaiting();
     const at = ++round;
     reading = true;
     error = null;
@@ -65,10 +77,18 @@
     }
   }
 
-  function choose(f: ChangedFile) {
+  function choose(f: ChangedFile, { soon = false } = {}) {
     chosen = f.path;
-    if (!diffs.has(f.path)) void readDiff(f);
+    stopWaiting();
+    if (diffs.has(f.path)) return;
+    if (!soon) return void readDiff(f);
+    waiting = setTimeout(() => {
+      waiting = null;
+      if (chosen === f.path && !diffs.has(f.path)) void readDiff(f);
+    }, KEY_PAUSE_MS);
   }
+
+  onDestroy(stopWaiting);
 
   $effect(() => {
     void target.folder;
@@ -84,7 +104,7 @@
     event.preventDefault();
     const next = files[Math.max(0, Math.min(to, files.length - 1))];
     if (!next) return;
-    choose(next);
+    choose(next, { soon: true });
     await tick();
     list?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   }
@@ -109,7 +129,11 @@
           </span>
         {/if}
       {/if}
-      <span class="ui-truncate folder" title={displayText(target.folder)}>{displayText(target.folder)}</span>
+      {#if repoTop}
+        <span class="ui-truncate folder" title={`The repository that ${displayText(target.folder)} is in`}>{displayText(repoTop)}</span>
+      {:else}
+        <span class="ui-truncate folder" title={displayText(target.folder)}>{displayText(target.folder)}</span>
+      {/if}
     </span>
     <button type="button" class="ui-btn small ghost" disabled={reading} onclick={() => void read()}>
       <RefreshCw size={14} aria-hidden="true" />
@@ -187,7 +211,7 @@
             {:else if shown.diff?.binary}
               <p class="quiet" data-testid="changes-note">This is a binary file, so its changes can't be shown line by line.</p>
             {:else if rows.length === 0}
-              <p class="quiet" data-testid="changes-note">Nothing to show for this file: its content is the same as in the last commit.</p>
+              <p class="quiet" data-testid="changes-note">{nothingToShow(file.status, shown.diff?.text ?? '')}</p>
             {:else}
               {#if shown.diff?.truncated}
                 <p class="ui-notice" data-tone="info" data-testid="changes-note">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseDiff, splitPath, statusLetter, statusWords, totals, type DiffRow } from './changes';
+import { nothingToShow, parseDiff, splitPath, statusLetter, statusWords, totals, type DiffRow } from './changes';
 import type { ChangedFile } from './types';
 
 const lines = (...all: string[]) => all.map((l) => `${l}\n`).join('');
@@ -95,5 +95,16 @@ describe('a file in the list', () => {
   it('adds up what was counted', () => {
     const f = (added: number | null, removed: number | null) => ({ added, removed }) as ChangedFile;
     expect(totals([f(3, 1), f(null, null), f(2, 0)])).toEqual({ added: 5, removed: 1 });
+  });
+});
+
+describe('nothingToShow', () => {
+  it('says why a diff without lines has none', () => {
+    const header = (...more: string[]) => lines('diff --git a/x b/x', ...more);
+    expect(nothingToShow('untracked', '')).toBe('This new file is empty.');
+    expect(nothingToShow('added', header('new file mode 100644', 'index 0000000..e69de29'))).toBe('This new file is empty.');
+    expect(nothingToShow('deleted', header('deleted file mode 100644', 'index e69de29..0000000'))).toBe('This file was empty, and has been deleted.');
+    expect(nothingToShow('modified', header('old mode 100644', 'new mode 100755'))).toBe('Only whether this file can be run has changed, not its content.');
+    expect(nothingToShow('modified', '')).toBe('Nothing to show for this file: its content is the same as in the last commit.');
   });
 });

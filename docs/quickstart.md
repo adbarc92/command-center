@@ -140,8 +140,9 @@ the resume command, ready to copy, under "Resume from PowerShell" on Windows and
 bash or zsh" elsewhere. The command is quoted for that shell, so paste it into that shell.
 
 **See what the agent changed.** "Changes" in the context strip (Ctrl+Shift+A) lists the files changed
-in the session's folder since the last commit, staged or not, and new files git does not track yet, with
-lines added and removed. Pick a file to see its diff. It is read when it opens and when you press
+in the repository the session's folder is in since the last commit, staged or not, and new files git does
+not track yet, with lines added and removed. When the folder is below the top of its repository, the view
+is named after the repository and shows where its top is. Pick a file to see its diff. It is read when it opens and when you press
 Refresh. Nothing in it can be changed.
 
 **Go through what waits on you.** "Next:" in the status bar names the most urgent session that is

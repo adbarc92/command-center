@@ -104,6 +104,35 @@ describe('the Changes view', () => {
     expect(fileButton('src/server.ts').getAttribute('aria-current')).toBe('true');
   });
 
+  it('reads only the file the arrow keys stop at, not each one passed on the way', async () => {
+    const { api } = await mountWithChanges();
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    await fireEvent.keyDown(fileButton('docs/notes.md'), { key: 'ArrowDown' });
+    await fireEvent.keyDown(fileButton('logo.png'), { key: 'ArrowDown' });
+    await waitFor(() => expect(rows().length).toBe(5));
+    expect(api.callsTo('gitDiff').map((c) => c[1])).toEqual(['docs/notes.md', 'src/server.ts']);
+    // A click is read at once.
+    await fireEvent.click(fileButton('logo.png'));
+    expect(api.callsTo('gitDiff').map((c) => c[1])).toEqual(['docs/notes.md', 'src/server.ts', 'logo.png']);
+  });
+
+  it('says why a file has nothing to show', async () => {
+    const { api } = await mountWithChanges();
+    const empty = { path: 'empty.txt', status: 'untracked', staged: false, unstaged: true, added: 0, removed: 0, binary: false } as const;
+    api.changes['C:/work/alpha'] = { ...ALPHA, files: [empty] };
+    api.diffs['empty.txt'] = { path: 'empty.txt', text: '', binary: false, truncated: false };
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(screen.getByTestId('changes-note').textContent).toBe('This new file is empty.'));
+  });
+
+  it('names the repository when the session’s folder is inside it, since its whole repository is listed', async () => {
+    await mountWithChanges({ 'C:/work/alpha': { ...ALPHA, root: 'C:/work' } });
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(dialog().getByRole('heading', { name: 'Changes in work' })).toBeTruthy());
+    expect(screen.getByTestId('changes-bar').textContent).toContain('C:/work');
+  });
+
   it('says so kindly when nothing has changed, and reads again on Refresh', async () => {
     const { api } = await mountWithChanges({ 'C:/work/alpha': { ...ALPHA, files: [] } });
     await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));

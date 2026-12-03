@@ -110,3 +110,11 @@ export function totals(files: readonly ChangedFile[]): { added: number; removed:
   }
   return { added, removed };
 }
+
+/** Why a file's diff has no lines: new or deleted and empty, only its mode changed, or no change. */
+export function nothingToShow(status: ChangeStatus, text: string): string {
+  if (status === 'added' || status === 'untracked') return 'This new file is empty.';
+  if (status === 'deleted') return 'This file was empty, and has been deleted.';
+  if (/^old mode /m.test(text) && /^new mode /m.test(text)) return 'Only whether this file can be run has changed, not its content.';
+  return 'Nothing to show for this file: its content is the same as in the last commit.';
+}

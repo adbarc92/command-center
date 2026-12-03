@@ -88,7 +88,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'changes',
     label: 'Show changes since the last commit',
-    note: 'What git says has changed in the folder of the session in front.',
+    note: 'What git says has changed in the repository of the session in front.',
     scope: 'sessions',
     chord: shifted('A'),
   },
