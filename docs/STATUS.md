@@ -16,6 +16,10 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
+**Now (2026-12-03): making the app (renamed Vantage) the daily driver for Claude Code, then a
+concerted test.** Brief: [`handoffs/86589275-a136-4922-9fa3-db1b54ba0ec5.md`](handoffs/86589275-a136-4922-9fa3-db1b54ba0ec5.md).
+Gemini support is postponed.
+
 **Next (2026-12-03): O2, the watched smoke run on Windows** — brief:
 [`handoffs/2026-12-03-o2-windows-smoke.md`](handoffs/2026-12-03-o2-windows-smoke.md).
 
@@ -241,6 +245,12 @@ _Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56
 item D in the roadmap, done on the branch, may answer it), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-12-03 — Finish features, close VS Code gaps, concerted test (in progress)
+
+Pushed #102 with the dead-window fix. Started the Vantage rename, resume-from-handoffs and a VS Code
+gap audit as one workflow (`wf_517b7c2b-ae7`). Gemini postponed in favour of cross-provider work
+later. Brief: [`handoffs/86589275-a136-4922-9fa3-db1b54ba0ec5.md`](handoffs/86589275-a136-4922-9fa3-db1b54ba0ec5.md).
 
 ### 2026-12-02 (later) — Resume design paused for a documentation overhaul run from NEXUS
 
