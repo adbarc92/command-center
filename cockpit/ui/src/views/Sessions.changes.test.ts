@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import { ptyInfo, settle, summary } from '../lib/sessions/testkit';
+import type { FileDiff, GitChanges } from '../lib/sessions/types';
+import { workbench } from '../lib/shell/workbench.svelte';
+import { chord, mountView, openKept, setupSessionsTests, strip, world } from './testing/sessions-world';
+
+// What has changed in a session's folder since the last commit, opened over the groups.
+setupSessionsTests();
+
+const lines = (...all: string[]) => all.map((l) => `${l}\n`).join('');
+
+const ALPHA: GitChanges = {
+  repo: true,
+  root: 'C:/work/alpha',
+  branch: 'feat/limits',
+  unborn: false,
+  files: [
+    { path: 'docs/notes.md', status: 'untracked', staged: false, unstaged: true, added: 2, removed: 0, binary: false },
+    { path: 'logo.png', status: 'modified', staged: false, unstaged: true, added: null, removed: null, binary: true },
+    { path: 'src/server.ts', status: 'modified', staged: false, unstaged: true, added: 1, removed: 1, binary: false },
+  ],
+  more: false,
+};
+
+const DIFFS: Record<string, FileDiff> = {
+  'docs/notes.md': { path: 'docs/notes.md', text: lines('--- /dev/null', '+++ b/docs/notes.md', '@@ -0,0 +1,2 @@', '+# Notes', '+hello'), binary: false, truncated: false },
+  'logo.png': { path: 'logo.png', text: '', binary: true, truncated: false },
+  'src/server.ts': {
+    path: 'src/server.ts',
+    text: lines('--- a/src/server.ts', '+++ b/src/server.ts', '@@ -3,3 +3,3 @@ serve()', ' a', "-res.end('ok')", "+res.end('fine')", ' b'),
+    binary: false,
+    truncated: true,
+  },
+};
+
+async function mountWithChanges(changes: Record<string, GitChanges> = { 'C:/work/alpha': ALPHA }, init = world()) {
+  const w = await mountView(init);
+  Object.assign(w.api.changes, changes);
+  Object.assign(w.api.diffs, DIFFS);
+  await openKept('live');
+  return w;
+}
+
+const dialog = () => within(screen.getByRole('dialog'));
+const fileButton = (path: string) => document.querySelector<HTMLButtonElement>(`[data-testid="changes-files"] button[data-path="${path}"]`)!;
+const rows = () => [...document.querySelectorAll<HTMLElement>('[data-testid="changes-diff"] [data-kind]')];
+
+describe('the Changes view', () => {
+  it('opens from the strip, lists the files with their counts, and shows the first one’s diff', async () => {
+    const { api } = await mountWithChanges();
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    expect(dialog().getByRole('heading', { name: 'Changes in alpha' })).toBeTruthy();
+    await waitFor(() => expect(fileButton('docs/notes.md')).toBeTruthy());
+    expect(api.callsTo('gitChanges')).toEqual([['C:/work/alpha']]);
+    expect(screen.getByTestId('changes-summary').textContent).toMatch(/3\s+files\s+\+3\s+−1/);
+    expect(dialog().getByText('feat/limits')).toBeTruthy();
+
+    const files = within(screen.getByTestId('changes-files'));
+    expect(files.getAllByRole('button').map((b) => b.dataset.path)).toEqual(['docs/notes.md', 'logo.png', 'src/server.ts']);
+    expect(fileButton('docs/notes.md').getAttribute('aria-current')).toBe('true');
+    expect(fileButton('docs/notes.md').textContent).toContain('New, not yet added to git');
+    expect(fileButton('logo.png').textContent).toContain('binary');
+
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    expect(api.callsTo('gitDiff')).toEqual([['C:/work/alpha', 'docs/notes.md', true]]);
+    expect(rows().map((r) => r.dataset.kind)).toEqual(['hunk', 'added', 'added']);
+  });
+
+  it('shows added and removed lines with their numbers, and says when a diff was cut', async () => {
+    await mountWithChanges();
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(fileButton('src/server.ts')).toBeTruthy());
+    await fireEvent.click(fileButton('src/server.ts'));
+    await waitFor(() => expect(rows().length).toBe(5));
+    const cells = (r: HTMLElement) => [...r.querySelectorAll('[role="cell"]')].map((c) => c.textContent!.trim());
+    expect(rows().map((r) => r.dataset.kind)).toEqual(['hunk', 'context', 'removed', 'added', 'context']);
+    expect(cells(rows()[0])).toEqual(['@@ -3,3 +3,3 @@ serve()']);
+    expect(cells(rows()[2])).toEqual(['4', '', '− removed', "res.end('ok')"]);
+    expect(cells(rows()[3])).toEqual(['', '4', '+ added', "res.end('fine')"]);
+    expect(screen.getByTestId('changes-note').textContent).toContain('only the first part');
+  });
+
+  it('notes a binary file instead of showing it', async () => {
+    await mountWithChanges();
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(fileButton('logo.png')).toBeTruthy());
+    await fireEvent.click(fileButton('logo.png'));
+    await waitFor(() => expect(screen.getByTestId('changes-note').textContent).toContain('binary file'));
+    expect(rows()).toEqual([]);
+  });
+
+  it('moves through the files with the arrow keys', async () => {
+    await mountWithChanges();
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(fileButton('docs/notes.md')).toBeTruthy());
+    await fireEvent.keyDown(fileButton('docs/notes.md'), { key: 'ArrowDown' });
+    await settle();
+    expect(fileButton('logo.png').getAttribute('aria-current')).toBe('true');
+    expect(document.activeElement).toBe(fileButton('logo.png'));
+    await fireEvent.keyDown(fileButton('logo.png'), { key: 'End' });
+    await settle();
+    expect(fileButton('src/server.ts').getAttribute('aria-current')).toBe('true');
+  });
+
+  it('says so kindly when nothing has changed, and reads again on Refresh', async () => {
+    const { api } = await mountWithChanges({ 'C:/work/alpha': { ...ALPHA, files: [] } });
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(screen.getByTestId('changes-empty').textContent).toContain('No changes since the last commit'));
+    api.changes['C:/work/alpha'] = ALPHA;
+    await fireEvent.click(dialog().getByRole('button', { name: /Refresh/ }));
+    await waitFor(() => expect(fileButton('src/server.ts')).toBeTruthy());
+    expect(api.callsTo('gitChanges')).toHaveLength(2);
+  });
+
+  it('says when the folder is not a git repository', async () => {
+    await mountWithChanges({});
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(screen.getByTestId('changes-empty').textContent).toContain('Not a git repository'));
+  });
+
+  it('shows what went wrong, and can try again', async () => {
+    const { api } = await mountWithChanges();
+    api.changesImpl = async () => {
+      throw new Error('Git took too long to answer, so it was stopped.');
+    };
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(dialog().getByRole('alert').textContent).toContain('took too long'));
+    api.changesImpl = async () => structuredClone(ALPHA);
+    await fireEvent.click(dialog().getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(fileButton('src/server.ts')).toBeTruthy());
+  });
+
+  it('opens with its key and from the list of commands, and closes with Escape', async () => {
+    await mountWithChanges();
+    await chord('A', 'KeyA');
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    expect(workbench.blocked).toBe(true);
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(workbench.store!.changes).toBeNull();
+
+    expect(workbench.can('changes')).toBe(true);
+    workbench.run('changes');
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+  });
+
+  it('asks before looking in a folder on another computer, and does not look if told no', async () => {
+    const remote = '//server/share/proj';
+    const init = {
+      sessions: [summary({ id: 'live', title: 'Remote work', projectDir: remote, lastEntry: 'assistant_text' })],
+      ptys: [ptyInfo({ ptyId: 'p-live', sessionId: 'live', cwd: remote, title: 'Remote work' })],
+    };
+    const { api } = await mountWithChanges({ [remote]: ALPHA }, init);
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Connect to another computer?' })).toBeTruthy());
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await settle();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(api.callsTo('gitChanges')).toEqual([]);
+
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Connect to another computer?' })).toBeTruthy());
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(fileButton('src/server.ts')).toBeTruthy());
+    expect(api.callsTo('gitChanges')).toEqual([[remote]]);
+  });
+
+});

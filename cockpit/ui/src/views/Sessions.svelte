@@ -13,6 +13,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import Conversation from '../lib/sessions/Conversation.svelte';
+  import ChangesView from '../lib/sessions/ChangesView.svelte';
   import CycleList from '../lib/sessions/CycleList.svelte';
   import Divider from '../lib/sessions/Divider.svelte';
   import { displayHost, displayText, errorText } from '../lib/sessions/format';
@@ -122,7 +123,8 @@
     return () => observer.disconnect();
   });
 
-  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
+  // Changes are only read, but like a question they keep the keyboard until they are closed.
+  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.changes);
   $effect(() => {
     workbench.asking = asking;
   });
@@ -338,6 +340,10 @@
       },
     },
     details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },
+    changes: {
+      can: () => !!store?.inFront && store.folderOfTab(store.inFront) !== '',
+      run: () => void store?.openChanges(store.inFront!),
+    },
     toggleView: {
       can: canToggleView,
       run: ({ pointer }) => {
@@ -716,6 +722,12 @@
           {/if}
         </div>
       </Modal>
+    {/if}
+
+    {#if store.changes}
+      {#key store.changes}
+        <ChangesView {store} target={store.changes} onclose={() => store?.closeChanges()} />
+      {/key}
     {/if}
 
     {#if store.resumePrompt}

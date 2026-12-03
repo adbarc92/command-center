@@ -27,6 +27,7 @@ export type CommandId =
   | 'resume'
   | 'setAside'
   | 'details'
+  | 'changes'
   | 'toggleView'
   | 'reply'
   | 'history'
@@ -84,6 +85,13 @@ export const COMMANDS: readonly Command[] = [
   { id: 'resume', label: 'Resume this session', scope: 'sessions', chord: shifted('R') },
   { id: 'setAside', label: 'Set aside, or bring back', scope: 'sessions', chord: shifted('S') },
   { id: 'details', label: 'Show or hide details', scope: 'sessions', chord: shifted('D') },
+  {
+    id: 'changes',
+    label: 'Show changes since the last commit',
+    note: 'What git says has changed in the folder of the session in front.',
+    scope: 'sessions',
+    chord: shifted('A'),
+  },
   { id: 'toggleView', label: 'Show the terminal, or the conversation', scope: 'sessions', chord: shifted('T') },
   { id: 'reply', label: 'Write a reply', scope: 'sessions', chord: shifted('M') },
   { id: 'history', label: 'Search all history', scope: 'app', chord: shifted('Y') },

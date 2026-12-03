@@ -93,6 +93,9 @@ import { emptyTrail, peek, renameCycle, renameRecent, renameTrail, startCycle, s
 import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
+  ChangedFile,
+  FileDiff,
+  GitChanges,
   Handoff,
   LaunchProfile,
   LiveSession,
@@ -337,6 +340,15 @@ export type TabView =
     }
   | { kind: 'terminal'; key: string; title: string; pty: PtyInfo };
 
+/** A folder whose changes are being looked at, from the tab they were opened from. */
+export interface ChangesTarget {
+  key: string;
+  folder: string;
+  title: string;
+}
+
+const NOT_AGREED = 'This folder is on another computer, and connecting to it was not allowed.';
+
 /** What a session with a terminal here shows of itself. */
 export type SessionView = 'conversation' | 'terminal';
 
@@ -472,6 +484,8 @@ export class SessionsStore {
   readonly networkPrompt = $derived.by((): NetworkPrompt | null => this.#networkPrompts[0] ?? null);
   /** The question to put to the operator before a second process starts on a session. */
   readonly resumePrompt = $derived.by((): ResumePrompt | null => this.#resumePrompts[0] ?? null);
+  /** The folder whose changes are open over the groups, and the tab they were opened from. */
+  changes = $state.raw<ChangesTarget | null>(null);
   /** What agent processes report of themselves, by session id. Empty when nothing is known. */
   live = $state.raw<ReadonlyMap<string, LiveSession>>(new Map());
 
@@ -1763,6 +1777,45 @@ export class SessionsStore {
   /** A brief's text. */
   readHandoff(h: Pick<Handoff, 'folder' | 'file'>): Promise<string> {
     return this.api.handoffRead(h.folder, h.file);
+  }
+
+  // ── changes ────────────────────────────────────────────────────────────────
+
+  /** The folder a tab's session or terminal runs in; '' when that is not known. */
+  folderOfTab(key: string): string {
+    const view = this.#resolveTab(key);
+    if (!view) return '';
+    return view.kind === 'session' ? this.folderOf(view.sessionId) : view.pty.cwd;
+  }
+
+  /**
+   * Opens what has changed in a tab's folder since the last commit. A folder on another computer is
+   * looked at only once the operator has agreed to connect to it, as running git there would.
+   */
+  async openChanges(key: string): Promise<void> {
+    const folder = normalizePath(this.folderOfTab(key));
+    if (!folder || !(await this.#mayUseFolder(folder))) return;
+    this.changes = { key, folder, title: this.#resolveTab(key)?.title ?? this.nameOfFolder(folder) };
+  }
+
+  closeChanges(): void {
+    this.changes = null;
+  }
+
+  /** What git says has changed in `folder`. Never asks: a network folder must have been agreed to. */
+  readChanges(folder: string): Promise<GitChanges> {
+    return this.#mayLookIn(folder) ? this.api.gitChanges(folder) : Promise.reject(new Error(NOT_AGREED));
+  }
+
+  /** One file's diff in `folder`, as `readChanges` listed it. */
+  readDiff(folder: string, file: Pick<ChangedFile, 'path' | 'status'>): Promise<FileDiff> {
+    if (!this.#mayLookIn(folder)) return Promise.reject(new Error(NOT_AGREED));
+    return this.api.gitDiff(folder, file.path, file.status === 'untracked');
+  }
+
+  #mayLookIn(folder: string): boolean {
+    const host = networkHost(folder);
+    return host === null || this.#allowedHosts.has(host);
   }
 
   /** Starting work in a folder the operator had hidden brings it back. */
