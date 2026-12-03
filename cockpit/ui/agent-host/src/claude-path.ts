@@ -32,6 +32,7 @@ export async function followCmdShim(cmdPath: string): Promise<string | null> {
 export async function resolveClaude(): Promise<string> {
   const dirs = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter(Boolean);
   const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
+  let unfollowable: string | null = null;
   for (const dir of dirs) {
     for (const name of names) {
       const p = path.join(dir, name);
@@ -39,10 +40,12 @@ export async function resolveClaude(): Promise<string> {
       if (p.toLowerCase().endsWith('.cmd')) {
         const real = await followCmdShim(p);
         if (real) return real;
+        unfollowable ??= p;
         continue;
       }
       return p;
     }
   }
+  if (unfollowable) throw new Error(`found the claude shim ${unfollowable} but could not follow it to a cli.js or exe`);
   throw new Error('claude not found on PATH');
 }

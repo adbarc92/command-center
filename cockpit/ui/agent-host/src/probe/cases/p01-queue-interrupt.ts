@@ -70,6 +70,8 @@ export const run: CaseFn = async ({ rec }) => {
   s.close();
   await s.pump;
   const tr = await readTranscript(cwd, s.sessionId).catch(() => []);
+  const mergedEntries = tr.filter((e: any) => e.type === 'user' && typeof e.message?.content === 'string' && /QUEUED-THREE/.test(e.message.content));
+  rec.rec('out', { __merged_batch_check: { sentUuids: [u3, u4], entries: mergedEntries.map((e: any) => ({ uuid: e.uuid, content: e.message.content })), equal_uuid_is_last: mergedEntries.some((e: any) => e.uuid === u4), equal_uuid_is_first: mergedEntries.some((e: any) => e.uuid === u3), anyEntryWithFirstUuid: tr.some((e: any) => e.uuid === u3) } });
   const trKinds = tr.map((e: any) => `${e.type}${e.attachment ? ':' + e.attachment.type + (e.attachment.commandMode ? '/' + e.attachment.commandMode : '') : ''}`);
   const details = {
     timeline,

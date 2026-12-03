@@ -41,14 +41,46 @@ export const run: CaseFn = async ({ rec }) => {
   s.send('Reply with the single word idle.', u3);
   await s.waitFor((m) => isResult(m) && s.messages.filter(isResult).length >= 2, 120_000);
   await sleep(1000);
+  // merged batch: two messages sent back to back while idle
+  const u4 = randomUUID();
+  const u5 = randomUUID();
+  const nBefore = s.messages.filter(isResult).length;
+  s.send('MERGE-ONE: say one', u4);
+  s.send('MERGE-TWO: say two', u5);
+  await s.waitFor((m) => isResult(m) && s.messages.filter(isResult).length >= nBefore + 1, 120_000);
+  await sleep(4000);
   s.close();
   await s.pump;
   const tr = await readTranscript(cwd, s.sessionId);
+  const streamUuidSet = new Set(s.messages.map((m: any) => m.uuid).filter(Boolean));
   const interesting = ['user', 'assistant', 'attachment', 'queue-operation', 'system'];
   const stream = s.messages.filter((m: any) => m.type !== 'stream_event' && !(m.type === 'system' && /^hook|status|thinking/.test(m.subtype ?? ''))).map((m: any) => ({ type: m.type, subtype: m.subtype, ...ids(m) }));
   const transcript = tr
     .filter((e: any) => interesting.includes(e.type) && !(e.type === 'attachment' && !['queued_command'].includes(e.attachment?.type)))
     .map((e: any) => ({ type: e.type, ...ids(e) }));
+  const queued = tr.filter((e: any) => e.type === 'attachment' && e.attachment?.type === 'queued_command');
+  const removes = tr.filter((e: any) => e.type === 'queue-operation' && e.operation === 'remove');
+  const userEntries = tr.filter((e: any) => e.type === 'user' && typeof e.message?.content === 'string');
+  const dedupe = {
+    midTurn: {
+      sentUuid: u2,
+      attachmentSourceUuids: queued.map((e: any) => e.attachment.source_uuid),
+      attachmentOwnUuids: queued.map((e: any) => e.uuid),
+      queueOpRemoveCommandUuids: removes.map((e: any) => e.commandUuid),
+      equal_source_uuid: queued.some((e: any) => e.attachment.source_uuid === u2),
+      equal_commandUuid: removes.some((e: any) => e.commandUuid === u2),
+      attachmentOwnUuidInStream: queued.some((e: any) => streamUuidSet.has(e.uuid)),
+    },
+    typed: { sentUuid: u1, transcriptUserUuids: userEntries.map((e: any) => e.uuid), equal: userEntries.some((e: any) => e.uuid === u1) },
+    merged: {
+      sentUuids: [u4, u5],
+      mergedEntries: userEntries.filter((e: any) => /MERGE-/.test(e.message.content)).map((e: any) => ({ uuid: e.uuid, content: e.message.content })),
+      equal_uuid_is_last: userEntries.some((e: any) => /MERGE-/.test(e.message.content) && e.uuid === u5),
+      equal_uuid_is_first: userEntries.some((e: any) => /MERGE-/.test(e.message.content) && e.uuid === u4),
+      anyEntryForFirst: tr.some((e: any) => e.uuid === u4),
+    },
+  };
+  rec.rec('out', { __dedupe_check: dedupe });
   rec.rec('out', { __stream_ids: stream, __transcript_ids: transcript, u1, u2, u3 });
   // automatic joins
   const streamUuids = new Set(s.messages.map((m: any) => m.uuid).filter(Boolean));
@@ -65,6 +97,6 @@ export const run: CaseFn = async ({ rec }) => {
     }));
   return {
     answer: `see details; u1=${u1} u2=${u2} u3=${u3}; transcript user/assistant entries whose uuid is in stream: ${joins.filter((j) => j.uuidInStream).length}/${joins.length}`,
-    details: { u1, u2, u3, joins, stream, transcript },
+    details: { u1, u2, u3, u4, u5, dedupe, joins, stream, transcript },
   };
 };
