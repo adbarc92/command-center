@@ -261,6 +261,78 @@ mod tests {
     }
 
     #[test]
+    fn recorded_transcript_lines_key_like_the_stream() {
+        // p08 keeps its recorded transcript as summaries (uuid, message.id, blocks), not whole
+        // lines, so each line is rebuilt from those fields alone, never from the stream message,
+        // and read by the reader's code. Its key must be the recorded uuid (assistant) or
+        // tool_use_id (result) and equal the key of the stream message converted live.
+        let recorded = lines(P08)
+            .into_iter()
+            .find_map(|(_, msg)| msg["details"]["transcript"].as_array().cloned())
+            .expect("p08 records its transcript");
+        let streamed: Vec<Value> = out_of(P08, "assistant")
+            .into_iter()
+            .chain(out_of(P08, "user"))
+            .collect();
+        let (mut assistants, mut results) = (0, 0);
+        for rec in &recorded {
+            let kind = rec["type"].as_str().unwrap_or_default();
+            let block = &rec["blocks"][0];
+            let is_result = kind == "user" && block["type"] == "tool_result";
+            if kind != "assistant" && !is_result {
+                continue;
+            }
+            let (stream_msg, expected_key) = if is_result {
+                let id = block["tool_use_id"].as_str().unwrap();
+                let found = streamed
+                    .iter()
+                    .find(|m| m["message"]["content"][0]["tool_use_id"] == id);
+                (found, id.to_owned())
+            } else {
+                let uuid = rec["uuid"].as_str().unwrap();
+                (streamed.iter().find(|m| m["uuid"] == uuid), uuid.to_owned())
+            };
+            let stream_msg = stream_msg.expect("the stream has the recorded message");
+            let content: Vec<Value> = rec["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| match b["type"].as_str().unwrap_or_default() {
+                    "text" => json!({"type": "text", "text": b["text"]}),
+                    "tool_use" => json!({"type": "tool_use", "id": b["id"], "name": b["name"], "input": {}}),
+                    "tool_result" => json!({"type": "tool_result", "tool_use_id": b["tool_use_id"], "content": "x"}),
+                    _ => json!({"type": "thinking", "thinking": "x"}),
+                })
+                .collect();
+            let line = json!({
+                "type": kind, "uuid": rec["uuid"],
+                "message": {"id": rec["message.id"], "role": kind, "content": content}
+            });
+            let line = line_from_value(&line).unwrap();
+            assert_eq!(dedupe_key(&line, 0), expected_key);
+            let from_file = crate::sessions::transcript_entry(line).unwrap();
+            assert_eq!(from_file.key.as_deref(), Some(expected_key.as_str()));
+            if is_result {
+                results += 1;
+            } else {
+                assistants += 1;
+                // uuid and message.id differ, so a key built from message.id would fail here.
+                assert_ne!(rec["uuid"], rec["message.id"]);
+                assert_ne!(from_file.key.as_deref(), rec["message.id"].as_str());
+            }
+            if let Converted::Message { entries, .. } = convert(stream_msg) {
+                assert_eq!(entries[0].key(), expected_key);
+                assert_eq!(entries[0].entry.role, from_file.role);
+            } else {
+                // Only a thinking-only message makes no entry, on both sides.
+                assert!(rec["blocks"][0]["type"] == "thinking");
+            }
+        }
+        assert!(assistants >= 4, "{assistants}");
+        assert!(results >= 1, "{results}");
+    }
+
+    #[test]
     fn keys_follow_the_probe_table() {
         let recorded = lines(P08)
             .into_iter()
