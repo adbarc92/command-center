@@ -641,6 +641,12 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return briefText(h);
     },
 
+    // In a plain browser there is no editor to start: it says so, as the app does when one is missing.
+    async openInEditor(path, line) {
+      const place = line === undefined ? path : `${path}, line ${line}`;
+      return { with: 'folder', note: `This is a preview without the app, so ${place} was not opened.` };
+    },
+
     async pickFolder() {
       picked++;
       return `${ROOT}/picked-folder-${picked}`;

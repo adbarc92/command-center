@@ -11,6 +11,7 @@ import type {
   AppConfig,
   Handoff,
   LiveSession,
+  OpenedFile,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
@@ -169,6 +170,7 @@ export interface FakeApi extends SessionsApi {
   resizeImpl: (ptyId: string, cols: number, rows: number) => Promise<void>;
   pickImpl: () => Promise<string | null>;
   handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
+  openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
   callsTo(name: string): unknown[][];
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
@@ -215,6 +217,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     resizeImpl: async () => {},
     pickImpl: async () => 'C:/work/picked',
     handoffsImpl: async () => structuredClone(api.handoffs),
+    openImpl: async () => ({ with: 'editor', note: null }),
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
     emitData(ptyId, text, offset = position(ptyId)) {
       emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
@@ -273,6 +276,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     handoffsScan(folders) {
       api.calls.push({ name: 'handoffsScan', args: [folders] });
       return api.handoffsImpl(folders);
+    },
+    openInEditor(path, line, col, cwd) {
+      api.calls.push({ name: 'openInEditor', args: [path, line, col, cwd] });
+      return api.openImpl(path, line, col, cwd);
     },
     async handoffRead(folder, file) {
       api.calls.push({ name: 'handoffRead', args: [folder, file] });
