@@ -19,9 +19,12 @@ are frozen history). The front-matter above was read by the Projects board, whic
 **Update (2026-12-02).** PR #100 is **merged** to `main` (`e921450`, 2026-11-30); text below that
 calls it a draft or unmerged is out of date. Two new features are in design with the owner, not yet
 written up or built: **resuming from handoffs** (first), and **a chat view drawn by the app through
-adapters** (second), which reverses the vision's terminal-only decision. Design of the first is
-paused while an agent in NEXUS runs a cross-repo documentation overhaul that will build the handoff
-status header it needs. Brief:
+adapters** (second), which reverses the vision's terminal-only decision. The writer side of the
+first (handoff status front matter, `repo-state handoff claim|close`) is built in claude-kit
+[#50](https://github.com/adbarc92/claudekit/pull/50), open for review; the remaining design here is
+the app side only. This repo's three wikilinks are fixed in
+[#103](https://github.com/adbarc92/command-center/pull/103), open. NEXUS is now the private docs
+vault (ADR 0007, [nexus#69](https://github.com/adbarc92/nexus/pull/69)). Brief:
 [`handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md`](handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md).
 
 **TL;DR (2026-11-30).** **The Command Center is only a session organizer:** a lightweight, free,
@@ -241,7 +244,11 @@ item D in the roadmap, done on the branch, may answer it), **#58** (signing cert
 Settled: a picked-up handoff stays listed until it closes. The owner then asked for research on
 Obsidian vaults / LLM wikis as a context router; the report (NEXUS, "Build one router, not one
 vault") was accepted, and the overhaul handed to an agent working in NEXUS (branch
-`docs/doc-router-overhaul`). It will add the handoff status header this feature needs. A throwaway
+`docs/doc-router-overhaul`). By session end it had opened claude-kit #49 (graph.mjs + cross-machine
+map), #50 (handoff front matter, claim/close), #51 (clone/pull NEXUS at session start; draft,
+stacked on #49), command-center #103 and NEXUS #69 (draft) — all CI green, none merged or installed.
+Merge order and remaining steps: NEXUS brief `docs/handoffs/2026-12-02-doc-router-overhaul.md`.
+Owner rulings: NEXUS is the private vault; agents manage the library's shape via PRs. A throwaway
 spike vault was built at `D:\AppLibraries\Obsidian\AgentWiki`. Handoff:
 [`handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md`](handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md).
 
