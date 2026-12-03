@@ -127,22 +127,24 @@ describe('resumeSection', () => {
     expect(row.goal).toBe('o2-smoke');
   });
 
-  it('says an active brief is being worked on, and how its session is', () => {
-    const active = handoff({ status: 'active', claimedBy: 'succ-1' });
-    const words = (state: ClaimantState) => resumeSection([active], options({ claimant: () => state }))!.rows[0];
-    expect(words('running').claim).toBe('Picked up, working on it');
-    expect(words('idle').claim).toBe('Picked up, now idle');
-    expect(words('waiting').claim).toBe('Picked up, waiting on you');
-    expect(words('gone').claim).toBe('Picked up, but that session has stopped');
-    expect(words('running').active).toBe(true);
-    expect(words('running').claimant).toBe('running');
-    expect(words('running').pickLabel).toBe('Pick up anyway');
+  it('says when the session that picked up a brief has stopped', () => {
+    const [row] = resumeSection([handoff({ status: 'active', claimedBy: 'succ-1' })], options({ claimant: () => 'gone' }))!.rows;
+    expect(row.active).toBe(true);
+    expect(row.claimant).toBe('gone');
+    expect(row.claim).toBe('Picked up, but that session has stopped');
+    expect(row.pickLabel).toBe('Pick up anyway');
+    expect(resumeSection([handoff({ status: 'active', claimedBy: null })], options())!.rows[0].claim).toBe(
+      'Picked up, but that session has stopped',
+    );
   });
 
-  it('asks about the session that claimed it', () => {
+  it.each(['running', 'idle', 'waiting'] as const)('leaves out a brief whose session is %s: it is listed with the others', (state) => {
     const asked: string[] = [];
-    resumeSection([handoff({ status: 'active', claimedBy: 'succ-1' })], options({ claimant: (id) => (asked.push(id), 'idle') }));
-    expect(asked).toEqual(['succ-1']);
+    const list = [handoff({ status: 'active', claimedBy: 'succ-1' }), handoff({ id: 'b' })];
+    const section = resumeSection(list, options({ claimant: (id) => (asked.push(id), state) }))!;
+    expect(section.rows.map((r) => r.handoff.id)).toEqual(['b']);
+    expect(asked).toContain('succ-1');
+    expect(resumeSection([list[0]], options({ claimant: () => state }))).toBeNull();
   });
 
   it('keeps what the filter matches', () => {

@@ -52,11 +52,20 @@ export interface ResumeOptions {
   nowMs: number;
 }
 
-/** Briefs that are open or picked up, newest first as given; null when there are none to show. */
+/**
+ * Briefs that are open, or were picked up by a session that has since stopped, newest first as given;
+ * null when there are none to show. One that a session here still works on is not ready to resume:
+ * that session is listed with the others.
+ */
 export function resumeSection(handoffs: readonly Handoff[], { matches, collapsed, project, claimant, nowMs }: ResumeOptions): ResumeSection | null {
-  const rows = handoffs.filter(matches).map((h): ResumeRow => {
+  const stateOf = (h: Handoff): ClaimantState | null => (h.status !== 'active' ? null : h.claimedBy ? claimant(h.claimedBy) : 'gone');
+  const ready = handoffs.filter((h) => {
+    const state = stateOf(h);
+    return state === null || state === 'gone';
+  });
+  const rows = ready.filter(matches).map((h): ResumeRow => {
     const active = h.status === 'active';
-    const state = active ? (h.claimedBy ? claimant(h.claimedBy) : 'gone') : null;
+    const state = stateOf(h);
     return {
       key: handoffKey(h.id),
       handoff: h,

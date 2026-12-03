@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The top of the explorer: handoff briefs that agents left with work still to do. Choosing one shows
+  // Under what is running in the explorer: handoff briefs that agents left with work still to do. Choosing one shows
   // its text; its Pick up button starts a session that carries on from it. Order and words are
   // `resumeSection` in explorer.ts. Not shown at all when there are none.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';

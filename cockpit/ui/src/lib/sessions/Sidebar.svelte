@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The explorer: briefs ready to resume and what is running, under Waiting on you, Running and Idle,
+  // The explorer: what is running, under Waiting on you, Running and Idle, then briefs ready to resume,
   // above the folders with their past sessions. Each half scrolls by itself, so that what waits stays on screen.
+  // The briefs come after what is running: however many there are, they do not push it down.
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Plus from '@lucide/svelte/icons/plus';
@@ -85,7 +86,7 @@
     }),
   );
   const foldersOpen = $derived(tree.filtering ? !hiddenMatches : !store.collapsedSections.has(FOLDERS_SECTION));
-  const keys: string[] = $derived([...resumeKeys(resume), ...liveKeys(live), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
+  const keys: string[] = $derived([...liveKeys(live), ...resumeKeys(resume), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
   const folders = $derived(tree.projects.length + tree.olderCount);
   const found = $derived(
     (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0),
@@ -235,13 +236,13 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
     <div class="live" class:alone={!foldersOpen} data-testid="live">
-      {#if resume}
-        <ResumeSection {store} {nav} section={resume} onopen={onhandoff} {onpickup} />
-      {/if}
       {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
         <p class="note">Nothing is waiting on you.</p>
       {/if}
       <LiveSections {store} {nav} sections={live} onmenu={menuUnder} />
+      {#if resume}
+        <ResumeSection {store} {nav} section={resume} onopen={onhandoff} {onpickup} />
+      {/if}
     </div>
 
     <ExplorerFolders {store} {nav} {blocks} open={foldersOpen} onopen={toggleFolders} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>

@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { pickUpPrompt } from '../lib/sessions/handoffs';
 import { handoff, settle } from '../lib/sessions/testkit';
 import type { PtySpawnRequest } from '../lib/sessions/types';
+import { workbench } from '../lib/shell/workbench.svelte';
 import { mountView, setupSessionsTests, tabs, world } from './testing/sessions-world';
 
 // Ready to resume, in the view: the briefs agents left, what their rows say, reading one, picking it up.
@@ -20,10 +21,10 @@ describe('Ready to resume', () => {
     expect(sections()).not.toContain('handoffs');
   });
 
-  it('lists each brief above Waiting on you, with its project, goal and age', async () => {
+  it('lists each brief under what is running, with its project, goal and age', async () => {
     await mountView({ ...world(), handoffs: [handoff()] });
-    expect(sections()[0]).toBe('handoffs');
-    expect(sections().indexOf('handoffs')).toBeLessThan(sections().indexOf('waiting'));
+    expect(sections().indexOf('handoffs')).toBeGreaterThan(sections().indexOf('waiting'));
+    expect(sections().indexOf('handoffs')).toBeGreaterThan(sections().indexOf('running'));
     const r = briefRow('owner/alpha|a.md');
     expect(r.textContent).toMatch('Finish the login page');
     expect(r.textContent).toMatch('alpha');
@@ -31,7 +32,7 @@ describe('Ready to resume', () => {
     expect(within(r).getByRole('button', { name: 'Pick up: Finish the login page' })).toBeTruthy();
   });
 
-  it('says an active brief is being worked on and how its session is', async () => {
+  it('leaves out a brief a session still works on, and says when its session has stopped', async () => {
     await mountView({
       ...world(),
       handoffs: [
@@ -40,10 +41,10 @@ describe('Ready to resume', () => {
         handoff({ id: 'unknown', status: 'active', claimedBy: 'nobody-here' }),
       ],
     });
-    expect(within(briefRow('busy')).getByTestId('handoff-claim').textContent).toMatch('Picked up, working on it');
+    expect(document.querySelector('[data-handoff-id="busy"]')).toBeNull();
     expect(within(briefRow('stopped')).getByTestId('handoff-claim').textContent).toMatch('Picked up, but that session has stopped');
     expect(briefRow('unknown').dataset.claimant).toBe('gone');
-    expect(within(briefRow('busy')).getByRole('button', { name: /^Pick up anyway/ })).toBeTruthy();
+    expect(within(briefRow('stopped')).getByRole('button', { name: /^Pick up anyway/ })).toBeTruthy();
   });
 
   it('is filtered like everything else', async () => {
@@ -137,8 +138,10 @@ describe('picking up a brief', () => {
     expect(req.args).toEqual(['--session-id', req.sessionId, pickUpPrompt('docs/handoffs/a.md', req.sessionId ?? null)]);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(tabs().some((t) => t.dataset.tabKey === `s:${req.sessionId}`)).toBe(true);
-    // Until it claims the brief, the row says the new session has it.
-    expect(briefRow('owner/alpha|a.md').dataset.status).toBe('active');
+    // Until it claims the brief, the new session counts as having it: the brief is not ready to
+    // resume while that session is listed with the others.
+    expect(workbench.store!.resumable[0]).toMatchObject({ status: 'active', claimedBy: req.sessionId });
+    expect(document.querySelector('[data-testid="handoff-row"]')).toBeNull();
   });
 
   it('straight from the row', async () => {
