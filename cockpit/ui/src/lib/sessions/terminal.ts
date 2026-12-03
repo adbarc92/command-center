@@ -301,15 +301,6 @@ function dimStyles(theme: TerminalTheme): void {
   if (dimSheet.textContent !== css) dimSheet.textContent = css;
 }
 
-/**
- * Whether the graphics card may draw this terminal. Not where there is no WebGL 2 (jsdom, some
- * remote desktops), and not while dim text has colours of its own: those are rules for the page's
- * own drawing (see terminal-dim.ts), and WebGL would draw dim text at half strength again.
- */
-export function mayDrawFast(theme: TerminalTheme): boolean {
-  return typeof WebGL2RenderingContext !== 'undefined' && dimRules(theme) === '';
-}
-
 /** How matches found are marked: all alike, the one it is on outlined in the accent. */
 function findMarks(theme: TerminalTheme) {
   const match = theme.match ?? '#555555';
@@ -325,14 +316,14 @@ function findMarks(theme: TerminalTheme) {
 
 /** The real terminal. Imports xterm.js and its stylesheet the first time it is called. */
 export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
-  const [{ Terminal }, { FitAddon }, { WebLinksAddon }, { SearchAddon }, { Unicode11Addon }, webgl] = await Promise.all([
+  // Drawn by the page (xterm's DOM renderer), not the graphics card: WebGL would draw dim text at half
+  // strength again, past the colours terminal-dim.ts gives it, which every theme asks for.
+  const [{ Terminal }, { FitAddon }, { WebLinksAddon }, { SearchAddon }, { Unicode11Addon }] = await Promise.all([
     import('@xterm/xterm'),
     import('@xterm/addon-fit'),
     import('@xterm/addon-web-links'),
     import('@xterm/addon-search'),
     import('@xterm/addon-unicode11'),
-    // Only a faster way to draw: without it, the terminal draws as before.
-    mayDrawFast(theme) ? import('@xterm/addon-webgl').catch(() => null) : null,
     import('@xterm/xterm/css/xterm.css'),
   ]);
 
@@ -423,19 +414,6 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
   };
   let container: HTMLElement | null = null;
 
-  /** Drawn by the graphics card where it can be; by the page (xterm's DOM renderer) otherwise. */
-  function drawFast(): void {
-    if (!webgl) return;
-    try {
-      const addon = new webgl.WebglAddon();
-      // The graphics card can take the context back (a driver update, too many of them open).
-      addon.onContextLoss(() => addon.dispose());
-      term.loadAddon(addon);
-    } catch {
-      // The DOM renderer goes on drawing.
-    }
-  }
-
   const findHandlers = new Set<(found: FindResult) => void>();
   search.onDidChangeResults(({ resultIndex, resultCount }) => {
     for (const h of findHandlers) h({ index: resultIndex, count: resultCount });
@@ -449,7 +427,6 @@ export const xtermFactory: TerminalFactory = async (theme, hooks, size) => {
       element.addEventListener('paste', onpaste, true);
       term.open(element);
       opened = true;
-      drawFast();
     },
     write(bytes, parsed) {
       term.write(bytes, parsed);

@@ -3,7 +3,6 @@ import { Terminal, type ILink, type ITerminalInitOnlyOptions, type ITerminalOpti
 import type { FileLink } from './file-links';
 import { SessionsStore } from './store.svelte';
 import {
-  mayDrawFast,
   measureColumn,
   opaque,
   viewShortcut,
@@ -529,18 +528,6 @@ describe('finding text in the output', () => {
 });
 
 describe('how it is drawn', () => {
-  it('by the page where there is no WebGL, or dim text has colours of its own', () => {
-    expect(typeof WebGL2RenderingContext).toBe('undefined');
-    expect(mayDrawFast(theme)).toBe(false);
-    vi.stubGlobal('WebGL2RenderingContext', class {});
-    try {
-      expect(mayDrawFast(theme)).toBe(true);
-      expect(mayDrawFast({ ...theme, background: '#101010', foreground: '#f0f0f0', dimContrast: 5 })).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it('counts emoji two columns wide, as Unicode 11 does', async () => {
     const term = await makeTerminal(undefined, {}, { cols: 20, rows: 3 });
     const sent: string[] = [];
