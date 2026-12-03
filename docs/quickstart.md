@@ -115,7 +115,9 @@ with "Cancel" and "Resume anyway"). Where only the transcript suggests it, the c
 
 **Read and answer a session.** A session whose agent has finished a turn has a conversation beside its
 terminal; "Show conversation" and "Show terminal" in the context strip switch between them, and the app
-remembers which you chose. The terminal keeps running, at its own size. In the conversation:
+remembers which you chose. The terminal keeps running, at its own size. Sessions open in their terminal,
+where you can type while the agent works, answer permission prompts and use slash commands; to have them
+open in their conversation instead, choose it under Settings, "Opening sessions". In the conversation:
 
 - the *summary*, what the agent wrote when it ended its turn, is the largest; a question it ends with is
   marked. Only a turn that the agent itself ended has one;

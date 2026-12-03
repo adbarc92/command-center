@@ -4,6 +4,8 @@ import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settl
 import type { AppConfig, LiveSession, PtyInfo, SessionSummary } from './types';
 
 // Which of the two a session shows, its conversation or its terminal, and what that does to its keys.
+// Most of these are as it is for an operator who prefers conversations (Settings); what changes for
+// one who keeps the default, terminals, is at the end.
 
 const stores: SessionsStore[] = [];
 beforeEach(() => sessionStorage.clear());
@@ -19,7 +21,8 @@ function make(init: Init = {}) {
   const clock = new FakeClock();
   const api = fakeApi({ sessions: init.sessions, ptys: init.ptys, now: () => clock.now() });
   api.live = init.live ?? [];
-  const config = memoryConfig(init.config);
+  const ui = init.config?.ui ?? {};
+  const config = memoryConfig({ ...init.config, ui: { workbench: { openIn: 'conversation' }, ...ui } });
   let n = 0;
   const store = new SessionsStore({ api, clock, config: config.store, newId: () => `id-${++n}` });
   stores.push(store);
@@ -462,5 +465,54 @@ describe('writing to a terminal', () => {
     expect(store.write('p-ask', 'x')).toBe(false);
     await settle();
     expect(api.callsTo('ptyWrite').map((c) => c[1])).toEqual(['x', '\x1b[?1;2c']);
+  });
+});
+
+describe('for an operator who prefers terminals, as is the default', () => {
+  const terminals: Partial<AppConfig> = { ui: { workbench: {} } };
+  const plus = (sessions: Record<string, unknown>): Partial<AppConfig> => ({ ui: { workbench: {}, sessions } });
+
+  it('a session that was resumed shows its terminal, and offers nothing', async () => {
+    const { store } = await start({ sessions: [summary({ id: 'past' })], config: terminals });
+    expect(store.prefs.openIn).toBe('terminal');
+    // Not running here, there is only its conversation.
+    expect(says(store, 's:past')).toEqual(['conversation', true, false]);
+    await store.resume('past');
+    expect(says(store, 's:past')).toEqual(['terminal', true, false]);
+  });
+
+  it('a session this window came back to shows its terminal', async () => {
+    const { store } = await start({ ...attached('a', 'busy'), config: terminals });
+    expect(says(store, 's:a')).toEqual(['terminal', true, false]);
+  });
+
+  it('a new one shows its terminal, and does not point at its conversation after its first turn', async () => {
+    const { store, wrote } = await startNew({ config: terminals });
+    expect(says(store, 's:id-1')).toEqual(['terminal', false, false]);
+    await wrote({ lastEntry: 'assistant_text', lastStopReason: 'end_turn' });
+    expect(says(store, 's:id-1')).toEqual(['terminal', true, false]);
+  });
+
+  it('what was chosen for a session still wins, and is kept', async () => {
+    const { store } = await start({ ...both(attached('a'), attached('b')), config: plus({ views: { a: 'conversation' } }) });
+    expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['conversation', 'terminal']);
+    store.setView('s:b', 'conversation', mouse);
+    store.setView('s:a', 'terminal', mouse);
+    expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['terminal', 'conversation']);
+  });
+
+  it('a conversation chosen for a session that then went silent is still offered', async () => {
+    const { store, api, poll } = await start({ ...attached('a'), sessions: [], config: plus({ views: { a: 'conversation' } }) });
+    store.openSession('a', mouse);
+    api.sessions = [summary({ id: 'a', lastActivityMs: T0 })];
+    await poll();
+    expect(says(store, 's:a')).toEqual(['terminal', true, true]);
+  });
+
+  it('changing the preference changes what sessions without a choice show', async () => {
+    const { store } = await start({ ...both(attached('a'), attached('b')), config: plus({ views: { a: 'terminal' } }) });
+    expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['terminal', 'terminal']);
+    store.prefs.setOpenIn('conversation');
+    expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['terminal', 'conversation']);
   });
 });

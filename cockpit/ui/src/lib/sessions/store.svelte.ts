@@ -24,10 +24,12 @@
 // Attention   `standings` says where every session that is running stands, and `sections` puts
 //             them in order (attention.ts). Next and Return walk those that wait (walk.ts); back,
 //             forward and most-recent switching go by where the operator has been (trail.ts).
-// Views       A session with a terminal here shows that or its conversation (`shownView`). A new one
-//             starts with its terminal and only offers the other; one that was resumed or that this
-//             window came back to starts with its conversation. Nothing but the operator's choice,
-//             kept per session, changes it while there is something to choose.
+// Views       A session with a terminal here shows that or its conversation (`shownView`). It starts
+//             with what the operator prefers (Settings, `prefs.openIn`): its terminal unless they
+//             chose conversations. Even then a new one starts with its terminal and only offers the
+//             other; one that was resumed or that this window came back to starts with its
+//             conversation. Nothing but the operator's choice, kept per session, changes it while
+//             there is something to choose, and that choice wins over the preference.
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
 //             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
 //             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
@@ -839,7 +841,9 @@ export class SessionsStore {
     const tab = this.#resolveTab(key);
     if (tab?.kind !== 'session') return 'terminal';
     if (!tab.pty) return 'conversation';
-    if (this.#terminalFirst.has(tab.pty.ptyId) || this.#views.get(tab.sessionId) === 'terminal') return 'terminal';
+    const chosen = this.#views.get(tab.sessionId);
+    if (this.#terminalFirst.has(tab.pty.ptyId) || chosen === 'terminal') return 'terminal';
+    if (chosen === undefined && this.prefs.openIn === 'terminal') return 'terminal';
     // Before the first scan there is nothing to read yet, and no terminal that would give way to it.
     return this.canConverse(key) || !this.ready ? 'conversation' : 'terminal';
   }
@@ -848,7 +852,10 @@ export class SessionsStore {
   offersConversation(key: string): boolean {
     const tab = this.#resolveTab(key);
     if (tab?.kind !== 'session' || !tab.pty || !this.#terminalFirst.has(tab.pty.ptyId)) return false;
-    return this.#views.get(tab.sessionId) !== 'terminal' && this.canConverse(key);
+    const chosen = this.#views.get(tab.sessionId);
+    // Who prefers terminals is not pointed elsewhere, unless they chose this one's conversation.
+    if (this.prefs.openIn === 'terminal' && chosen !== 'conversation') return false;
+    return chosen !== 'terminal' && this.canConverse(key);
   }
 
   /**

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { deferred, liveSession, ptyInfo, settle, summary, T0, type FakeTerminal } from '../lib/sessions/testkit';
+import type { AppConfig } from '../lib/sessions/types';
 import type { TerminalAdapter, TerminalTheme } from '../lib/sessions/terminal';
 import { palette } from '../lib/shell/palette.svelte';
 import { theme } from '../lib/shell/theme.svelte';
@@ -81,9 +82,11 @@ const world = () => ({
   ],
   live: [liveSession({ sessionId: 'ask', ptyId: 'p-ask', status: 'waiting' }), liveSession({ sessionId: 'turn', ptyId: 'p-turn', status: 'idle' })],
 });
-async function mount(views: Record<string, 'conversation' | 'terminal'> = {}) {
+/** Most of these are as it is for an operator who prefers conversations (Settings); terminals are the default. */
+const CONVERSATIONS = { ui: { workbench: { openIn: 'conversation' } } };
+async function mount(views: Record<string, 'conversation' | 'terminal'> = {}, config: Partial<AppConfig> = CONVERSATIONS) {
   const terminals = sizedTerminals();
-  const w = await mountView({ ...world(), terminals, views });
+  const w = await mountView({ ...world(), terminals, views, config });
   const term = (ptyId: string) => terminals.made.find((t) => t.container?.closest(`[data-pty-id="${ptyId}"]`))!;
   return { ...w, terminals, term };
 }
@@ -635,5 +638,17 @@ describe('before anything has been read', () => {
     await settle();
     expect(shows('turn')).toEqual(BARE);
     expect(strip().getByRole('button', { name: 'Show conversation' })).toBeTruthy();
+  });
+});
+
+describe('for an operator who keeps the default, terminals', () => {
+  it('a session this window came back to shows its terminal, which can still be switched', async () => {
+    await mount({}, {});
+    await openKept('turn');
+    expect(store().prefs.openIn).toBe('terminal');
+    expect(shows('turn')).toEqual(BARE);
+    await click(strip().getByRole('button', { name: 'Show conversation' }));
+    await settle();
+    expect(shows('turn')).toEqual(COVERED);
   });
 });

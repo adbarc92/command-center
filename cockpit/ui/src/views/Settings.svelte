@@ -12,12 +12,14 @@
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
+  import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
 
   const prefs = new Preferences(appConfig);
 
   const SECTIONS = [
     { id: 'set-profiles', label: 'Launch profiles' },
+    { id: 'set-open', label: 'Opening sessions' },
     { id: 'set-appearance', label: 'Appearance' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
@@ -107,6 +109,7 @@
           <p class="ui-muted" role="status" data-testid="settings-loading">Reading your settings…</p>
         {:else}
           <div class="group"><ProfileSettings /></div>
+          <div class="group"><OpenSettings {prefs} /></div>
           <div class="group"><AppearanceSettings {prefs} /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>

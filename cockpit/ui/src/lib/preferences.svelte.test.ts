@@ -17,9 +17,16 @@ async function prefsOver(ui: Record<string, unknown> = {}) {
 
 describe('preferences', () => {
   it('have defaults, also where what was saved is not one', async () => {
-    for (const workbench of [undefined, null, 'x', [], { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x' }]) {
+    for (const workbench of [undefined, null, 'x', [], { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', openIn: 'both' }]) {
       const { prefs } = await prefsOver({ workbench });
-      expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs]).toEqual(['system', 'ink', 'comfortable', 'approval', {}]);
+      expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs, prefs.openIn]).toEqual([
+        'system',
+        'ink',
+        'comfortable',
+        'approval',
+        {},
+        'terminal',
+      ]);
     }
   });
 
@@ -29,14 +36,31 @@ describe('preferences', () => {
     prefs.setPalette('plum');
     prefs.setDensity('compact');
     prefs.setGuard('every');
+    prefs.setOpenIn('conversation');
     prefs.setKey('switcher', { terminal: true });
     prefs.setKey('switcher', { chord: 'Ctrl+Shift+K' });
     await store.flush();
     expect(saved().ui).toEqual({
       other: 1,
-      workbench: { later: true, theme: 'light', palette: 'plum', density: 'compact', guard: 'every', keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } } },
+      workbench: {
+        later: true,
+        theme: 'light',
+        palette: 'plum',
+        density: 'compact',
+        guard: 'every',
+        openIn: 'conversation',
+        keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } },
+      },
     });
-    expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual(['light', 'plum', 'compact', 'every', 'Ctrl+Shift+K', true]);
+    expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.openIn, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual([
+      'light',
+      'plum',
+      'compact',
+      'every',
+      'conversation',
+      'Ctrl+Shift+K',
+      true,
+    ]);
   });
 
   it('are the same however many look at one config', async () => {
