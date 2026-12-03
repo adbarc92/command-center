@@ -355,7 +355,7 @@ practice. Concrete mechanisms:
 - **B. Context-window hygiene via ContextCurator** (`cc_evict`/`cc_pin`). Auto-evict large stale
   tool results once their conclusion is captured; pin durable facts. 🔗 **Blocked / in-flight:**
   ContextCurator is the **user's own product**, not ours to build — **integrate its API when it
-  ships.** See [[contextcurator-is-users-own-product]] in project memory.
+  ships.** See the project-memory note `contextcurator-is-users-own-product`.
 - **C. Cheapest-capable-model routing** as a standing rule (mechanical → cheap, judgment/review →
   capable), applied everywhere, not just inside `Workflow`.
 - **D. Proactive checkpoint at boundaries.** Auto-trigger `handoff`/`end-session` at phase/spike
