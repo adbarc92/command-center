@@ -1,4 +1,4 @@
-/* Command Center: design tokens and shared primitives.
+/* Vantage: design tokens and shared primitives.
 
    The interface is a place to read what agents did and to answer them. Its unit is the session: one
    explorer, tabs in up to three groups, a head over each conversation or terminal, a status bar.

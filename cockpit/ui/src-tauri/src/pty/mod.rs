@@ -56,7 +56,7 @@ const EXIT_SETTLE: Duration = Duration::from_millis(60);
 const EXIT_DRAIN: Duration = Duration::from_millis(1500);
 /// How long a killed process tree gets to die before it is killed harder.
 const KILL_GRACE: Duration = Duration::from_millis(800);
-const SHUTTING_DOWN: &str = "Command Center is shutting down";
+const SHUTTING_DOWN: &str = "Vantage is shutting down";
 
 // ---------------------------------------------------------------------------------------------
 // Contract types

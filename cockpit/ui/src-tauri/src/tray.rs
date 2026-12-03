@@ -28,7 +28,7 @@ use crate::recovery;
 const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
 const QUIT_ID: &str = "tray-quit";
-const APP_NAME: &str = "Command Center";
+const APP_NAME: &str = "Vantage";
 /// Whether a tray icon that `show_tray` has shown without an error can be seen. On Linux that takes
 /// an app-indicator host, which many desktops do not run, and nothing reports that there is none.
 const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
@@ -463,21 +463,21 @@ mod tests {
     fn a_lost_page_is_said_to_cost_no_session_and_how_to_get_it_back() {
         assert_eq!(
             lost_page_message(0, true),
-            "The Command Center window keeps losing its page, and bringing it back has been given \
-             up. To try again, choose Show Command Center from its tray icon, or start Command \
-             Center again."
+            "The Vantage window keeps losing its page, and bringing it back has been given \
+             up. To try again, choose Show Vantage from its tray icon, or start Vantage \
+             again."
         );
         assert!(lost_page_message(1, true).contains(" Its live session keeps running. To try"));
         let untrayed = lost_page_message(3, false);
         assert!(untrayed.ends_with(
-            "given up. Its 3 live sessions keep running. To try again, start Command Center again."
+            "given up. Its 3 live sessions keep running. To try again, start Vantage again."
         ));
     }
 
     #[test]
     fn the_tooltip_names_the_app_and_its_live_sessions() {
-        assert_eq!(tooltip(0), "Command Center");
-        assert_eq!(tooltip(1), "Command Center — 1 live session");
-        assert_eq!(tooltip(3), "Command Center — 3 live sessions");
+        assert_eq!(tooltip(0), "Vantage");
+        assert_eq!(tooltip(1), "Vantage — 1 live session");
+        assert_eq!(tooltip(3), "Vantage — 3 live sessions");
     }
 }
