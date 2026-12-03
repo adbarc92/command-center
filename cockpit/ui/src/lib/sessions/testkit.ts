@@ -6,7 +6,7 @@ import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
-import type { TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize } from './terminal';
+import type { FindResult, TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize, TerminalTheme } from './terminal';
 import type {
   AppConfig,
   Handoff,
@@ -325,7 +325,31 @@ export class FakeTerminal implements TerminalAdapter {
   /** The size it was made at, and what it was given to call. */
   initialSize: TerminalSize | undefined;
   hooks: TerminalHooks | undefined;
+  /** What it was asked to find, in order. */
+  finds: { query: string; direction: 'next' | 'previous'; incremental: boolean }[] = [];
+  findsEnded = 0;
+  /** Each look it was given after it was made. */
+  themes: TerminalTheme[] = [];
   #handlers = new Set<(data: string) => void>();
+  #found = new Set<(found: FindResult) => void>();
+
+  find(query: string, direction: 'next' | 'previous', incremental = false): void {
+    this.finds.push({ query, direction, incremental });
+  }
+  onFound(handler: (found: FindResult) => void): () => void {
+    this.#found.add(handler);
+    return () => this.#found.delete(handler);
+  }
+  endFind(): void {
+    this.findsEnded++;
+  }
+  setTheme(theme: TerminalTheme): void {
+    this.themes.push(theme);
+  }
+  /** What looking found. */
+  found(result: FindResult): void {
+    for (const h of this.#found) h(result);
+  }
 
   open(container: HTMLElement): void {
     this.container = container;

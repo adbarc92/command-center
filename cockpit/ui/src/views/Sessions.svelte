@@ -109,14 +109,15 @@
   $effect(() => {
     const s = store;
     const el = stage;
+    const fontSize = s?.prefs.terminalFontSize;
     if (!s || !el || typeof ResizeObserver === 'undefined') return;
-    let columnPx = measureColumn(el);
+    let columnPx = measureColumn(el, fontSize);
     const measure = () => s.setStage(el.clientWidth, el.clientHeight, columnPx);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     // The terminal's font may come later than the page.
     void document.fonts?.ready.then(() => {
-      columnPx = measureColumn(el) ?? columnPx;
+      columnPx = measureColumn(el, fontSize) ?? columnPx;
       measure();
     });
     return () => observer.disconnect();
@@ -395,7 +396,14 @@
     },
     filter: {
       can: ready,
-      run: async () => {
+      run: async ({ event }) => {
+        // In a terminal the same keys find text in it, as Ctrl+F does in VS Code's: Ctrl+F itself is
+        // Claude Code's (it pages down, and finds agents).
+        const pane = (event?.target as Element | null | undefined)?.closest?.('[data-testid="terminal-pane"]');
+        if (pane) {
+          pane.dispatchEvent(new CustomEvent('terminal-find'));
+          return;
+        }
         store?.noteBrowsing();
         if (!store?.explorerOpen) store?.setExplorerOpen(true);
         await tick();

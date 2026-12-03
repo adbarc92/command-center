@@ -5,16 +5,20 @@
   // happens when the pane becomes visible and when its container changes size. One that is covered
   // by its session's conversation is laid out and fitted as ever, but nothing the operator does
   // reaches it: the view hides it and makes it inert, and what came on its way before that stops here.
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import X from '@lucide/svelte/icons/x';
   import { palette } from '../shell/palette.svelte';
   import { theme } from '../shell/theme.svelte';
   import { openExternal } from './api';
   import { displayLink, errorText } from './format';
   import { byPointer, isModifier, isTerminalReply } from './guard';
   import GuardOverlay from './GuardOverlay.svelte';
-  import { commandFor } from './keys';
+  import { fileLinkText, type FileLink } from './file-links';
+  import { commandFor, platformOf } from './keys';
   import type { ByPointer, SessionsStore } from './store.svelte';
-  import { readTerminalTheme, type TerminalAdapter, type TerminalFactory } from './terminal';
+  import { readTerminalTheme, type FindResult, type TerminalAdapter, type TerminalFactory, type TerminalTheme } from './terminal';
   import type { PtyInfo } from './types';
 
   interface Props {
@@ -44,6 +48,14 @@
   let loadError = $state<string | null>(null);
   /** Where the link under the pointer leads. */
   let link = $state.raw<{ host: string; href: string } | null>(null);
+  /** The path to a file under the pointer. */
+  let fileLink = $state.raw<FileLink | null>(null);
+  /** What opening a file had to say: it went to the folder instead, or could not be found. */
+  let fileNote = $state<string | null>(null);
+  let fileNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  const FILE_NOTE_MS = 8000;
+  const clickToOpen = platformOf() === 'mac' ? 'Cmd+click' : 'Ctrl+click';
+  let pane: HTMLDivElement;
   let opened = false;
   let lastSize = { cols: 0, rows: 0 };
   // A plain boolean of its own, so the effect below re-runs when visibility flips and not
@@ -81,10 +93,13 @@
       openLink: (url: string) => void openExternal(url),
       hoverLink: (url: string | null) => (link = url === null ? null : displayLink(url)),
       ownsKey: (event: KeyboardEvent) => commandFor(store.prefs.keys, event, true) !== null,
+      openFile: (file: FileLink) => void openFile(file),
+      hoverFile: (file: FileLink | null) => (fileLink = file),
+      zoom: (step: 1 | -1 | 0) => store.prefs.zoomTerminal(step, readTerminalTheme(host).fontSize),
     };
     // Laid out at its process's own size from the start: output that arrives while it is out of
     // sight is full of positions on that screen.
-    factory(readTerminalTheme(host), hooks, store.sizeOf(ptyId))
+    factory(lookNow(), hooks, store.sizeOf(ptyId))
       .then((t) => {
         if (disposed) {
           t.dispose();
@@ -129,9 +144,13 @@
     host.addEventListener('keydown', onheldkey, true);
     for (const type of COMPOSITION) host.addEventListener(type, oncomposition, true);
     for (const type of ['beforeinput', 'input']) host.addEventListener(type, onheldinput, true);
+    // Ctrl+Shift+F in a terminal: see the filter command in Sessions.svelte.
+    pane.addEventListener('terminal-find', openFind);
 
     return () => {
       disposed = true;
+      clearTimeout(fileNoteTimer);
+      pane.removeEventListener('terminal-find', openFind);
       if (timer) clearTimeout(timer);
       observer?.disconnect();
       detach();
@@ -229,14 +248,87 @@
     term?.scroll?.(event);
   }
 
-  // A theme or other colours chosen while it runs. The tokens are read once they are in effect.
-  const look = $derived(`${theme.resolved} ${palette.choice}`);
+  // A theme or other colours chosen while it runs, or another font size. The tokens are read once
+  // they are in effect.
+  const look = $derived(`${theme.resolved} ${palette.choice} ${store.prefs.terminalFontSize}`);
   // svelte-ignore state_referenced_locally
   let themed = look;
   $effect(() => {
     if (!term || look === themed) return;
     themed = look;
-    term.setTheme?.(readTerminalTheme(host));
+    term.setTheme?.(lookNow());
+    // Another font size is another number of rows and columns.
+    untrack(fit);
+  });
+
+  /** The look of the theme in effect, at the font size the operator zoomed to. */
+  function lookNow(): TerminalTheme {
+    const own = readTerminalTheme(host);
+    const size = store.prefs.terminalFontSize;
+    return size === null ? own : { ...own, fontSize: size };
+  }
+
+  // ── files named in the output ──────────────────────────────────────────────
+  async function openFile(file: FileLink) {
+    const note = await store.openFile(file, pty.cwd);
+    clearTimeout(fileNoteTimer);
+    fileNote = note;
+    if (note) fileNoteTimer = setTimeout(() => (fileNote = null), FILE_NOTE_MS);
+  }
+
+  // ── finding text ───────────────────────────────────────────────────────────
+  let finding = $state(false);
+  let query = $state('');
+  let found = $state.raw<FindResult | null>(null);
+  let findInput = $state<HTMLInputElement>();
+  $effect(() => {
+    const t = term;
+    if (!t?.onFound) return;
+    return t.onFound((r) => (found = r));
+  });
+
+  async function openFind() {
+    if (!term?.find) return;
+    finding = true;
+    await tick();
+    findInput?.focus();
+    findInput?.select();
+  }
+
+  function findAgain(direction: 'next' | 'previous', incremental = false) {
+    term?.find?.(query, direction, incremental);
+  }
+
+  function closeFind() {
+    finding = false;
+    found = null;
+    term?.endFind?.();
+    term?.focus();
+  }
+
+  function onfindkey(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFind();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      findAgain(event.shiftKey ? 'previous' : 'next');
+    }
+  }
+
+  const foundText = $derived(
+    !query || !found ? '' : found.count === 0 ? 'No matches' : found.index < 0 ? `${found.count} found` : `${found.index + 1} of ${found.count}`,
+  );
+
+  // Out of sight, or under the conversation, there is nothing to look through.
+  $effect(() => {
+    if (!bare && finding) {
+      finding = false;
+      found = null;
+      untrack(() => term?.endFind?.());
+    }
   });
 
   /** Not while the operator is typing into something else, which a terminal must not cut short. */
@@ -250,7 +342,7 @@
   // What `fit` reads along the way is untracked, or a change elsewhere in the store would
   // re-run this and pull focus back into the terminal.
   $effect(() => {
-    if (!bare) link = null; // the pointer cannot leave a link that is out of sight
+    if (!bare) link = fileLink = null; // the pointer cannot leave a link that is out of sight
   });
 
   let focusWanted = false;
@@ -290,7 +382,7 @@
 <!-- A key let go of while the window is not in front is not heard of. -->
 <svelte:window onkeyupcapture={onkeyup} onblur={() => presses.clear()} />
 
-<div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={bare}>
+<div class="pane" class:hidden={!visible} data-testid="terminal-pane" data-pty-id={pty.ptyId} data-visible={bare} bind:this={pane}>
   <div class="wrap" class:held={guard !== null} {onwheel}>
     <div class="host" bind:this={host}></div>
     {#if guard}
@@ -322,12 +414,46 @@
           <button type="button" class="ui-btn small" onclick={(e) => onclose({ pointer: byPointer(e) })}>Close</button>
         </div>
       {/if}
+      {#if fileNote}
+        <p class="said ui-pop" role="status" data-testid="file-note">{fileNote}</p>
+      {/if}
     </div>
+    {#if finding}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div class="find ui-pop" role="search" data-testid="terminal-find">
+        <input
+          class="ui-input"
+          type="text"
+          placeholder="Find"
+          aria-label="Find in the terminal"
+          autocomplete="off"
+          spellcheck="false"
+          bind:this={findInput}
+          bind:value={query}
+          oninput={() => findAgain('next', true)}
+          onkeydown={onfindkey}
+        />
+        <span class="count ui-num" aria-live="polite" data-testid="find-count">{foundText}</span>
+        <button type="button" class="ui-icon-btn" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled={!query} onclick={() => findAgain('previous')}>
+          <ChevronUp size={16} aria-hidden="true" />
+        </button>
+        <button type="button" class="ui-icon-btn" title="Next match (Enter)" aria-label="Next match" disabled={!query} onclick={() => findAgain('next')}>
+          <ChevronDown size={16} aria-hidden="true" />
+        </button>
+        <button type="button" class="ui-icon-btn" title="Close (Esc)" aria-label="Close find" onclick={closeFind}>
+          <X size={16} aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
     {#if link}
       <p class="link" data-testid="link-target">
         Opens
         {#if link.host}<strong data-testid="link-host">{link.host}</strong>{/if}
         <span class="mono">{link.href}</span>
+      </p>
+    {:else if fileLink}
+      <p class="link" data-testid="link-target">
+        {clickToOpen} to open <span class="mono">{fileLinkText(fileLink)}</span>
       </p>
     {/if}
   </div>
@@ -402,6 +528,33 @@
     min-height: 0;
     /* What a terminal says lines up with what is over it. */
     padding: var(--sp-2) 0 var(--sp-2) var(--gutter);
+  }
+  .said {
+    margin: 0 0 0 auto;
+    max-width: 60ch;
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+  }
+  .find {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-4);
+    z-index: calc(var(--z-head) + 2);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-2);
+  }
+  .find input {
+    width: 22ch;
+  }
+  .find .count {
+    min-width: 9ch;
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+    white-space: nowrap;
   }
   .link {
     position: absolute;

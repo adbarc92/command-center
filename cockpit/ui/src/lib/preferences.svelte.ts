@@ -4,6 +4,7 @@
 
 import { GUARD_MODES, type GuardMode } from './sessions/guard';
 import { keyMap, platformOf, readKeyPrefs, type Binding, type CommandId, type KeyPref, type KeyPrefs, type Platform } from './sessions/keys';
+import { clampFontSize, type ZoomStep } from './sessions/terminal';
 import type { AppConfig } from './sessions/types';
 
 export type ThemeChoice = 'system' | 'dark' | 'light';
@@ -51,6 +52,17 @@ export class Preferences {
   readonly guard: GuardMode = $derived.by(() => oneOf(this.#saved.guard, GUARD_MODES, 'approval'));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
+  /** The terminals' font size in pixels, as zoomed to; null for the look's own. */
+  readonly terminalFontSize: number | null = $derived.by(() => {
+    const px = this.#saved.terminalFontSize;
+    return typeof px === 'number' && Number.isFinite(px) ? clampFontSize(px) : null;
+  });
+
+  /** Bigger (1) or smaller (-1) than now, or back to the look's own `themed` size (0). */
+  zoomTerminal(step: ZoomStep, themed: number): void {
+    const now = this.terminalFontSize ?? themed;
+    this.#set({ terminalFontSize: step === 0 ? undefined : clampFontSize(now + step) });
+  }
 
   setTheme(theme: ThemeChoice): void {
     this.#set({ theme });

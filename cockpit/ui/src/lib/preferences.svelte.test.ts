@@ -39,6 +39,28 @@ describe('preferences', () => {
     expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual(['light', 'plum', 'compact', 'every', 'Ctrl+Shift+K', true]);
   });
 
+  it('keep the terminal font size the operator zoomed to, between 9 and 24 pixels', async () => {
+    const { prefs, store, saved } = await prefsOver();
+    expect(prefs.terminalFontSize).toBeNull(); // the look's own
+    prefs.zoomTerminal(1, 13);
+    expect(prefs.terminalFontSize).toBe(14);
+    prefs.zoomTerminal(-1, 13);
+    prefs.zoomTerminal(-1, 13);
+    expect(prefs.terminalFontSize).toBe(12);
+    for (let i = 0; i < 30; i++) prefs.zoomTerminal(1, 13);
+    expect(prefs.terminalFontSize).toBe(24);
+    for (let i = 0; i < 30; i++) prefs.zoomTerminal(-1, 13);
+    expect(prefs.terminalFontSize).toBe(9);
+    await store.flush();
+    expect((saved().ui.workbench as Record<string, unknown>).terminalFontSize).toBe(9);
+    prefs.zoomTerminal(0, 13);
+    expect(prefs.terminalFontSize).toBeNull();
+    for (const terminalFontSize of ['big', 100, 2, Number.NaN, 13.6]) {
+      const { prefs: other } = await prefsOver({ workbench: { terminalFontSize } });
+      expect(other.terminalFontSize, String(terminalFontSize)).toBe(typeof terminalFontSize === 'number' && Number.isFinite(terminalFontSize) ? Math.min(24, Math.max(9, Math.round(terminalFontSize))) : null);
+    }
+  });
+
   it('are the same however many look at one config', async () => {
     const { prefs, store } = await prefsOver();
     const other = new Preferences(store, 'mac');
