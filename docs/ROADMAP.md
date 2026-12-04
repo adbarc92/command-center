@@ -570,3 +570,7 @@ release gate (H1) and the whole hardening backlog are cleared.
     can also use a 1-hour lifetime.
 - **Release gate:** cleared — the entire hardening backlog (H1–H4) is merged (PR #31 + #34); a
   `0.10.x` session-state plugin release is safe whenever convenient.
+
+## Nice to have
+
+- **New session finds folders it has never seen** (owner, 2026-12-04): folder search in New session should also find folders on disk that no session has run in and that were never added.

@@ -25,6 +25,8 @@ Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/sp
 
 **Since 2026-12-04:** chat sessions keep the SDK entrypoint tag, so VS Code does not list them.
 
+**Testing, since 2026-12-04:** the agent iterates and tests out of sight, and asks the owner to try the app only when it is ready.
+
 **Open questions:**
 - (2026-12-03) How the owner runs a daily copy that needs no reinstalling. The agent first proposed dev
   mode. After review it proposes a launcher that builds debug exes on request and keeps the previous one
@@ -159,4 +161,14 @@ Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/sp
     task. A short smoke test replaces Task 12's long scripted run, and Alex's own use is the test.
 - Evidence: the agent asked both, recommending yes to each; Alex: "go", to the offer 'Reply "go" to accept
   both recommendations.' Earlier the same day: "Prioritize fast iteration above all else".
+
+### 2026-12-04 — refined: the agent tests the app itself before the owner tries it
+- Who: Alex decided, during the first guided smoke test.
+- What: the guided smoke test stopped after its first round. The agent now iterates and tests out of sight, and
+  asks Alex to try the app when it is ready. Also asked: the default folder for new sessions is configurable;
+  finding folders never added before is a nice-to-have for later.
+- Evidence: Alex: "From here on, what I want you to do is iterate and invisibly test, yourself. And then when it
+  is ready for me to take for a spin, ask me to do so." And: "The default folder for opening should certainly be
+  configurable." And: "Part of me wants to magically find the folder even if it wasn't previously added. We can
+  table that as a NTH, but note it."
 
