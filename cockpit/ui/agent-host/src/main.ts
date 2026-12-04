@@ -13,6 +13,7 @@ import type { HostCommand, HostEvent } from './protocol.js';
 export interface Versions { sdkVersion: string; claudeVersion: string | null }
 
 export interface MainDeps {
+  argv?: string[];
   stdin?: Readable;
   stdout?: Writable;
   queryFn?: typeof query;
@@ -56,6 +57,8 @@ async function defaultVersions(): Promise<Versions> {
 export async function main(deps: MainDeps = {}): Promise<void> {
   const stdin = deps.stdin ?? process.stdin;
   const stdout = deps.stdout ?? process.stdout;
+  // The daily-copy launcher's smoke check: proves the built helper and its SDK load.
+  if (deps.argv?.includes('--version')) { stdout.write(readSdkVersion() + '\n'); return; }
   const queryFn = deps.queryFn ?? query;
   const versions = deps.versions ?? defaultVersions;
   const shutdownMs = deps.shutdownMs ?? 2000;
@@ -139,5 +142,5 @@ export async function main(deps: MainDeps = {}): Promise<void> {
 
 const entry = process.argv[1] ? path.resolve(process.argv[1]) : '';
 if (entry === fileURLToPath(import.meta.url)) {
-  main().then(() => process.exit(0), (err) => { process.stderr.write(String(err) + '\n'); process.exit(1); });
+  main({ argv: process.argv.slice(2) }).then(() => process.exit(0), (err) => { process.stderr.write(String(err) + '\n'); process.exit(1); });
 }

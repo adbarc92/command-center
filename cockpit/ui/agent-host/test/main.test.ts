@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { main } from '../src/main.js';
+import { main, readSdkVersion } from '../src/main.js';
 import { makeFake, openCmd } from './fake.js';
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -24,6 +24,14 @@ function harness(extra: Record<string, unknown> = {}) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('main', () => {
+  it('--version prints and exits', async () => {
+    const stdout = new PassThrough();
+    // stdin stays open: it must not be waited on.
+    await main({ argv: ['--version'], stdin: new PassThrough(), stdout });
+    expect(String(stdout.read())).toBe(readSdkVersion() + '\n');
+    expect(readSdkVersion()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
   it('ignores everything before go, then logs ready', async () => {
     const h = harness();
     h.send(openCmd());
