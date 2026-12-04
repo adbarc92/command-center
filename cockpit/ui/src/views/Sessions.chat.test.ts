@@ -22,4 +22,12 @@ describe('a chat tab', () => {
     await waitFor(() => expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual(['carry on']));
     expect(api.callsTo('chatOpen')[0][0]).toMatchObject({ sessionId: 'past', resume: true, permissionMode: 'auto' });
   });
+
+  it('offers no Resume button: writing in it resumes it', async () => {
+    await mountView(world());
+    await fireEvent.click(rowButton('past'));
+    await settle();
+    await screen.findByRole('textbox', { name: /message/i });
+    expect(screen.getByTestId('context-strip').textContent).not.toContain('Resume');
+  });
 });

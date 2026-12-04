@@ -43,8 +43,9 @@
 </CardFrame>
 
 <style>
+  /* The cards get 60vh at most: the plan scrolls so that the buttons under it stay in sight. */
   .plan {
-    max-height: 50vh;
+    max-height: 30vh;
     overflow: auto;
   }
 </style>

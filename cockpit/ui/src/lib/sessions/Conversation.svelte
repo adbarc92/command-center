@@ -115,7 +115,8 @@
 
   /** What is said under the last turn. */
   const stateLine = $derived.by((): string | null => {
-    if (asks) return null;
+    // A chat knows: it works, or waits on its card, or its turn is over. It guesses at nothing.
+    if (asks || (chatStatus !== null && chatStatus !== 'running')) return null;
     if (isWorking) return pending.length > 0 && pending.at(-1)!.target ? `Working: ${displayText(pending.at(-1)!.target!)}` : 'Working';
     if (!last || last.ending !== null) return null;
     if (standing.need === 'approval') return 'It may be waiting for your approval.';
@@ -906,6 +907,11 @@
         <div class="ui-empty" role="alert">
           <h2>The conversation could not be shown</h2>
           <p>{shownError(grouped.error)}</p>
+        </div>
+      {:else if grouped.count === 0 && composer}
+        <div class="ui-empty">
+          <h2>Nothing said yet</h2>
+          <p>Write below to begin.</p>
         </div>
       {:else if grouped.count === 0}
         <div class="ui-empty">

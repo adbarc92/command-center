@@ -41,7 +41,8 @@
   const folder = $derived(tab.kind === 'session' ? store.folderOf(tab.sessionId) : tab.pty.cwd);
   const name = $derived(store.nameOfFolder(folder));
   const profile = $derived(tab.kind === 'session' ? store.profileOf(tab.sessionId) : null);
-  const canResume = $derived(!tab.pty?.alive && summary !== null && store.resumeProfile(summary) !== null);
+  // A chat resumes when it is written in.
+  const canResume = $derived(!tab.pty?.alive && summary !== null && !store.showsChat(tab.key) && store.resumeProfile(summary) !== null);
   const solid = $derived(standing !== null && store.solid?.id === standing.id && store.solid.where === 'strip');
   const detailsOpen = $derived(store.detailsFor === tab.key);
 

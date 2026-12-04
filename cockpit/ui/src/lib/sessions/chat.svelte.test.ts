@@ -187,6 +187,9 @@ describe('ChatChannel', () => {
     play(P08);
     expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 1000000 });
     expect(chat.status).toBe('idle');
+    // A turn that asked no model, such as /clear or /compact, does not say the context is empty.
+    play([{ type: 'usage', model: 'claude-opus-5-5', contextUsed: 0, contextMax: null }]);
+    expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: null, contextMax: 1000000 });
     play([{ type: 'sessionChanged', sessionId: 'sess-9' }]);
     expect(chat.sessionId).toBe('sess-9');
   });

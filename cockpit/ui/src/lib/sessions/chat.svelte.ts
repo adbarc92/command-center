@@ -212,9 +212,17 @@ export class ChatChannel {
         // The turn is over: text with no final block will get none.
         if (event.status === 'idle') this.partials.clear();
         break;
-      case 'usage':
-        this.usage = { model: event.model, contextUsed: event.contextUsed, contextMax: event.contextMax };
+      case 'usage': {
+        // A turn that asked no model, such as /clear or /compact, reports nothing used: how full the
+        // context is goes unsaid until the next reply, rather than shown as empty.
+        const used = event.contextUsed ? event.contextUsed : null;
+        this.usage = {
+          model: event.model ?? this.usage?.model ?? null,
+          contextUsed: used,
+          contextMax: event.contextMax ?? this.usage?.contextMax ?? null,
+        };
         break;
+      }
       case 'turnFailed':
         this.failure = { text: event.text, subtype: event.subtype };
         break;

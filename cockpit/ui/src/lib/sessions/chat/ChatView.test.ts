@@ -193,6 +193,7 @@ describe('the chat view', () => {
     const view = render(ChatView, { props: { store, summary: summary({ storeKey: '', fileSizeBytes: 0 }), channel } });
     await flush();
     expect(document.body.textContent).not.toMatch(/could not be read|invalid store key/i);
+    expect(screen.getByText('Nothing said yet')).toBeTruthy();
     api.emitChat(CH, 1, message(hello));
     await flush();
     expect(screen.getByText('Hello')).toBeTruthy();
@@ -205,6 +206,17 @@ describe('the chat view', () => {
     expect(screen.getByText('Hi there.')).toBeTruthy();
     expect(screen.getAllByText('Hello')).toHaveLength(1);
     expect(document.body.textContent).not.toMatch(/could not be read/i);
+  });
+
+  it('under a card nothing guesses at what the agent is doing', async () => {
+    await mount([operator('Ping'), calls({ id: 't1', name: 'Bash', tool: 'command' })], { status: 'waiting', pending: [request] });
+    expect(screen.getByTestId('chat-card')).toBeTruthy();
+    expect(screen.queryByTestId('state-line')?.textContent ?? '').toBe('');
+  });
+
+  it('an idle chat whose last turn has no answer, as after /clear, guesses at nothing either', async () => {
+    await mount([operator('/clear')]);
+    expect(screen.queryByTestId('state-line')?.textContent ?? '').toBe('');
   });
 
   it('a reload re-renders pending cards from attach', async () => {
