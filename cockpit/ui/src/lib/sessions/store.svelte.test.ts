@@ -2382,4 +2382,16 @@ describe('chats', () => {
     expect(store.chatFor('a')).toBeNull();
     expect(store.showsChat('s:c')).toBe(true);
   });
+
+  it('the session a chat left with /clear does not seem to run elsewhere for having just been written', async () => {
+    const { store, api, poll } = await chatWorld({ sessions: [summary({ id: 'a', fileMtimeMs: T0 - 1000, lastActivityMs: T0 - 1000 })] });
+    store.openSession('a');
+    await store.sendFromChat('a', '/clear');
+    expect(store.runningElsewhere('a')).toBe(false);
+    api.emitChat('id-1', 1, { type: 'sessionChanged', sessionId: 'c' });
+    await settle();
+    await poll();
+    expect(store.runningElsewhere('a')).toBe(false);
+    expect(store.standing('a').elsewhere).toBe(false);
+  });
 });

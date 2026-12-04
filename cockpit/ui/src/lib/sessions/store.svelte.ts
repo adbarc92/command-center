@@ -1961,7 +1961,9 @@ export class SessionsStore {
     const [sessionId, chat] = found;
     if (event.type === 'status') this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
     if (event.type !== 'sessionChanged' || event.sessionId === sessionId) return;
-    // After /clear the chat goes on in a new session; its tab goes with it.
+    // After /clear the chat goes on in a new session; its tab goes with it. The one it left ended
+    // here now: what was written to it before does not make it seem to run in another window.
+    this.#endedAt = new Map(this.#endedAt).set(sessionId, this.#clock.now());
     this.#dropChat(sessionId);
     this.#setChat(event.sessionId, chat);
     this.#moveTabs(new Map([[sessionTab(sessionId), sessionTab(event.sessionId)]]));
