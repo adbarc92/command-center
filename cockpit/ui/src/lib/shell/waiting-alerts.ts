@@ -6,8 +6,9 @@
 // It also keeps the tray's count of waiting sessions up to date, and stops the flashing once the
 // window has the focus.
 //
-// An alert brings the operator back to what it told of: coming back to the window soon after one
-// opens the session it named, and the tray's "waiting for you" opens it too, or else the next one.
+// Only an act of the operator's takes them to a session: the tray's "waiting for you" opens the one
+// an alert named a moment ago, or else the next that waits. Coming back to the window changes
+// nothing in it: the focus alone cannot say why they came, and what is in front stays in front.
 
 import {
   COALESCE_MS,
@@ -34,10 +35,8 @@ export interface AlertPort {
   onTrayWaiting?(handler: () => void): () => void;
 }
 
-/** Coming back to the window this soon after an alert goes to what it told of. */
+/** The tray's "waiting for you" this soon after an alert goes to what it told of. */
 export const RETURN_MS = 60_000;
-/** One way back is taken per return: the focus and the tray may both say so. */
-const ONE_RETURN_MS = 2000;
 
 /** What waits now, once the sessions are known; null before then. */
 export interface WaitingNow {
@@ -51,7 +50,7 @@ export interface WaitingAlertsOptions {
   hasFocus?: () => boolean;
   /**
    * Takes the operator to the first of `ids` that still waits. With none of them, `orNext` says
-   * whether to go to the next session that waits instead.
+   * whether to go to the next session that waits instead. Called only when the operator asks.
    */
   goTo?: (ids: readonly string[], orNext: boolean) => void;
 }
@@ -69,9 +68,8 @@ export class WaitingAlerts {
   #trayCount: number | null = null;
   #flashing = false;
   #goTo: (ids: readonly string[], orNext: boolean) => void;
-  /** The last alert told outside the window, until the operator comes back. */
+  /** The last alert told outside the window, until the tray takes the operator to it. */
   #told: { ids: readonly string[]; atMs: number } | null = null;
-  #wentAtMs = -Infinity;
 
   constructor(port: AlertPort, options: WaitingAlertsOptions = {}) {
     this.#port = port;
@@ -84,7 +82,7 @@ export class WaitingAlerts {
   start(target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window): () => void {
     const onFocus = () => this.#focused();
     target.addEventListener('focus', onFocus);
-    const stopTray = this.#port.onTrayWaiting?.(() => this.#goBack(true)) ?? (() => {});
+    const stopTray = this.#port.onTrayWaiting?.(() => this.#goBack()) ?? (() => {});
     return () => {
       target.removeEventListener('focus', onFocus);
       stopTray();
@@ -141,18 +139,15 @@ export class WaitingAlerts {
     void this.#port.notify(alert.title, alert.body).catch(() => undefined);
   }
 
-  /** The operator is back. `asked`: they chose the tray's "waiting for you", and go somewhere in any case. */
-  #goBack(asked: boolean): void {
-    const at = this.#now();
-    const told = this.#told && at - this.#told.atMs <= RETURN_MS ? this.#told.ids : null;
+  /** The operator chose the tray's "waiting for you": to what was told of just now, or else the next. */
+  #goBack(): void {
+    const told = this.#told && this.#now() - this.#told.atMs <= RETURN_MS ? this.#told.ids : null;
     this.#told = null;
-    if ((!told && !asked) || at - this.#wentAtMs < ONE_RETURN_MS) return;
-    this.#wentAtMs = at;
-    this.#goTo(told ?? [], asked);
+    this.#goTo(told ?? [], true);
   }
 
+  /** Only stops the flashing: what is in front is not changed by the window getting the focus. */
   #focused(): void {
-    this.#goBack(false);
     if (!this.#flashing) return;
     this.#flashing = false;
     this.#port.stopFlash();
