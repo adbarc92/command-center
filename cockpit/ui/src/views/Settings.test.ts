@@ -419,17 +419,22 @@ describe('Settings: appearance and holding keys', () => {
     expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'never' });
   });
 
-  it('opens sessions in their terminal unless told otherwise, and keeps the choice', async () => {
+  it('shows Claude sessions as chats in auto mode unless told otherwise, and keeps the choices', async () => {
     const { getByTestId } = render(Settings);
-    const group = getByTestId('open-in');
-    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['terminal', 'conversation']);
-    expect(choice(group, 'terminal').checked).toBe(true);
+    const group = getByTestId('show-as');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['chat', 'terminal']);
+    expect(choice(group, 'chat').checked).toBe(true);
     expect(within(group).getByRole('radio', { name: 'Terminal' })).toBe(choice(group, 'terminal'));
-    // A new session does not switch by itself: its conversation is only offered.
-    expect(group.textContent).toContain('A new session starts in its terminal; once it has answered, “Show conversation” is offered.');
-    await fireEvent.click(choice(group, 'conversation'));
-    expect(appConfig.value.ui.workbench).toMatchObject({ openIn: 'conversation' });
-    expect(choice(group, 'conversation').checked).toBe(true);
+    await fireEvent.click(choice(group, 'terminal'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ showAs: 'terminal' });
+    expect(choice(group, 'terminal').checked).toBe(true);
+
+    const modes = getByTestId('start-mode');
+    expect(within(modes).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['auto', 'plan', 'default', 'acceptEdits']);
+    for (const label of ['auto', 'plan', 'ask', 'accept edits']) expect(within(modes).getByRole('radio', { name: label })).toBeTruthy();
+    expect(choice(modes, 'auto').checked).toBe(true);
+    await fireEvent.click(choice(modes, 'default'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ startMode: 'default' });
   });
 });
 
@@ -497,7 +502,7 @@ describe('Settings: keyboard', () => {
     expect(listed.sort()).toEqual(COMMANDS.map((c) => c.id).sort());
     for (const { id, label } of COMMANDS) {
       expect(keyRow(id).querySelector('th')!.textContent).toContain(label);
-      const none = id === 'recent' || id === 'recentBack';
+      const none = id === 'recent' || id === 'recentBack' || id === 'toggleView';
       expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);
       expect(keyRow(id).textContent!.includes('None'), id).toBe(none);
     }

@@ -1,8 +1,9 @@
 // What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, the
-// colours, how much room things take, which keyboard jumps are held, the keys, what a session
-// running here opens in, and notifications. A view over the one config store, so every instance made
-// over the same store sees the same values; nothing is cached.
+// colours, how much room things take, which keyboard jumps are held, the keys, how Claude sessions
+// show and the mode they start in, and notifications. A view over the one config store, so every
+// instance made over the same store sees the same values; nothing is cached.
 
+import type { PermissionMode } from './sessions/chat-types';
 import { GUARD_MODES, type GuardMode } from './sessions/guard';
 import { keyMap, platformOf, readKeyPrefs, type Binding, type CommandId, type KeyPref, type KeyPrefs, type Platform } from './sessions/keys';
 import { clampFontSize, type ZoomStep } from './sessions/terminal';
@@ -19,9 +20,15 @@ export const DEFAULT_PALETTE: Palette = PALETTES[0];
 export type Density = 'comfortable' | 'compact';
 export const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
 
-/** What a session that runs here shows first: its terminal, or its conversation. */
-export type OpenIn = 'terminal' | 'conversation';
-export const OPEN_IN: readonly OpenIn[] = ['terminal', 'conversation'];
+/**
+ * How a Claude session shows: as a chat, or in its terminal. Where a session cannot be a chat, `chat`
+ * shows its conversation first, as the setting it replaces (`openIn: 'conversation'`) did.
+ */
+export type ShowAs = 'chat' | 'terminal';
+export const SHOW_AS: readonly ShowAs[] = ['chat', 'terminal'];
+
+/** The permission mode a chat starts in. */
+export const START_MODES: readonly PermissionMode[] = ['auto', 'plan', 'default', 'acceptEdits'];
 
 /** The part of the app's config store that preferences need. */
 export interface PreferencesPort {
@@ -57,7 +64,11 @@ export class Preferences {
   readonly palette: Palette = $derived.by(() => oneOf(this.#saved.palette, PALETTES, DEFAULT_PALETTE));
   readonly density: Density = $derived.by(() => oneOf(this.#saved.density, DENSITIES, 'comfortable'));
   readonly guard: GuardMode = $derived.by(() => oneOf(this.#saved.guard, GUARD_MODES, 'approval'));
-  readonly openIn: OpenIn = $derived.by(() => oneOf(this.#saved.openIn, OPEN_IN, 'terminal'));
+  readonly showAs: ShowAs = $derived.by(() => {
+    const { showAs, openIn } = this.#saved;
+    return oneOf(showAs, SHOW_AS, openIn === 'terminal' ? 'terminal' : 'chat');
+  });
+  readonly startMode: PermissionMode = $derived.by(() => oneOf(this.#saved.startMode, START_MODES, 'auto'));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
   /** Tell the operator, outside the window, when a session starts waiting for them. */
@@ -92,8 +103,12 @@ export class Preferences {
     this.#set({ guard });
   }
 
-  setOpenIn(openIn: OpenIn): void {
-    this.#set({ openIn });
+  setShowAs(showAs: ShowAs): void {
+    this.#set({ showAs });
+  }
+
+  setStartMode(startMode: PermissionMode): void {
+    this.#set({ startMode });
   }
 
   setNotifications(notifications: boolean): void {

@@ -71,7 +71,7 @@ export const initialAlerts: AlertState = { watchingSinceMs: null, waits: new Map
 /** Why a session waits, in one plain line. Never more than is known. */
 export function whyWaiting(s: Pick<Standing, 'need' | 'reported' | 'reason' | 'elsewhere'>): string {
   let why: string;
-  if (s.need === 'approval') why = s.reported ? 'Needs your answer to go on' : 'May need your approval to go on';
+  if (s.need === 'approval' || s.need === 'question') why = s.reported ? 'Needs your answer to go on' : 'May need your approval to go on';
   else if (s.reason.startsWith('No reply for a while')) why = 'Has not replied for a while';
   else why = 'Finished its turn';
   return s.elsewhere ? `${why}, in another window` : why;

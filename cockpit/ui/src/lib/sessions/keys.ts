@@ -29,6 +29,7 @@ export type CommandId =
   | 'details'
   | 'changes'
   | 'toggleView'
+  | 'toggleHost'
   | 'reply'
   | 'history'
   | 'split'
@@ -92,7 +93,15 @@ export const COMMANDS: readonly Command[] = [
     scope: 'sessions',
     chord: shifted('A'),
   },
-  { id: 'toggleView', label: 'Show the terminal, or the conversation', scope: 'sessions', chord: shifted('T') },
+  {
+    id: 'toggleHost',
+    label: 'Switch chat / terminal',
+    note: 'Where a session cannot be a chat, it shows its terminal or its conversation.',
+    scope: 'sessions',
+    chord: both('Ctrl+Shift+T'),
+  },
+  // Elsewhere Ctrl+Shift+T does this: it is the switch above.
+  { id: 'toggleView', label: 'Show the terminal, or the conversation', scope: 'sessions', chord: { mac: 'Meta+Shift+T', other: '' } },
   { id: 'reply', label: 'Write a reply', scope: 'sessions', chord: shifted('M') },
   { id: 'history', label: 'Search all history', scope: 'app', chord: shifted('Y') },
   { id: 'split', label: 'Split, or join', scope: 'sessions', chord: { mac: 'Meta+Backslash', other: 'Ctrl+Shift+Backslash' } },

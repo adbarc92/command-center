@@ -25,14 +25,19 @@
 //             them in order (attention.ts). Next and Return walk those that wait (walk.ts); back,
 //             forward and most-recent switching go by where the operator has been (trail.ts).
 // Views       A session with a terminal here shows that or its conversation (`shownView`). It starts
-//             with what the operator prefers (Settings, `prefs.openIn`): its terminal unless they
-//             chose conversations. Even then a new one starts with its terminal and only offers the
-//             other; one that was resumed or that this window came back to starts with its
+//             with what the operator prefers (Settings, `prefs.showAs`): its terminal unless they
+//             chose chats; then one that cannot be a chat shows its conversation. Even then a new
+//             one starts with its terminal and only offers the other; one that was resumed or that this window came back to starts with its
 //             conversation. Nothing but the operator's choice, kept per session, changes it while
 //             there is something to choose, and that choice wins over the preference.
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
 //             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
 //             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
+// Chats       On Windows, a Claude session shows as a chat (Settings, `prefs.showAs`) unless a
+//             terminal here runs it, the operator switched it to one, or its profile or folder cannot
+//             be a chat. Opening its tab starts nothing: the first send opens its channel, after
+//             asking, as a resume does, when it runs elsewhere. `hostOf` says whether a terminal or a
+//             chat of this app runs a session.
 
 import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
@@ -40,8 +45,10 @@ import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
+import { ChatChannel } from './chat.svelte';
+import type { ChatEnvelope } from './chat-types';
 import type { FileLink } from './file-links';
-import { claimantState, isClaudeProgram, pickUpArgs, type ClaimantState } from './handoffs';
+import { claimantState, isClaudeProgram, pickUpArgs, pickUpPrompt, type ClaimantState } from './handoffs';
 import {
   decodeBase64,
   displayHost,
@@ -181,6 +188,8 @@ export interface SessionsStoreOptions {
   config?: ConfigPort;
   /** Makes session and pty ids. Defaults to `crypto.randomUUID()`. */
   newId?: () => string;
+  /** Chats run on Windows only. Defaults to what the browser says it runs on. */
+  windows?: boolean;
 }
 
 /** What this view keeps under `config.ui.sessions`. */
@@ -216,6 +225,34 @@ export interface ResumePrompt {
   title: string;
   answer(resume: boolean): void;
 }
+
+/** A session whose turn is running, about to be switched between its chat and its terminal. */
+export interface SwitchPrompt {
+  sessionId: string;
+  title: string;
+  answer(go: boolean): void;
+}
+
+/** What of this app runs a session: a terminal (by pty id) or a chat (by channel id). */
+export interface SessionHost {
+  kind: 'pty' | 'chat';
+  id: string;
+  alive: boolean;
+}
+
+/** A Claude session shown as a chat. It has a channel from its first send on. */
+interface ChatHost {
+  channel: ChatChannel | null;
+  cwd: string;
+  profileId: string;
+  /** Started here and not sent to yet: there is no transcript to resume. */
+  fresh: boolean;
+  /** When it was started or opened, and when its channel last told its status. */
+  startedAtMs: number;
+  statusSinceMs: number;
+}
+
+const CARD_FIRST = 'Answer the card first.';
 
 interface OutputChunk {
   /** The stream position of the first byte. */
@@ -485,6 +522,8 @@ export class SessionsStore {
   readonly networkPrompt = $derived.by((): NetworkPrompt | null => this.#networkPrompts[0] ?? null);
   /** The question to put to the operator before a second process starts on a session. */
   readonly resumePrompt = $derived.by((): ResumePrompt | null => this.#resumePrompts[0] ?? null);
+  /** The question to put to the operator before a running turn is stopped to switch hosts. */
+  readonly switchPrompt = $derived.by((): SwitchPrompt | null => this.#switchPrompts[0] ?? null);
   /** The folder whose changes are open over the groups, and the tab they were opened from. */
   changes = $state.raw<ChangesTarget | null>(null);
   /** What agent processes report of themselves, by session id. Empty when nothing is known. */
@@ -559,12 +598,21 @@ export class SessionsStore {
   /** Hosts the operator has agreed to contact. Never saved. */
   #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
+  readonly #windows: boolean;
+  /** Claude sessions shown as chats, by session id. */
+  #chatHosts = $state.raw<ReadonlyMap<string, ChatHost>>(new Map());
+  /** Sessions whose chat could not be opened, and why. They are terminals until the app restarts. */
+  #noChat = $state.raw<ReadonlyMap<string, string>>(new Map());
+  /** Sessions the operator switched to their terminal. */
+  #inTerminal = $state.raw<ReadonlySet<string>>(new Set());
+  #switchPrompts = $state.raw<SwitchPrompt[]>([]);
 
   constructor(options: SessionsStoreOptions) {
     this.api = options.api;
     this.#clock = options.clock ?? systemClock;
     this.#config = options.config ?? appConfig;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
+    this.#windows = options.windows ?? (typeof navigator !== 'undefined' && /\bWindows\b/.test(navigator.userAgent));
     this.prefs = new Preferences(this.#config);
     this.now = this.#clock.now();
     this.dataNow = this.now;
@@ -600,29 +648,37 @@ export class SessionsStore {
     return hosts;
   });
 
-  readonly hostedIds = $derived.by(() => new Set(this.hostBySession.keys()));
-  readonly runningIds = $derived.by(
-    () => new Set([...this.hostBySession].filter(([, pty]) => pty.alive).map(([sessionId]) => sessionId)),
+  /** The chats with a channel, by session id. */
+  readonly chats: ReadonlyMap<string, ChatChannel> = $derived.by(
+    () => new Map([...this.#chatHosts].flatMap(([id, chat]) => (chat.channel ? [[id, chat.channel] as const] : []))),
   );
 
-  /** Rows for sessions started here that no scan has returned yet, built from their terminal. */
+  readonly hostedIds = $derived.by(() => new Set([...this.hostBySession.keys(), ...this.chats.keys()]));
+  readonly runningIds = $derived.by(
+    () =>
+      new Set([
+        ...[...this.hostBySession].filter(([, pty]) => pty.alive).map(([sessionId]) => sessionId),
+        ...this.chats.keys(),
+      ]),
+  );
+
+  /** Rows for sessions started here that no scan has returned yet, built from their terminal or chat. */
   readonly provisional = $derived.by(() => {
     const rows: SessionSummary[] = [];
-    for (const [sessionId, pty] of this.hostBySession) {
-      if (this.byId.has(sessionId)) continue;
+    const row = (id: string, profileId: string | null, projectDir: string, title: string | null, startedAtMs: number) =>
       rows.push({
-        id: sessionId,
-        source: this.profiles.find((p) => p.id === pty.profileId)?.source ?? '',
+        id,
+        source: this.profiles.find((p) => p.id === profileId)?.source ?? '',
         storeKey: '',
-        projectDir: this.live.get(sessionId)?.cwd || pty.cwd,
-        title: pty.title,
+        projectDir,
+        title,
         lastPrompt: null,
         gitBranch: null,
         model: null,
         permissionMode: null,
-        startedAtMs: pty.startedAtMs,
-        lastActivityMs: pty.startedAtMs,
-        fileMtimeMs: pty.startedAtMs,
+        startedAtMs,
+        lastActivityMs: startedAtMs,
+        fileMtimeMs: startedAtMs,
         fileSizeBytes: 0,
         lastEntry: null,
         lastStopReason: null,
@@ -630,6 +686,13 @@ export class SessionsStore {
         contextTokens: null,
         totalCostUsd: null,
       });
+    for (const [sessionId, pty] of this.hostBySession) {
+      if (this.byId.has(sessionId)) continue;
+      row(sessionId, pty.profileId, this.live.get(sessionId)?.cwd || pty.cwd, pty.title, pty.startedAtMs);
+    }
+    for (const [sessionId, chat] of this.#chatHosts) {
+      if (this.byId.has(sessionId) || this.hostBySession.has(sessionId)) continue;
+      row(sessionId, chat.profileId, chat.cwd, 'New session', chat.startedAtMs);
     }
     return rows;
   });
@@ -678,7 +741,7 @@ export class SessionsStore {
     const standings = new Map<string, Standing>();
     for (const s of this.sessions) {
       const quiet = quietMs(s, this.now) >= EXTERNAL_ACTIVE_MS;
-      if (quiet && !this.hostBySession.has(s.id) && !this.live.has(s.id)) continue;
+      if (quiet && !this.hostOf(s.id) && !this.live.has(s.id)) continue;
       standings.set(s.id, this.#standing(s.id));
     }
     for (const s of this.provisional) standings.set(s.id, this.#standing(s.id));
@@ -722,7 +785,7 @@ export class SessionsStore {
       if (!s.section) continue;
       const f = at(this.folderOf(s.id));
       f[s.section]++;
-      if (s.section === 'waiting' && s.need === 'approval') f.approvals++;
+      if (s.section === 'waiting' && (s.need === 'approval' || s.need === 'question')) f.approvals++;
     }
     for (const t of this.terminals) if (t.alive) at(t.cwd).idle++;
     return folders;
@@ -776,11 +839,14 @@ export class SessionsStore {
     const summary = this.byId.get(sessionId) ?? null;
     const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live);
     const setAside = this.#aside.get(sessionId);
+    const chat = this.#chatOf(sessionId);
     return standingOf({
       id: sessionId,
       summary,
-      pty,
+      // A chat runs here as a terminal does.
+      pty: chat ? { alive: true, startedAtMs: chat.startedAtMs } : pty,
       live,
+      question: chat?.channel?.pending[0]?.kind === 'question',
       status,
       elsewhere: this.runningElsewhere(sessionId),
       asideAtMs: setAside !== undefined && staysAside(setAside, status.status, summary, live) ? setAside : null,
@@ -806,7 +872,7 @@ export class SessionsStore {
   /** The folder a session runs in; '' when that is not recorded. */
   folderOf(sessionId: string): string {
     const recorded = this.byId.get(sessionId)?.projectDir || this.live.get(sessionId)?.cwd;
-    return recorded || (this.hostBySession.get(sessionId)?.cwd ?? '');
+    return recorded || (this.hostBySession.get(sessionId)?.cwd ?? this.#chatHosts.get(sessionId)?.cwd ?? '');
   }
 
   readonly #folderNames = $derived.by(() => new Map(this.groups.map((g) => [g.key, g.name])));
@@ -863,7 +929,7 @@ export class SessionsStore {
     if (!tab.pty) return 'conversation';
     const chosen = this.#views.get(tab.sessionId);
     if (this.#terminalFirst.has(tab.pty.ptyId) || chosen === 'terminal') return 'terminal';
-    if (chosen === undefined && this.prefs.openIn === 'terminal') return 'terminal';
+    if (chosen === undefined && this.prefs.showAs === 'terminal') return 'terminal';
     // Before the first scan there is nothing to read yet, and no terminal that would give way to it.
     return this.canConverse(key) || !this.ready ? 'conversation' : 'terminal';
   }
@@ -874,7 +940,7 @@ export class SessionsStore {
     if (tab?.kind !== 'session' || !tab.pty || !this.#terminalFirst.has(tab.pty.ptyId)) return false;
     const chosen = this.#views.get(tab.sessionId);
     // Who prefers terminals is not pointed elsewhere, unless they chose this one's conversation.
-    if (this.prefs.openIn === 'terminal' && chosen !== 'conversation') return false;
+    if (this.prefs.showAs === 'terminal' && chosen !== 'conversation') return false;
     return chosen !== 'terminal' && this.canConverse(key);
   }
 
@@ -931,6 +997,8 @@ export class SessionsStore {
   }
 
   #host(sessionId: string, pty: PtyInfo | null | undefined): HostState {
+    const chat = this.#chatOf(sessionId);
+    if (chat) return { hostedHere: true, alive: true, startedAtMs: chat.startedAtMs };
     return {
       hostedHere: !!pty,
       alive: !!pty?.alive,
@@ -939,10 +1007,21 @@ export class SessionsStore {
     };
   }
 
-  /** What the process running a session reports, unless that process has ended here since. */
+  /**
+   * What the process running a session reports, unless that process has ended here since. A chat's
+   * channel says it itself: a card pending is waiting for the operator, as a terminal's prompt is.
+   */
   #liveOf(sessionId: string, pty: PtyInfo | null | undefined): LiveSession | null {
+    const chat = this.#chatOf(sessionId);
+    if (chat?.channel) {
+      const { channel, cwd, statusSinceMs } = chat;
+      const status = channel.pending.length > 0 ? 'waiting' : channel.status === 'running' ? 'busy' : 'idle';
+      return { sessionId, status, statusSinceMs, cwd, entrypoint: null, ptyId: null, hostKind: 'chat' };
+    }
     const live = this.live.get(sessionId);
     if (!live) return null;
+    // A chat of this app's that it no longer holds has been closed.
+    if (live.hostKind === 'chat') return null;
     if (pty?.alive || live.ptyId === null) return live;
     const ended = this.ptys.some((p) => p.ptyId === live.ptyId && !p.alive) || this.#gone.has(live.ptyId);
     return ended ? null : live;
@@ -959,13 +1038,60 @@ export class SessionsStore {
     );
   }
 
-  /** True while a session that no terminal here is running seems to be running all the same. */
+  /** True while a session that no terminal or chat here is running seems to be running all the same. */
   runningElsewhere(sessionId: string): boolean {
     const pty = this.hostBySession.get(sessionId);
-    if (pty?.alive) return false;
+    if (this.hostOf(sessionId)?.alive) return false;
     if (this.#liveOf(sessionId, pty)) return true;
     const summary = this.byId.get(sessionId);
     return !!summary && writtenElsewhere(summary, this.#host(sessionId, pty), this.now);
+  }
+
+  /** What of this app runs a session: its running terminal, its chat, or the terminal it ended in. */
+  hostOf(sessionId: string): SessionHost | null {
+    const pty = this.hostBySession.get(sessionId);
+    if (pty?.alive) return { kind: 'pty', id: pty.ptyId, alive: true };
+    const channel = this.#chatHosts.get(sessionId)?.channel;
+    if (channel) return { kind: 'chat', id: channel.channelId, alive: true };
+    return pty ? { kind: 'pty', id: pty.ptyId, alive: false } : null;
+  }
+
+  /** The chat that runs a session here; none while a terminal here does. */
+  #chatOf(sessionId: string): ChatHost | null {
+    const chat = this.#chatHosts.get(sessionId);
+    return chat?.channel && !this.hostBySession.get(sessionId)?.alive ? chat : null;
+  }
+
+  /** A session's chat channel, once its first message has opened one. */
+  chatFor(sessionId: string): ChatChannel | null {
+    return this.#chatHosts.get(sessionId)?.channel ?? null;
+  }
+
+  /** Whether a tab shows its session as a chat. */
+  showsChat(key: string): boolean {
+    if (!key.startsWith('s:')) return false;
+    const sessionId = key.slice(2);
+    if (this.hostBySession.get(sessionId)?.alive) return false;
+    if (this.#chatHosts.has(sessionId)) return true;
+    if (this.#inTerminal.has(sessionId) || this.#noChat.has(sessionId)) return false;
+    const summary = this.byId.get(sessionId);
+    const profile = summary ? this.resumeProfile(summary) : null;
+    return !!summary && this.#wantsChat(profile) && this.#chatRefusal(profile!, summary.projectDir) === null;
+  }
+
+  /** Sessions of this profile are to be chats, as far as the operator and the platform go. */
+  #wantsChat(profile: LaunchProfile | null): boolean {
+    return this.#windows && this.prefs.showAs === 'chat' && profile?.source === 'claude-code';
+  }
+
+  /** Why a chat cannot be opened with this profile in this folder; null when nothing here says so. */
+  #chatRefusal(profile: LaunchProfile, cwd: string): string | null {
+    // As the backend's `chat_args`: the chat sets the session's id itself, and takes no other argument.
+    const own = ['--session-id', '--resume', '{sessionId}'];
+    const other = [...profile.newArgs, ...(profile.resumeArgs ?? [])].find((arg) => !own.includes(arg));
+    if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    if (networkHost(cwd) !== null) return 'This folder is on another computer, so it opens in the terminal.';
+    return null;
   }
 
   profile(id: string | null | undefined): LaunchProfile | null {
@@ -990,10 +1116,19 @@ export class SessionsStore {
     }
     const sessionId = key.slice(2);
     const summary = this.byId.get(sessionId) ?? null;
-    const pty = this.hostBySession.get(sessionId) ?? null;
+    let pty = this.hostBySession.get(sessionId) ?? null;
+    // A terminal that has ended gives way to the chat the session now is.
+    if (pty && !pty.alive && this.showsChat(key)) pty = null;
+    const chat = this.#chatHosts.has(sessionId);
     // Before the first scan a restored tab has neither; keep it, with a neutral title.
-    if (!summary && !pty && this.ready) return null;
-    const title = summary ? sessionTitle(summary) : pty ? sessionTitle({ title: pty.title, lastPrompt: null }) : 'Session';
+    if (!summary && !pty && !chat && this.ready) return null;
+    const title = summary
+      ? sessionTitle(summary)
+      : pty
+        ? sessionTitle({ title: pty.title, lastPrompt: null })
+        : chat
+          ? 'New session'
+          : 'Session';
     return { kind: 'session', key, sessionId, title, summary, pty };
   }
 
@@ -1006,6 +1141,7 @@ export class SessionsStore {
     this.#unsubs.push(
       this.api.onPtyData((e) => this.#onData(e)),
       this.api.onPtyExit((e) => this.#onExit(e)),
+      this.api.onChatEvent((e) => this.#onChat(e)),
     );
     if (typeof document !== 'undefined') {
       const onVisibility = () => {
@@ -1031,6 +1167,7 @@ export class SessionsStore {
     } catch (err) {
       this.scanError = `Could not list this app's terminals: ${errorText(err)}`;
     }
+    await this.#adoptChats();
     if (this.#stopped) return;
 
     this.#pollHandle = this.#clock.setInterval(() => void this.poll(), POLL_MS);
@@ -1046,7 +1183,7 @@ export class SessionsStore {
     this.#pollHandle = this.#tickHandle = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
-    for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts]) prompt.answer(false);
+    for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts, ...this.#switchPrompts]) prompt.answer(false);
   }
 
   /**
@@ -1652,10 +1789,27 @@ export class SessionsStore {
     if (!profile) throw new Error('That launch profile no longer exists. Pick another one.');
     const cwd = normalizePath(opts.cwd);
     const at = this.#mark();
+    const refused = this.#wantsChat(profile) ? this.#chatRefusal(profile, cwd) : null;
+    if (this.#wantsChat(profile) && refused === null) {
+      // A chat: nothing starts until its first message.
+      const sessionId = this.#newId();
+      const now = this.#clock.now();
+      this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, fresh: true, startedAtMs: now, statusSinceMs: now });
+      this.#unhide(cwd);
+      this.#openStarted(sessionTab(sessionId), at);
+      return sessionId;
+    }
     if (!opts.picked && !(await this.#mayUseFolder(cwd))) {
       throw new Error(`the folder is on ${displayHost(networkHost(cwd) ?? cwd)}, and connecting to it was not allowed.`);
     }
     const sessionId = profile.source ? this.#newId() : null;
+    const info = await this.#spawnNew(profile, cwd, sessionId, opts.args, at);
+    if (refused !== null) this.tabErrors = { ...this.tabErrors, [this.#tabOf(info)]: refused };
+    return sessionId;
+  }
+
+  /** Starts a new session, or a plain terminal, in a terminal here and opens its tab. */
+  async #spawnNew(profile: LaunchProfile, cwd: string, sessionId: string | null, args: StartOptions['args'], at: Mark): Promise<PtyInfo> {
     if (sessionId) this.#launching.add(sessionId);
     let info: PtyInfo;
     this.#markUses(at);
@@ -1663,7 +1817,7 @@ export class SessionsStore {
       info = await this.#spawn({
         cwd,
         program: profile.program,
-        args: (opts.args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
+        args: (args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
         env: profile.env,
         sessionId,
         profileId: profile.id,
@@ -1676,7 +1830,151 @@ export class SessionsStore {
     if (sessionId) this.#firstTurn = new Set([...this.#firstTurn, info.ptyId]);
     this.#unhide(cwd);
     this.#openStarted(this.#tabOf(info), at);
-    return sessionId;
+    return info;
+  }
+
+  // ── chats ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Sends a message from a chat tab. The first one opens the session's channel: after asking, as a
+   * resume does, when its process says it runs elsewhere. Rejects when the message was not sent.
+   * Where no chat can be opened, the session is a terminal from then on, with the reason in its tab.
+   */
+  async sendFromChat(sessionId: string, text: string): Promise<void> {
+    const open = this.chatFor(sessionId);
+    if (open) return open.send(text);
+    const at = this.#mark();
+    const chat = this.#chatHosts.get(sessionId);
+    const summary = this.byId.get(sessionId);
+    const profile = chat ? this.profile(chat.profileId) : summary ? this.resumeProfile(summary) : null;
+    const cwd = chat?.cwd || normalizePath(summary?.projectDir ?? '');
+    if (!profile || !cwd) throw new Error('This session cannot be opened as a chat.');
+    if (summary && this.#liveOf(sessionId, this.hostBySession.get(sessionId)) && !(await this.#askToResume(summary))) {
+      throw new Error('Not sent: the session is running in another window.');
+    }
+    const fresh = !!chat?.fresh;
+    const channelId = this.#newId();
+    try {
+      const permissionMode = this.prefs.startMode;
+      await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
+    } catch (err) {
+      return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
+    }
+    const channel = new ChatChannel(this.api, sessionId, channelId);
+    try {
+      await channel.attach();
+    } catch (err) {
+      void this.api.chatClose(channelId).catch(() => undefined);
+      throw err;
+    }
+    const now = this.#clock.now();
+    this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
+    this.#keepAside(sessionId, null);
+    await channel.send(text);
+  }
+
+  /** No chat could be opened: the session is a terminal. A new one starts in one, told what was written. */
+  async #refuseChat(
+    sessionId: string,
+    reason: string,
+    { profile, cwd, fresh, text, at }: { profile: LaunchProfile; cwd: string; fresh: boolean; text: string; at: Mark },
+  ): Promise<void> {
+    this.#noChat = new Map([...this.#noChat, [sessionId, reason]]);
+    this.#dropChat(sessionId);
+    this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };
+    if (!fresh) throw new Error(reason);
+    const told = (p: LaunchProfile, vars: ArgVars) => [...substituteArgs(p.newArgs, vars), ...(isClaudeProgram(p.program) ? [text] : [])];
+    await this.#spawnNew(profile, cwd, sessionId, told, at);
+  }
+
+  /** Whether Ctrl+Shift+T can switch this session between its chat and its terminal. */
+  canSwitchHost(sessionId: string): boolean {
+    const summary = this.byId.get(sessionId);
+    const profile = this.profileOf(sessionId);
+    if (!summary || !this.#wantsChat(profile) || this.#noChat.has(sessionId)) return false;
+    if (this.hostOf(sessionId)?.alive) return this.#chatRefusal(profile!, summary.projectDir) === null;
+    return this.showsChat(sessionTab(sessionId));
+  }
+
+  /**
+   * Switches a session between its chat and its terminal: closes the one, and resumes in the other.
+   * A chat resumes with its next message. Refused while a card waits for an answer, and asked about
+   * while a turn runs. Resolves to what to tell the operator, or null.
+   */
+  async toggleHost(sessionId: string): Promise<string | null> {
+    if (!this.canSwitchHost(sessionId)) return null;
+    const host = this.hostOf(sessionId);
+    const channel = this.chatFor(sessionId);
+    if (channel && channel.pending.length > 0) return CARD_FIRST;
+    const running = channel ? channel.status === 'running' : this.statusOf(sessionId).status === 'working';
+    if (running && !(await this.#askToSwitch(sessionId))) return null;
+    if (host?.kind === 'pty' && host.alive) {
+      this.#inTerminal = without(this.#inTerminal, sessionId);
+      await this.endSession(host.id);
+      return null;
+    }
+    if (channel) await channel.close();
+    this.#dropChat(sessionId);
+    this.#inTerminal = new Set([...this.#inTerminal, sessionId]);
+    const views = new Map(this.#views);
+    views.delete(sessionId);
+    this.#views = new Map([...views, [sessionId, 'terminal'] as const].slice(-VIEWS_MAX));
+    await this.resume(sessionId);
+    return null;
+  }
+
+  #askToSwitch(sessionId: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const prompt: SwitchPrompt = {
+        sessionId,
+        title: this.titleOf(sessionId),
+        answer: (go) => {
+          this.#switchPrompts = this.#switchPrompts.filter((p) => p !== prompt);
+          resolve(go);
+        },
+      };
+      this.#switchPrompts = [...this.#switchPrompts, prompt];
+    });
+  }
+
+  #setChat(sessionId: string, chat: ChatHost): void {
+    this.#chatHosts = new Map([...this.#chatHosts, [sessionId, chat]]);
+  }
+
+  #dropChat(sessionId: string): void {
+    if (!this.#chatHosts.has(sessionId)) return;
+    const hosts = new Map(this.#chatHosts);
+    hosts.delete(sessionId);
+    this.#chatHosts = hosts;
+  }
+
+  /** What the store follows of a chat's events: since when its status is, and the session it is on. */
+  #onChat({ channelId, event }: ChatEnvelope): void {
+    const found = [...this.#chatHosts].find(([, chat]) => chat.channel?.channelId === channelId);
+    if (!found) return;
+    const [sessionId, chat] = found;
+    if (event.type === 'status') this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
+    if (event.type !== 'sessionChanged' || event.sessionId === sessionId) return;
+    // After /clear the chat goes on in a new session; its tab goes with it.
+    this.#dropChat(sessionId);
+    this.#setChat(event.sessionId, chat);
+    this.#moveTabs(new Map([[sessionTab(sessionId), sessionTab(event.sessionId)]]));
+  }
+
+  /** Takes back the chats that were open before the window was reloaded. */
+  async #adoptChats(): Promise<void> {
+    if (!this.#windows) return;
+    try {
+      for (const { channelId, sessionId } of await this.api.chatsList()) {
+        if (this.#chatHosts.has(sessionId)) continue;
+        const channel = new ChatChannel(this.api, sessionId, channelId);
+        await channel.attach();
+        const now = this.#clock.now();
+        this.#setChat(sessionId, { channel, cwd: '', profileId: '', fresh: false, startedAtMs: now, statusSinceMs: now });
+      }
+    } catch {
+      // Those not taken back are opened again by their next message.
+    }
   }
 
   // ── handoffs ───────────────────────────────────────────────────────────────
@@ -1781,6 +2079,7 @@ export class SessionsStore {
       tag: `handoff:${h.id}`,
       args: (p, vars) => pickUpArgs(p, vars, h.file),
     });
+    if (sessionId && this.#chatHosts.get(sessionId)?.fresh) await this.sendFromChat(sessionId, pickUpPrompt(h.file, sessionId));
     if (sessionId && isClaudeProgram(profile.program)) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
   }
 
@@ -1858,7 +2157,8 @@ export class SessionsStore {
     const at = this.#mark();
     this.#clearTabError(key);
     if (!summary) return fail('This session has no transcript yet, so there is nothing to resume.');
-    if (this.hostBySession.get(sessionId)?.alive) return this.#openTab(key);
+    // A chat resumes with its next message.
+    if (this.hostBySession.get(sessionId)?.alive || this.showsChat(key)) return this.#openTab(key);
     const profile = this.resumeProfile(summary);
     if (!profile?.resumeArgs) {
       return fail('No launch profile can resume this session. Add one with resume arguments in Settings.');
@@ -1888,6 +2188,8 @@ export class SessionsStore {
       this.#unhide(cwd);
       this.#keepAside(sessionId, null);
       this.#openStarted(key, at);
+      const refused = this.#wantsChat(profile) ? this.#chatRefusal(profile, cwd) : null;
+      if (refused !== null) fail(refused);
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -1954,6 +2256,8 @@ export class SessionsStore {
   /** Closes a tab. A running session stays running and listed; an ended terminal is forgotten. */
   closeTab(key: string, opts: ByPointer = {}): void {
     const view = this.tabViews.find((t) => t.key === key);
+    // A chat that was never sent to was never a session.
+    if (key.startsWith('s:') && this.#chatHosts.get(key.slice(2))?.fresh) this.#dropChat(key.slice(2));
     this.#removeTab(key, opts);
     this.#clearTabError(key);
     if (view?.pty && !view.pty.alive) void this.forget(view.pty.ptyId);

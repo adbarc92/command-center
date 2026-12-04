@@ -22,16 +22,17 @@ describe('preferences', () => {
       null,
       'x',
       [],
-      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', openIn: 'both', notifications: 'no', notifyOnlyInBackground: 0 },
+      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', showAs: 'both', startMode: 'yolo', notifications: 'no', notifyOnlyInBackground: 0 },
     ]) {
       const { prefs } = await prefsOver({ workbench });
-      expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs, prefs.openIn]).toEqual([
+      expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs, prefs.showAs, prefs.startMode]).toEqual([
         'system',
         'ink',
         'comfortable',
         'approval',
         {},
-        'terminal',
+        'chat',
+        'auto',
       ]);
       expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([true, true]);
     }
@@ -43,7 +44,8 @@ describe('preferences', () => {
     prefs.setPalette('plum');
     prefs.setDensity('compact');
     prefs.setGuard('every');
-    prefs.setOpenIn('conversation');
+    prefs.setShowAs('terminal');
+    prefs.setStartMode('plan');
     prefs.setKey('switcher', { terminal: true });
     prefs.setKey('switcher', { chord: 'Ctrl+Shift+K' });
     prefs.setNotifications(false);
@@ -57,22 +59,38 @@ describe('preferences', () => {
         palette: 'plum',
         density: 'compact',
         guard: 'every',
-        openIn: 'conversation',
+        showAs: 'terminal',
+        startMode: 'plan',
         keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } },
         notifications: false,
         notifyOnlyInBackground: false,
       },
     });
-    expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.openIn, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual([
+    expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.showAs, prefs.startMode, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual([
       'light',
       'plum',
       'compact',
       'every',
-      'conversation',
+      'terminal',
+      'plan',
       'Ctrl+Shift+K',
       true,
     ]);
     expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([false, false]);
+  });
+
+  it('openIn conversation migrates to showAs chat', async () => {
+    for (const [openIn, showAs] of [
+      ['conversation', 'chat'],
+      ['terminal', 'terminal'],
+      ['both', 'chat'],
+    ]) {
+      const { prefs } = await prefsOver({ workbench: { openIn } });
+      expect(prefs.showAs, openIn).toBe(showAs);
+    }
+    // A choice made since wins over the old one.
+    const { prefs } = await prefsOver({ workbench: { openIn: 'terminal', showAs: 'chat' } });
+    expect(prefs.showAs).toBe('chat');
   });
 
   it('keep the terminal font size the operator zoomed to, between 9 and 24 pixels', async () => {

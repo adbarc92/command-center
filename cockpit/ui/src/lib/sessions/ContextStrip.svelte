@@ -92,7 +92,7 @@
             class="ui-btn small"
             class:ghost={!offered}
             class:primary={offered}
-            title={`${label} (${store.prefs.chord('toggleView')})`}
+            title={`${label} (${store.prefs.chord('toggleView') || store.prefs.chord('toggleHost')})`}
             onclick={switchView}
           >
             <span class="icon">

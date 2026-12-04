@@ -11,7 +11,9 @@
   // A session that runs here has both in the same rectangle. Its terminal is laid out also under the
   // conversation, so that it is never resized by which of them is shown.
   import { onMount, tick, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
+  import ChatView from '../lib/sessions/chat/ChatView.svelte';
   import Conversation from '../lib/sessions/Conversation.svelte';
   import ChangesView from '../lib/sessions/ChangesView.svelte';
   import CycleList from '../lib/sessions/CycleList.svelte';
@@ -129,7 +131,7 @@
     return () => observer.disconnect();
   });
 
-  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
+  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
   $effect(() => {
     workbench.asking = asking;
   });
@@ -267,11 +269,16 @@
   }
   let recent: string[] = [];
   const seenSummary = new Map<string, SessionSummary>();
+  /** What is written in each chat and not sent, by tab. */
+  const drafts = new SvelteMap<string, string>();
   const transcripts = $derived.by(() => {
     const open = new Map<string, SessionSummary>();
     for (const t of store?.tabViews ?? []) {
+      if (t.kind !== 'session') continue;
+      // A new chat has no transcript yet.
+      const summary = t.summary ?? (store!.showsChat(t.key) ? store!.provisional.find((p) => p.id === t.sessionId) : undefined);
       // Under its terminal it is kept as well.
-      if (t.kind === 'session' && t.summary && (!t.pty || store!.canConverse(t.key))) open.set(t.key, t.summary);
+      if (summary && (!t.pty || store!.canConverse(t.key))) open.set(t.key, summary);
     }
     const fronts = [...byTab.keys()].filter((key) => open.has(key) && store!.shownView(key) === 'conversation');
     recent = recent.filter((key) => !fronts.includes(key) && open.has(key));
@@ -360,6 +367,18 @@
       run: ({ pointer }) => {
         const { key } = sessionInFront()!;
         showView(key, store!.shownView(key) === 'terminal' ? 'conversation' : 'terminal', { pointer });
+      },
+    },
+    toggleHost: {
+      can: () => {
+        const tab = sessionInFront();
+        return !!tab && (store!.canSwitchHost(tab.sessionId) || canToggleView());
+      },
+      run: (context) => {
+        const { sessionId } = sessionInFront()!;
+        if (!store!.canSwitchHost(sessionId)) return handlers.toggleView!.run(context);
+        actionError = null;
+        void store!.toggleHost(sessionId).then((said) => (actionError = said));
       },
     },
     reply: { can: () => replyBox() !== null, run: () => replyBox()?.focus() },
@@ -618,15 +637,30 @@
               onslotfocus(e, t.group);
             }}
           >
-            <Conversation
-              {store}
-              summary={t.summary}
-              key={t.key}
-              {pty}
-              error={store.tabErrors[t.key] ?? null}
-              place={placeOf(t.summary.id)}
-              onterminal={pty ? (by) => showView(t.key, 'terminal', by) : undefined}
-            />
+            {#if store.showsChat(t.key)}
+              {@const sessionId = t.key.slice(2)}
+              <ChatView
+                {store}
+                summary={t.summary}
+                key={t.key}
+                channel={store.chatFor(sessionId)}
+                error={store.tabErrors[t.key] ?? null}
+                place={placeOf(t.summary.id)}
+                startMode={store.prefs.startMode}
+                onsend={(text) => store!.sendFromChat(sessionId, text)}
+                bind:text={() => drafts.get(t.key) ?? '', (text) => drafts.set(t.key, text)}
+              />
+            {:else}
+              <Conversation
+                {store}
+                summary={t.summary}
+                key={t.key}
+                {pty}
+                error={store.tabErrors[t.key] ?? null}
+                place={placeOf(t.summary.id)}
+                onterminal={pty ? (by) => showView(t.key, 'terminal', by) : undefined}
+              />
+            {/if}
           </div>
         {/each}
 
@@ -680,7 +714,7 @@
                 {/if}
               </div>
             </div>
-          {:else if tab.kind === 'session' && !tab.summary && store.shownView(tab.key) === 'conversation'}
+          {:else if tab.kind === 'session' && !tab.summary && store.shownView(tab.key) === 'conversation' && !store.showsChat(tab.key)}
             <p class="slot loading ui-subtle" style={slotStyle(group)}>Reading sessions…</p>
           {/if}
         {/each}
@@ -748,7 +782,18 @@
       {/key}
     {/if}
 
-    {#if store.resumePrompt}
+    {#if store.switchPrompt}
+      {@const prompt = store.switchPrompt}
+      {#key prompt}
+        <Modal title="Stop the turn to switch?" onclose={() => prompt.answer(false)}>
+          <p class="confirm">“<bdi>{prompt.title}</bdi>” is working. Switching stops the current turn.</p>
+          <div class="row end">
+            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
+            <button type="button" class="ui-btn danger" onclick={() => prompt.answer(true)}>Switch</button>
+          </div>
+        </Modal>
+      {/key}
+    {:else if store.resumePrompt}
       {@const prompt = store.resumePrompt}
       {#key prompt}
         <Modal title="Already running in another window" onclose={() => prompt.answer(false)}>

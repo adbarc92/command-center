@@ -641,11 +641,11 @@ describe('before anything has been read', () => {
   });
 });
 
-describe('for an operator who keeps the default, terminals', () => {
+describe('for an operator who prefers terminals', () => {
   it('a session this window came back to shows its terminal, which can still be switched', async () => {
-    await mount({}, {});
+    await mount({}, { ui: { workbench: { showAs: 'terminal' } } });
     await openKept('turn');
-    expect(store().prefs.openIn).toBe('terminal');
+    expect(store().prefs.showAs).toBe('terminal');
     expect(shows('turn')).toEqual(BARE);
     await click(strip().getByRole('button', { name: 'Show conversation' }));
     await settle();

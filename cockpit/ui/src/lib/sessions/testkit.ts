@@ -4,7 +4,7 @@
 
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
-import type { AnswerOutcome, ChatEnvelope, ChatEvent, ChatSnapshot } from './chat-types';
+import type { AnswerOutcome, ChatEnvelope, ChatEvent, ChatOpenRequest, ChatSnapshot } from './chat-types';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
 import type { FindResult, TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize, TerminalTheme } from './terminal';
@@ -180,6 +180,7 @@ export interface FakeApi extends SessionsApi {
   changesImpl: (folder: string) => Promise<GitChanges>;
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
   openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
+  chatOpenImpl: (req: ChatOpenRequest) => Promise<void>;
   chatSendImpl: (channelId: string, uuid: string, text: string) => Promise<void>;
   chatAnswerImpl: () => Promise<AnswerOutcome>;
   attachImpl: (channelId: string) => Promise<ChatSnapshot>;
@@ -243,6 +244,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       return structuredClone(diff);
     },
     openImpl: async () => ({ with: 'editor', note: null }),
+    chatOpenImpl: async () => {},
     chatSendImpl: async () => {},
     chatAnswerImpl: async () => 'ok',
     attachImpl: async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] }),
@@ -335,8 +337,9 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       exitHandlers.add(handler);
       return () => exitHandlers.delete(handler);
     },
-    async chatOpen(req) {
+    chatOpen(req) {
       chatCall('chatOpen', req);
+      return api.chatOpenImpl(req);
     },
     chatSend(channelId, uuid, text) {
       chatCall('chatSend', channelId, uuid, text);

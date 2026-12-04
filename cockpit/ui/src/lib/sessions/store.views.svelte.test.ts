@@ -468,13 +468,13 @@ describe('writing to a terminal', () => {
   });
 });
 
-describe('for an operator who prefers terminals, as is the default', () => {
-  const terminals: Partial<AppConfig> = { ui: { workbench: {} } };
-  const plus = (sessions: Record<string, unknown>): Partial<AppConfig> => ({ ui: { workbench: {}, sessions } });
+describe('for an operator who prefers terminals', () => {
+  const terminals: Partial<AppConfig> = { ui: { workbench: { showAs: 'terminal' } } };
+  const plus = (sessions: Record<string, unknown>): Partial<AppConfig> => ({ ui: { workbench: { showAs: 'terminal' }, sessions } });
 
   it('a session that was resumed shows its terminal, and offers nothing', async () => {
     const { store } = await start({ sessions: [summary({ id: 'past' })], config: terminals });
-    expect(store.prefs.openIn).toBe('terminal');
+    expect(store.prefs.showAs).toBe('terminal');
     // Not running here, there is only its conversation.
     expect(says(store, 's:past')).toEqual(['conversation', true, false]);
     await store.resume('past');
@@ -512,7 +512,7 @@ describe('for an operator who prefers terminals, as is the default', () => {
   it('changing the preference changes what sessions without a choice show', async () => {
     const { store } = await start({ ...both(attached('a'), attached('b')), config: plus({ views: { a: 'terminal' } }) });
     expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['terminal', 'terminal']);
-    store.prefs.setOpenIn('conversation');
+    store.prefs.setShowAs('chat');
     expect([store.shownView('s:a'), store.shownView('s:b')]).toEqual(['terminal', 'conversation']);
   });
 

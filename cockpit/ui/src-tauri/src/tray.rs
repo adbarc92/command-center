@@ -26,6 +26,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::agent_host::channels::Channels;
 use crate::pty::PtyHost;
 use crate::recovery;
 
@@ -93,8 +94,12 @@ pub async fn tray_set_waiting(app: AppHandle, count: usize) {
     refresh(&app);
 }
 
+/// Running terminals, and the chats that quitting would cut off: a turn running or a card pending.
 fn live_sessions(app: &AppHandle) -> usize {
-    app.state::<Arc<PtyHost>>().live_count()
+    let chats = app
+        .try_state::<Arc<Channels>>()
+        .map_or(0, |chats| chats.busy_count());
+    app.state::<Arc<PtyHost>>().live_count() + chats
 }
 
 /// Builder hook: keep the app alive behind a tray icon when the main window is closed while

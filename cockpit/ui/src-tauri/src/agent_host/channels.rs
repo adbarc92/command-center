@@ -37,6 +37,9 @@ const SWEEP_EVERY: Duration = Duration::from_secs(60);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const STOPPED: &str = "The chat helper has stopped. Send a message to start it again.";
+/// What the failure band says of a turn the helper's crash cut short, with no card pending.
+const HELPER_STOPPED_MID_TURN: &str =
+    "The chat helper stopped in the middle of the turn. Send a message to continue.";
 const NOT_RUNNING: &str = "The chat is not running. Send a message first.";
 
 /// What the bridge needs of a running helper. [`super::HelperProcess`] is the real one.
@@ -759,6 +762,16 @@ impl Channels {
         list
     }
 
+    /// The chats with a turn running or a card pending: what quitting would cut off.
+    pub fn busy_count(&self) -> usize {
+        let state = self.lock();
+        state
+            .channels
+            .values()
+            .filter(|channel| channel.status() != ChatStatus::Idle)
+            .count()
+    }
+
     /// Each chat's `claude` processes, and the chat's id.
     pub fn live_pids(&self) -> Vec<(u32, String)> {
         let state = self.lock();
@@ -905,7 +918,26 @@ impl Channels {
         state.closing.clear();
         fail_queries(&mut state.queries, None, STOPPED);
         for channel in state.channels.values_mut() {
+            let mid_turn = channel.running;
+            let waiting = !channel.requests.is_empty();
             channel.withdraw_all(&*self.emit, WithdrawReason::HelperRestarted);
+            if mid_turn {
+                // A withdrawn card already tells the failure band that the turn stopped.
+                if !waiting {
+                    channel.emit(
+                        &*self.emit,
+                        ChatEvent::Error {
+                            message: HELPER_STOPPED_MID_TURN.into(),
+                        },
+                    );
+                }
+                channel.emit(
+                    &*self.emit,
+                    ChatEvent::Closed {
+                        reason: "error".into(),
+                    },
+                );
+            }
             channel.requeue_held(&*self.emit);
             channel.put_away();
             channel.sync_status(&*self.emit);
@@ -1604,6 +1636,10 @@ mod tests {
             fake.events("a"),
             [
                 withdrawn("r1", WithdrawReason::HelperRestarted),
+                // Mid-turn. The withdrawn card already says the turn stopped while waiting.
+                ChatEvent::Closed {
+                    reason: "error".into()
+                },
                 ChatEvent::Status {
                     status: ChatStatus::Idle,
                     mode: PermissionMode::Auto,
@@ -1627,6 +1663,55 @@ mod tests {
         fake.feed(&chats, [permission("a", "r9")]);
         assert!(fake.events("a").is_empty());
         assert!(chats.attach("a").unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn a_helper_crash_mid_turn_closes_the_chat_with_an_error() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.open(open_req("b", "s-b")).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(&chats, [init("a", "s-a")]);
+        fake.forget_events();
+
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert_eq!(
+            fake.events("a"),
+            [
+                ChatEvent::Error {
+                    message: HELPER_STOPPED_MID_TURN.into()
+                },
+                ChatEvent::Closed {
+                    reason: "error".into()
+                },
+                ChatEvent::Status {
+                    status: ChatStatus::Idle,
+                    mode: PermissionMode::Auto,
+                    sdk: None
+                },
+            ]
+        );
+        assert!(
+            !fake
+                .events("b")
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Closed { .. } | ChatEvent::Error { .. })),
+            "a chat with no turn running only goes idle"
+        );
+    }
+
+    #[test]
+    fn chats_with_a_turn_running_or_a_card_pending_count_as_live() {
+        let (chats, fake) = host();
+        for (id, session) in [("a", "s-a"), ("b", "s-b"), ("c", "s-c")] {
+            chats.open(open_req(id, session)).unwrap();
+        }
+        assert_eq!(chats.busy_count(), 0);
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(&chats, [init("b", "s-b"), permission("b", "r1")]);
+        assert_eq!(chats.busy_count(), 2);
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert_eq!(chats.busy_count(), 0);
     }
 
     #[test]

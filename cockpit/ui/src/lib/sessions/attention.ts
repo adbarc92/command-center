@@ -19,7 +19,8 @@ import type { CacheInfo, LiveSession, PtyInfo, SessionSummary } from './types';
 export type CachePhase = 'none' | 'hold' | 'warm' | 'last' | 'cold';
 
 /** What a waiting session wants. `approval`: an answer before it can go on. `turn`: a next prompt. */
-export type Need = 'approval' | 'turn';
+/** `question`: a chat's question card, which is answered as an approval is. */
+export type Need = 'approval' | 'question' | 'turn';
 
 /** A past session has none: it is listed under its folder only. */
 export type SectionId = 'waiting' | 'running' | 'idle';
@@ -67,6 +68,8 @@ export interface StandingInput {
   /** The terminal hosting it here, running or ended. */
   pty: Pick<PtyInfo, 'alive' | 'startedAtMs'> | null;
   live: Pick<LiveSession, 'status' | 'statusSinceMs'> | null;
+  /** What it waits on is a chat's question, not a permission. */
+  question?: boolean;
   status: StatusInfo;
   elsewhere: boolean;
   /** When the operator set it aside, if it still is. */
@@ -82,7 +85,7 @@ export function lastStretchMs(ttlSeconds: number): number {
 
 function needOf(input: StandingInput): Need | null {
   if (input.status.status !== 'waiting') return null;
-  if (input.live?.status === 'waiting') return 'approval';
+  if (input.live?.status === 'waiting') return input.question ? 'question' : 'approval';
   return input.status.reason.startsWith('May be waiting for your approval') ? 'approval' : 'turn';
 }
 
@@ -159,7 +162,7 @@ export function staysAside(
  */
 export function urgency(s: Standing): number {
   if (s.phase === 'last') return 0;
-  if (s.need === 'approval') return 1;
+  if (s.need === 'approval' || s.need === 'question') return 1;
   if (s.phase === 'warm') return 2;
   return s.phase === 'cold' ? 4 : 3;
 }
@@ -229,7 +232,7 @@ export function solidAt(
 // ── words ────────────────────────────────────────────────────────────────────
 
 export function glyphOf(s: Standing): Glyph {
-  if (s.section === 'waiting' || s.aside) return s.need === 'approval' ? 'approval' : 'turn';
+  if (s.section === 'waiting' || s.aside) return s.need === 'approval' || s.need === 'question' ? 'approval' : 'turn';
   if (s.elsewhere && s.section) return 'elsewhere';
   if (s.section === 'running') return 'working';
   return s.section === 'idle' ? 'idle' : 'past';
@@ -240,7 +243,7 @@ export function stateWords(s: Standing): string {
   let words: string;
   if (s.section === 'running') words = 'Working';
   else if (s.ready) words = 'Ready, nothing asked yet';
-  else if (s.need === 'approval') words = s.reported ? 'Needs your answer' : 'May need your approval';
+  else if (s.need === 'approval' || s.need === 'question') words = s.reported ? 'Needs your answer' : 'May need your approval';
   else if (s.need === 'turn') words = 'Your turn';
   else words = s.section === 'idle' ? 'Idle' : 'Past session';
   if (s.aside) words = `Set aside: ${words.charAt(0).toLowerCase()}${words.slice(1)}`;
