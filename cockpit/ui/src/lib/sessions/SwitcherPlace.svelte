@@ -52,18 +52,19 @@
     flex: none;
     display: inline-flex;
   }
+  /* The name has what the rest leaves, and never less than this; only then is a folder cut. */
   .name {
-    flex: 1 1 12ch;
-    font-size: var(--fs-md);
+    flex: 1 0 18ch;
+    width: 0;
+    font-size: var(--fs-row);
     color: var(--fg);
   }
   .folder {
     flex: 0 1 auto;
-    max-width: 20ch;
     color: var(--fg-subtle);
   }
   .words {
-    flex: 0 2 auto;
+    flex: none;
     max-width: 36ch;
   }
   .left {

@@ -110,9 +110,9 @@ export function readTerminalTheme(scope: Element = document.documentElement): Te
     background: token('--surface-0', 'black'),
     foreground: token('--fg', 'white'),
     cursor: token('--fg', 'white'),
-    selection: token('--accent-wash', 'gray'),
+    selection: token('--terminal-selection', 'gray'),
     fontFamily: token('--font-terminal', 'monospace'),
-    fontSize: parseFloat(token('--fs-md', '13')) || 13,
+    fontSize: parseFloat(token('--fs-terminal', '13')) || 13,
     ansi: Object.fromEntries(
       ANSI.flatMap((name) => {
         const value = token(`--ansi-${name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, '');

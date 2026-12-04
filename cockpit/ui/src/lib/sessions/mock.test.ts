@@ -6,6 +6,7 @@ import { mockFlags } from './mock-flags';
 import { SessionsStore } from './store.svelte';
 import { FakeClock, memoryConfig, settle, T0 } from './testkit';
 import { RECENT_WINDOW_MS } from './tree';
+import { agentsOf, groupTurns } from './turns';
 
 // The mock is what the view is developed against, so it has to keep showing every state.
 
@@ -88,6 +89,39 @@ describe('the mock backend', () => {
     expect(entries.some((e) => e.blocks.some((b) => b.kind === 'tool_result' && b.isError))).toBe(true);
   });
 
+  it('gives only the last turn, unless more is asked for', async () => {
+    const { api, store } = await startOnMock();
+    const s = store.sessions[0];
+    const last = await api.sessionTranscript(s.storeKey, s.id);
+    expect(last.map((e) => e.userKind).filter((kind) => kind === 'operator')).toEqual(['operator']);
+    const all = await api.sessionTranscript(s.storeKey, s.id, 2000);
+    expect(all.slice(-last.length)).toEqual(last);
+    expect(groupTurns(all).length).toBeGreaterThan(2);
+    expect(await api.sessionTranscript(s.storeKey, s.id, 3)).toEqual(all.slice(-3));
+  });
+
+  it('has turns that end in every way, agents, a question and messages sent while it worked', async () => {
+    const { api, store } = await startOnMock();
+    const endings = new Set<unknown>();
+    const items = new Set<string>();
+    let questions = 0;
+    let withAgents = 0;
+    for (const s of store.sessions) {
+      const agents = await api.sessionAgents(s.storeKey, s.id);
+      const turn = groupTurns(await api.sessionTranscript(s.storeKey, s.id), agents).at(-1)!;
+      endings.add(turn.ending);
+      if (agentsOf(turn, agents).length >= 3) withAgents++;
+      for (const item of turn.items) {
+        items.add(item.kind);
+        if (item.kind === 'work') questions += item.calls.filter((c) => c.questions.length > 0).length;
+      }
+    }
+    expect(endings).toEqual(new Set(['finished', 'interrupted', 'cut', 'refused', 'failed', null]));
+    expect(items).toEqual(new Set(['prose', 'work', 'said', 'note']));
+    expect(questions).toBe(1);
+    expect(withAgents).toBeGreaterThan(10);
+  });
+
   it('runs a fake pty: a banner, an echo of what is typed, and an exit on "exit"', async () => {
     const api = createMockApi();
     let output = '';
@@ -108,7 +142,8 @@ describe('the mock backend', () => {
     await wait(60);
     expect(output).toContain('Mock terminal');
 
-    await api.ptyWrite('p', 'hello\r');
+    await api.ptyWrite('p', '\x1b[200~hello\x1b[201~\r');
+    expect(output).not.toContain('20');
     expect(output).toContain('hello\r\n');
     const snapshot = await api.ptySnapshot('p');
     expect(decodeBase64(snapshot.dataB64).length).toBeGreaterThan(0);

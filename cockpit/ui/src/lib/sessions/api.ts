@@ -12,6 +12,7 @@ import type {
   PtyInfo,
   PtySnapshot,
   PtySpawnRequest,
+  SessionAgent,
   SessionSummary,
   TranscriptEntry,
 } from './types';
@@ -20,6 +21,7 @@ export interface SessionsApi {
   sessionsScan(modifiedSinceMs?: number): Promise<SessionSummary[]>;
   sessionsLive(): Promise<LiveSession[]>;
   sessionTranscript(storeKey: string, id: string, maxEntries?: number): Promise<TranscriptEntry[]>;
+  sessionAgents(storeKey: string, id: string): Promise<SessionAgent[]>;
   ptySpawn(req: PtySpawnRequest): Promise<PtyInfo>;
   ptyWrite(ptyId: string, data: string): Promise<void>;
   ptyResize(ptyId: string, cols: number, rows: number): Promise<void>;
@@ -58,6 +60,7 @@ export function createTauriApi(): SessionsApi {
     sessionsLive: () => invoke<LiveSession[]>('sessions_live'),
     sessionTranscript: (storeKey, id, maxEntries) =>
       invoke<TranscriptEntry[]>('session_transcript', { storeKey, id, maxEntries }),
+    sessionAgents: (storeKey, id) => invoke<SessionAgent[]>('session_agents', { storeKey, id }),
     ptySpawn: (req) => invoke<PtyInfo>('pty_spawn', { req }),
     ptyWrite: (ptyId, data) => invoke<void>('pty_write', { ptyId, data }),
     ptyResize: (ptyId, cols, rows) => invoke<void>('pty_resize', { ptyId, cols, rows }),

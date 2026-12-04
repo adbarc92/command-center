@@ -137,17 +137,18 @@ describe('folder blocks', () => {
 });
 
 describe('where Left goes', () => {
-  const keys = ['sec:waiting', 's:a', 'cold', 's:b', 'f:/x', 's:c', 'all:/x', 'older', 'f:/y', 's:d', 'history'];
+  const keys = ['sec:waiting', 's:a', 'cold', 's:b', 'sec:folders', 'f:/x', 's:c', 'all:/x', 'older', 'f:/y', 's:d', 'history'];
   it.each([
     ['s:a', 'sec:waiting'],
     ['cold', 'sec:waiting'],
     ['s:b', 'cold'],
     ['s:c', 'f:/x'],
     ['all:/x', 'f:/x'],
-    ['f:/x', null],
+    ['f:/x', 'sec:folders'],
     ['f:/y', 'older'],
     ['s:d', 'f:/y'],
     ['sec:waiting', null],
+    ['sec:folders', null],
     ['history', null],
   ])('from %s: %s', (key, parent) => expect(parentKey(keys, key)).toBe(parent));
 });

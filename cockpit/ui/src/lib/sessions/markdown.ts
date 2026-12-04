@@ -5,7 +5,7 @@
 //   2. The result is parsed into a detached tree and everything outside a short list of
 //      tags and attributes is removed, so a mistake in layer 1 cannot produce live markup.
 //      See sanitize.ts.
-// The view still has to keep link clicks from navigating the app window; see Transcript.svelte.
+// The view still has to keep link clicks from navigating the app window; see Conversation.svelte.
 
 import { Marked, type Tokens } from 'marked';
 import { SAFE_HREF } from './markdown-links';

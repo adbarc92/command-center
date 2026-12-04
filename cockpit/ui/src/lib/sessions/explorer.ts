@@ -21,6 +21,9 @@ export const COLD_KEY = 'cold';
 export const sectionKey = (id: SectionId) => `sec:${id}`;
 export const folderKey = (projectKey: string) => `f:${projectKey}`;
 export const allKey = (projectKey: string) => `all:${projectKey}`;
+/** The heading over the folders, and its place in `collapsedSections`. */
+export const FOLDERS_KEY = 'sec:folders';
+export const FOLDERS_SECTION = 'folders';
 export const OLDER_KEY = 'older';
 export const HISTORY_KEY = 'history';
 
@@ -142,7 +145,7 @@ export function blocksInView(blocks: readonly Block[], from: number, to: number,
 export function parentKey(keys: readonly string[], key: string): string | null {
   if (key.startsWith('sec:') || key === OLDER_KEY || key === HISTORY_KEY) return null;
   const isParent = (k: string) =>
-    key.startsWith('f:') ? k === OLDER_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY;
+    key.startsWith('f:') ? k === OLDER_KEY || k === FOLDERS_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY;
   for (let at = keys.indexOf(key) - 1; at >= 0; at--) if (isParent(keys[at])) return keys[at];
   return null;
 }

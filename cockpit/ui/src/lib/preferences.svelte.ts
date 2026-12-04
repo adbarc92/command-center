@@ -1,5 +1,5 @@
-// What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, which
-// keyboard jumps are held, and the keys. A view over the one config store, so every instance made
+// What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, the
+// colours, how much room things take, which keyboard jumps are held, and the keys. A view over the one config store, so every instance made
 // over the same store sees the same values; nothing is cached.
 
 import { GUARD_MODES, type GuardMode } from './sessions/guard';
@@ -8,6 +8,14 @@ import type { AppConfig } from './sessions/types';
 
 export type ThemeChoice = 'system' | 'dark' | 'light';
 export const THEME_CHOICES: readonly ThemeChoice[] = ['system', 'dark', 'light'];
+
+/** The colours, each in the dark and in the light (see app.css). The first is the default. */
+export const PALETTES = ['ink', 'graphite', 'mono', 'midnight', 'plum', 'slate', 'teal'] as const;
+export type Palette = (typeof PALETTES)[number];
+export const DEFAULT_PALETTE: Palette = PALETTES[0];
+
+export type Density = 'comfortable' | 'compact';
+export const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
 
 /** The part of the app's config store that preferences need. */
 export interface PreferencesPort {
@@ -38,12 +46,22 @@ export class Preferences {
   readonly #saved = $derived.by(() => saved(this.#config.value));
 
   readonly theme: ThemeChoice = $derived.by(() => oneOf(this.#saved.theme, THEME_CHOICES, 'system'));
+  readonly palette: Palette = $derived.by(() => oneOf(this.#saved.palette, PALETTES, DEFAULT_PALETTE));
+  readonly density: Density = $derived.by(() => oneOf(this.#saved.density, DENSITIES, 'comfortable'));
   readonly guard: GuardMode = $derived.by(() => oneOf(this.#saved.guard, GUARD_MODES, 'approval'));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
 
   setTheme(theme: ThemeChoice): void {
     this.#set({ theme });
+  }
+
+  setPalette(palette: Palette): void {
+    this.#set({ palette });
+  }
+
+  setDensity(density: Density): void {
+    this.#set({ density });
   }
 
   setGuard(guard: GuardMode): void {

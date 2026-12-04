@@ -26,15 +26,19 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 
 // SESSION ORGANIZER: the contract in `src/lib/sessions/types.ts`.
 //  - `sessions`: every coding-agent session on the machine, read from the agents' transcripts.
+//  - `agents`: the agents a session started, read from the files beside its transcript.
 //  - `pty`: the terminals those agents run in.
 //  - `config`: persisted app config (`config_get` / `config_set`) and the folder picker.
 //  - `tray`: closing the window hides it behind a tray icon while sessions are live.
+//  - `recovery`: bringing the main window's page back after the web view's processes have died.
+mod agents;
 mod config;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 mod pty;
+mod recovery;
 mod sessions;
 mod tray;
 
@@ -105,10 +109,16 @@ pub fn run() {
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                recovery::loaded(webview.app_handle(), webview.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // SESSION ORGANIZER (contract: src/lib/sessions/types.ts).
             sessions::sessions_scan,
             sessions::session_transcript,
+            sessions::session_agents,
             live::sessions_live,
             pty::pty_spawn,
             pty::pty_write,
@@ -132,6 +142,8 @@ pub fn run() {
             #[cfg(desktop)]
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
+
+            recovery::start(app.handle());
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -161,6 +173,7 @@ pub fn run() {
                     return;
                 }
                 api.prevent_exit();
+                recovery::stop(app_handle);
                 // End every live terminal's process tree, so no agent CLI outlives the app.
                 // Bounded: about a second.
                 app_handle.state::<Arc<pty::PtyHost>>().kill_all();

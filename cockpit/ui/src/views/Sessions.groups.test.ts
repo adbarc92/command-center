@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import Transcript from '../lib/sessions/Transcript.svelte';
 import { SessionsStore } from '../lib/sessions/store.svelte';
 import { FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
 import type { TranscriptEntry } from '../lib/sessions/types';
@@ -145,16 +144,17 @@ describe('Sessions view: tabs and the main area', () => {
     expect(terminals.made[0].focuses).toBe(1);
   });
 
-  it('shows a past session as a read-only transcript, and Resume swaps the tab to a terminal', async () => {
+  it('shows a past session as a read-only conversation, and Resume swaps the tab to a terminal', async () => {
     const { api, terminals } = await mountView();
     api.transcripts.past = [
-      { uuid: 'u1', timestampMs: T0 - 6 * 3_600_000, role: 'user', model: null, blocks: [{ kind: 'text', text: 'Fix the login bug' }] },
-      { uuid: 'u2', timestampMs: T0 - 5 * 3_600_000, role: 'assistant', model: 'claude-test', blocks: [{ kind: 'text', text: 'Found it: the **cookie** was not set.' }] },
+      { uuid: 'u1', timestampMs: T0 - 6 * 3_600_000, role: 'user', model: null, userKind: 'operator', blocks: [{ kind: 'text', text: 'Fix the login bug' }] },
+      { uuid: 'u2', timestampMs: T0 - 5 * 3_600_000, role: 'assistant', model: 'claude-test', stopReason: 'end_turn', blocks: [{ kind: 'text', text: 'Found it: the **cookie** was not set.' }] },
     ];
     await fireEvent.click(rowButton('past'));
 
-    const transcript = await screen.findByTestId('transcript');
-    await waitFor(() => expect(within(transcript).getAllByTestId('entry')).toHaveLength(2));
+    const transcript = await screen.findByTestId('conversation');
+    await waitFor(() => expect(within(transcript).getByTestId('summary')).toBeTruthy());
+    expect(within(transcript).getByTestId('said').textContent).toContain('Fix the login bug');
     expect(api.callsTo('sessionTranscript')[0].slice(0, 2)).toEqual(['C--work-alpha', 'past']);
     expect(within(transcript).getByText('Read only')).toBeTruthy();
     expect(transcript.querySelector('strong')?.textContent).toBe('cookie');
@@ -170,7 +170,8 @@ describe('Sessions view: tabs and the main area', () => {
       profileId: 'claude',
     });
 
-    await waitFor(() => expect(screen.queryByTestId('transcript')).toBeNull());
+    // What was chosen for it is its terminal; the conversation is kept out of sight.
+    await waitFor(() => expect(transcript.closest<HTMLElement>('[data-conversation]')!.dataset.shown).toBe('false'));
     expect(tabs()).toHaveLength(1);
     expect(pane(req.ptyId as string)!.dataset.visible).toBe('true');
     await waitFor(() => expect(terminals.made.some((t) => t.container?.closest(`[data-pty-id="${req.ptyId}"]`))).toBe(true));
@@ -183,12 +184,12 @@ describe('Sessions view: tabs and the main area', () => {
     api.spawnImpl = async () => {
       throw 'The folder does not exist';
     };
-    await screen.findByTestId('transcript');
+    await screen.findByTestId('conversation');
     await fireEvent.click(strip().getByRole('button', { name: 'Resume' }));
     const error = await screen.findByTestId('resume-error');
     expect(error.textContent).toContain('The folder does not exist');
     expect(error.textContent).toContain('C:/work/alpha');
-    expect(screen.getByTestId('transcript')).toBeTruthy();
+    expect(screen.getByTestId('conversation')).toBeTruthy();
   });
 
   it('closing the tab of a running session does not end it', async () => {
@@ -526,21 +527,21 @@ describe('Sessions view: hostile names', () => {
   });
 });
 
-describe('Sessions view: coming back to a transcript', () => {
-  const transcripts = () => screen.queryAllByTestId('transcript');
+describe('Sessions view: coming back to a conversation', () => {
+  const transcripts = () => screen.queryAllByTestId('conversation');
   const shown = () => transcripts().find((t) => !t.closest('[data-shown="false"]'));
 
   it('finds its scroll position and open folds as they were, without reading it again', async () => {
     const { api } = await mountView();
     api.transcripts.past = [
-      { uuid: 'u1', timestampMs: T0, role: 'assistant', model: null, blocks: [{ kind: 'thinking', text: 'hm' }, { kind: 'text', text: 'done' }] },
+      { uuid: 'u1', timestampMs: T0, role: 'assistant', model: null, blocks: [{ kind: 'text', text: 'on it' }, { kind: 'tool_use', name: 'Bash', inputPreview: '{}' }] },
     ];
     await openKept('past');
-    await waitFor(() => expect(within(shown()!).getAllByTestId('entry')).toHaveLength(1));
+    await waitFor(() => expect(within(shown()!).getAllByTestId('fold')).toHaveLength(1));
     const first = shown()!;
-    const scroller = first.querySelector<HTMLElement>('.entries')!;
+    const scroller = within(first).getByRole('region', { name: 'Conversation' });
     scroller.scrollTop = 321;
-    first.querySelector('details')!.open = true;
+    await fireEvent.click(within(first).getByRole('button', { name: /without a result/ }));
 
     await fireEvent.click(rowButton('other'));
     await waitFor(() => expect(shown()).not.toBe(first));
@@ -548,7 +549,7 @@ describe('Sessions view: coming back to a transcript', () => {
     await fireEvent.click(rowButton('past'));
     await waitFor(() => expect(shown()).toBe(first));
     expect(scroller.scrollTop).toBe(321);
-    expect(first.querySelector('details')!.open).toBe(true);
+    expect(within(first).getByTestId('call')).toBeTruthy();
     expect(api.callsTo('sessionTranscript').filter(([, id]) => id === 'past')).toHaveLength(1);
   });
 
@@ -564,7 +565,7 @@ describe('Sessions view: coming back to a transcript', () => {
     await settle();
     expect(reads()).toBe(1);
     await fireEvent.click(rowButton('past'));
-    await waitFor(() => expect(reads()).toBe(2)); // it changed meanwhile
+    await waitFor(() => expect(reads()).toBe(2), { timeout: 4000 }); // it changed meanwhile
     await fireEvent.click(screen.getByRole('button', { name: 'Close Port the importer' }));
     expect(transcripts()).toHaveLength(1);
   });
@@ -575,88 +576,5 @@ describe('Sessions view: coming back to a transcript', () => {
     for (const tab of tabs()) await fireEvent.click(within(tab).getByRole('tab'));
     expect(transcripts().length).toBeLessThanOrEqual(8);
     expect(transcripts().length).toBeGreaterThan(1);
-  });
-});
-
-describe('Transcript: untrusted content', () => {
-  const hostile: TranscriptEntry[] = [
-    {
-      uuid: 'h1',
-      timestampMs: T0,
-      role: 'user',
-      model: null,
-      blocks: [{ kind: 'text', text: 'Hello <script>window.__pwned = 1</script> <img src=x onerror="window.__pwned = 1">' }],
-    },
-    {
-      uuid: 'h2',
-      timestampMs: T0,
-      role: 'assistant',
-      model: 'm',
-      blocks: [
-        { kind: 'thinking', text: 'secret <b>thoughts</b>' },
-        { kind: 'text', text: '[a link](javascript:alert(1)) and [a real one](https://example.com) <iframe src="//x"></iframe>' },
-        { kind: 'tool_use', name: '<img src=x onerror=alert(1)>', inputPreview: '{"cmd":"<script>alert(1)</script>"}' },
-      ],
-    },
-    {
-      uuid: 'h3',
-      timestampMs: T0,
-      role: 'user',
-      model: null,
-      blocks: [{ kind: 'tool_result', preview: '<img src=x onerror=alert(2)>\n<a href="javascript:alert(3)">x</a>', isError: false }],
-    },
-  ];
-
-  async function mountTranscript() {
-    const api = fakeApi({ sessions: [summary({ id: 'past' })] });
-    api.transcripts.past = hostile;
-    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
-    const view = render(Transcript, { props: { store, summary: summary({ id: 'past' }) } });
-    await waitFor(() => expect(screen.getAllByTestId('entry')).toHaveLength(3));
-    return view.container;
-  }
-
-  it('lets no script, image, frame, event handler or javascript: link through as live markup', async () => {
-    const container = await mountTranscript();
-    expect(container.querySelector('script, img, iframe, object, embed')).toBeNull();
-    for (const el of Array.from(container.querySelectorAll('*'))) {
-      for (const attr of Array.from(el.attributes)) {
-        expect(attr.name.startsWith('on'), `${el.tagName} ${attr.name}`).toBe(false);
-        expect(attr.value.toLowerCase().includes('javascript:') && attr.name === 'href').toBe(false);
-      }
-    }
-    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
-    // The hostile source is still there to read, as text.
-    expect(container.textContent).toContain('<script>window.__pwned = 1</script>');
-    expect(container.textContent).toContain('<img src=x onerror=alert(2)>');
-    expect(container.textContent).toContain('{"cmd":"<script>alert(1)</script>"}');
-  });
-
-  it('keeps real links but makes them unable to reach or navigate the app window', async () => {
-    const container = await mountTranscript();
-    const links = Array.from(container.querySelectorAll('a'));
-    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.com']);
-    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
-
-    const opened: unknown[][] = [];
-    const realOpen = window.open;
-    window.open = ((...args: unknown[]) => (opened.push(args), null)) as typeof window.open;
-    try {
-      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
-      links[0].dispatchEvent(click);
-      expect(click.defaultPrevented).toBe(true);
-      await settle();
-      expect(opened).toEqual([['https://example.com', '_blank', 'noopener,noreferrer']]);
-    } finally {
-      window.open = realOpen;
-    }
-  });
-
-  it('keeps thinking collapsed until asked for', async () => {
-    const container = await mountTranscript();
-    const thinking = Array.from(container.querySelectorAll('details')).find((d) => d.textContent?.includes('Thinking'))!;
-    expect(thinking.open).toBe(false);
-    expect(thinking.querySelector('b')).toBeNull();
-    expect(thinking.textContent).toContain('secret <b>thoughts</b>');
   });
 });

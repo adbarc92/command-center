@@ -148,7 +148,7 @@ describe('joining and moving', () => {
 
 describe('room', () => {
   it('is there for two always, and for three when each keeps 80 columns', () => {
-    expect([0, 1500, 1961, 1962, 3000].map((w) => maxGroups(stage(w)))).toEqual([2, 2, 2, 3, 3]);
+    expect([0, 1500, 1985, 1986, 3000].map((w) => maxGroups(stage(w)))).toEqual([2, 2, 2, 3, 3]);
   });
 
   it('two are side by side while each keeps its columns, else stacked, or as chosen', () => {

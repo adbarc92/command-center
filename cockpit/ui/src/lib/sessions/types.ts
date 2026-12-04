@@ -8,6 +8,8 @@
 //   sessions_scan      { modifiedSinceMs?: number }                 -> SessionSummary[]
 //   sessions_live      {}                                           -> LiveSession[]
 //   session_transcript { storeKey: string, id: string, maxEntries?: number } -> TranscriptEntry[]
+//                      (without maxEntries: back to the last operator line, up to the hard limits)
+//   session_agents     { storeKey: string, id: string } -> SessionAgent[]
 //   pty_spawn          { req: PtySpawnRequest }                     -> PtyInfo
 //   pty_write          { ptyId: string, data: string }              -> void   (data is UTF-8 text)
 //   pty_resize         { ptyId: string, cols: number, rows: number } -> void
@@ -99,8 +101,28 @@ export interface LiveSession {
 export type TranscriptBlock =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
-  | { kind: 'tool_use'; name: string; inputPreview: string }
-  | { kind: 'tool_result'; preview: string; isError: boolean };
+  | {
+      kind: 'tool_use';
+      name: string;
+      inputPreview: string;
+      id?: string | null;
+      tool?: ToolKind;
+      /** What it is about: a file's name, the first line of a command, a pattern. */
+      target?: string | null;
+      /** What an agent asks the operator, when the transcript has it whole. */
+      questions?: ToolQuestion[];
+    }
+  | { kind: 'tool_result'; preview: string; isError: boolean; toolUseId?: string | null };
+
+export type ToolKind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'agent' | 'question' | 'other';
+
+export interface ToolQuestion {
+  text: string;
+  choices: string[];
+}
+
+/** Whose words a user line is. Only `operator` ones start a turn; `queued` ones were sent while the agent worked. */
+export type UserLineKind = 'operator' | 'queued' | 'command' | 'shell' | 'compaction' | 'interruption' | 'notification' | 'other';
 
 /** One main-chain conversation entry, reduced for read-only display. */
 export interface TranscriptEntry {
@@ -109,6 +131,30 @@ export interface TranscriptEntry {
   role: 'user' | 'assistant' | 'system';
   model: string | null;
   blocks: TranscriptBlock[];
+  /** Why the agent stopped here, as it says. */
+  stopReason?: string | null;
+  /** For a user or system line. */
+  userKind?: UserLineKind | null;
+  /** The agent's program wrote this in place of an answer. */
+  apiError?: boolean;
+}
+
+/** An agent that the session's own agent started. All of it is undocumented, so any part may be missing. */
+export interface SessionAgent {
+  id: string;
+  /** The agent that started it, when that was not the session's own. */
+  parentId: string | null;
+  /** The call that started it. */
+  toolUseId: string | null;
+  type: string | null;
+  description: string | null;
+  startedMs: number | null;
+  lastMs: number | null;
+  /** Null when it cannot be told. */
+  finished: boolean | null;
+  report: string | null;
+  /** The report is longer than what is here. */
+  reportCut: boolean;
 }
 
 export interface PtySpawnRequest {

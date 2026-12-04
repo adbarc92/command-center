@@ -243,11 +243,11 @@ describe('a start that takes a while', () => {
   });
 });
 
-describe('a transcript', () => {
+describe('a conversation', () => {
   it('can be scrolled with the keyboard, and says what it is', async () => {
     await mount();
     await click(rowButton('past'));
-    const region = await screen.findByRole('region', { name: 'Transcript' });
+    const region = await screen.findByRole('region', { name: 'Conversation' });
     expect(region.tabIndex).toBe(0);
   });
 });

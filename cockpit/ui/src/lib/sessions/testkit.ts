@@ -15,7 +15,7 @@ import type {
   PtyInfo,
   PtySnapshot,
   PtySpawnRequest,
-  SessionSummary,
+  SessionAgent, SessionSummary,
   TranscriptEntry,
 } from './types';
 
@@ -134,6 +134,7 @@ export interface FakeApi extends SessionsApi {
   /** What `sessions_live` returns. */
   live: LiveSession[];
   transcripts: Record<string, TranscriptEntry[]>;
+  agents: Record<string, SessionAgent[]>;
   snapshots: Record<string, string>;
   calls: { name: string; args: unknown[] }[];
   /** Replace to control a call: return a pending promise, reject, and so on. */
@@ -165,6 +166,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     ptys: init.ptys ?? [],
     live: [],
     transcripts: {},
+    agents: {},
     snapshots: {},
     calls: [],
     scanImpl: async (since) =>
@@ -206,6 +208,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     async sessionTranscript(storeKey, id, maxEntries) {
       api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
       return api.transcripts[id] ?? [];
+    },
+    async sessionAgents(storeKey, id) {
+      api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
+      return api.agents[id] ?? [];
     },
     ptySpawn(req) {
       api.calls.push({ name: 'ptySpawn', args: [req] });

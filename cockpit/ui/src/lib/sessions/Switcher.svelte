@@ -238,7 +238,7 @@
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding: var(--sp-1) var(--sp-3) var(--sp-5);
+    padding: var(--sp-2) var(--sp-3) var(--sp-5);
     background: var(--scrim);
   }
   .sheet {
@@ -254,13 +254,13 @@
     align-items: center;
     gap: var(--sp-2);
     height: calc(var(--control-h) + var(--sp-3));
-    padding: 0 var(--sp-3);
+    padding: 0 var(--sp-4);
     border-bottom: 1px solid var(--border);
-    background: var(--surface-0);
     color: var(--fg-muted);
   }
+  /* The only place the keyboard can be: its line says so, and no ring is cut by the corners. */
   .field:focus-within {
-    box-shadow: inset 0 0 0 2px var(--accent);
+    box-shadow: inset 0 -2px 0 var(--accent);
   }
   input {
     flex: 1;
@@ -278,14 +278,14 @@
   }
   .list {
     min-height: 0;
-    padding-bottom: var(--sp-1);
+    padding: 0 var(--sp-2) var(--sp-2);
     overflow: auto;
   }
   .list:empty {
     display: none;
   }
   .heading {
-    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+    padding: var(--sp-3) var(--sp-3) var(--sp-1);
     font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--fg-subtle);
@@ -296,7 +296,7 @@
   }
   .name {
     flex: 1 1 auto;
-    font-size: var(--fs-md);
+    font-size: var(--fs-row);
     color: var(--fg);
   }
   .mark {
@@ -319,7 +319,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-1) var(--sp-4);
-    padding: var(--sp-2) var(--sp-3);
+    padding: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--border);
     font-size: var(--fs-sm);
     color: var(--fg-muted);

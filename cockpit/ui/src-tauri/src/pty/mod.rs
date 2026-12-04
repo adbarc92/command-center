@@ -36,9 +36,6 @@ use tauri::{AppHandle, Emitter};
 
 pub const DATA_EVENT: &str = "pty://data";
 pub const EXIT_EVENT: &str = "pty://exit";
-/// The window whose webview hosts the terminals. Events are addressed to it rather than
-/// broadcast, so no other webview is ever a recipient of terminal output.
-const UI_WINDOW: &str = "main";
 
 /// Output is flushed to the UI this long after its first unsent byte…
 const FLUSH_INTERVAL: Duration = Duration::from_millis(12);
@@ -140,6 +137,8 @@ pub trait PtyEvents: Send + Sync + 'static {
     fn exit(&self, pty_id: &str, exit_code: Option<i64>);
 }
 
+/// Events are addressed to the page that hosts the terminals rather than broadcast, so no other
+/// webview is ever a recipient of terminal output.
 struct TauriEvents {
     app: AppHandle,
 }
@@ -151,13 +150,17 @@ impl PtyEvents for TauriEvents {
             offset,
             data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
         };
-        let _ = self.app.emit_to(UI_WINDOW, DATA_EVENT, payload);
+        let _ = self
+            .app
+            .emit_to(crate::recovery::page(&self.app), DATA_EVENT, payload);
     }
 
     fn exit(&self, pty_id: &str, exit_code: Option<i64>) {
-        let _ = self
-            .app
-            .emit_to(UI_WINDOW, EXIT_EVENT, PtyExitEvent { pty_id, exit_code });
+        let _ = self.app.emit_to(
+            crate::recovery::page(&self.app),
+            EXIT_EVENT,
+            PtyExitEvent { pty_id, exit_code },
+        );
         // One fewer live session: the tray's "Quit (ends N…)" label is now stale.
         crate::tray::refresh(&self.app);
     }
