@@ -139,3 +139,11 @@ Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/sp
   helper leaves the Bash process trees alive, so the Job Object is required (probe 6); the auto-mode
   classifier block was not triggered (probe 3).
 - Evidence: design §6a "Probe results" and `cockpit/ui/agent-host/samples/`.
+
+### 2026-12-03 — raised: VS Code hides sessions started through the SDK
+- Who: found by the agent during the owner's VS Code check; the owner has not decided.
+- What: the VS Code extension 2.1.335 hides from its session list any session whose first lines carry an SDK entrypoint (`sdk-cli`, `sdk-ts`, `sdk-py`). So sessions started in Vantage's chat would be missing from VS Code's (and likely the CLI's) list, though resumable by id. Sessions started elsewhere and continued in Vantage stay listed. Options:
+  - tag Vantage's sessions as `cli` through `CLAUDE_CODE_ENTRYPOINT`, an override the SDK permits but doesn't document;
+  - keep the SDK tag.
+  The agent first recommended tagging. It now recommends keeping the SDK tag, because the tag also reaches Anthropic's usage data and Claude Code's own behaviour checks it.
+- Evidence: `extension.js` function `yN` with set `["sdk-cli","sdk-ts","sdk-py"]`. The SDK sets `CLAUDE_CODE_ENTRYPOINT="sdk-ts"` only if it is unset. Alex: "What's the real tradeoff of tagging them? I don't fully understand", then "We'll pick up with this decision next time."
