@@ -54,7 +54,7 @@ mod tray;
 /// CHAT VIEW: the agent helper, for `examples/job_probe.rs`, which starts it outside the app to
 /// check that a hard kill ends everything under it.
 #[doc(hidden)]
-pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperProcess};
+pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperEvent, HelperProcess};
 
 /// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
 /// ending the app does not): end whatever is still running. After the teardown below has run,
@@ -62,6 +62,16 @@ pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperProcess};
 fn end_sessions_on_exit(host: &pty::PtyHost, event: &tauri::RunEvent) {
     if matches!(event, tauri::RunEvent::Exit) {
         host.kill_all();
+    }
+}
+
+/// CHAT VIEW: the same for the chats. There is no time left to wait for the helper; ending its
+/// job ends everything in it.
+fn end_chats_on_exit(app: &tauri::AppHandle, event: &tauri::RunEvent) {
+    if matches!(event, tauri::RunEvent::Exit) {
+        if let Some(chats) = app.try_state::<Arc<agent_host::Channels>>() {
+            chats.shutdown(std::time::Duration::ZERO);
+        }
     }
 }
 
@@ -154,6 +164,17 @@ pub fn run() {
             changes::git_diff,
             tray::tray_set_waiting,
             editor::open_in_editor,
+            // CHAT VIEW (contract: the chat view's wire contract; events on `chat://event`).
+            agent_host::commands::chat_open,
+            agent_host::commands::chat_send,
+            agent_host::commands::chat_interrupt,
+            agent_host::commands::chat_set_mode,
+            agent_host::commands::chat_set_model,
+            agent_host::commands::chat_answer,
+            agent_host::commands::chat_query,
+            agent_host::commands::chat_close,
+            agent_host::commands::chat_attach,
+            agent_host::commands::chats_list,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -167,6 +188,10 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             recovery::start(app.handle());
+
+            // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
+            // chat that opens.
+            app.manage(agent_host::commands::manage(app.handle()));
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -182,6 +207,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             end_sessions_on_exit(&app_handle.state::<Arc<pty::PtyHost>>(), &event);
+            end_chats_on_exit(app_handle, &event);
             // The Dock icon of an app whose window is hidden.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
@@ -197,9 +223,21 @@ pub fn run() {
                 }
                 api.prevent_exit();
                 recovery::stop(app_handle);
+                // CHAT VIEW: the chat helper is told to close its chats and given up to
+                // `QUIT_GRACE` to exit, alongside the terminals' teardown rather than after it.
+                // Then its job ends whatever is left.
+                let chats = app_handle
+                    .try_state::<Arc<agent_host::Channels>>()
+                    .map(|chats| Arc::clone(chats.inner()));
+                let chats_ending = chats.map(|chats| {
+                    std::thread::spawn(move || chats.shutdown(agent_host::commands::QUIT_GRACE))
+                });
                 // End every live terminal's process tree, so no agent CLI outlives the app.
                 // Bounded: about a second.
                 app_handle.state::<Arc<pty::PtyHost>>().kill_all();
+                if let Some(ending) = chats_ending {
+                    let _ = ending.join();
+                }
                 app_handle.exit(0);
                 // LANE-P note — the cosmetic "failed to send message to the
                 // webview" line on clean exit is upstream/benign, not ours:

@@ -14,6 +14,8 @@ pub struct KeyedEntry {
 }
 
 impl KeyedEntry {
+    // Only the tests read it here; the UI merges by the serialized `key`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn key(&self) -> &str {
         self.entry.key.as_deref().unwrap_or_default()
     }

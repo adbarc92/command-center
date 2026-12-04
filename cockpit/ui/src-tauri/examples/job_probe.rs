@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use app_lib::protocol::{HostCommand, HostEvent, PermissionMode};
-use app_lib::{find_node, helper_dir, AgentHost};
+use app_lib::{find_node, helper_dir, AgentHost, HelperEvent};
 use serde_json::{json, Value};
 
 const CHANNEL: &str = "probe";
@@ -26,7 +26,8 @@ fn main() {
         std::process::exit(2);
     };
     let node = find_node().expect("node is not on PATH");
-    let helper = AgentHost::spawn(&helper_dir(), &node, log.as_ref()).expect("spawn the helper");
+    let (helper, events) =
+        AgentHost::spawn(&helper_dir(), &node, log.as_ref()).expect("spawn the helper");
     println!(
         "probe pid {} helper pid {}",
         std::process::id(),
@@ -50,7 +51,10 @@ fn main() {
         text: PROMPT.into(),
     });
 
-    for event in helper.events.iter() {
+    for event in events.iter() {
+        let HelperEvent::Event(event) = event else {
+            break;
+        };
         match &event {
             HostEvent::Permission {
                 request_id,

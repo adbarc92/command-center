@@ -1,10 +1,12 @@
 //! Reading the helper's stdout: one [`HostEvent`] per line. A line that is not one (a stray
 //! `console.log` from a dependency, a type this build does not know) is logged and skipped,
-//! never fatal.
+//! never fatal. Writing its stdin: one [`HostCommand`] per line, from a queue, so that nobody
+//! who sends one ever waits on the pipe.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
+use std::sync::mpsc;
 
-use super::protocol::HostEvent;
+use super::protocol::{HostCommand, HostEvent};
 
 /// How much of a skipped line the log keeps.
 const LOGGED_LINE_MAX: usize = 500;
@@ -35,6 +37,25 @@ pub fn read_events(mut r: impl BufRead, mut on: impl FnMut(HostEvent), mut log: 
                     "skipped a stdout line that is not an event ({err}): {shown}"
                 ));
             }
+        }
+    }
+}
+
+/// Write each command queued on `queue` to `w`, one line each, until the queue closes. A write
+/// that fails means the helper is gone: `failed` is called and nothing more is written.
+pub fn write_commands(
+    mut w: impl Write,
+    queue: mpsc::Receiver<HostCommand>,
+    failed: impl FnOnce(),
+) {
+    for cmd in queue {
+        let Ok(mut line) = serde_json::to_vec(&cmd) else {
+            continue;
+        };
+        line.push(b'\n');
+        if w.write_all(&line).and_then(|()| w.flush()).is_err() {
+            failed();
+            return;
         }
     }
 }
@@ -96,5 +117,48 @@ mod tests {
         // The last line has no newline: the helper died mid-write or ended without one.
         assert_eq!(events, vec![ready(), ready()]);
         assert!(logs.is_empty(), "{logs:?}");
+    }
+
+    #[test]
+    fn commands_are_written_one_line_each_until_the_queue_closes() {
+        let (tx, queue) = mpsc::channel();
+        tx.send(HostCommand::Go).unwrap();
+        tx.send(HostCommand::Close {
+            channel_id: "c".into(),
+        })
+        .unwrap();
+        drop(tx);
+        let mut out = Vec::new();
+        let mut failed = false;
+        write_commands(&mut out, queue, || failed = true);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"type\":\"go\"}\n{\"type\":\"close\",\"channelId\":\"c\"}\n"
+        );
+        assert!(!failed);
+    }
+
+    /// A pipe whose reader has gone.
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_once_and_nothing_more_is_written() {
+        let (tx, queue) = mpsc::channel();
+        tx.send(HostCommand::Go).unwrap();
+        tx.send(HostCommand::Go).unwrap();
+        let mut failures = 0;
+        // Returns without waiting for the queue to close.
+        write_commands(Broken, queue, || failures += 1);
+        assert_eq!(failures, 1);
+        drop(tx);
     }
 }

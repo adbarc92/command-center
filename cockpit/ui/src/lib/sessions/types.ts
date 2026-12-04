@@ -104,6 +104,8 @@ export interface LiveSession {
   entrypoint: string | null;
   /** The terminal of this app it runs in, whatever session that terminal was started for. */
   ptyId: string | null;
+  /** What of this app runs it: one of its terminals, or one of its chats. Null: runs elsewhere. */
+  hostKind?: 'pty' | 'chat' | null;
 }
 
 export type TranscriptBlock =

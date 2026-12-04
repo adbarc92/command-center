@@ -1,0 +1,593 @@
+//! CHAT VIEW: the Tauri commands the chat tabs call, and what `chat_open` checks before a chat
+//! starts. A chat that cannot start says why, and the session stays a terminal.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager};
+
+use super::channels::{AnswerOutcome, Channels, ChatListing, ChatSnapshot, OpenRequest};
+use super::protocol::{PermissionMode, QueryMethod};
+use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
+use crate::reach;
+
+const WINDOWS_ONLY: &str = "Chat runs on Windows only for now";
+/// How long quitting waits for the helper to close its chats.
+pub const QUIT_GRACE: Duration = Duration::from_millis(2500);
+const CHANNEL_ID_MAX_CHARS: usize = 128;
+
+/// What `chat_open` was asked.
+#[derive(Debug, Clone)]
+pub struct OpenArgs {
+    pub channel_id: String,
+    pub session_id: String,
+    pub resume: bool,
+    pub cwd: String,
+    pub profile_id: String,
+    pub permission_mode: PermissionMode,
+}
+
+/// The chat `args` asks for, checked: the folder, the profile and the `claude` it runs.
+pub fn plan_open(
+    config: &AppConfig,
+    args: OpenArgs,
+    find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+) -> Result<OpenRequest, String> {
+    let OpenArgs {
+        channel_id,
+        session_id,
+        resume,
+        cwd,
+        profile_id,
+        permission_mode,
+    } = args;
+    if channel_id.is_empty() || channel_id.chars().count() > CHANNEL_ID_MAX_CHARS {
+        return Err("A chat needs an id.".into());
+    }
+    // It reaches `claude`'s command line.
+    if !crate::sessions::is_session_id(&session_id) {
+        return Err(format!("{session_id:?} is not a session id."));
+    }
+    let dir = check_cwd(&cwd)?;
+    let profile = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .ok_or("That launch profile no longer exists.")?;
+    if profile.source.as_deref() != Some(crate::sessions::CLAUDE_CODE) {
+        return Err(format!("{} is not a Claude Code profile.", profile.label));
+    }
+    chat_args(profile)?;
+    let claude = find_claude(profile, &dir)?;
+    Ok(OpenRequest {
+        channel_id,
+        session_id,
+        resume,
+        cwd,
+        permission_mode,
+        claude_path: claude.to_string_lossy().into_owned(),
+        env: profile
+            .env
+            .iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    })
+}
+
+/// [`plan_open`], then open it.
+pub fn open_chat(
+    chats: &Arc<Channels>,
+    config: &AppConfig,
+    args: OpenArgs,
+    find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+) -> Result<(), String> {
+    chats.open(plan_open(config, args, find_claude)?)
+}
+
+/// A profile's arguments, as a chat has them. The session id and resuming are the chat's own
+/// business; any other argument has no equivalent, and the reason is the error.
+pub fn chat_args(profile: &LaunchProfile) -> Result<(), String> {
+    const CHATS_OWN: [&str; 3] = ["--session-id", "--resume", "{sessionId}"];
+    let args = profile
+        .new_args
+        .iter()
+        .chain(profile.resume_args.iter().flatten());
+    for arg in args {
+        if !CHATS_OWN.contains(&arg.as_str()) {
+            return Err(format!(
+                "The profile {} passes `{arg}` to Claude Code, which a chat cannot do yet.",
+                profile.label
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A working directory a chat may open in: not on another computer, whatever links lead there.
+/// The terminal path asks the operator about a network folder first; a chat does not open in one.
+fn check_cwd(cwd: &str) -> Result<PathBuf, String> {
+    if cwd.trim().is_empty() {
+        return Err("A chat needs a folder to work in.".into());
+    }
+    let dir = PathBuf::from(cwd);
+    // Before anything reads the folder: reading it is what connects.
+    if reach::walk(&dir, None, &reach::link_at, &reach::is_network_drive).is_err() {
+        return Err(format!(
+            "{cwd} is on another computer, so it opens as a terminal, not a chat."
+        ));
+    }
+    if !dir.is_dir() {
+        return Err(format!("The folder {cwd} does not exist."));
+    }
+    Ok(dir)
+}
+
+/// The `claude` a profile runs, as the SDK must be given it: the program itself, never an npm
+/// `.cmd` shim, which only `cmd.exe` can run.
+pub fn find_claude(profile: &LaunchProfile, cwd: &Path) -> Result<PathBuf, String> {
+    use crate::pty::resolve::{find_program, is_launchable, SearchEnv};
+    // The profile's variables over this process's, as the terminal has them.
+    let var = |name: &str| {
+        let own = profile.env.iter().flatten().find(|(key, _)| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(name)
+            } else {
+                *key == name
+            }
+        });
+        own.map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(name).ok())
+    };
+    let (path, pathext) = (var("PATH"), var("PATHEXT"));
+    let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let found = find_program(
+        &profile.program,
+        &SearchEnv {
+            windows: cfg!(windows),
+            path: path.as_deref(),
+            pathext: pathext.as_deref(),
+            home: home.as_deref(),
+            system_dir: None,
+            cwd,
+            is_file: &is_launchable,
+        },
+    )
+    .ok_or_else(|| format!("`{}` was not found on PATH.", profile.program))?;
+    let extension = found
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "cmd" | "bat" => follow_cmd_shim(&found).ok_or_else(|| {
+            format!(
+                "{} is a script that does not say which Claude Code it starts.",
+                found.display()
+            )
+        }),
+        "exe" | "js" | "mjs" => Ok(found),
+        "" if !cfg!(windows) => Ok(found),
+        _ => Err(format!("{} cannot be run in a chat.", found.display())),
+    }
+}
+
+/// What an npm `.cmd` shim runs: the last `"%dp0%\…"` in it that names a `.js`, `.mjs` or `.exe`
+/// that exists.
+pub fn follow_cmd_shim(shim: &Path) -> Option<PathBuf> {
+    /// A shim is a few hundred bytes.
+    const SHIM_MAX_BYTES: u64 = 64 * 1024;
+    const MARK: &str = "\"%dp0%\\";
+    if std::fs::metadata(shim).ok()?.len() > SHIM_MAX_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(shim).ok()?;
+    // Lower case for the search only: it keeps every byte where it was.
+    let lower = text.to_ascii_lowercase();
+    let mut last = None;
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(MARK) {
+        let start = from + at + MARK.len();
+        let Some(len) = lower[start..].find('"') else {
+            break;
+        };
+        let named = &lower[start..start + len];
+        if [".js", ".mjs", ".exe"]
+            .iter()
+            .any(|ext| named.ends_with(ext))
+        {
+            last = Some(&text[start..start + len]);
+        }
+        from = start + len + 1;
+    }
+    let relative = last?.replace('\\', std::path::MAIN_SEPARATOR_STR);
+    let target = shim.parent()?.join(relative);
+    target.is_file().then_some(target)
+}
+
+/// The app's chats: nothing runs until the first one opens. Events go to the UI as
+/// `chat://event`; the helper's log is `agent-host.log` in the app's log folder.
+pub fn manage(app: &AppHandle) -> Arc<Channels> {
+    let log_dir = app
+        .path()
+        .app_log_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let emitter = app.clone();
+    Channels::new(
+        super::helper_spawner(super::helper_dir(), log_dir.join("agent-host.log"), None),
+        Box::new(move |envelope| {
+            let _ = emitter.emit("chat://event", envelope);
+        }),
+    )
+}
+
+/// `chat_open {channelId, sessionId, resume, cwd, profileId, permissionMode}`
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn chat_open(
+    app: AppHandle,
+    chats: tauri::State<'_, Arc<Channels>>,
+    store: tauri::State<'_, ConfigStore>,
+    channel_id: String,
+    session_id: String,
+    resume: bool,
+    cwd: String,
+    profile_id: String,
+    permission_mode: PermissionMode,
+) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err(WINDOWS_ONLY.into());
+    }
+    let config = config::load(&app, &store)?;
+    let chats = Arc::clone(chats.inner());
+    let args = OpenArgs {
+        channel_id,
+        session_id,
+        resume,
+        cwd,
+        profile_id,
+        permission_mode,
+    };
+    // It looks at the disk and starts a process.
+    tauri::async_runtime::spawn_blocking(move || open_chat(&chats, &config, args, &find_claude))
+        .await
+        .map_err(|e| format!("could not open the chat: {e}"))?
+}
+
+/// `chat_send {channelId, uuid, text}`
+#[tauri::command]
+pub async fn chat_send(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    uuid: String,
+    text: String,
+) -> Result<(), String> {
+    let chats = Arc::clone(chats.inner());
+    // A channel that has to reopen starts the helper again.
+    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text))
+        .await
+        .map_err(|e| format!("could not send: {e}"))?
+}
+
+/// `chat_interrupt {channelId}`
+#[tauri::command]
+pub async fn chat_interrupt(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+) -> Result<(), String> {
+    chats.interrupt(&channel_id)
+}
+
+/// `chat_set_mode {channelId, mode}`
+#[tauri::command]
+pub async fn chat_set_mode(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    mode: PermissionMode,
+) -> Result<(), String> {
+    chats.set_mode(&channel_id, mode)
+}
+
+/// `chat_set_model {channelId, model}`
+#[tauri::command]
+pub async fn chat_set_model(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    model: String,
+) -> Result<(), String> {
+    chats.set_model(&channel_id, &model)
+}
+
+/// `chat_answer {channelId, requestId, result} -> 'ok' | 'stale'`
+#[tauri::command]
+pub async fn chat_answer(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    request_id: String,
+    result: Value,
+) -> Result<AnswerOutcome, String> {
+    chats.answer(&channel_id, &request_id, result)
+}
+
+/// `chat_query {channelId, method, args} -> the value`
+#[tauri::command]
+pub async fn chat_query(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    method: QueryMethod,
+    args: Option<Vec<Value>>,
+) -> Result<Value, String> {
+    let chats = Arc::clone(chats.inner());
+    // It waits for the helper's answer.
+    tauri::async_runtime::spawn_blocking(move || {
+        chats.query(&channel_id, method, args.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("the query failed: {e}"))?
+}
+
+/// `chat_close {channelId}`
+#[tauri::command]
+pub async fn chat_close(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+) -> Result<(), String> {
+    chats.close(&channel_id);
+    Ok(())
+}
+
+/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending}`
+#[tauri::command]
+pub async fn chat_attach(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+) -> Result<ChatSnapshot, String> {
+    chats.attach(&channel_id)
+}
+
+/// `chats_list -> {channelId, sessionId, status}[]`
+#[tauri::command]
+pub async fn chats_list(
+    chats: tauri::State<'_, Arc<Channels>>,
+) -> Result<Vec<ChatListing>, String> {
+    Ok(chats.list())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_host::channels::{HelperLink, Spawn};
+    use crate::agent_host::protocol::HostCommand;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "vantage-chat-commands-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn claude_profile() -> LaunchProfile {
+        AppConfig::default()
+            .profiles
+            .into_iter()
+            .find(|p| p.id == "claude")
+            .unwrap()
+    }
+
+    fn args(cwd: &str) -> OpenArgs {
+        OpenArgs {
+            channel_id: "c1".into(),
+            session_id: "3c65e413-4448-41b2-bec4-d6b28ee32e1d".into(),
+            resume: true,
+            cwd: cwd.into(),
+            profile_id: "claude".into(),
+            permission_mode: PermissionMode::Auto,
+        }
+    }
+
+    fn claude_at(_: &LaunchProfile, _: &Path) -> Result<PathBuf, String> {
+        Ok(PathBuf::from("C:/tools/claude.exe"))
+    }
+
+    struct Nothing;
+
+    impl HelperLink for Nothing {
+        fn send(&self, _: &HostCommand) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn pid(&self) -> u32 {
+            1
+        }
+        fn shutdown(self: Box<Self>, _: Duration) {}
+    }
+
+    /// Channels whose helper is nothing, and how many times one was started.
+    fn counting() -> (Arc<Channels>, Arc<AtomicUsize>) {
+        let started = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&started);
+        let spawn: Box<Spawn> = Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (_tx, rx) = mpsc::channel();
+            Ok((Box::new(Nothing) as Box<dyn HelperLink>, rx))
+        });
+        (Channels::new(spawn, Box::new(|_| {})), started)
+    }
+
+    #[test]
+    fn chat_open_refuses_an_unapproved_unc_cwd() {
+        let (chats, started) = counting();
+        let config = AppConfig::default();
+        // UNC paths are Windows's; elsewhere they are names with backslashes in them.
+        let unc: &[&str] = if cfg!(windows) {
+            &[
+                r"\\attacker.invalid\share\proj",
+                "//attacker.invalid/share/proj",
+                r"\\?\UNC\attacker.invalid\share\proj",
+            ]
+        } else {
+            &[]
+        };
+        for cwd in unc {
+            let err = open_chat(&chats, &config, args(cwd), &claude_at).unwrap_err();
+            assert!(err.contains("another computer"), "{cwd}: {err}");
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 0, "nothing was started");
+        assert!(chats.list().is_empty());
+
+        // A folder on this machine opens.
+        let dir = tmp_dir("local");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        open_chat(&chats, &config, args(&cwd), &claude_at).unwrap();
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(chats.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chat_is_planned_from_the_profile() {
+        let dir = tmp_dir("plan");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles[0].env = Some([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())].into());
+        let planned = plan_open(&config, args(&cwd), &claude_at).unwrap();
+        assert_eq!(
+            planned,
+            OpenRequest {
+                channel_id: "c1".into(),
+                session_id: "3c65e413-4448-41b2-bec4-d6b28ee32e1d".into(),
+                resume: true,
+                cwd: cwd.clone(),
+                permission_mode: PermissionMode::Auto,
+                claude_path: "C:/tools/claude.exe".into(),
+                env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]),
+            }
+        );
+
+        let refused = |args: OpenArgs, config: &AppConfig| plan_open(config, args, &claude_at);
+        // Not a profile, not Claude Code, no such folder, no session id fit for a command line.
+        let mut other = args(&cwd);
+        other.profile_id = "nope".into();
+        assert!(refused(other, &config).is_err());
+        let mut shell = args(&cwd);
+        shell.profile_id = "shell".into();
+        assert!(refused(shell, &config).is_err());
+        assert!(refused(args(&format!("{cwd}/missing")), &config).is_err());
+        assert!(refused(args(""), &config).is_err());
+        for id in ["--dangerously-skip-permissions", "", "a b"] {
+            let mut bad = args(&cwd);
+            bad.session_id = id.into();
+            assert!(refused(bad, &config).is_err(), "{id:?}");
+        }
+        let mut bad = args(&cwd);
+        bad.channel_id = String::new();
+        assert!(refused(bad, &config).is_err());
+        // `claude` not found is the reason given.
+        let err = plan_open(&config, args(&cwd), &|_: &LaunchProfile, _: &Path| {
+            Err("`claude` was not found on PATH.".to_owned())
+        })
+        .unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_args_drops_the_session_arguments_and_refuses_any_other() {
+        assert_eq!(chat_args(&claude_profile()), Ok(()));
+        let mut profile = claude_profile();
+        profile.new_args = ["--model", "opus", "--session-id", "{sessionId}"]
+            .map(str::to_owned)
+            .to_vec();
+        let err = chat_args(&profile).unwrap_err();
+        assert!(err.contains("--model"), "{err}");
+        let mut profile = claude_profile();
+        profile.resume_args = Some(
+            ["--resume", "{sessionId}", "--dangerously-skip-permissions"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        let err = chat_args(&profile).unwrap_err();
+        assert!(err.contains("--dangerously-skip-permissions"), "{err}");
+        // A profile that refuses is no chat.
+        let dir = tmp_dir("args");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles[0] = profile;
+        assert!(plan_open(&config, args(&cwd), &claude_at).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_npm_shim_is_followed_to_the_program_it_runs() {
+        let dir = tmp_dir("shim");
+        let bin = dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude.exe"), b"").unwrap();
+        let shim = dir.join("claude.cmd");
+        std::fs::write(
+            &shim,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n\
+             SETLOCAL\r\nCALL :find_dp0\r\n\
+             \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n",
+        )
+        .unwrap();
+        assert_eq!(follow_cmd_shim(&shim), Some(bin.join("claude.exe")));
+
+        // The older kind runs `node` on a `cli.js`: that is what is wanted.
+        std::fs::write(bin.join("cli.js"), b"").unwrap();
+        std::fs::write(
+            &shim,
+            "IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  \
+             SET \"_prog=node\"\r\n)\r\n\
+             endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \
+             \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        assert_eq!(follow_cmd_shim(&shim), Some(bin.join("cli.js")));
+
+        // One whose program is not there, or that names none, leads nowhere.
+        std::fs::write(&shim, "\"%dp0%\\node_modules\\gone\\cli.js\" %*\r\n").unwrap();
+        assert_eq!(follow_cmd_shim(&shim), None);
+        std::fs::write(&shim, "@echo off\r\nclaude-real %*\r\n").unwrap();
+        assert_eq!(follow_cmd_shim(&shim), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_on_path_is_found_through_its_shim() {
+        let dir = tmp_dir("path");
+        let bin = dir.join("node_modules").join("x").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude.exe"), b"").unwrap();
+        std::fs::write(
+            dir.join("claude.cmd"),
+            "\"%dp0%\\node_modules\\x\\bin\\claude.exe\" %*\r\n",
+        )
+        .unwrap();
+        let mut profile = claude_profile();
+        profile.env = Some(
+            [
+                ("PATH".to_owned(), dir.to_string_lossy().into_owned()),
+                ("PATHEXT".to_owned(), ".EXE;.CMD".to_owned()),
+            ]
+            .into(),
+        );
+        assert_eq!(find_claude(&profile, &dir), Ok(bin.join("claude.exe")));
+        profile.program = "surely-not-a-program-here".into();
+        assert!(find_claude(&profile, &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -41,6 +41,9 @@ open = { version = "5", features = ["shellexecute-on-windows"] }
 # SESSIONS: tell the operator, outside the window, that a session is waiting for them. 2.4 is the
 # last line that accepts the pinned tauri; 2.5 needs 2.12.
 tauri-plugin-notification = "~2.4.0"
+# CHAT VIEW: a chat's pending permission and question cards, in the order they came. Already in
+# the tree (serde_json, tauri).
+indexmap = "2"
 
 [target.'cfg(unix)'.dependencies]
 # SESSIONS: signal a pty's whole process group on kill (the child is its session leader).
