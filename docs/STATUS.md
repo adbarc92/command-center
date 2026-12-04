@@ -16,235 +16,37 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
-**Now (2026-12-03): making the app (renamed Vantage) the daily driver for Claude Code, then a
-concerted test.** Brief: [`handoffs/86589275-a136-4922-9fa3-db1b54ba0ec5.md`](handoffs/86589275-a136-4922-9fa3-db1b54ba0ec5.md).
-Gemini support is postponed.
-
-**Next (2026-12-03): O2, the watched smoke run on Windows** — brief:
-[`handoffs/2026-12-03-o2-windows-smoke.md`](handoffs/2026-12-03-o2-windows-smoke.md).
-
-**Update (2026-12-02).** PR #100 is **merged** to `main` (`e921450`, 2026-11-30); text below that
-calls it a draft or unmerged is out of date. Two new features are in design with the owner, not yet
-written up or built: **resuming from handoffs** (first), and **a chat view drawn by the app through
-adapters** (second), which reverses the vision's terminal-only decision. The writer side of the
-first (handoff status front matter, `repo-state handoff claim|close`) is built in claude-kit
-[#50](https://github.com/adbarc92/claudekit/pull/50), open for review; the remaining design here is
-the app side only. This repo's three wikilinks are fixed in
-[#103](https://github.com/adbarc92/command-center/pull/103), open. NEXUS is now the private docs
-vault (ADR 0007, [nexus#69](https://github.com/adbarc92/nexus/pull/69)). Brief:
-[`handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md`](handoffs/7ddcb474-e456-40e1-a960-c521dd964cf0.md).
-
-**TL;DR (2026-11-30).** **The Command Center is only a session organizer:** a lightweight, free,
-single-window desktop app that organises coding-agent sessions across many project folders, with
-Claude Code as the first and primary agent. A *session* is one conversation with a coding agent,
-together with its saved history. On 2026-11-29 the owner decided to remove three parts of the earlier
-product from this repository: the **fleet engine** (`fleetd`, `fleet-core` and the harness protocol
-crates), extracted with its history to its own private repository; the **Projects board**; and the
-**plugin runtime** (app plugins and view plugins). None of them serves the product's requirements, and
-orchestration belongs to a separate, private orchestration project by the same owner (called *the
-orchestrator* here). If fleet units (the engine's supervised runs) are ever shown here again, they come
-through the external-source contract (roadmap O5), with the adapter on the other side.
-`plugins/session-state/` (a Claude Code plugin) and `tools/` stay. The vision is in
-[`command-center-vision.md`](command-center-vision.md) and the plan in [`ROADMAP.md`](ROADMAP.md).
-
-**The first build, with its new interface design, is on `feat/session-organizer`.** It is built, and the
-removal is complete on the same branch. The design pass (roadmap D) is done: on 2026-11-30 the owner
-chose the design called *Workbench*, with three behaviours (listed below), and it is merged into the
-branch (`4e7883e`). Three independent automated verifiers reported 31 defects. After the
-repairs an independent recheck found 30 of them fixed and one partly (folder names are still cut on some
-rows), and ten new problems, none high; seven of those are fixed in `def858a`. CI passed on 2026-11-30 for `9d768a9`, the commit before the design was merged: it builds
-the app on Windows, macOS and Linux and runs the lint, type and test jobs on Linux.
-
-On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
-session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
-person has operated the new design, and no agent session has run in it.
-
-**No person has operated the app. No interactive agent session has run inside it. The app has not been run
-on macOS or Linux** (there CI builds it, and on Linux runs the tests). Nothing is merged to `main` or
-released; `main` still holds an earlier and different application. A draft pull request (#100) is open.
-**The next step is the watched run on Windows (O2).**
-
-**What the first build (roadmap O1), with the Workbench design (D), contains:**
-
-- the shell: a top bar, the view in front and a status bar, with two views, Sessions and Settings
-  ("Launch profiles", "Appearance", "Holding keys", "Keyboard"). It replaces the "tactical HUD" and the
-  first build's own layout;
-- the Sessions view: the *explorer*, with what is running under "Waiting on you", "Running" and "Idle"
-  above the folders with their past sessions; tabs in up to three groups; over each terminal or transcript
-  one line with the session's state, the time its cache has left and its actions; details in a panel that
-  opens from that line; a switcher (one field that goes to any session, folder or command); History over
-  all past sessions;
-- the three behaviours the owner chose: **Next** walks every session that waits on the operator; **Return**
-  goes back to where the walk began in one press; and after a **keyboard jump** into a session hosted here
-  whose agent reports that it waits for an answer, keys are held (counted and dropped) until a pause and
-  Enter, or a click. The setting "Holding keys" widens that to any terminal or turns it off;
-- the Rust backend: a session index over `~/.claude/projects`, a terminal host, config persistence, a
-  native folder picker, close-to-tray (on Linux, and where no tray icon can be shown, a close with live
-  sessions asks), a second launch that brings the running window back, and opening web links in the
-  external browser. A failed settings read shows a banner with "Retry", and nothing is saved until a read
-  succeeds.
-
-The development path is `cd cockpit/ui && npm ci && npm run desktop`, with no sidecar step (a *sidecar*
-was the engine's daemon binary, bundled with the app).
-
-The requirements this build was written to are listed under O1 in [`ROADMAP.md`](ROADMAP.md), with
-which of them an automated run exercised. Session status (working, waiting on the operator, idle) comes
-from the record Claude Code keeps for each of its running processes (`~/.claude/sessions/*.json`, an
-undocumented format), for sessions in the app and outside it. Where there is none it is a heuristic read
-from the transcript, and "waiting" is then shown only for sessions the app hosts. The cache time is an
-estimate.
-
-The interface-to-backend contract for this build is `cockpit/ui/src/lib/sessions/types.ts`. **Known
-limit of the design:** hosted sessions belong to the app's process, so quitting or updating the app
-ends them until the session daemon (roadmap O4) exists. **Known limit of the first build, found on
-2026-11-29:** sessions deleted from disk stay listed until the app restarts. (Terminal output could also
-appear twice when a reloaded window re-attached. That is fixed: the contract now carries byte offsets,
-`offset` and `endOffset` in `types.ts`.)
-
-**Build order (set 2026-11-29; supersedes the 2026-07-16 order).**
-1. The first build (O1) — built; not yet operated by a person.
-2. A UI design pass (D) — done on 2026-11-30 on the branch; the owner chose Workbench.
-3. Hardening and a watched smoke run (O2) — next: Windows, then macOS and Linux.
-4. Notifications when a session needs the operator (C8) and a plan-usage panel (C7).
-5. A session daemon (O4), so sessions survive the app exiting or updating.
-6. The external-source contract (O5).
-7. More session sources and launch profiles for other agent tools (O6); Antigravity is the first
-   named candidate.
-8. Remote Control (R).
-
-Roadmap decision **P5** ("engine or environment?") is **resolved: environment**. The engine's roadmap
-sections, including the work parked earlier on 2026-11-29, moved with the engine.
-
-**Checked on 2026-11-30.** Nothing in it was watched by a person.
-- CI passed for `9d768a9` (the push and the pull request run), the commit before the design was merged.
-  Its jobs: `fmt + clippy`, `svelte-check + tsc`, `vitest (cockpit/ui)` and `cargo test (workspace)` on
-  Linux, and a Tauri build on Windows, macOS and Linux. CI runs no tests on Windows or macOS.
-- The Workbench design was reviewed by three independent automated verifiers; their 31 findings have been
-  addressed (`70e3caf`). This records the review; it is not a run of the app.
-
-**Checked on 2026-11-29, after the removal and the first round of review fixes, so before the later fixes
-and the design.** Nothing in it was watched by a person.
-- On Windows, with Rust 1.100.1 (stable on that day): `cargo fmt`, `cargo test`, `npm run check`,
-  `npm test` and `tauri build` pass; the build produces the MSI and NSIS installers, which nobody has
-  installed. The interface checks also pass on Node 20, the version CI uses. `cargo clippy -D warnings`
-  passes with Rust 1.93.1 but not with 1.100.1, which reports `needless_bool` in `pty/resolve.rs`, in code
-  that only a non-Unix build compiles. (That code has been rewritten since; a Clippy run on Windows
-  with 1.100.1 is not recorded after it.)
-- On Linux, with Rust 1.100.1: `cargo fmt` and `cargo clippy -D warnings` pass, which is what CI's lint
-  job runs. The system libraries were stubbed, so this is type-checking only, not a link.
-- A script drove the packaged app on Windows 11 (the release executable with its built interface, not an
-  installer). It listed real local sessions, opened a transcript, ran a command in a plain terminal and
-  closed the window. It started no agent.
-- On Linux: `cargo test` and `npm test` pass. The app was not opened.
-- At the time of that record CI had not run on this branch. It has since: see 2026-11-30 above.
-
-**Earlier record, 2026-11-29, before the removal, against `feat/session-organizer` at `7015609` plus
-uncommitted work.** Kept as it was written, so it names parts that are gone; the block above supersedes
-it. Everything in it was run on Windows. Nothing in it was watched by a person.
-
-_Automated checks, all passing:_
-- `cargo fmt`, `cargo clippy -D warnings` and `cargo test` for both cargo workspaces. Root workspace:
-  167 tests pass, 3 ignored (live tests). App crate `cockpit/ui/src-tauri`: 112 pass, 2 ignored.
-- The harness conformance run.
-- `npm run check` (svelte-check and tsc): 0 errors.
-- `npm test`: 522 tests in 40 files.
-- A production `vite build`.
-
-_An automated smoke run of the real debug app on Windows 11._ A script drove the app through the
-WebView2 DevTools port: the real interface, the real backend and the owner's real local session data,
-with no person watching the window. What it showed:
-- The app started with no fleet daemon and no Docker.
-- The session index read a store of a few thousand sessions in well over a hundred folders, in about 1.5–2.3 s for
-  the first scan and under 0.1 s afterwards. The sidebar grouped them by project and showed cache
-  readouts such as `59m` and `cold`.
-- Opening a past session showed its transcript (the last 399 entries) with a Resume action, and the
-  inspector showed its status and cache time.
-- The Projects, Fleet (off state) and Settings views rendered.
-- A plain terminal was started from the "New session" dialog. A command typed into it produced its
-  output both in the backend's buffer and on screen.
-- With that terminal live, a window close request hid the window and left the app and the terminal
-  running.
-- After the terminal was ended, a close request exited the app, leaving no child processes.
-
-_A separate backend-only run, earlier the same day:_
-- `fleetd_start` called twice starts exactly one daemon, which is gone after exit.
-- The folder picker opens and returns null on cancel.
-- The config file round-trips and keeps unknown fields.
-- `claude --version` runs through the terminal host via its npm `.cmd` shim.
-
-_Checked earlier the same day, before the build existed; these concern the engine and the
-repository:_
-- `cargo build -p fleetd --bin serve` succeeds, and `node scripts/demo-restart-recovery.mjs` prints
-  `PASS` with a 26-event history surviving a hard kill.
-- A demo mission posted to `POST /missions` reaches `phase: done`. Its reported `cost` is `0.09`, a
-  scripted figure, not real spend.
-- Branch protection on `main` required **two** checks, `cargo test (workspace)` and
-  `harness conformance`. _Changed later the same day: `cargo test (workspace)` is now the only required
-  check, and its job must keep that name._
-- No pull request was open on GitHub. No tag existed.
-
-**NOT verified:**
-- **The new design in the packaged app.** See the sentence on it at the top of this summary. The scripted
-  run of 2026-11-29 drove the earlier layout.
-- **CI on a commit that contains the design** is not recorded here.
-- **No person has operated the app.** The watched smoke run (roadmap O2, the **Smoke** row of the
-  human-gated table) is still to do, on Windows first.
-- **macOS.** CI builds the app and its bundles there. The app has not been opened, and no tests have run.
-- **Linux beyond CI.** CI runs the tests and builds the bundles there. The app has not been opened.
-- **An interactive agent session inside the app.** Only `claude --version` and plain terminals have run.
-  Starting a new agent session, resuming a real one, and the status and cache indicators changing while
-  an agent works are unproven in the real app; they are covered by unit tests with fakes and by the mock
-  in a browser.
-- **An installed build**, as opposed to the release executable.
-- **The tray icon and its menu.** The window hides and the process survives, but nobody has clicked
-  the icon or the menu.
-- **The folder picker returning a chosen path; quitting with live sessions.**
-- **The release workflow.** It has never run on a tag. Its signing steps were run locally against a
-  throwaway certificate, and nothing was signed.
-- **Claude Code's per-process records against a working agent.** Their format is undocumented, and the
-  status the app derives from them has not been watched while an agent works.
-- Session status is a heuristic where there is no such record, and the cache time is an estimate.
-- **Nothing is merged or released.** `main` still holds an earlier and different application.
-
-**Known gaps / blockers.**
-- **Repository clean-up, pending under #52.** A clean-up of old repository content is not finished. It
-  needs the owner's account and no agent can do it. The issue tracks it.
-- **`GAP-132`**: the dev path is exercised and the path that ships is not. It came from five defects
-  found by earlier smoke runs of the plugin runtime; the pattern is worth guarding against here.
-- **Testing plan.** `docs/testing/PLAN.md` was last scanned on 2026-09-11. On 2026-11-29 the entries
-  about removed code were retired from it. It has no entries for the session organizer's own code, so
-  a new scan is due.
-- **Launch gates (out-of-repo):** code-signing certs and one signed release run.
-- **Release tagging is deliberately deferred** (decided 2026-08-09). `release.yml` fires on any `v*`
-  tag; the signing secrets do not exist, so a tag would build unsigned bundles on all three systems and
-  say so in a warning. The first release should be a signed one.
-
-_The State summary written on or before 2026-09-11 described the engine, the board and the plugin
-runtime. It was taken out on 2026-11-29 with them; the session log below and git history keep the
-record._
-
-**Next steps (rewritten 2026-11-30, after the design was merged into the branch).**
-1. **Exercise the new design in the packaged app by script,** on Windows, and correct the sentence about
-   it in this file, `README.md`, `cockpit/ui/README.md`, `ROADMAP.md`, `quickstart.md` and `state.md`.
-2. **Run the watched smoke (O2)** on an installed build: Windows first, then macOS and Linux. It must
-   cover what the scripted run did not: an interactive Claude Code session started and resumed in the
-   app, the status and cache indicators changing while the agent works, Next, Return and held keys with
-   a session that is waiting, the tray icon and its menu, the folder picker returning a chosen path, and
-   quitting with live sessions. Take the README screenshot (#59) of the new interface during it.
-3. **Finish draft pull request #100** for `feat/session-organizer`, with CI passing on the design.
-4. **Make an accuracy pass over the status text** after each of steps 1 to 3: "Features and status" in
-   `README.md`, the top of this summary, and O1 in `ROADMAP.md`.
-5. **Owner: the GitHub issues.** #72–#74 and #81–#95 were transferred to the engine's private
-   repository on 2026-11-29. **#55** (Local-Tracker Phase 2 dispatch) and **#61** (the plugin loading
-   model), which belong to removed features, were closed as not planned on 2026-11-30. **#57**
-   (Remote Control) still says it waits on Phase-2 auth, which is no longer a prerequisite.
-6. **Owner: #52**, the pending repository clean-up.
-7. **Re-scan the testing plan** for the session organizer's own code.
-
-_Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56** (design overhaul;
-item D in the roadmap, done on the branch, may answer it), **#58** (signing certs, then the first signed release)._
+- **Updated:** 2026-12-04
+- **Branch:** `docs/resume-and-chat-view-design`
+- **Focus:** Get Vantage's chat view into the owner's hands: smoke test the daily copy, fix what real use turns up (owner: prioritize fast iteration above all else)
+- **Active handoff:** [`docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md`](docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md)
+- **Next steps:**
+  - Wait for the owner: they were offered a 10-step smoke test (reply 'ready', run with driving-interactive-smoke-tests: launch+chat view
+  - new session streams
+  - permission card in ask mode
+  - multi-select question
+  - plan approve with auto mode
+  - Esc mid-command with queued message
+  - edit fold/diff
+  - slash menu /model /context /clear /compact
+  - Ctrl+Shift+T
+  - resume old session and VS Code-running session asks) or to just use it and report breakage. They must quit installed Vantage first. Fix only what is reported, then rebuild with: pwsh scripts/vantage-daily.ps1 build -Source D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view
+- **Open questions:**
+  - Smoke test: guided or free use (owner not yet answered). Push feat/chat-view and open PR: needs owner's word. Task 12 switch and uninstalling the installed Vantage: owner pause, not approved. Chat not yet merged into daily-driver, so plain launcher build needs -Source. Edit diffs cut at 2000 chars (needs Rust change). docs/STATUS.md State summary is stale (predates daily-driver and chat view). Unchecked: origin/fix/forensic-remediation has 3 commits not in main. PRs 101, 102, 103 still open
+  - merge only on owner's word.
 
 ## Session log
+
+### 2026-12-04 — Get Vantage's chat view into the owner's hands: smoke test the daily copy, fix what real use turns up (owner: prioritize fast iteration above all else)
+- **Branch:** `docs/resume-and-chat-view-design`
+- Chat view tasks 1-11 of 12 built on feat/chat-view (worktree D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view), head 4fa10ce, NOT pushed since 8160c52
+- ledger .superpowers/sdd/2026-12-03-chat-view-adapters/progress.md (gitignored) and final-fix-report.md
+- final opus review done and its 5 findings fixed in 4fa10ce, its 10 minors unfixed
+- checks at 4fa10ce per fix agent: npm check clean, UI 2238, agent-host 24, cargo 333, clippy clean
+- daily copy rebuilt at LOCALAPPDATA/Vantage-daily/builds/current with Start-menu shortcut 'Vantage (daily)'
+- the app has never been launched
+- feat/daily-driver merged into feat/chat-view
+- **Handoff:** [`docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md`](docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md)
 
 ### 2026-12-03 — Finish features, close VS Code gaps, concerted test (in progress)
 
