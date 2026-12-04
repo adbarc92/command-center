@@ -274,6 +274,15 @@ for a program with that full name. `plugins/session-state` ships as a plugin wit
 form, and runs. The owner wants these built into the system rather than installed apart. Open: which are
 still wanted now that the app shows the cache time, and whether the app should say when a hook fails.
 
+### O11. Graph view  ·  💡 decided by the owner 2026-12-04, prototype first  ·  lane: product
+
+Vantage becomes an orchestration harness as well as a session organizer. A project's work graph (nodes,
+dependencies, gates) lives as a file in that project's repository; Vantage shows it in a pane to the right
+of the conversation, and the left sidebar selects project and graph. First a read-only prototype against a
+sample graph of this repository's own roadmap. Brief: [design/graph-view-brief.md](design/graph-view-brief.md);
+decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md). Open: the graph file format
+(spec to follow), and how ready work is handed to agents.
+
 ---
 
 ## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
