@@ -124,7 +124,7 @@ verify with real output before "done".
 - **Item 2 — Swarm Handoff skill wrapper.** Fleetd `/swarms` engine built; generic `swarm-handoff` skill
   exists. **Open scope question:** what should a CC-specific wrapper add (auto-invoke the engine from the
   orchestrator?). Decide → becomes a clean lane.
-- **Item 3 Tier 2** 🔗 claude.ai connector reliability. **Item 6B** 🔗 ContextCurator ships ([[contextcurator-is-users-own-product]]).
+- **Item 3 Tier 2** 🔗 claude.ai connector reliability. **Item 6B** 🔗 ContextCurator ships (project-memory note `contextcurator-is-users-own-product`).
 
 ---
 
