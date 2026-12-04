@@ -7,11 +7,13 @@
   //
   // It opens at the summary, or at the end while the turn goes on, and stays there as more is
   // written. Once the operator has scrolled away, or is reading a summary, it does not move.
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import AgentsPanel from './AgentsPanel.svelte';
+  import { mergeLive, partialEntries } from './chat.svelte';
+  import type { ChatStatus } from './chat-types';
   import { displayText } from './display';
   import { formatTokens, relativeTime } from './format';
   import { fileLinkText } from './file-links';
@@ -19,7 +21,7 @@
   import { describeTarget } from './markdown-links';
   import StateGlyph from './StateGlyph.svelte';
   import { sessionTab, type ByPointer, type SessionsStore } from './store.svelte';
-  import { agentState, boundEntries, isWhole, mergeEntries, numberOf, partsShown, reason, shownError, UNIT_PARTS, type TalkView, type Unit } from './talk';
+  import { agentState, boundEntries, isWhole, mergeEntries, numberOf, partsShown, reason, shownError, UNIT_PARTS, withTasks, type TalkView, type Unit } from './talk';
   import { newTranscriptPlace, type TranscriptPlace } from './transcript-place';
   import { agentsOf, GAP, groupTurns, type ToolCall, type Turn } from './turns';
   import TurnView from './TurnView.svelte';
@@ -40,8 +42,17 @@
     place?: TranscriptPlace;
     /** Goes to its terminal. */
     onterminal?: (by: ByPointer) => void;
+    /** What a chat knows that the transcript does not yet. */
+    extra?: {
+      live: () => TranscriptEntry[];
+      partials: Map<string, string>;
+      tasks?: () => SessionAgent[];
+      status?: () => ChatStatus;
+    };
+    /** What is written in, in place of the reply box. */
+    composer?: Snippet;
   }
-  let { store, summary, key = sessionTab(summary.id), pty, error = null, place, onterminal }: Props = $props();
+  let { store, summary, key = sessionTab(summary.id), pty, error = null, place, onterminal, extra, composer }: Props = $props();
 
   const MAX_ENTRIES = 2000;
   const MORE_ENTRIES = 400;
@@ -72,21 +83,28 @@
   let lines = $state(UNIT_PARTS);
 
   // ── what there is ──────────────────────────────────────────────────────────
-  const grouped = $derived.by((): { turns: Turn[]; error: string | null } => {
+  const chatStatus = $derived(extra?.status?.() ?? null);
+  const allAgents = $derived(withTasks(agents, extra?.tasks?.() ?? []));
+  // Null without a chat, and then nothing here reads anything anew.
+  const heard = $derived(extra ? { live: extra.live(), partial: partialEntries(extra.partials) } : null);
+  const grouped = $derived.by((): { turns: Turn[]; count: number; error: string | null } => {
     try {
-      return { turns: groupTurns(entries ?? [], agents, running), error: null };
+      const all = heard ? [...mergeLive(entries ?? [], heard.live), ...heard.partial] : (entries ?? []);
+      return { turns: groupTurns(all, allAgents, running), count: all.length, error: null };
     } catch (err) {
-      return { turns: [], error: reason(err) };
+      return { turns: [], count: entries?.length ?? 0, error: reason(err) };
     }
   });
+  /** There is something to show, read or heard. */
+  const has = $derived(entries !== null || grouped.count > 0);
   const turns = $derived(grouped.turns);
   const last = $derived(turns.at(-1) ?? null);
   const listed = $derived(turns.slice(-(lines + 1)));
 
   const standing = $derived(store.standing(summary.id));
-  const isWorking = $derived(standing.status === 'working');
-  /** Only when the agent's own process says so. */
-  const asks = $derived(standing.reported && standing.need === 'approval');
+  const isWorking = $derived(chatStatus === 'running' || standing.status === 'working');
+  /** Only when the agent's own process says so. A chat has cards of its own. */
+  const asks = $derived(!extra && standing.reported && standing.need === 'approval');
   const yours = $derived(standing.need === 'turn' && last?.ending === 'finished');
   const pending = $derived(last ? pendingOf(last) : []);
 
@@ -107,7 +125,7 @@
   });
 
   // By itself: the rest of it changes every second.
-  const running = $derived(standing.here || (standing.elsewhere && standing.section !== null));
+  const running = $derived((chatStatus ?? 'idle') !== 'idle' || standing.here || (standing.elsewhere && standing.section !== null));
   const session = $derived({
     running,
     sinceMs: pty?.alive ? pty.startedAtMs : null,
@@ -115,12 +133,12 @@
   });
   /** By the turn that started them. */
   const agentsByTurn = $derived.by(() => {
-    if (!last || agents.length === 0) return { current: [], earlier: agents };
-    const own = agentsOf(last, agents);
+    if (!last || allAgents.length === 0) return { current: [], earlier: allAgents };
+    const own = agentsOf(last, allAgents);
     const listedIds = new Set(own);
     // Of one whose call is not known, the time it was started tells.
     const since = last.said?.atMs ?? null;
-    for (const agent of agents) {
+    for (const agent of allAgents) {
       const unknown = !agent.toolUseId && !agent.parentId;
       if (unknown && since !== null && (numberOf(agent.startedMs) ?? -Infinity) >= since && !listedIds.has(agent)) {
         own.push(agent);
@@ -128,16 +146,16 @@
       }
     }
     const before = turns.slice(0, -1).flatMap(({ items }) => items.filter((item) => item.kind === 'work'));
-    const earlier = agentsOf({ ...last, items: before }, agents).filter((agent) => !listedIds.has(agent));
+    const earlier = agentsOf({ ...last, items: before }, allAgents).filter((agent) => !listedIds.has(agent));
     const known = new Set([...listedIds, ...earlier]);
-    const rest = agents.filter((agent) => !known.has(agent));
+    const rest = allAgents.filter((agent) => !known.has(agent));
     rest.sort((a, b) => (numberOf(b.startedMs) ?? 0) - (numberOf(a.startedMs) ?? 0));
     return { current: own, earlier: [...earlier, ...rest] };
   });
-  const goingIds = $derived(agents.map((agent) => agentState(agent, session)).map(({ going }, i) => (going ? i : -1)).filter((i) => i >= 0).join(' '));
+  const goingIds = $derived(allAgents.map((agent) => agentState(agent, session)).map(({ going }, i) => (going ? i : -1)).filter((i) => i >= 0).join(' '));
   /** Those of earlier turns that still work are with those of this one. */
   const agentsHere = $derived.by(() => {
-    const going = new Set(goingIds === '' ? [] : goingIds.split(' ').map((i) => agents[Number(i)]));
+    const going = new Set(goingIds === '' ? [] : goingIds.split(' ').map((i) => allAgents[Number(i)]));
     const { current, earlier } = agentsByTurn;
     if (!earlier.some((agent) => going.has(agent))) return { current, earlier };
     return { current: [...current, ...earlier.filter((agent) => going.has(agent))], earlier: earlier.filter((agent) => !going.has(agent)) };
@@ -564,7 +582,7 @@
       sizes[key] ??= size;
       void tick().then(notePlace);
     },
-    agent: (id) => (agents.some((agent) => agent.id === id) ? () => void showAgent(id) : null),
+    agent: (id) => (allAgents.some((agent) => agent.id === id) ? () => void showAgent(id) : null),
     get asking() {
       return asks;
     },
@@ -727,6 +745,21 @@
     });
   });
 
+  // What a chat hears comes without a read, and is followed like one.
+  $effect.pre(() => {
+    if (!extra) return;
+    void grouped;
+    untrack(() => {
+      if (!talk || showing) return;
+      const from = following ? spotNow() : null;
+      void tick().then(() => {
+        if (gone) return;
+        if (from !== null) land();
+        else notePlace();
+      });
+    });
+  });
+
   // ── who sees it ────────────────────────────────────────────────────────────
   const inFront = $derived(store.tabGroups.some((group) => group.selected?.key === key));
 
@@ -856,21 +889,21 @@
     {onscroll}
   >
     <div class="talk" bind:this={talk}>
-      {#if loadError !== null && entries === null}
+      {#if loadError !== null && !has}
         <div class="ui-empty" role="alert">
           <h2>The conversation could not be read</h2>
           <p>{shownError(loadError)}</p>
           <p>The session itself is untouched.{pty === null ? ' You can still resume it.' : ''}</p>
           <button type="button" class="ui-btn" disabled={reading} onclick={retry}>Try again</button>
         </div>
-      {:else if entries === null}
+      {:else if !has}
         <p class="ui-subtle">Reading the conversation…</p>
       {:else if grouped.error !== null}
         <div class="ui-empty" role="alert">
           <h2>The conversation could not be shown</h2>
           <p>{shownError(grouped.error)}</p>
         </div>
-      {:else if entries.length === 0}
+      {:else if grouped.count === 0}
         <div class="ui-empty">
           <h2>Nothing in this transcript yet</h2>
           <p>The session was started but no prompt was recorded.</p>
@@ -901,16 +934,16 @@
         {/key}
       {/if}
 
-      {#if entries !== null && asks}
+      {#if has && asks}
         <WaitingCard {pending} elsewhere={!standing.here} />
-      {:else if entries !== null && stateLine}
+      {:else if has && stateLine}
         <p class="state" data-testid="state-line">
           {#if isWorking}<StateGlyph glyph="working" />{/if}<span class="ui-truncate">{stateLine}</span>
         </p>
       {/if}
     </div>
 
-    {#if agents.length > 0 && entries !== null}
+    {#if allAgents.length > 0 && has}
       <div class="side">
         <AgentsPanel current={agentsHere.current} earlier={agentsHere.earlier} {session} {view} />
       </div>
@@ -926,7 +959,7 @@
     </div>
   {/if}
 
-  {#if pty === null}
+  {#if pty === null && !composer}
     <p class="foot" data-testid="past-foot">
       <span class="ui-badge">Read only</span>
       <span>
@@ -954,8 +987,12 @@
     </p>
   {/if}
 
-  <div class="dock">
-    {#if pty && onterminal}
+  <!-- A card in the dock may have links too. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="dock" onclick={composer ? onlinkclick : undefined} onauxclick={composer ? onlinkclick : undefined}>
+    {#if composer}
+      {@render composer()}
+    {:else if pty && onterminal}
       <ReplyBox {store} {key} {pty} {onterminal} />
     {/if}
   </div>

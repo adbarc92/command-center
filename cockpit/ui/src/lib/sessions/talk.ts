@@ -170,6 +170,61 @@ export function reportPreview(report: string): string {
   return plain.length <= MAX_PREVIEW ? plain : `${plain.slice(0, MAX_PREVIEW).replace(/[\ud800-\udbff]$/, '').trimEnd()}…`;
 }
 
+/**
+ * The agents and background tasks that a chat's `task_*` messages tell of. A command that is merely
+ * slow is a task as well, and is left out unless it was put in the background. `said` has what each
+ * subagent said last, by the call that started it.
+ */
+export function taskAgents(tasks: readonly unknown[], said: ReadonlyMap<string, string>): SessionAgent[] {
+  const found = new Map<string, Record<string, unknown>>();
+  for (const raw of tasks) {
+    const task = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    const id = task.task_id;
+    if (typeof id !== 'string' || !id) continue;
+    const patch = typeof task.patch === 'object' ? (task.patch as Record<string, unknown> | null) : null;
+    const at = typeof task.written_at === 'string' ? Date.parse(task.written_at) : NaN;
+    const before = found.get(id);
+    found.set(id, {
+      ...before,
+      ...task,
+      ...patch,
+      startedMs: before?.startedMs ?? numberOf(at),
+      lastMs: numberOf(at) ?? before?.lastMs ?? null,
+    });
+  }
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
+  return [...found].flatMap(([id, task]) => {
+    if (task.task_type === 'local_bash' && task.is_backgrounded === false) return [];
+    const call = text(task.tool_use_id);
+    const finished = ['completed', 'failed', 'stopped', 'killed'].includes(task.status as string);
+    const summary = text(task.summary);
+    return {
+      id,
+      parentId: null,
+      toolUseId: call,
+      type: text(task.subagent_type),
+      description: text(task.description),
+      startedMs: task.startedMs as number | null,
+      lastMs: task.lastMs as number | null,
+      finished,
+      report: (finished && summary !== text(task.description) ? summary : null) ?? (call ? (said.get(call) ?? null) : null),
+      reportCut: false,
+    };
+  });
+}
+
+/** The agents read from the session's files, and those the chat tells of that are not among them yet. */
+export function withTasks(agents: SessionAgent[], tasks: readonly SessionAgent[]): SessionAgent[] {
+  if (tasks.length === 0) return agents;
+  const same = (a: SessionAgent, b: SessionAgent) => a.id === b.id || (a.toolUseId !== null && a.toolUseId === b.toolUseId);
+  const read = agents.map((agent) => {
+    const task = tasks.find((one) => same(agent, one));
+    if (!task || agent.finished === true) return agent;
+    return { ...agent, finished: task.finished || agent.finished, report: agent.report ?? task.report };
+  });
+  return [...read, ...tasks.filter((task) => !agents.some((agent) => same(agent, task)))];
+}
+
 // ── small things ─────────────────────────────────────────────────────────────
 
 export function numberOf(value: unknown): number | null {
@@ -311,6 +366,51 @@ export function isWhole(list: readonly TranscriptEntry[], count: number, fileByt
     return JSON.stringify(list).length * CHAR_BYTES + ENTRY_BYTES <= READ_BYTES;
   } catch {
     return false;
+  }
+}
+
+// ── edits ────────────────────────────────────────────────────────────────────
+
+export interface Diff {
+  lines: { sign: ' ' | '-' | '+'; text: string }[];
+  /** The input was cut short, and the end of the change with it. */
+  cut: boolean;
+}
+
+/** What an edit changes, from its input. Null for an input that does not say. */
+export function editDiff(input: string): Diff | null {
+  let cut = false;
+  let value = parsed(input);
+  if (value === undefined && input.endsWith('…')) {
+    cut = true;
+    // Cut inside a text, most likely: it is closed, without half an escape at its end.
+    value = parsed(`${input.slice(0, -1).replace(/(?<!\\)((?:\\\\)*)\\(?:u[0-9a-fA-F]{0,3})?$/, '$1')}"}`);
+  }
+  const { old_string: before, new_string: after } = (value ?? {}) as Record<string, unknown>;
+  if (typeof before !== 'string' && typeof after !== 'string') return null;
+  const split = (text: unknown) => (typeof text === 'string' && text !== '' ? text.split('\n') : []);
+  const [old, now] = [split(before), split(after)];
+  let head = 0;
+  while (head < old.length && head < now.length && old[head] === now[head]) head++;
+  let tail = 0;
+  while (tail < old.length - head && tail < now.length - head && old[old.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  const signed = (sign: ' ' | '-' | '+', lines: string[]) => lines.map((text) => ({ sign, text }));
+  return {
+    lines: [
+      ...signed(' ', old.slice(0, head)),
+      ...signed('-', old.slice(head, old.length - tail)),
+      ...signed('+', now.slice(head, now.length - tail)),
+      ...signed(' ', old.slice(old.length - tail)),
+    ],
+    cut,
+  };
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 

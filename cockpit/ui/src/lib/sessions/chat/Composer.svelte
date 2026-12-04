@@ -71,7 +71,8 @@
     list?.querySelectorAll('[role="option"]')[active]?.scrollIntoView?.({ block: 'nearest' });
   });
 
-  function openPanel(name: string) {
+  /** Shows a built-in's panel, such as `/model`'s. */
+  export function openPanel(name: string) {
     if (channel) panel = PANELS[name];
     else note = `Send a message first to use ${name}.`;
   }

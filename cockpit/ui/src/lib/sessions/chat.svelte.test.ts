@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatChannel, STALE_SHOWN_MS } from './chat.svelte';
 import type { ChatEvent, ChatSnapshot, KeyedEntry } from './chat-types';
+import { GAP } from './turns';
 import { fakeApi, type FakeApi } from './testkit';
 import p01 from './testing/chat-events/p01-queue-interrupt.json';
 import p02 from './testing/chat-events/p02-exit-plan-mode.json';
@@ -136,6 +137,25 @@ describe('ChatChannel', () => {
     await chat.send('QUEUED-FOUR: say four');
     const file = [line(u4, 'QUEUED-THREE: say three\nQUEUED-FOUR: say four')];
     expect(chat.merge(file).map((e) => e.key)).toEqual([u4, first]);
+  });
+
+  it('live entries that have scrolled out of the transcript window do not come back at the end', async () => {
+    const { chat, play } = await attached();
+    const at = (key: string, timestampMs: number): KeyedEntry => ({ ...line(key, key), timestampMs });
+    play([{ type: 'message', entries: [at('old', 10), at('now', 30), at('newer', 40)], parentToolUseId: null, messageId: null }]);
+    // A read of the last turn only, and one with a gap that swallowed what was between.
+    expect(chat.merge([at('now', 30)]).map((e) => e.key)).toEqual(['now', 'newer']);
+    expect(chat.merge([at('first', 5), GAP, at('now', 30)]).map((e) => e.key)).toEqual(['first', undefined, 'now', 'newer']);
+  });
+
+  it('a merged batch cut short in the transcript still replaces every message in it', async () => {
+    const { chat } = await attached();
+    uuids('u1', 'u2');
+    const long = 'x'.repeat(100);
+    await chat.send(long);
+    await chat.send('the last one');
+    const file = [line('u2', `${long.slice(0, 60)}\n[… truncated]`)];
+    expect(chat.merge(file).map((e) => e.key)).toEqual(['u2']);
   });
 
   it('a send that fails takes the message back', async () => {

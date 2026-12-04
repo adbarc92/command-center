@@ -14,11 +14,14 @@ import type {
   PermissionResult,
   QueryMethod,
 } from './chat-types';
+import { GAP } from './turns';
 import type { TranscriptEntry } from './types';
 
 export const STOPPED_WAITING_TEXT = 'The turn stopped while waiting for your answer. Send a message to continue.';
 /** How long a card answered elsewhere stays, saying so. */
 export const STALE_SHOWN_MS = 3000;
+/** What the converter ends a text with that it cut short (sessions.rs). */
+const CUT_MARKER = '\n[… truncated]';
 
 export interface ChatFailure {
   text: string;
@@ -31,6 +34,8 @@ export class ChatChannel {
   /** Text still arriving, by `${messageId}:${blockIndex}`. */
   readonly partials = new SvelteMap<string, string>();
   pending = $state<PendingRequest[]>([]);
+  /** What each subagent said last, by the call that started it. */
+  readonly subagents = new SvelteMap<string, string>();
   status = $state<ChatStatus>('idle');
   mode = $state<PermissionMode>('auto');
   /** What the SDK says it is doing, such as `compacting`. */
@@ -154,12 +159,7 @@ export class ChatChannel {
 
   /** The transcript, then what it does not hold yet. The transcript's version of an entry wins. */
   merge(transcript: TranscriptEntry[]): TranscriptEntry[] {
-    const filed = new Set(transcript.map((entry) => entry.key).filter(Boolean));
-    const batched = batchedKeys(
-      transcript,
-      this.live.filter((entry) => entry.pending),
-    );
-    return [...transcript, ...this.live.filter((entry) => !filed.has(entry.key) && !batched.has(entry.key))];
+    return mergeLive(transcript, this.live);
   }
 
   #stopListening(): void {
@@ -181,6 +181,12 @@ export class ChatChannel {
         }
         // A subagent's lines are not in the session's transcript, so they would never be replaced.
         if (event.parentToolUseId === null) for (const entry of event.entries) this.#show(entry);
+        else {
+          for (const entry of event.entries) {
+            const said = entry.role === 'assistant' ? textOf(entry) : '';
+            if (said) this.subagents.set(event.parentToolUseId, said);
+          }
+        }
         break;
       case 'partial': {
         const at = `${event.messageId}:${event.blockIndex}`;
@@ -249,6 +255,38 @@ export class ChatChannel {
   }
 }
 
+/** The transcript, then those of `live` that it does not hold and has not left behind. */
+export function mergeLive(transcript: readonly TranscriptEntry[], live: readonly TranscriptEntry[]): TranscriptEntry[] {
+  const filed = new Set(transcript.map((entry) => entry.key).filter(Boolean));
+  const batched = batchedKeys(
+    transcript,
+    live.filter((entry) => (entry as KeyedEntry).pending),
+  );
+  // A read may hold only the end of the session. What is older than where it is unbroken from is
+  // before what was read, or in a gap of it: it would come back at the end.
+  const from = transcript.slice(transcript.lastIndexOf(GAP) + 1).find((entry) => typeof entry.timestampMs === 'number')?.timestampMs;
+  const isBehind = ({ timestampMs }: TranscriptEntry) => from != null && timestampMs !== null && timestampMs < from;
+  return [...transcript, ...live.filter((entry) => !filed.has(entry.key) && !batched.has(entry.key!) && !isBehind(entry))];
+}
+
+/** The text still arriving, as one entry of the agent's for each message of it. */
+export function partialEntries(partials: ReadonlyMap<string, string>): TranscriptEntry[] {
+  const messages = new Map<string, [number, string][]>();
+  for (const [at, text] of partials) {
+    const cut = at.lastIndexOf(':');
+    const id = at.slice(0, cut);
+    if (!messages.has(id)) messages.set(id, []);
+    messages.get(id)!.push([Number(at.slice(cut + 1)), text]);
+  }
+  return [...messages].map(([id, parts]) => ({
+    uuid: `partial:${id}`,
+    timestampMs: null,
+    role: 'assistant',
+    model: null,
+    blocks: parts.sort(([a], [b]) => a - b).map(([, text]) => ({ kind: 'text', text })),
+  }));
+}
+
 function textOf(entry: TranscriptEntry): string {
   return entry.blocks.flatMap((block) => (block.kind === 'text' ? [block.text] : [])).join('\n');
 }
@@ -258,7 +296,8 @@ function textOf(entry: TranscriptEntry): string {
  * by the last one's uuid, with their texts joined. The keys of the others in such a line, among
  * `own` (the messages sent from here, in order).
  */
-function batchedKeys(transcript: TranscriptEntry[], own: KeyedEntry[]): Set<string> {
+function batchedKeys(transcript: readonly TranscriptEntry[], live: readonly TranscriptEntry[]): Set<string> {
+  const own = live as readonly KeyedEntry[];
   const covered = new Set<string>();
   if (own.length < 2) return covered;
   const filed = new Map(transcript.map((entry) => [entry.key, entry]));
@@ -266,6 +305,17 @@ function batchedKeys(transcript: TranscriptEntry[], own: KeyedEntry[]): Set<stri
     const line = filed.get(last.key);
     if (!line) return;
     const whole = textOf(line);
+    if (whole.endsWith(CUT_MARKER)) {
+      // Only its beginning is there: that of the earliest message in it.
+      const head = whole.slice(0, -CUT_MARKER.length);
+      for (let start = end - 1; start >= 0; start--) {
+        const joined = own.slice(start, end + 1).map(textOf).join('\n');
+        if (!joined.startsWith(head)) continue;
+        for (const entry of own.slice(start, end)) covered.add(entry.key);
+        break;
+      }
+      return;
+    }
     let joined = textOf(last);
     let start = end;
     while (start > 0) {

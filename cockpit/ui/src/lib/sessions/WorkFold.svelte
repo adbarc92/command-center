@@ -4,7 +4,7 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import CopyButton from './CopyButton.svelte';
   import { displayText } from './display';
-  import { firstLine, UNIT_PARTS, type TalkView } from './talk';
+  import { editDiff, firstLine, UNIT_PARTS, type TalkView } from './talk';
   import { workLabel, type ToolCall, type TurnItem } from './turns';
   import type { ToolKind } from './types';
 
@@ -102,8 +102,16 @@
             {#if call.target && WHAT[call.tool]}<CopyButton value={call.target} what={WHAT[call.tool]!} />{/if}
           </div>
           {#if expanded}
+            {@const diff = call.tool === 'edit' ? editDiff(call.input) : null}
             <div class="detail">
-              {#if saysMore(call)}{@render text(call.input, 'Input')}{/if}
+              {#if call.tool === 'edit' && call.target}
+                <!-- The conversation's own handling of links opens it in the editor. -->
+                <a class="open" href="#open" data-file={call.target}>Open</a>
+              {/if}
+              {#if diff}
+                <pre class="diff" aria-label="Change" data-testid="diff">{#each diff.lines as line, n (n)}<span data-sign={line.sign}>{line.sign} {line.text}</span>{/each}</pre>
+                {#if diff.cut}<p class="cut">Only the beginning is shown.</p>{/if}
+              {:else if saysMore(call)}{@render text(call.input, 'Input')}{/if}
               {#if call.result}{@render text(call.result, 'Output')}{/if}
             </div>
           {:else if call.result && firstLine(call.result)}
@@ -248,6 +256,21 @@
   pre ~ pre {
     padding-top: 8px;
     border-top: 1px solid var(--border);
+  }
+  .open {
+    justify-self: start;
+  }
+  .diff span {
+    display: block;
+    min-height: 1lh;
+  }
+  .diff [data-sign='-'] {
+    color: var(--st-error);
+    background: var(--st-error-wash);
+  }
+  .diff [data-sign='+'] {
+    color: var(--fg);
+    background: var(--surface-3);
   }
   .cut {
     margin: 0;
