@@ -8,10 +8,11 @@ Everything here comes from the project's own docs; follow the links for detail.
 
 - The Command Center is only a session organizer (decided 2026-11-29): a single-window desktop app for coding-agent sessions across project folders. See [command-center-vision.md](command-center-vision.md).
 - The fleet engine, the Projects board and the plugin runtime were removed from this repository on 2026-11-29; the engine went, with its history, to its own private repository. See [STATUS.md](STATUS.md).
-- The session organizer's first build, with the Workbench design merged in on 2026-11-30, is on `feat/session-organizer` (draft pull request #100). CI passed for the commit before the design (builds on Windows, macOS and Linux; tests on Linux). No person has operated the app, no interactive agent session has run inside it, it has not been run on macOS or Linux, and nothing is merged or released. See [STATUS.md](STATUS.md).
+- The session organizer's first build, with the Workbench design merged in on 2026-11-30, was merged on 2026-11-30 (#100). CI passed for `ecf56b5` (builds on Windows, macOS and Linux; tests on Linux). No person has operated the app, it has not been run on macOS or Linux, and nothing is released. See [STATUS.md](STATUS.md).
 - On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
   session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
-  person has operated the new design, and no agent session has run in it.
+  person has operated it. A second script ran one real Claude Code session in it, in which no
+  approval was asked.
 - Build order (set 2026-11-29): first build, UI design pass (done 2026-11-30), hardening and watched smoke (next), notifications and plan usage, session daemon, external-source contract, more sources and launch profiles, Remote Control. See [ROADMAP.md](ROADMAP.md).
 - The repo is public and `main` is branch-protected; `cargo test (workspace)` is the only required check and must keep that name. See [ROADMAP.md](ROADMAP.md).
 - The feedback service once built here moved to its own private repository on 2026-08-30; the adapter that read it was removed with the Projects board. See [the pivot handoff](handoffs/31f0a85d-8bcc-4d27-a849-e9e950749558.md).

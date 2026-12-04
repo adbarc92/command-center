@@ -90,10 +90,9 @@ spend, a product decision, or out-of-repo procurement.
 | **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
 | **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
 
-**Status of the rest (2026-11-30):** the session organizer's first build (O1) and its design (D) exist
-on `feat/session-organizer`. The record of the machine checks is in [`STATUS.md`](STATUS.md). No person
-has operated the app, it has not been opened on macOS or Linux, and nothing is merged or
-released; `main` still holds an earlier and different application. Remaining to a
+**Status of the rest (2026-11-30):** the session organizer's first build (O1) and its design (D) are
+merged (#100, 2026-11-30). The record of the machine checks is in [`STATUS.md`](STATUS.md). No person
+has operated the app, it has not been opened on macOS or Linux, and nothing is released. Remaining to a
 **first signed release** = O1 and D verified by O2 + certs + one signed release run.
 
 > **CI.** Actions is free for this public repository. `cargo test (workspace)` is the only required check
@@ -158,7 +157,7 @@ watching. The record is in [`STATUS.md`](STATUS.md).
   and the app itself on macOS and Linux.
 - Session status is a heuristic where the agent keeps no record of it, and the cache time is an estimate.
 
-### D. UI design pass  ·  ✅ done 2026-11-30, on `feat/session-organizer` (not merged)  ·  lane: product
+### D. UI design pass  ·  ✅ done and merged 2026-11-30 (#100)  ·  lane: product
 
 A design pass over the interface of the session organizer, after O1 and before any further feature. On
 2026-11-30 the owner chose the **Workbench** design, plus three behaviours:
@@ -179,7 +178,8 @@ rows), and ten new problems, none high; seven of those are fixed in `def858a`.
 
 On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
 session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
-person has operated the new design, and no agent session has run in it.
+person has operated it. A second script ran one real Claude Code session in it, in which no
+approval was asked.
 
 Whether it works for a person is O2's question, not this item's. Two documents in the repository
 describe the earlier product's interface and are history: [`design/claude-design-brief.md`](design/claude-design-brief.md)
@@ -264,6 +264,15 @@ Settings for connecting agents to different model providers, including models th
 the local network. A launch profile already carries environment variables, which is the natural place for
 a provider to take effect. Open: where keys are kept (not in `config.json`), and which agents work with
 which providers. Relates to O6.
+
+### O10. The session hooks, built in  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: workflow
+
+The hooks that live in `tools/` (cache countdown, budget checkpoint, context offload) are installed as
+copies, with settings edited by hand. On 2026-11-30 four such entries on the owner's machine were found not
+to run: each had its whole command line in `command` and an empty `args` list, which makes Claude Code look
+for a program with that full name. `plugins/session-state` ships as a plugin with its hooks in the right
+form, and runs. The owner wants these built into the system rather than installed apart. Open: which are
+still wanted now that the app shows the cache time, and whether the app should say when a hook fails.
 
 ---
 

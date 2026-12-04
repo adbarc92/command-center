@@ -5,14 +5,14 @@
 > [`docs/command-center-vision.md`](./command-center-vision.md) records the decisions
 > behind it. This guide is the *how*.
 >
-> **Status.** The app is unreleased and no person has worked through it by hand. No interactive
-> agent session has run inside it. CI builds the app on Windows, macOS and Linux and runs the
+> **Status.** The app is unreleased and no person has worked through it by hand. CI builds the app on Windows, macOS and Linux and runs the
 > tests on Linux, but the app has not been run on macOS or Linux. Sections 3 to 7 describe the
 > interface design called Workbench, which was merged on 2026-11-30.
 >
 > On 2026-11-30 a script ran the packaged app with the new design on Windows: it opened a past
 > session, used a plain terminal, reloaded, split, searched history and closed to the tray. No
-> person has operated the new design, and no agent session has run in it.
+> person has operated it. A second script ran one real Claude Code session in it, in which no
+> approval was asked.
 >
 > Read every step as what is *expected* to happen, not as something confirmed. Commands, labels
 > and paths come from the code.
