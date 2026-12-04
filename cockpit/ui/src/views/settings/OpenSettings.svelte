@@ -1,13 +1,31 @@
 <script lang="ts">
-  // How a Claude session shows, as a chat or in its terminal, and the mode a chat starts in.
+  // How a Claude session shows, as a chat or in its terminal, the mode a chat starts in, and the
+  // folder a new session starts in.
   import { SHOW_AS, START_MODES, type Preferences, type ShowAs } from '../../lib/preferences.svelte';
   import type { PermissionMode } from '../../lib/sessions/chat-types';
+  import { errorText } from '../../lib/sessions/format';
   import Choices from './Choices.svelte';
 
   interface Props {
     prefs: Preferences;
+    /** The native folder picker, opened in `startDir`; none until Sessions has started. */
+    pickFolder?: (startDir?: string) => Promise<string | null>;
   }
-  let { prefs }: Props = $props();
+  let { prefs, pickFolder }: Props = $props();
+
+  const uid = $props.id();
+  let browseError = $state<string | null>(null);
+
+  async function browse() {
+    if (!pickFolder) return;
+    browseError = null;
+    try {
+      const picked = await pickFolder(prefs.defaultFolder || undefined);
+      if (picked) prefs.setDefaultFolder(picked);
+    } catch (err) {
+      browseError = `Could not open the folder picker: ${errorText(err)}`;
+    }
+  }
 
   const WORDS: Record<ShowAs, { label: string; note: string }> = {
     chat: {
@@ -43,4 +61,47 @@
     options={modes}
     onchoose={(id) => prefs.setStartMode(id)}
   />
+  <div class="field">
+    <label class="ui-label" for="{uid}-folder">Default folder for new sessions</label>
+    <div class="line">
+      <input
+        id="{uid}-folder"
+        class="ui-input mono"
+        data-testid="default-folder"
+        placeholder="None: the folder of what is in front, or the most recent one"
+        spellcheck="false"
+        autocomplete="off"
+        aria-describedby="{uid}-folder-hint"
+        value={prefs.defaultFolder}
+        onchange={(e) => prefs.setDefaultFolder(e.currentTarget.value)}
+      />
+      <button type="button" class="ui-btn" disabled={!pickFolder} onclick={browse}>Browse…</button>
+    </div>
+    <p id="{uid}-folder-hint" class="hint">
+      A new session starts here when nothing is open, and its Browse opens here.
+    </p>
+    {#if browseError}<p class="problem" role="alert">{browseError}</p>{/if}
+  </div>
 </section>
+
+<style>
+  .field {
+    margin-top: var(--sp-3);
+  }
+  .line {
+    display: flex;
+    gap: var(--sp-2);
+  }
+  .line .ui-input {
+    flex: 1;
+  }
+  .hint,
+  .problem {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  .problem {
+    color: var(--st-error);
+  }
+</style>

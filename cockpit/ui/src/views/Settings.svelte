@@ -113,7 +113,9 @@
           <p class="ui-muted" role="status" data-testid="settings-loading">Reading your settings…</p>
         {:else}
           <div class="group"><ProfileSettings /></div>
-          <div class="group"><OpenSettings {prefs} /></div>
+          <div class="group">
+            <OpenSettings {prefs} pickFolder={workbench.store ? (dir) => workbench.store!.api.pickFolder(dir) : undefined} />
+          </div>
           <div class="group"><AppearanceSettings {prefs} /></div>
           <div class="group"><NotificationSettings {prefs} /></div>
           <div class="group"><EditorSettings /></div>

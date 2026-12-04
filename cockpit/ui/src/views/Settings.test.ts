@@ -436,6 +436,27 @@ describe('Settings: appearance and holding keys', () => {
     await fireEvent.click(choice(modes, 'default'));
     expect(appConfig.value.ui.workbench).toMatchObject({ startMode: 'default' });
   });
+
+  it('keeps a default folder for new sessions, typed or browsed for', async () => {
+    const pickFolder = vi.fn(async (_start?: string) => 'E:/Picked');
+    workbench.store = { api: { pickFolder } } as never;
+    try {
+      const { getByTestId } = render(Settings);
+      const field = getByTestId('default-folder') as HTMLInputElement;
+      expect(field.value).toBe('');
+      await type(field, '  E:/Projects ');
+      expect(appConfig.value.ui.workbench).toMatchObject({ defaultFolder: 'E:/Projects' });
+      await fireEvent.click(within(getByTestId('settings-open')).getByRole('button', { name: 'Browse…' }));
+      await settle();
+      expect(pickFolder).toHaveBeenCalledWith('E:/Projects');
+      expect(appConfig.value.ui.workbench).toMatchObject({ defaultFolder: 'E:/Picked' });
+      expect(field.value).toBe('E:/Picked');
+      await type(field, '');
+      expect((appConfig.value.ui.workbench as Record<string, unknown>).defaultFolder).toBeUndefined();
+    } finally {
+      workbench.store = null;
+    }
+  });
 });
 
 describe('Settings: notifications', () => {

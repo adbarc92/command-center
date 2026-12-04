@@ -33,11 +33,14 @@
   let browsed = $state<string[]>([]);
   const known = $derived(store.groups.filter((g) => g.path && !g.hidden).map((g) => ({ path: g.path, name: g.name })));
 
-  /** Where the operator is: in the folder of what is in front. With nothing open, the most recent one. */
+  /**
+   * Where the operator is: in the folder of what is in front. With nothing open, the default folder
+   * from Settings, else the most recent one.
+   */
   function startingFolder(): string {
     const { selected } = store;
     const here = selected?.pty?.cwd || (selected?.kind === 'session' ? store.folderOf(selected.sessionId) : '');
-    return normalizePath(initialFolder || here || known[0]?.path || '');
+    return normalizePath(initialFolder || here || store.prefs.defaultFolder || known[0]?.path || '');
   }
   /** The folder that is chosen. */
   let folder = $state(startingFolder());
@@ -113,7 +116,7 @@
   async function browse() {
     error = null;
     try {
-      const picked = await store.api.pickFolder();
+      const picked = await store.api.pickFolder(store.prefs.defaultFolder || undefined);
       if (!picked) return;
       const path = normalizePath(picked);
       if (!browsed.includes(path)) browsed = [path, ...browsed];

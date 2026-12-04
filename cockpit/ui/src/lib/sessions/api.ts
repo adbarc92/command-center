@@ -43,7 +43,8 @@ export interface SessionsApi {
   ptyForget(ptyId: string): Promise<void>;
   ptyList(): Promise<PtyInfo[]>;
   ptySnapshot(ptyId: string): Promise<PtySnapshot>;
-  pickFolder(): Promise<string | null>;
+  /** `startDir`: where the picker opens, if it exists; else where the system chooses. */
+  pickFolder(startDir?: string): Promise<string | null>;
   /** Open and active handoff briefs in these folders' repos, newest first. */
   handoffsScan(folders: string[]): Promise<Handoff[]>;
   /** A brief's text. `file` is `docs/handoffs/<name>.md` under `folder`. */
@@ -105,7 +106,7 @@ export function createTauriApi(): SessionsApi {
     ptyForget: (ptyId) => invoke<void>('pty_forget', { ptyId }),
     ptyList: () => invoke<PtyInfo[]>('pty_list'),
     ptySnapshot: (ptyId) => invoke<PtySnapshot>('pty_snapshot', { ptyId }),
-    pickFolder: () => invoke<string | null>('pick_folder'),
+    pickFolder: (startDir) => invoke<string | null>('pick_folder', startDir ? { startDir } : {}),
     handoffsScan: (folders) => invoke<Handoff[]>('handoffs_scan', { folders }),
     handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
     gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),

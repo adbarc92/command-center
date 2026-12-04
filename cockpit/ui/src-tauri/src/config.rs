@@ -283,21 +283,30 @@ pub async fn config_set(
     save_to(&dir, &config)
 }
 
-/// `pick_folder {} -> string | null` — a native folder picker; the chosen path with forward
-/// slashes, or null when the operator cancels.
+/// `pick_folder { startDir? } -> string | null` — a native folder picker, opened in `startDir`
+/// when that is a folder; the chosen path with forward slashes, or null when the operator cancels.
 #[tauri::command]
-pub async fn pick_folder(window: tauri::Window) -> Result<Option<String>, String> {
+pub async fn pick_folder(
+    window: tauri::Window,
+    start_dir: Option<String>,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
     // An async command runs on a worker, which is where the plugin's blocking API must be
     // called from: the dialog itself is shown on the main thread and this waits for it.
-    let picked = window
+    let mut dialog = window
         .app_handle()
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("Choose a project folder")
-        .blocking_pick_folder();
+        .set_title("Choose a project folder");
+    if let Some(dir) = start_dir
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = dialog.blocking_pick_folder();
     Ok(picked
         .and_then(|path| path.into_path().ok())
         .map(|path| crate::sessions::normalise_dir(&path.to_string_lossy())))

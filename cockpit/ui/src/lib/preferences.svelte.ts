@@ -1,6 +1,6 @@
 // What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, the
 // colours, how much room things take, which keyboard jumps are held, the keys, how Claude sessions
-// show and the mode they start in, and notifications. A view over the one config store, so every
+// show, the mode and the folder they start in, and notifications. A view over the one config store, so every
 // instance made over the same store sees the same values; nothing is cached.
 
 import type { PermissionMode } from './sessions/chat-types';
@@ -69,6 +69,8 @@ export class Preferences {
     return oneOf(showAs, SHOW_AS, openIn === 'terminal' ? 'terminal' : 'chat');
   });
   readonly startMode: PermissionMode = $derived.by(() => oneOf(this.#saved.startMode, START_MODES, 'auto'));
+  /** Where a new session starts when nothing more specific says, and where Browse opens. '' for none. */
+  readonly defaultFolder: string = $derived.by(() => (typeof this.#saved.defaultFolder === 'string' ? this.#saved.defaultFolder : ''));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
   /** Tell the operator, outside the window, when a session starts waiting for them. */
@@ -109,6 +111,10 @@ export class Preferences {
 
   setStartMode(startMode: PermissionMode): void {
     this.#set({ startMode });
+  }
+
+  setDefaultFolder(path: string): void {
+    this.#set({ defaultFolder: path.trim() || undefined });
   }
 
   setNotifications(notifications: boolean): void {

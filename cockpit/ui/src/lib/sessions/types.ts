@@ -19,7 +19,7 @@
 //   pty_snapshot       { ptyId: string }                            -> PtySnapshot (the retained output)
 //   config_get         {}                                           -> AppConfig
 //   config_set         { config: AppConfig }                        -> void
-//   pick_folder        {}                                           -> string | null
+//   pick_folder        { startDir? }                                -> string | null
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
 //   open_in_editor     { path: string, line?: number, col?: number, cwd?: string } -> OpenedFile
 //                      (an existing regular file only, in the editor of `AppConfig.editor`; a
