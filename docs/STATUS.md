@@ -18,24 +18,27 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 - **Updated:** 2026-12-04
 - **Branch:** `docs/resume-and-chat-view-design`
-- **Focus:** Get Vantage's chat view into the owner's hands: smoke test the daily copy, fix what real use turns up (owner: prioritize fast iteration above all else)
+- **Focus:** Hand the owner a tested chat view: rebuild the daily copy once they quit it, then they take it for a spin
 - **Active handoff:** [`docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md`](docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md)
 - **Next steps:**
-  - Wait for the owner: they were offered a 10-step smoke test (reply 'ready', run with driving-interactive-smoke-tests: launch+chat view
-  - new session streams
-  - permission card in ask mode
-  - multi-select question
-  - plan approve with auto mode
-  - Esc mid-command with queued message
-  - edit fold/diff
-  - slash menu /model /context /clear /compact
-  - Ctrl+Shift+T
-  - resume old session and VS Code-running session asks) or to just use it and report breakage. They must quit installed Vantage first. Fix only what is reported, then rebuild with: pwsh scripts/vantage-daily.ps1 build -Source D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view
+  - Asked the owner to quit 'Vantage (daily)' including tray and reply 'quit' (it was running, pid 6308). On that: pwsh scripts/vantage-daily.ps1 build -Source D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view, then ask them to take it for a spin. Fix only what real use turns up
+  - test invisibly on the hidden desktop before asking them to try anything
 - **Open questions:**
-  - Smoke test: guided or free use (owner not yet answered). Push feat/chat-view and open PR: needs owner's word. Task 12 switch and uninstalling the installed Vantage: owner pause, not approved. Chat not yet merged into daily-driver, so plain launcher build needs -Source. Edit diffs cut at 2000 chars (needs Rust change). docs/STATUS.md State summary is stale (predates daily-driver and chat view). Unchecked: origin/fix/forensic-remediation has 3 commits not in main. PRs 101, 102, 103 still open
-  - merge only on owner's word.
+  - Known quirks unfixed: new chat header says Past session until first send
+  - status line context 'of 1M' vs /context 400000
+  - first test chat ran Opus despite settings model sonnet (cause unknown)
+  - edit diffs cut at 2000 chars
+  - 10 minors from final review. Push/PR, merge into daily-driver, uninstalling the installed Vantage: owner's word only. STATUS State summary stale
+  - origin/fix/forensic-remediation unchecked
+  - PRs 101-103 open.
 
 ## Session log
+
+### 2026-12-04 — Hand the owner a tested chat view: rebuild the daily copy once they quit it, then they take it for a spin
+- **Branch:** `docs/resume-and-chat-view-design`
+- Both reported bugs fixed on feat/chat-view (worktree D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view), head 03f6171, NOT pushed: Invalid store key 8ec1c8f, default folder setting 64614e6, plus 8076fee and 03f6171 found in hidden testing. All 10 checks passed on hidden-desktop test build com.vantage.chattest (check 9 only on first build
+- check 10 via hard kill). At 03f6171: npm check clean, npm test 2248/2249 (Conversation.kept.test.ts timeout under load, 34/34 alone), cargo/clippy clean at 64614e6. Report: .superpowers/sdd/2026-12-03-chat-view-adapters/hidden-smoke-report.md (gitignored). Daily copy NOT yet rebuilt with these.
+- **Handoff:** [`docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md`](docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md)
 
 ### 2026-12-04 — Get Vantage's chat view into the owner's hands: smoke test the daily copy, fix what real use turns up (owner: prioritize fast iteration above all else)
 - **Branch:** `docs/resume-and-chat-view-design`
