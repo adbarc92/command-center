@@ -1,0 +1,101 @@
+// The chat view's wire contract: the `chat://event` payloads and what the `chat_*` commands take
+// and return. The Rust side (src-tauri/src/agent_host: channels.rs, requests.rs, convert.rs) is
+// the truth for these shapes.
+
+import type { TranscriptEntry } from './types';
+
+export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
+export type ChatStatus = 'running' | 'idle' | 'waiting';
+
+export type QueryMethod =
+  | 'supportedCommands'
+  | 'supportedModels'
+  | 'supportedAgents'
+  | 'getContextUsage'
+  | 'mcpServerStatus'
+  | 'reconnectMcpServer'
+  | 'toggleMcpServer';
+
+/** The SDK's own `PermissionResult`, passed through unchanged. */
+export type PermissionResult =
+  | { behavior: 'allow'; updatedInput?: Record<string, unknown>; updatedPermissions?: unknown[] }
+  | { behavior: 'deny'; message: string; interrupt?: boolean };
+
+/** An entry and the key it is merged with the transcript by. An empty key is no key. */
+export interface KeyedEntry extends TranscriptEntry {
+  key: string;
+  /** Sent from here and drawn at once. The stream never echoes it: only the transcript does. */
+  pending?: boolean;
+}
+
+/** A card for the operator. Options that are absent were not given. */
+export interface PendingRequest {
+  requestId: string;
+  kind: 'permission' | 'question';
+  toolUseId: string;
+  toolName?: string;
+  input?: unknown;
+  title?: string;
+  reason?: string;
+  blockedPath?: string;
+  suggestions?: unknown[];
+  suppressAlwaysAllowRule?: boolean;
+  questions?: unknown[];
+  /** Set here when an answer came back `stale`; the card goes a moment later. */
+  answeredElsewhere?: boolean;
+}
+
+export interface ChatUsage {
+  model: string | null;
+  contextUsed: number | null;
+  contextMax: number | null;
+}
+
+export type ChatEvent =
+  | { type: 'message'; entries: KeyedEntry[]; parentToolUseId: string | null; messageId: string | null }
+  | { type: 'partial'; messageId: string; blockIndex: number; text: string }
+  | { type: 'permission' | 'question'; request: PendingRequest }
+  | { type: 'withdrawn'; requestId: string; why: 'aborted' | 'helperRestarted' }
+  | { type: 'status'; status: ChatStatus; mode: PermissionMode; sdk?: string }
+  | ({ type: 'usage' } & ChatUsage)
+  | { type: 'turnFailed'; text: string; subtype: string }
+  | { type: 'requeue'; uuids: string[] }
+  | { type: 'task'; task: unknown }
+  | { type: 'sessionChanged'; sessionId: string }
+  | { type: 'closed'; reason: 'idle' | 'ended' | 'error' | 'requested' }
+  | { type: 'error'; message: string };
+
+/** One `chat://event`; `seq` counts up from 1 on each channel. */
+export interface ChatEnvelope {
+  channelId: string;
+  seq: number;
+  event: ChatEvent;
+}
+
+/** `chat_attach`: what a reloaded page needs besides the transcript. */
+export interface ChatSnapshot {
+  seq: number;
+  sessionId: string;
+  status: ChatStatus;
+  mode: PermissionMode;
+  pending: PendingRequest[];
+}
+
+/** One of `chats_list`. */
+export interface ChatListing {
+  channelId: string;
+  sessionId: string;
+  status: ChatStatus;
+}
+
+export interface ChatOpenRequest {
+  channelId: string;
+  sessionId: string;
+  resume: boolean;
+  cwd: string;
+  profileId: string;
+  permissionMode: PermissionMode;
+}
+
+/** `stale`: answered already, or withdrawn; the answer went nowhere. */
+export type AnswerOutcome = 'ok' | 'stale';

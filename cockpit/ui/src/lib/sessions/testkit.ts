@@ -4,6 +4,7 @@
 
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
+import type { AnswerOutcome, ChatEnvelope, ChatEvent, ChatSnapshot } from './chat-types';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
 import type { FindResult, TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize, TerminalTheme } from './terminal';
@@ -179,6 +180,11 @@ export interface FakeApi extends SessionsApi {
   changesImpl: (folder: string) => Promise<GitChanges>;
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
   openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
+  chatSendImpl: (channelId: string, uuid: string, text: string) => Promise<void>;
+  chatAnswerImpl: () => Promise<AnswerOutcome>;
+  attachImpl: (channelId: string) => Promise<ChatSnapshot>;
+  queryImpl: () => Promise<unknown>;
+  emitChat(channelId: string, seq: number, event: ChatEvent): void;
   callsTo(name: string): unknown[][];
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
@@ -188,7 +194,9 @@ export interface FakeApi extends SessionsApi {
 export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; now?: () => number } = {}): FakeApi {
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
+  const chatHandlers = new Set<(e: ChatEnvelope) => void>();
   const now = init.now ?? (() => T0);
+  const chatCall = (name: string, ...args: unknown[]) => void api.calls.push({ name, args });
   const b64 = (text: string) => encodeBase64(new TextEncoder().encode(text));
   const byteLength = (text: string) => new TextEncoder().encode(text).length;
   // How many bytes each pty has emitted. What a snapshot holds at first was emitted before.
@@ -235,6 +243,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       return structuredClone(diff);
     },
     openImpl: async () => ({ with: 'editor', note: null }),
+    chatSendImpl: async () => {},
+    chatAnswerImpl: async () => 'ok',
+    attachImpl: async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] }),
+    queryImpl: async () => null,
+    emitChat(channelId, seq, event) {
+      for (const h of chatHandlers) h({ channelId, seq, event: structuredClone(event) });
+    },
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
     emitData(ptyId, text, offset = position(ptyId)) {
       emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
@@ -319,6 +334,45 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     onPtyExit(handler) {
       exitHandlers.add(handler);
       return () => exitHandlers.delete(handler);
+    },
+    async chatOpen(req) {
+      chatCall('chatOpen', req);
+    },
+    chatSend(channelId, uuid, text) {
+      chatCall('chatSend', channelId, uuid, text);
+      return api.chatSendImpl(channelId, uuid, text);
+    },
+    async chatInterrupt(channelId) {
+      chatCall('chatInterrupt', channelId);
+    },
+    async chatSetMode(channelId, mode) {
+      chatCall('chatSetMode', channelId, mode);
+    },
+    async chatSetModel(channelId, model) {
+      chatCall('chatSetModel', channelId, model);
+    },
+    chatAnswer(channelId, requestId, result) {
+      chatCall('chatAnswer', channelId, requestId, result);
+      return api.chatAnswerImpl();
+    },
+    chatQuery(channelId, method, args) {
+      chatCall('chatQuery', channelId, method, args);
+      return api.queryImpl();
+    },
+    async chatClose(channelId) {
+      chatCall('chatClose', channelId);
+    },
+    chatAttach(channelId) {
+      chatCall('chatAttach', channelId);
+      return api.attachImpl(channelId);
+    },
+    async chatsList() {
+      chatCall('chatsList');
+      return [];
+    },
+    onChatEvent(handler) {
+      chatHandlers.add(handler);
+      return () => chatHandlers.delete(handler);
     },
     async ready() {},
   };

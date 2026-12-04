@@ -13,6 +13,7 @@
 // folder has the same few changes since its last commit, but for `scratch`, which is not a repository.
 
 import type { SessionsApi } from './api';
+import type { ChatEnvelope, ChatSnapshot } from './chat-types';
 import { encodeBase64 } from './format';
 import { mockAgents, mockTranscript, type MockEnding } from './mock-transcript';
 import type {
@@ -184,7 +185,23 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
   const ptys = new Map<string, MockPty>();
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
+  /** Open chats. The mock has no agent behind them: nothing ever answers. */
+  const chats = new Map<string, ChatSnapshot>();
+  const chatHandlers = new Set<(e: ChatEnvelope) => void>();
   let picked = 0;
+
+  function chat(channelId: string): ChatSnapshot {
+    const found = chats.get(channelId);
+    if (!found) throw `There is no chat ${channelId}.`;
+    return found;
+  }
+
+  function setChatMode(channelId: string, mode: ChatSnapshot['mode']): void {
+    const state = chat(channelId);
+    state.mode = mode;
+    state.seq++;
+    for (const h of chatHandlers) h({ channelId, seq: state.seq, event: { type: 'status', status: state.status, mode } });
+  }
 
   function addSession(project: string, fields: Partial<SessionSummary> & { lastActivityMs: number }): SessionSummary {
     const id = uuidFrom(rand);
@@ -673,6 +690,43 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     onPtyExit(handler) {
       exitHandlers.add(handler);
       return () => exitHandlers.delete(handler);
+    },
+
+    async chatOpen({ channelId, sessionId, permissionMode }) {
+      if (!chats.has(channelId)) chats.set(channelId, { seq: 0, sessionId, status: 'idle', mode: permissionMode, pending: [] });
+    },
+    async chatSend(channelId) {
+      chat(channelId);
+    },
+    async chatInterrupt(channelId) {
+      chat(channelId);
+    },
+    async chatSetMode(channelId, mode) {
+      setChatMode(channelId, mode);
+    },
+    async chatSetModel(channelId) {
+      chat(channelId);
+    },
+    async chatAnswer(channelId) {
+      chat(channelId);
+      return 'stale';
+    },
+    async chatQuery(channelId) {
+      chat(channelId);
+      return null;
+    },
+    async chatClose(channelId) {
+      chats.delete(channelId);
+    },
+    async chatAttach(channelId) {
+      return structuredClone(chat(channelId));
+    },
+    async chatsList() {
+      return [...chats].map(([channelId, { sessionId, status }]) => ({ channelId, sessionId, status }));
+    },
+    onChatEvent(handler) {
+      chatHandlers.add(handler);
+      return () => chatHandlers.delete(handler);
     },
 
     async ready() {},

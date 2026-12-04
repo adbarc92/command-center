@@ -1,10 +1,20 @@
-// The Sessions view's only door to the backend. One method per command in ./types, plus the
-// two pty events. The view and the store take a `SessionsApi`; nothing else calls `invoke`.
+// The Sessions view's only door to the backend. One method per command in ./types and
+// ./chat-types, plus the pty and chat events. The view and the store take a `SessionsApi`; nothing else calls `invoke`.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri } from '../config.svelte';
 import { mockFlags } from './mock-flags';
+import type {
+  AnswerOutcome,
+  ChatEnvelope,
+  ChatListing,
+  ChatOpenRequest,
+  ChatSnapshot,
+  PermissionMode,
+  PermissionResult,
+  QueryMethod,
+} from './chat-types';
 import type {
   FileDiff,
   GitChanges,
@@ -48,6 +58,19 @@ export interface SessionsApi {
   onPtyData(handler: (event: PtyDataEvent) => void): () => void;
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
   onPtyExit(handler: (event: PtyExitEvent) => void): () => void;
+  chatOpen(req: ChatOpenRequest): Promise<void>;
+  chatSend(channelId: string, uuid: string, text: string): Promise<void>;
+  chatInterrupt(channelId: string): Promise<void>;
+  chatSetMode(channelId: string, mode: PermissionMode): Promise<void>;
+  chatSetModel(channelId: string, model: string): Promise<void>;
+  chatAnswer(channelId: string, requestId: string, result: PermissionResult): Promise<AnswerOutcome>;
+  /** Asks the chat's SDK session something. */
+  chatQuery(channelId: string, method: QueryMethod, args: unknown[]): Promise<unknown>;
+  chatClose(channelId: string): Promise<void>;
+  chatAttach(channelId: string): Promise<ChatSnapshot>;
+  chatsList(): Promise<ChatListing[]>;
+  /** Subscribes to `chat://event` for every chat. Returns the unsubscribe function. */
+  onChatEvent(handler: (envelope: ChatEnvelope) => void): () => void;
   /** Resolves once the subscriptions made so far are live, so no event is missed after it. */
   ready(): Promise<void>;
 }
@@ -90,6 +113,17 @@ export function createTauriApi(): SessionsApi {
     openInEditor: (path, line, col, cwd) => invoke<OpenedFile>('open_in_editor', { path, line, col, cwd }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
+    chatOpen: (req) => invoke<void>('chat_open', { ...req }),
+    chatSend: (channelId, uuid, text) => invoke<void>('chat_send', { channelId, uuid, text }),
+    chatInterrupt: (channelId) => invoke<void>('chat_interrupt', { channelId }),
+    chatSetMode: (channelId, mode) => invoke<void>('chat_set_mode', { channelId, mode }),
+    chatSetModel: (channelId, model) => invoke<void>('chat_set_model', { channelId, model }),
+    chatAnswer: (channelId, requestId, result) => invoke<AnswerOutcome>('chat_answer', { channelId, requestId, result }),
+    chatQuery: (channelId, method, args) => invoke<unknown>('chat_query', { channelId, method, args }),
+    chatClose: (channelId) => invoke<void>('chat_close', { channelId }),
+    chatAttach: (channelId) => invoke<ChatSnapshot>('chat_attach', { channelId }),
+    chatsList: () => invoke<ChatListing[]>('chats_list'),
+    onChatEvent: (handler) => subscribe<ChatEnvelope>('chat://event', handler),
     ready: async () => {
       await Promise.all(pending);
     },

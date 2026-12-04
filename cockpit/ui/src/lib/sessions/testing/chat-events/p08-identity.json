@@ -1,0 +1,105 @@
+[
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "8ff536f4-3f6e-4fdb-b2c5-f579ef06f8ac",
+        "timestampMs": 1796336743935,
+        "role": "assistant",
+        "model": "claude-opus-5-5",
+        "blocks": [
+          {
+            "kind": "tool_use",
+            "name": "Bash",
+            "inputPreview": "ping -n 10 127.0.0.1 | tail -5",
+            "id": "toolu_01KmkHbT6XxvkUFoh9pG81EN",
+            "tool": "command",
+            "target": "ping -n 10 127.0.0.1 | tail -5"
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "8ff536f4-3f6e-4fdb-b2c5-f579ef06f8ac"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChfaTj9ZYPUTK8fyfrG6L"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "e2f3f729-8437-4869-902e-42b8a3c3e55b",
+        "timestampMs": 1796336754928,
+        "role": "user",
+        "model": null,
+        "blocks": [
+          {
+            "kind": "tool_result",
+            "preview": "Ping statistics for 127.0.0.1:",
+            "isError": false,
+            "toolUseId": "toolu_01KmkHbT6XxvkUFoh9pG81EN"
+          }
+        ],
+        "stopReason": null,
+        "userKind": "other",
+        "apiError": false,
+        "key": "toolu_01KmkHbT6XxvkUFoh9pG81EN"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": null
+  },
+  {
+    "type": "partial",
+    "messageId": "msg_011ChfaUdTXeYQG9kDMEVbrg",
+    "blockIndex": 1,
+    "text": "done BANANA"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "82bdd736-4a52-46fc-a399-266534fccb5e",
+        "timestampMs": 1796336757585,
+        "role": "assistant",
+        "model": "claude-opus-5-5",
+        "blocks": [
+          {
+            "kind": "text",
+            "text": "done BANANA"
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "82bdd736-4a52-46fc-a399-266534fccb5e"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChfaUdTXeYQG9kDMEVbrg"
+  },
+  {
+    "type": "usage",
+    "model": "claude-opus-5-5",
+    "contextUsed": 42932,
+    "contextMax": 1000000
+  },
+  {
+    "type": "status",
+    "status": "idle",
+    "mode": "auto"
+  }
+]
