@@ -23,6 +23,8 @@ Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/sp
 - Diffs of edits are folded, opened on demand, never shown inline.
 - **Objective:** the owner can work in Vantage full time instead of the VS Code extension's window.
 
+**Since 2026-12-04:** chat sessions keep the SDK entrypoint tag, so VS Code does not list them.
+
 **Open questions:**
 - (2026-12-03) How the owner runs a daily copy that needs no reinstalling. The agent first proposed dev
   mode. After review it proposes a launcher that builds debug exes on request and keeps the previous one
@@ -147,3 +149,14 @@ Status: decided 2026-12-03; design approved 2026-12-03 ([spec](../superpowers/sp
   - keep the SDK tag.
   The agent first recommended tagging. It now recommends keeping the SDK tag, because the tag also reaches Anthropic's usage data and Claude Code's own behaviour checks it.
 - Evidence: `extension.js` function `yN` with set `["sdk-cli","sdk-ts","sdk-py"]`. The SDK sets `CLAUDE_CODE_ENTRYPOINT="sdk-ts"` only if it is unset. Alex: "What's the real tradeoff of tagging them? I don't fully understand", then "We'll pick up with this decision next time."
+
+### 2026-12-04 — decided: keep the SDK tag, and build the rest with one review at the end
+- Who: the agent proposed both; Alex decided.
+- What:
+  - Vantage's sessions keep the SDK entrypoint tag, so VS Code does not list the ones started in chat. They
+    resume by id.
+  - Tasks 6–11 are built with checks green on each and one Opus review at the end, in place of a review per
+    task. A short smoke test replaces Task 12's long scripted run, and Alex's own use is the test.
+- Evidence: the agent asked both, recommending yes to each; Alex: "go", to the offer 'Reply "go" to accept
+  both recommendations.' Earlier the same day: "Prioritize fast iteration above all else".
+
