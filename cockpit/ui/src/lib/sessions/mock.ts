@@ -543,7 +543,9 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return structuredClone([...inside, ...live.values()]);
     },
 
-    async sessionTranscript(_storeKey, id, maxEntries) {
+    async sessionTranscript(storeKey, id, maxEntries) {
+      // As Rust's validate_component does.
+      if (!storeKey) throw `invalid store key: ""`;
       const s = sessions.get(id);
       if (!s) throw `No transcript found for session ${id}`;
       const all = [...(s.storeKey === 'mock-new' ? [] : mockTranscript(s, endings.get(id) ?? 'finished')), ...(extra.get(id) ?? [])];
@@ -551,7 +553,8 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return all.slice(Math.max(0, all.findLastIndex((e) => e.userKind === 'operator')));
     },
 
-    async sessionAgents(_storeKey, id) {
+    async sessionAgents(storeKey, id) {
+      if (!storeKey) throw `invalid store key: ""`;
       const s = sessions.get(id);
       if (!s || s.storeKey === 'mock-new') return [];
       return mockAgents(s, endings.get(id) ?? 'finished', now());

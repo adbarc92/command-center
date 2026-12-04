@@ -278,6 +278,8 @@
     sizes = {};
     lines = UNIT_PARTS;
     count = null;
+    // Its first read does not wait on the last one's.
+    readAt = -Infinity;
     rest = 'unknown';
     lookedBack = above = asking = false;
     want.back = want.agents = false;
@@ -286,6 +288,8 @@
   }
 
   async function ask(number: number | null): Promise<TranscriptEntry[]> {
+    // A session started here that no scan has returned: it has no file yet, so nothing to read.
+    if (!summary.storeKey) return [];
     const list: unknown = await (number === null
       ? store.api.sessionTranscript(summary.storeKey, summary.id)
       : store.api.sessionTranscript(summary.storeKey, summary.id, number));
@@ -384,7 +388,7 @@
     const started = performance.now();
     const read = identity;
     try {
-      const list: unknown = await store.api.sessionAgents(summary.storeKey, summary.id);
+      const list: unknown = summary.storeKey ? await store.api.sessionAgents(summary.storeKey, summary.id) : [];
       // What is being put on screen is put in its place first.
       await showing;
       if (gone || !Array.isArray(list) || read !== identity) return;

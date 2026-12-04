@@ -180,6 +180,33 @@ describe('the chat view', () => {
     expect(api.callsTo('chatQuery').some((c) => c[1] === 'supportedModels')).toBe(true);
   });
 
+  it('a new session with no transcript yet shows the live chat, and reads once the scan finds the file', async () => {
+    const api = fakeApi({ sessions: [] });
+    api.attachImpl = async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] });
+    const hello = operator('Hello');
+    api.transcripts['sess-1'] = [keyed(hello), agentSays('Hi there.', { stopReason: 'end_turn' })];
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    await settle();
+    const channel = new ChatChannel(api, 'sess-1', CH);
+    await channel.attach();
+    const view = render(ChatView, { props: { store, summary: summary({ storeKey: '', fileSizeBytes: 0 }), channel } });
+    await flush();
+    expect(document.body.textContent).not.toMatch(/could not be read|invalid store key/i);
+    api.emitChat(CH, 1, message(hello));
+    await flush();
+    expect(screen.getByText('Hello')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/could not be read|invalid store key/i);
+    expect(api.callsTo('sessionTranscript')).toEqual([]);
+    expect(api.callsTo('sessionAgents')).toEqual([]);
+    await view.rerender({ store, summary: summary(), channel });
+    await flush();
+    expect(api.callsTo('sessionTranscript').length).toBeGreaterThan(0);
+    expect(screen.getByText('Hi there.')).toBeTruthy();
+    expect(screen.getAllByText('Hello')).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/could not be read/i);
+  });
+
   it('a reload re-renders pending cards from attach', async () => {
     await mount([operator('Ping')], { seq: 7, status: 'waiting', pending: [request] });
     expect(screen.getByTestId('chat-card').textContent).toContain('ping -n 16 127.0.0.1');

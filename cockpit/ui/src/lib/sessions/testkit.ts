@@ -271,10 +271,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     },
     async sessionTranscript(storeKey, id, maxEntries) {
       api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
+      // As Rust's validate_component does.
+      if (!storeKey) throw `invalid store key: ""`;
       return api.transcripts[id] ?? [];
     },
     async sessionAgents(storeKey, id) {
       api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
+      if (!storeKey) throw `invalid store key: ""`;
       return api.agents[id] ?? [];
     },
     ptySpawn(req) {
@@ -303,8 +306,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'ptySnapshot', args: [ptyId] });
       return api.snapshotImpl(ptyId);
     },
-    pickFolder() {
-      api.calls.push({ name: 'pickFolder', args: [] });
+    pickFolder(startDir) {
+      api.calls.push({ name: 'pickFolder', args: [startDir] });
       return api.pickImpl();
     },
     handoffsScan(folders) {
