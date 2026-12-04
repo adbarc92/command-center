@@ -31,7 +31,7 @@ export type HostEvent =
   | { type: 'sdk'; channelId: string; message: unknown }
   | { type: 'permission'; channelId: string; requestId: string; toolName: string; input: unknown;
       title?: string; reason?: string; blockedPath?: string; suggestions?: unknown[];
-      suppressAlwaysAllowRule?: boolean; toolUseId: string }
+      suppressAlwaysAllowRule?: boolean; defaultToNo?: boolean; toolUseId: string }
   | { type: 'question'; channelId: string; requestId: string; toolUseId: string; questions: unknown[] }
   | { type: 'withdrawn'; channelId: string; requestId: string }
   | { type: 'stillQueued'; channelId: string; uuids: string[] }

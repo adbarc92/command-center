@@ -79,13 +79,34 @@ describe('permission card', () => {
     ]);
   });
 
-  it('Always allow is hidden when suppressAlwaysAllowRule', async () => {
+  it('neither rule-keeping button is there when suppressAlwaysAllowRule', async () => {
     const h = handlers();
     render(PermissionCard, { props: { request: { ...permission, suppressAlwaysAllowRule: true }, ...h } });
     expect(screen.queryByRole('button', { name: /Always allow/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Allow for this session/ })).toBeNull();
+    expect(screen.queryByRole('list')).toBeNull();
     await pointTo();
+    await fireEvent.keyDown(card(), { key: '2' });
     await fireEvent.keyDown(card(), { key: '3' });
     expect(h.onanswer).not.toHaveBeenCalled();
+  });
+
+  it('lists the rules the allow buttons keep', () => {
+    render(PermissionCard, { props: { request: permission, ...handlers() } });
+    expect(screen.getByRole('list', { name: 'Rules the allow buttons keep' }).textContent).toContain('Bash(ping)');
+    expect(card().textContent).toContain('Allow for this session keeps these rules');
+  });
+
+  it('defaultToNo: no key approves, and Deny is the primary button', async () => {
+    const h = handlers();
+    render(PermissionCard, { props: { request: { ...permission, defaultToNo: true }, ...h } });
+    expect(button(/Deny/).classList.contains('primary')).toBe(true);
+    expect(button(/Allow once/).classList.contains('primary')).toBe(false);
+    await pointTo();
+    for (const key of ['1', '2', '3']) await fireEvent.keyDown(card(), { key });
+    expect(h.onanswer).not.toHaveBeenCalled();
+    await fireEvent.keyDown(card(), { key: '4' });
+    expect(h.onanswer).toHaveBeenCalledExactlyOnceWith(deny(permission));
   });
 
   it('keys 1-4 answer only when the card has focus', async () => {
@@ -141,7 +162,7 @@ describe('permission card', () => {
 });
 
 describe('question card', () => {
-  it('question card returns label, label[] and Other text', async () => {
+  it('question card returns a label, several joined with commas, and Other text', async () => {
     const h = handlers();
     render(QuestionCard, { props: { request: question, ...h } });
     expect(card().textContent).toContain('warm');
@@ -153,7 +174,7 @@ describe('question card', () => {
     await fireEvent.click(button('Answer'));
     expect(h.onanswer).toHaveBeenCalledExactlyOnceWith({
       behavior: 'allow',
-      updatedInput: { questions: question.questions, answers: { 'Which colour?': 'Blue', 'Which days?': ['Mon', 'Tue'], 'Name?': 'Zed' } },
+      updatedInput: { questions: question.questions, answers: { 'Which colour?': 'Blue', 'Which days?': 'Mon, Tue', 'Name?': 'Zed' } },
     });
   });
 

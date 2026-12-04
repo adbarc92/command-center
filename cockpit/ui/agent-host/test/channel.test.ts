@@ -55,11 +55,12 @@ describe('Channel', () => {
     let done: any;
     const p = params.options.canUseTool('Bash', { command: 'ls' }, {
       signal: new AbortController().signal, toolUseID: 't1', title: 'Run ls', blockedPath: 'C:/y', suggestions: [{ a: 1 }],
+      defaultToNo: true,
     }).then((r: any) => (done = r));
     await tick();
     const ev = events.find((e) => e.type === 'permission');
     expect(ev).toMatchObject({ channelId: 'c1', toolName: 'Bash', input: { command: 'ls' }, toolUseId: 't1',
-      title: 'Run ls', blockedPath: 'C:/y', suggestions: [{ a: 1 }] });
+      title: 'Run ls', blockedPath: 'C:/y', suggestions: [{ a: 1 }], defaultToNo: true });
     expect(done).toBeUndefined();
     const result = { behavior: 'allow', updatedInput: { command: 'ls' } };
     ch.answer(ev.requestId, result as any);

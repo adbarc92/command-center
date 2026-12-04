@@ -46,6 +46,8 @@ export class ChatChannel {
   /** Texts of sent messages that will not run, for the composer to take back. */
   requeued = $state<string[]>([]);
   sessionId = $state('');
+  /** Its process has gone (idle, ended, crashed) since the last send; the next one resumes it. */
+  closed = $state(false);
 
   readonly channelId: string;
   readonly #api: SessionsApi;
@@ -107,6 +109,7 @@ export class ChatChannel {
     });
     try {
       await this.#api.chatSend(this.channelId, uuid, text);
+      this.closed = false;
     } catch (error) {
       this.#sent.delete(uuid);
       this.#unshow([uuid]);
@@ -235,6 +238,7 @@ export class ChatChannel {
         break;
       case 'closed':
         // The cards, the status and any unread messages have events of their own.
+        this.closed = true;
         break;
     }
   }

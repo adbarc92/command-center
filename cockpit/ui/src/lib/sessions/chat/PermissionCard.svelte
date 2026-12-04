@@ -31,8 +31,11 @@
 
   const stale = $derived(request.answeredElsewhere === true);
   const suggestions = $derived((request.suggestions ?? []) as Suggestion[]);
-  const canSession = $derived(suggestions.length > 0);
-  const canAlways = $derived(canSession && !request.suppressAlwaysAllowRule);
+  /** Either keeps the suggested rules; when the SDK says no rule may be kept, there is neither. */
+  const canSession = $derived(suggestions.length > 0 && !request.suppressAlwaysAllowRule);
+  const canAlways = $derived(canSession);
+  /** No one key approves: Deny is the button to go to, and only 4 answers. */
+  const defaultToNo = $derived(request.defaultToNo === true);
   let note = $state('');
 
   /** The command, path or URL; failing those, the whole input. */
@@ -62,22 +65,23 @@
   {stale}
   ondeny={() => onanswer(deny(request))}
   {oninterrupt}
-  onnumber={(n) => [once, session, always, refuse][n - 1]?.()}
+  onnumber={(n) => (n === 4 || !defaultToNo) && [once, session, always, refuse][n - 1]?.()}
 >
   <h3>{displayText(request.title ?? `Allow ${request.toolName ?? 'this tool'}?`)}</h3>
   <pre>{wanted}</pre>
   {#if request.reason}<p>{shown(request.reason)}</p>{/if}
-  {#if canAlways}
-    <ul aria-label="Always allow saves">
+  {#if canSession}
+    <p class="saves">Allow for this session keeps these rules until it ends; Always allow saves each where it says:</p>
+    <ul aria-label="Rules the allow buttons keep">
       {#each suggestions as s, i (i)}<li>{describe(s)}</li>{/each}
     </ul>
   {/if}
   <input class="ui-input" type="text" aria-label="Note for denying" placeholder="Note, if you deny (optional)" bind:value={note} disabled={stale} />
   <div class="actions">
-    <button class="ui-btn primary" disabled={stale} onclick={once}><kbd class="ui-kbd">1</kbd> Allow once</button>
-    {#if canSession}<button class="ui-btn" disabled={stale} onclick={session}><kbd class="ui-kbd">2</kbd> Allow for this session</button>{/if}
-    {#if canAlways}<button class="ui-btn" disabled={stale} onclick={always}><kbd class="ui-kbd">3</kbd> Always allow</button>{/if}
-    <button class="ui-btn" disabled={stale} onclick={refuse}><kbd class="ui-kbd">4</kbd> Deny</button>
+    <button class="ui-btn" class:primary={!defaultToNo} disabled={stale} onclick={once}>{#if !defaultToNo}<kbd class="ui-kbd">1</kbd> {/if}Allow once</button>
+    {#if canSession}<button class="ui-btn" disabled={stale} onclick={session}>{#if !defaultToNo}<kbd class="ui-kbd">2</kbd> {/if}Allow for this session</button>{/if}
+    {#if canAlways}<button class="ui-btn" disabled={stale} onclick={always}>{#if !defaultToNo}<kbd class="ui-kbd">3</kbd> {/if}Always allow</button>{/if}
+    <button class="ui-btn" class:primary={defaultToNo} disabled={stale} onclick={refuse}><kbd class="ui-kbd">4</kbd> Deny</button>
   </div>
 </CardFrame>
 
@@ -92,6 +96,11 @@
     font-family: var(--font-mono);
     font-size: var(--fs-sm);
     white-space: pre-wrap;
+  }
+  .saves {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
   }
   ul {
     margin: 0;

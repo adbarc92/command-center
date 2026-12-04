@@ -60,6 +60,8 @@ pub enum Converted {
         text: String,
         subtype: String,
     },
+    /// A turn the operator interrupted: it ended, and nothing failed.
+    TurnEnded,
     Task(Value),
     SessionChanged(String),
     Ignore,
@@ -134,12 +136,19 @@ fn partial(msg: &Value) -> Converted {
 }
 
 /// A `result` is a failure when it says `is_error`, whatever its `subtype`: a bad model comes as
-/// `success` with `is_error` set.
+/// `success` with `is_error` set. One whose `terminal_reason` says it was aborted was interrupted.
 fn result(msg: &Value) -> Converted {
     let subtype = msg
         .get("subtype")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if msg
+        .get("terminal_reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.starts_with("aborted"))
+    {
+        return Converted::TurnEnded;
+    }
     if msg.get("is_error").and_then(Value::as_bool) != Some(true) {
         let usage = &msg["usage"];
         let count = |key: &str| usage.get(key).and_then(Value::as_u64);
@@ -497,15 +506,16 @@ mod tests {
         };
         assert_eq!(subtype, "error_max_turns");
         assert!(text.contains("Reached maximum number of turns"), "{text}");
+    }
 
+    #[test]
+    fn an_interrupted_turn_ends_without_failing() {
         let interrupted = out_of(P01, "result")
             .into_iter()
             .find(|msg| msg["subtype"] == "error_during_execution")
             .unwrap();
-        assert!(matches!(
-            convert(&interrupted),
-            Converted::TurnFailed { .. }
-        ));
+        assert_eq!(interrupted["terminal_reason"], "aborted_tools");
+        assert_eq!(convert(&interrupted), Converted::TurnEnded);
     }
 
     #[test]

@@ -2338,6 +2338,38 @@ describe('chats', () => {
     expect(store.selectedTab).toBe('s:b');
   });
 
+  it('once its channel has closed, the next send asks when the session runs elsewhere now', async () => {
+    const { store, api, poll } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    const channel = store.chatFor('a')!;
+    api.emitChat('id-1', 1, { type: 'closed', reason: 'idle' });
+    await settle();
+    expect(channel.closed).toBe(true);
+    api.live = [liveSession({ sessionId: 'a', status: 'idle' })];
+    await poll();
+    expect(store.hostOf('a')).toEqual({ kind: 'chat', id: 'id-1', alive: false });
+    expect(store.runningElsewhere('a')).toBe(true);
+    // The tab keeps its conversation and composer.
+    expect(store.showsChat('s:a')).toBe(true);
+    expect(store.chatFor('a')).toBe(channel);
+
+    const declined = store.sendFromChat('a', 'more');
+    await settle();
+    expect(store.resumePrompt?.sessionId).toBe('a');
+    store.resumePrompt!.answer(false);
+    await expect(declined).rejects.toThrow(/another window/);
+    expect(api.callsTo('chatSend')).toHaveLength(1);
+
+    const agreed = store.sendFromChat('a', 'more');
+    await settle();
+    store.resumePrompt!.answer(true);
+    await agreed;
+    expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual(['hi', 'more']);
+    expect(api.callsTo('chatOpen')).toHaveLength(1);
+    expect(channel.closed).toBe(false);
+  });
+
   it('sessionChanged moves the chat tab to the new session id', async () => {
     const { store, api } = await chatWorld();
     store.openSession('a');

@@ -55,6 +55,8 @@ pub struct PendingRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_always_allow_rule: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_to_no: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<Vec<Value>>,
 }
 
@@ -72,6 +74,7 @@ impl PendingRequest {
                 blocked_path,
                 suggestions,
                 suppress_always_allow_rule,
+                default_to_no,
                 tool_use_id,
             } => Some((
                 channel_id,
@@ -86,6 +89,7 @@ impl PendingRequest {
                     blocked_path,
                     suggestions,
                     suppress_always_allow_rule,
+                    default_to_no,
                     questions: None,
                 },
             )),
@@ -107,6 +111,7 @@ impl PendingRequest {
                     blocked_path: None,
                     suggestions: None,
                     suppress_always_allow_rule: None,
+                    default_to_no: None,
                     questions: Some(questions),
                 },
             )),
@@ -194,9 +199,20 @@ mod tests {
             blocked_path: None,
             suggestions: Some(vec![json!({"type": "addRules"})]),
             suppress_always_allow_rule: None,
+            default_to_no: None,
             tool_use_id: "t1".into(),
         };
         PendingRequest::from_event(event).unwrap().1
+    }
+
+    #[test]
+    fn default_to_no_passes_through_to_the_card() {
+        let line = json!({"type": "permission", "channelId": "c", "requestId": "r1", "toolName": "Bash",
+            "input": {}, "toolUseId": "t1", "defaultToNo": true});
+        let event: HostEvent = serde_json::from_value(line).unwrap();
+        let (_, request) = PendingRequest::from_event(event).unwrap();
+        assert_eq!(request.default_to_no, Some(true));
+        assert_eq!(serde_json::to_value(&request).unwrap()["defaultToNo"], true);
     }
 
     #[test]

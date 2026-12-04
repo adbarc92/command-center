@@ -1052,14 +1052,14 @@ export class SessionsStore {
     const pty = this.hostBySession.get(sessionId);
     if (pty?.alive) return { kind: 'pty', id: pty.ptyId, alive: true };
     const channel = this.#chatHosts.get(sessionId)?.channel;
-    if (channel) return { kind: 'chat', id: channel.channelId, alive: true };
+    if (channel) return { kind: 'chat', id: channel.channelId, alive: !channel.closed };
     return pty ? { kind: 'pty', id: pty.ptyId, alive: false } : null;
   }
 
-  /** The chat that runs a session here; none while a terminal here does. */
+  /** The chat that runs a session here; none while a terminal here does, or once its process has gone. */
   #chatOf(sessionId: string): ChatHost | null {
     const chat = this.#chatHosts.get(sessionId);
-    return chat?.channel && !this.hostBySession.get(sessionId)?.alive ? chat : null;
+    return chat?.channel && !chat.channel.closed && !this.hostBySession.get(sessionId)?.alive ? chat : null;
   }
 
   /** A session's chat channel, once its first message has opened one. */
@@ -1841,11 +1841,17 @@ export class SessionsStore {
    * Where no chat can be opened, the session is a terminal from then on, with the reason in its tab.
    */
   async sendFromChat(sessionId: string, text: string): Promise<void> {
+    const summary = this.byId.get(sessionId);
     const open = this.chatFor(sessionId);
-    if (open) return open.send(text);
+    if (open) {
+      // A closed channel resumes its session on this send: ask first, as a first send does.
+      if (open.closed && summary && this.#liveOf(sessionId, this.hostBySession.get(sessionId)) && !(await this.#askToResume(summary))) {
+        throw new Error('Not sent: the session is running in another window.');
+      }
+      return open.send(text);
+    }
     const at = this.#mark();
     const chat = this.#chatHosts.get(sessionId);
-    const summary = this.byId.get(sessionId);
     const profile = chat ? this.profile(chat.profileId) : summary ? this.resumeProfile(summary) : null;
     const cwd = chat?.cwd || normalizePath(summary?.projectDir ?? '');
     if (!profile || !cwd) throw new Error('This session cannot be opened as a chat.');

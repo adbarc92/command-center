@@ -123,6 +123,8 @@ pub enum HostEvent {
         suggestions: Option<Vec<Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suppress_always_allow_rule: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_to_no: Option<bool>,
         tool_use_id: String,
     },
     Question {

@@ -40,6 +40,8 @@ export interface PendingRequest {
   blockedPath?: string;
   suggestions?: unknown[];
   suppressAlwaysAllowRule?: boolean;
+  /** No single key may approve it. */
+  defaultToNo?: boolean;
   questions?: unknown[];
   /** Set here when an answer came back `stale`; the card goes a moment later. */
   answeredElsewhere?: boolean;

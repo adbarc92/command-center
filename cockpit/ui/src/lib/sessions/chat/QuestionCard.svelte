@@ -35,14 +35,14 @@
     picks[i] = { labels: on && !questions[i].multiSelect ? [] : pick(i).labels, other: on, text };
   }
 
-  /** Null while the question has no answer. */
-  function answerTo(i: number): string | string[] | null {
+  /** Null while the question has no answer. Several picks go as one text, as the SDK takes them. */
+  function answerTo(i: number): string | null {
     const { labels, other, text } = pick(i);
     const own = other ? text.trim() : '';
     if (other && own === '') return null;
     const all = own ? [...labels, own] : labels;
     if (all.length === 0) return null;
-    return questions[i].multiSelect ? all : all[0];
+    return questions[i].multiSelect ? all.join(', ') : all[0];
   }
 
   const complete = $derived(questions.every((_, i) => answerTo(i) !== null));

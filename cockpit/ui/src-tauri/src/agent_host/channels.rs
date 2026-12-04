@@ -432,6 +432,7 @@ impl Channel {
                 self.running = false;
                 self.emit(emit, ChatEvent::TurnFailed { text, subtype });
             }
+            Converted::TurnEnded => self.running = false,
             Converted::Task(task) => self.emit(emit, ChatEvent::Task { task }),
             // Every turn starts with one.
             Converted::SessionChanged(session_id) => {
@@ -1093,6 +1094,7 @@ mod tests {
                     blocked_path: None,
                     suggestions: p["suggestions"].as_array().cloned(),
                     suppress_always_allow_rule: None,
+                    default_to_no: None,
                     tool_use_id: string(&p["toolUseID"]),
                 });
             } else if let Some(r) = msg.get("__interrupt_cancelQueued_return") {
@@ -1248,6 +1250,7 @@ mod tests {
             blocked_path: None,
             suggestions: None,
             suppress_always_allow_rule: None,
+            default_to_no: None,
             tool_use_id: format!("tool-{request}"),
         })
     }
@@ -1515,6 +1518,26 @@ mod tests {
             .events("a")
             .iter()
             .any(|e| matches!(e, ChatEvent::Usage { .. })));
+    }
+
+    #[test]
+    fn an_interrupted_turn_ends_without_a_failure() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        let aborted = sample(P01, "a")
+            .into_iter()
+            .find(|e| {
+                matches!(e, HostEvent::Sdk { message, .. }
+                    if message["type"] == "result" && message["terminal_reason"] == "aborted_tools")
+            })
+            .unwrap();
+        fake.feed(&chats, [event(aborted)]);
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+        assert!(!fake
+            .events("a")
+            .iter()
+            .any(|e| matches!(e, ChatEvent::TurnFailed { .. })));
     }
 
     #[test]

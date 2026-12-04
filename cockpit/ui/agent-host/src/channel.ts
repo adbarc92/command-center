@@ -91,6 +91,7 @@ export class Channel {
       if (o.blockedPath !== undefined) ev.blockedPath = o.blockedPath;
       if (o.suggestions !== undefined) ev.suggestions = o.suggestions;
       if (o.suppressAlwaysAllowRule !== undefined) ev.suppressAlwaysAllowRule = o.suppressAlwaysAllowRule;
+      if (o.defaultToNo !== undefined) ev.defaultToNo = o.defaultToNo;
       this.emit(ev);
     });
   }
