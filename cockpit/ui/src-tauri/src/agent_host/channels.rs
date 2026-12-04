@@ -207,10 +207,12 @@ struct Channel {
     running: bool,
     /// What the SDK last said it is doing.
     sdk_status: Option<String>,
-    /// Not open in the helper: the next send opens it, resuming its session.
+    /// Not open in the helper: the next send opens it, resuming its session if it has one.
     reopen_on_send: bool,
     /// Opened, and no `system/init` seen since.
     awaiting_init: bool,
+    /// Has a session to resume: opened to resume one, or its `system/init` was seen.
+    started: bool,
     /// Sent while awaiting init: back to the composer if the channel ends before it.
     held: Vec<String>,
     last_activity: Instant,
@@ -272,6 +274,7 @@ impl Channel {
             sdk_status: None,
             reopen_on_send: false,
             awaiting_init: true,
+            started: req.resume,
             held: Vec::new(),
             last_activity: Instant::now(),
             last_sent_text: None,
@@ -431,6 +434,7 @@ impl Channel {
             Converted::SessionChanged(session_id) => {
                 self.running = true;
                 self.awaiting_init = false;
+                self.started = true;
                 self.held.clear();
                 if session_id != self.session_id {
                     self.session_id = session_id.clone();
@@ -558,7 +562,7 @@ impl Channels {
             return Err(no_such(channel_id));
         };
         if channel.reopen_on_send {
-            send_to(helper, &channel.open_command(true))?;
+            send_to(helper, &channel.open_command(channel.started))?;
             channel.reopen_on_send = false;
             channel.awaiting_init = true;
         }
@@ -1631,6 +1635,7 @@ mod tests {
         chats.open(open_req("a", "s-a")).unwrap();
         chats.set_model("a", "opus").unwrap();
         chats.set_mode("a", PermissionMode::AcceptEdits).unwrap();
+        fake.feed(&chats, [init("a", "s-a")]);
         fake.feed(&chats, [HelperEvent::Exited]);
         assert_eq!(fake.helpers(), 1, "a crash alone starts nothing");
 
@@ -1683,6 +1688,27 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_whose_session_never_started_is_not_resumed() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.send("a", "u1", "hi").unwrap();
+        fake.feed(
+            &chats,
+            [closed("a", ClosedReason::Error, Some("bad config"))],
+        );
+
+        chats.send("a", "u2", "hi").unwrap();
+        let sent = fake.sent(0);
+        assert!(
+            matches!(
+                &sent[sent.len() - 2],
+                HostCommand::Open { resume: false, .. }
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn sweep_idle_closes_idle_channels_but_never_one_with_a_pending_request_or_a_running_turn() {
         let (chats, fake) = host();
         for (channel, session) in [("idle", "s1"), ("asking", "s2"), ("busy", "s3")] {
@@ -1730,7 +1756,7 @@ mod tests {
         assert!(
             matches!(
                 &sent[sent.len() - 2],
-                HostCommand::Open { channel_id, resume: true, .. } if channel_id == "idle"
+                HostCommand::Open { channel_id, resume: false, .. } if channel_id == "idle"
             ),
             "{sent:?}"
         );
