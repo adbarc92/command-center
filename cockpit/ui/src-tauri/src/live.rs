@@ -23,6 +23,7 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agent_host::Channels;
 use crate::pty::PtyHost;
 use crate::sessions;
 
@@ -77,6 +78,38 @@ pub struct LiveSession {
     pub entrypoint: Option<String>,
     /// The terminal of this app that the process runs in.
     pub pty_id: Option<String>,
+    /// What of this app runs it: one of its terminals, or one of its chats.
+    pub host_kind: Option<HostKind>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HostKind {
+    Pty,
+    Chat,
+}
+
+/// What of this app a process belongs to: a terminal, or a chat channel, by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Host {
+    Pty(String),
+    Chat(String),
+}
+
+impl Host {
+    fn kind(&self) -> HostKind {
+        match self {
+            Host::Pty(_) => HostKind::Pty,
+            Host::Chat(_) => HostKind::Chat,
+        }
+    }
+}
+
+/// The processes this app hosts: its terminals' and its chats' `claude`s.
+fn hosts(ptys: Vec<(u32, String)>, chats: Vec<(u32, String)>) -> Vec<(u32, Host)> {
+    let ptys = ptys.into_iter().map(|(pid, id)| (pid, Host::Pty(id)));
+    let chats = chats.into_iter().map(|(pid, id)| (pid, Host::Chat(id)));
+    ptys.chain(chats).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -104,17 +137,17 @@ pub trait ProcessTable {
     fn get(&self, pid: u32) -> Option<Process>;
 }
 
-/// The terminal that hosts `pid`: the one whose process it is, or descends from.
-fn hosting_pty(
+/// What of this app hosts `pid`: the terminal or chat whose process it is, or descends from.
+fn hosting(
     pid: u32,
     process: Process,
     table: &dyn ProcessTable,
-    hosted: &HashMap<u32, &str>,
-) -> Option<String> {
+    hosted: &HashMap<u32, &Host>,
+) -> Option<Host> {
     let (mut pid, mut process) = (pid, process);
     for _ in 0..MAX_ANCESTORS {
-        if let Some(pty_id) = hosted.get(&pid) {
-            return Some((*pty_id).to_owned());
+        if let Some(host) = hosted.get(&pid) {
+            return Some((*host).clone());
         }
         if process.parent == 0 || process.parent == pid {
             return None;
@@ -269,9 +302,9 @@ fn is_same_process(record: &Record, process: Process) -> bool {
 fn live_sessions(
     files: &[(u32, PathBuf)],
     table: &dyn ProcessTable,
-    hosted: &[(u32, String)],
+    hosted: &[(u32, Host)],
 ) -> Vec<LiveSession> {
-    let hosted: HashMap<u32, &str> = hosted.iter().map(|(pid, id)| (*pid, &**id)).collect();
+    let hosted: HashMap<u32, &Host> = hosted.iter().map(|(pid, host)| (*pid, host)).collect();
     let mut found: HashMap<String, ((bool, i64), LiveSession)> = HashMap::new();
     let running = files
         .iter()
@@ -284,9 +317,9 @@ fn live_sessions(
         if !is_same_process(&record, process) {
             continue;
         }
-        let pty_id = hosting_pty(pid, process, table, &hosted);
+        let host = hosting(pid, process, table, &hosted);
         // Resumed in a second place: ours is the one to show, else the one that did something last.
-        let rank = (pty_id.is_some(), record.updated_ms);
+        let rank = (host.is_some(), record.updated_ms);
         if found
             .get(&record.session_id)
             .is_some_and(|(other, _)| *other >= rank)
@@ -299,7 +332,11 @@ fn live_sessions(
             status_since_ms: record.status_since_ms,
             cwd: record.cwd,
             entrypoint: record.entrypoint,
-            pty_id,
+            host_kind: host.as_ref().map(Host::kind),
+            pty_id: match host {
+                Some(Host::Pty(id)) => Some(id),
+                _ => None,
+            },
         };
         found.insert(record.session_id, (rank, session));
     }
@@ -309,7 +346,7 @@ fn live_sessions(
 }
 
 /// [`live_sessions`] of the directory `dir` and the processes of this machine.
-fn scan(dir: &Path, hosted: &[(u32, String)]) -> Vec<LiveSession> {
+fn scan(dir: &Path, hosted: &[(u32, Host)]) -> Vec<LiveSession> {
     let files = record_files(dir);
     if files.is_empty() {
         return Vec::new();
@@ -324,11 +361,13 @@ fn scan(dir: &Path, hosted: &[(u32, String)]) -> Vec<LiveSession> {
 #[tauri::command]
 pub async fn sessions_live(
     host: tauri::State<'_, Arc<PtyHost>>,
+    chats: tauri::State<'_, Arc<Channels>>,
 ) -> Result<Vec<LiveSession>, String> {
     let host = Arc::clone(host.inner());
+    let chats = Arc::clone(chats.inner());
     let sessions = tauri::async_runtime::spawn_blocking(move || {
         let dir = sessions::default_claude_projects_dir().with_file_name("sessions");
-        scan(&dir, &host.live_pids())
+        scan(&dir, &hosts(host.live_pids(), chats.live_pids()))
     })
     .await;
     // An empty answer would mean no agent is running, so a failed read must not look like one.
@@ -609,6 +648,10 @@ mod tests {
         record
     }
 
+    fn pty(id: &str) -> Host {
+        Host::Pty(id.to_owned())
+    }
+
     fn ids(dir: &Path, table: &Table) -> Vec<String> {
         let live = live_sessions(&record_files(dir), table, &[]);
         live.into_iter().map(|s| s.session_id).collect()
@@ -619,12 +662,13 @@ mod tests {
         let dir = tmp_dir("shape");
         record(&dir, 100, full(100, "aaaa-1"));
         let table = Table::new(&[(100, 1, T0 - 4000)]);
-        let live = live_sessions(&record_files(&dir), &table, &[(100, "p1".into())]);
+        let live = live_sessions(&record_files(&dir), &table, &[(100, pty("p1"))]);
         assert_eq!(
             serde_json::to_value(live).unwrap(),
             json!([{
                 "sessionId": "aaaa-1", "status": "busy", "statusSinceMs": T0 + 8000,
                 "cwd": "D:/work/a b", "entrypoint": "claude-vscode", "ptyId": "p1",
+                "hostKind": "pty",
             }])
         );
 
@@ -635,7 +679,7 @@ mod tests {
             serde_json::to_value(live).unwrap(),
             json!([{
                 "sessionId": "aaaa-1", "status": "unknown", "statusSinceMs": null,
-                "cwd": "", "entrypoint": null, "ptyId": null,
+                "cwd": "", "entrypoint": null, "ptyId": null, "hostKind": null,
             }])
         );
     }
@@ -828,7 +872,7 @@ mod tests {
     fn the_terminal_is_found_through_every_ancestor_that_is_really_one() {
         let dir = tmp_dir("ancestors");
         record(&dir, 104, full(104, "a"));
-        let hosted = [(101, "p1".to_owned()), (900, "p2".to_owned())];
+        let hosted = [(101, pty("p1")), (900, pty("p2"))];
         let pty = |processes: &[(u32, u32, i64)]| {
             let table = Table::new(processes);
             let live = live_sessions(&record_files(&dir), &table, &hosted);
@@ -858,6 +902,51 @@ mod tests {
         assert_eq!(pty(&[(104, 1, start), (1, 0, 1_000)]), None);
         assert_eq!(pty(&[(104, 105, start), (105, 104, start)]), None);
         assert_eq!(pty(&[(104, 104, start)]), None);
+    }
+
+    #[test]
+    fn chat_pids_count_as_hosted_not_running_elsewhere() {
+        let dir = tmp_dir("chat");
+        let start = T0 - 4000;
+        // A chat's `claude`, one in a terminal, and one in VS Code.
+        record(&dir, 100, full(100, "chat"));
+        record(&dir, 200, full(200, "terminal"));
+        record(&dir, 300, full(300, "vscode"));
+        let table = Table::new(&[
+            (100, 50, start),
+            (50, 1, start - 100),
+            (200, 1, start),
+            (300, 1, start),
+            (1, 0, 1_000),
+        ]);
+        let hosted = hosts(vec![(200, "p1".into())], vec![(100, "chat-1".into())]);
+        let live = live_sessions(&record_files(&dir), &table, &hosted);
+        let seen: Vec<(&str, Option<&str>, Option<HostKind>)> = live
+            .iter()
+            .map(|s| (&*s.session_id, s.pty_id.as_deref(), s.host_kind))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("chat", None, Some(HostKind::Chat)),
+                ("terminal", Some("p1"), Some(HostKind::Pty)),
+                ("vscode", None, None),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&live[0]).unwrap()["hostKind"],
+            json!("chat")
+        );
+
+        // Resumed in VS Code as well: the chat's is the one shown, however quiet it has been.
+        record(
+            &dir,
+            300,
+            with(300, "chat", json!({ "updatedAt": T0 + 60_000 })),
+        );
+        let live = live_sessions(&record_files(&dir), &table, &hosted);
+        let chat = live.iter().find(|s| s.session_id == "chat").unwrap();
+        assert_eq!(chat.host_kind, Some(HostKind::Chat));
     }
 
     #[test]
@@ -891,7 +980,7 @@ mod tests {
         assert_eq!(live[1].session_id, "b");
 
         // A hosted one is the one to show, however long it has been quiet.
-        let live = live_sessions(&files, &table, &[(102, "p1".into())]);
+        let live = live_sessions(&files, &table, &[(102, pty("p1"))]);
         assert_eq!(live.len(), 2);
         assert_eq!(live[0].pty_id.as_deref(), Some("p1"));
         assert_ne!(live[0].entrypoint.as_deref(), Some("newest"));
@@ -1011,7 +1100,7 @@ mod tests {
             );
         }
         let seen = |dir: &Path| -> Vec<(String, Option<String>)> {
-            let live = scan(dir, &host.live_pids());
+            let live = scan(dir, &hosts(host.live_pids(), Vec::new()));
             live.into_iter().map(|s| (s.session_id, s.pty_id)).collect()
         };
         let p1 = Some("p1".to_owned());
@@ -1059,7 +1148,8 @@ mod tests {
         let files = record_files(&fixture);
         let files: Vec<_> = files.iter().cycle().take(20).cloned().collect();
         let began = Instant::now();
-        let live = live_sessions(&files, &system::Processes::now(), &host.live_pids());
+        let hosted = hosts(host.live_pids(), Vec::new());
+        let live = live_sessions(&files, &system::Processes::now(), &hosted);
         println!("20 live records: {:?}", began.elapsed());
         assert_eq!(live.len(), 3);
         assert!(began.elapsed() < Duration::from_secs(1));

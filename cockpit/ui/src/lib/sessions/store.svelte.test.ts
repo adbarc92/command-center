@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { whyWaiting } from './alerts';
 import { cacheWords } from './attention';
+import type { ChatOpenRequest } from './chat-types';
+import { pickUpPrompt } from './handoffs';
 import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
 import { AppConfigStore, defaultConfig } from '../config.svelte';
-import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
-import type { AppConfig, PtySnapshot, SessionSummary } from './types';
+import { deferred, FakeClock, fakeApi, handoff, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
+import type { AppConfig, Handoff, PtySnapshot, PtySpawnRequest, SessionSummary } from './types';
 
 const stores: SessionsStore[] = [];
 beforeEach(() => sessionStorage.clear());
@@ -1192,6 +1195,7 @@ describe('remembered layout', () => {
         collapsed: ['c:/work/alpha'],
         collapsedSections: ['idle'],
         aside: {},
+        views: {},
         layout: { groups: [{ id: 'g1', tabs: ['s:a', 's:b'], selected: 's:a', size: 1 }], focus: 0, preview: null, split: 'auto' },
         openTabs: ['s:a', 's:b'],
         selectedTab: 's:a',
@@ -2119,5 +2123,275 @@ describe('terminals that moved to another session, after the window is reloaded'
     last.store.openSession('A');
     expect(sessionStorage.getItem('command-center.pty-hosts') ?? '').not.toBe('');
     expect(sessionStorage.getItem('command-center.pty-hosts')).not.toContain('"X"');
+  });
+});
+
+describe('chats', () => {
+  async function chatWorld(init: { sessions?: SessionSummary[]; config?: Partial<AppConfig>; windows?: boolean; handoffs?: Handoff[] } = {}) {
+    const clock = new FakeClock();
+    const api = fakeApi({ sessions: init.sessions ?? [summary({ id: 'a' })], now: () => clock.now() });
+    api.handoffs = init.handoffs ?? [];
+    const config = memoryConfig(init.config);
+    let n = 0;
+    const store = new SessionsStore({ api, clock, config: config.store, newId: () => `id-${++n}`, windows: init.windows ?? true });
+    stores.push(store);
+    await store.start();
+    await settle();
+    const poll = async () => {
+      clock.advance(POLL_MS);
+      await settle();
+    };
+    return { store, api, clock, poll };
+  }
+  const started = (api: FakeApi) => [...api.callsTo('chatOpen'), ...api.callsTo('ptySpawn')];
+  const permission = (requestId: string, kind: 'permission' | 'question' = 'permission') => ({
+    type: 'permission' as const,
+    request: { requestId, kind, toolUseId: `t-${requestId}`, toolName: kind === 'question' ? 'AskUserQuestion' : 'Bash' },
+  });
+
+  it('opening a Claude session tab starts no process', async () => {
+    const { store, api } = await chatWorld();
+    store.openSession('a');
+    await settle();
+    expect(store.showsChat('s:a')).toBe(true);
+    expect(store.chatFor('a')).toBeNull();
+    expect(started(api)).toEqual([]);
+  });
+
+  it('first send asks when the session runs elsewhere, and sends nothing if the operator declines', async () => {
+    const { store, api, poll } = await chatWorld();
+    api.live = [liveSession({ sessionId: 'a', status: 'idle' })];
+    await poll();
+    store.openSession('a');
+    const declined = store.sendFromChat('a', 'hi');
+    await settle();
+    expect(store.resumePrompt?.sessionId).toBe('a');
+    store.resumePrompt!.answer(false);
+    await expect(declined).rejects.toThrow();
+    expect(started(api)).toEqual([]);
+    expect(api.callsTo('chatSend')).toEqual([]);
+
+    const agreed = store.sendFromChat('a', 'hi');
+    await settle();
+    store.resumePrompt!.answer(true);
+    await agreed;
+    expect(api.callsTo('chatOpen')).toHaveLength(1);
+    expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual(['hi']);
+  });
+
+  it('first send opens with resume for an existing session and sessionId for a new one', async () => {
+    const { store, api } = await chatWorld({ config: { ui: { workbench: { startMode: 'plan' } } } });
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    expect(api.callsTo('chatOpen')).toEqual([
+      [{ channelId: 'id-1', sessionId: 'a', resume: true, cwd: 'C:/work/alpha', profileId: 'claude', permissionMode: 'plan' }],
+    ]);
+    // The channel is attached only once it is open, and the message goes after.
+    expect(api.calls.filter((c) => /^chat(Open|Attach|Send)$/.test(c.name)).map((c) => c.name)).toEqual(['chatOpen', 'chatAttach', 'chatSend']);
+    expect(store.chatFor('a')?.channelId).toBe('id-1');
+    // The next send goes on the same channel.
+    await store.sendFromChat('a', 'more');
+    expect(api.callsTo('chatOpen')).toHaveLength(1);
+
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.selectedTab).toBe('s:id-2');
+    expect(store.showsChat('s:id-2')).toBe(true);
+    expect(store.folderOfTab('s:id-2')).toBe('C:/work/beta');
+    await store.sendFromChat('id-2', 'go');
+    expect(api.callsTo('chatOpen')[1]).toEqual([
+      { channelId: 'id-3', sessionId: 'id-2', resume: false, cwd: 'C:/work/beta', profileId: 'claude', permissionMode: 'plan' },
+    ]);
+  });
+
+  it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {
+    const config = defaultConfig();
+    config.profiles.push({ ...config.profiles[0], id: 'opus', label: 'Opus', newArgs: ['--model', 'opus', '--session-id', '{sessionId}'] });
+    const { store, api } = await chatWorld({ config });
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'opus' });
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+    expect(api.callsTo('chatOpen')).toEqual([]);
+    const key = store.selectedTab!;
+    expect(store.showsChat(key)).toBe(false);
+    expect(store.tabErrors[key]).toMatch(/--model.*opens in the terminal/);
+
+    api.chatOpenImpl = async () => Promise.reject('`claude` was not found on PATH.');
+    store.openSession('a');
+    await expect(store.sendFromChat('a', 'hi')).rejects.toThrow(/not found/);
+    expect(store.showsChat('s:a')).toBe(false);
+    expect(store.tabErrors['s:a']).toMatch(/not found/);
+    expect(api.callsTo('chatSend')).toEqual([]);
+
+    // A new one has nothing to resume: it starts in a terminal, with the message.
+    await store.startSession({ cwd: 'C:/work/gamma', profileId: 'claude' });
+    const fresh = store.selectedTab!;
+    expect(store.showsChat(fresh)).toBe(true);
+    await store.sendFromChat(fresh.slice(2), 'go');
+    const [req] = api.callsTo('ptySpawn')[1] as [PtySpawnRequest];
+    expect(req.args).toEqual(['--session-id', fresh.slice(2), 'go']);
+    expect(store.showsChat(fresh)).toBe(false);
+    expect(store.tabErrors[fresh]).toMatch(/not found/);
+  });
+
+  it('a chat with a pending request counts in waiting and raises the alert', async () => {
+    const { store, api } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    api.emitChat('id-1', 1, permission('r1'));
+    api.emitChat('id-1', 2, { type: 'status', status: 'waiting', mode: 'auto' });
+    await settle();
+    let s = store.standing('a');
+    expect([s.section, s.need, s.here, s.elsewhere]).toEqual(['waiting', 'approval', true, false]);
+    expect(whyWaiting(s)).toBe('Needs your answer to go on');
+    expect(waitingIds(store)).toContain('a');
+
+    api.emitChat('id-1', 3, { type: 'withdrawn', requestId: 'r1', why: 'aborted' });
+    api.emitChat('id-1', 4, permission('q1', 'question'));
+    await settle();
+    s = store.standing('a');
+    expect([s.section, s.need]).toEqual(['waiting', 'question']);
+    expect(whyWaiting(s)).toBe('Needs your answer to go on');
+  });
+
+  it('toggleHost is refused while a card is pending and confirms while running', async () => {
+    const { store, api } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    api.emitChat('id-1', 1, permission('r1'));
+    await settle();
+    expect(await store.toggleHost('a')).toBe('Answer the card first.');
+    expect(api.callsTo('chatClose')).toEqual([]);
+
+    api.emitChat('id-1', 2, { type: 'withdrawn', requestId: 'r1', why: 'aborted' });
+    api.emitChat('id-1', 3, { type: 'status', status: 'running', mode: 'auto' });
+    await settle();
+    let asked = store.toggleHost('a');
+    await settle();
+    expect(store.switchPrompt?.sessionId).toBe('a');
+    store.switchPrompt!.answer(false);
+    expect(await asked).toBeNull();
+    expect(api.callsTo('chatClose')).toEqual([]);
+
+    asked = store.toggleHost('a');
+    await settle();
+    store.switchPrompt!.answer(true);
+    expect(await asked).toBeNull();
+    expect(api.callsTo('chatClose')).toEqual([['id-1']]);
+    expect(store.chatFor('a')).toBeNull();
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect([req.sessionId, req.args]).toEqual(['a', ['--resume', 'a']]);
+    expect(store.showsChat('s:a')).toBe(false);
+    expect(store.shownView('s:a')).toBe('terminal');
+
+    // And back: the terminal ends, and the session is a chat again, which starts nothing yet.
+    expect(await store.toggleHost('a')).toBeNull();
+    expect(api.callsTo('ptyKill')).toEqual([[req.ptyId]]);
+    api.emitExit(req.ptyId, 0);
+    await settle();
+    expect(store.showsChat('s:a')).toBe(true);
+    expect(api.callsTo('chatOpen')).toHaveLength(1);
+  });
+
+  it('Pick up sends the handoff prompt into a chat', async () => {
+    const { store, api } = await chatWorld({ handoffs: [handoff()] });
+    await store.pickUp(handoff().id);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    const [req] = api.callsTo('chatOpen')[0] as [ChatOpenRequest];
+    expect([req.resume, req.cwd]).toEqual([false, 'C:/work/alpha']);
+    expect(store.selectedTab).toBe(`s:${req.sessionId}`);
+    expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual([pickUpPrompt('docs/handoffs/a.md', req.sessionId)]);
+  });
+
+  it('on non-Windows, Claude sessions open in the terminal', async () => {
+    const { store, api } = await chatWorld({ windows: false });
+    store.openSession('a');
+    expect(store.showsChat('s:a')).toBe(false);
+    await store.resume('a');
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    expect(api.callsTo('ptySpawn')).toHaveLength(2);
+    expect(api.callsTo('chatOpen')).toEqual([]);
+  });
+
+  it('a chat-hosted session counts as hosted here', async () => {
+    const { store, api, poll } = await chatWorld({ sessions: [summary({ id: 'a' }), summary({ id: 'b', title: 'B' })] });
+    store.openSession('b');
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    // What the backend reports of the chat's own process.
+    api.live = [liveSession({ sessionId: 'a', status: 'idle', hostKind: 'chat', ptyId: null })];
+    await poll();
+    expect(store.hostOf('a')).toEqual({ kind: 'chat', id: 'id-1', alive: true });
+    expect(store.hostedIds.has('a')).toBe(true);
+    expect(store.runningElsewhere('a')).toBe(false);
+    expect(store.standing('a').here).toBe(true);
+    expect(store.standing('a').elsewhere).toBe(false);
+    expect(store.folderOfTab('s:a')).toBe('C:/work/alpha');
+
+    // Next goes to it while it waits, and Return comes back.
+    store.selectTab('s:b');
+    api.emitChat('id-1', 1, permission('r1'));
+    await settle();
+    expect(store.next?.key).toBe('s:a');
+    expect(store.goNext()).toBe(true);
+    expect(store.selectedTab).toBe('s:a');
+    expect(store.goReturn()).toBe(true);
+    expect(store.selectedTab).toBe('s:b');
+  });
+
+  it('once its channel has closed, the next send asks when the session runs elsewhere now', async () => {
+    const { store, api, poll } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    const channel = store.chatFor('a')!;
+    api.emitChat('id-1', 1, { type: 'closed', reason: 'idle' });
+    await settle();
+    expect(channel.closed).toBe(true);
+    api.live = [liveSession({ sessionId: 'a', status: 'idle' })];
+    await poll();
+    expect(store.hostOf('a')).toEqual({ kind: 'chat', id: 'id-1', alive: false });
+    expect(store.runningElsewhere('a')).toBe(true);
+    // The tab keeps its conversation and composer.
+    expect(store.showsChat('s:a')).toBe(true);
+    expect(store.chatFor('a')).toBe(channel);
+
+    const declined = store.sendFromChat('a', 'more');
+    await settle();
+    expect(store.resumePrompt?.sessionId).toBe('a');
+    store.resumePrompt!.answer(false);
+    await expect(declined).rejects.toThrow(/another window/);
+    expect(api.callsTo('chatSend')).toHaveLength(1);
+
+    const agreed = store.sendFromChat('a', 'more');
+    await settle();
+    store.resumePrompt!.answer(true);
+    await agreed;
+    expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual(['hi', 'more']);
+    expect(api.callsTo('chatOpen')).toHaveLength(1);
+    expect(channel.closed).toBe(false);
+  });
+
+  it('sessionChanged moves the chat tab to the new session id', async () => {
+    const { store, api } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', '/clear');
+    const channel = store.chatFor('a');
+    api.emitChat('id-1', 1, { type: 'sessionChanged', sessionId: 'c' });
+    await settle();
+    expect(store.tabs).toEqual(['s:c']);
+    expect(store.chatFor('c')).toBe(channel);
+    expect(store.chatFor('a')).toBeNull();
+    expect(store.showsChat('s:c')).toBe(true);
+  });
+
+  it('the session a chat left with /clear does not seem to run elsewhere for having just been written', async () => {
+    const { store, api, poll } = await chatWorld({ sessions: [summary({ id: 'a', fileMtimeMs: T0 - 1000, lastActivityMs: T0 - 1000 })] });
+    store.openSession('a');
+    await store.sendFromChat('a', '/clear');
+    expect(store.runningElsewhere('a')).toBe(false);
+    api.emitChat('id-1', 1, { type: 'sessionChanged', sessionId: 'c' });
+    await settle();
+    await poll();
+    expect(store.runningElsewhere('a')).toBe(false);
+    expect(store.standing('a').elsewhere).toBe(false);
   });
 });

@@ -24,7 +24,7 @@
 
   onMount(() => {
     const previous = document.activeElement as HTMLElement | null;
-    box.focus();
+    box.focus({ preventScroll: true });
     const outside = (event: Event) => {
       const at = event.target as Element;
       // The button in the strip closes it itself, and a question over the page is not elsewhere.
@@ -67,7 +67,7 @@
     right: var(--sp-2);
     z-index: var(--z-pop);
     width: min(400px, calc(100% - 2 * var(--sp-2)));
-    max-height: min(680px, 75vh);
+    max-height: min(680px, 100vh - 220px);
     display: flex;
     overflow: auto;
   }

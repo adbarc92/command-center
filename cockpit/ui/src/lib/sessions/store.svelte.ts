@@ -24,15 +24,31 @@
 // Attention   `standings` says where every session that is running stands, and `sections` puts
 //             them in order (attention.ts). Next and Return walk those that wait (walk.ts); back,
 //             forward and most-recent switching go by where the operator has been (trail.ts).
+// Views       A session with a terminal here shows that or its conversation (`shownView`). It starts
+//             with what the operator prefers (Settings, `prefs.showAs`): its terminal unless they
+//             chose chats; then one that cannot be a chat shows its conversation. Even then a new
+//             one starts with its terminal and only offers the other; one that was resumed or that this window came back to starts with its
+//             conversation. Nothing but the operator's choice, kept per session, changes it while
+//             there is something to choose, and that choice wins over the preference.
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
-//             until the operator lets them through (guard.ts). Nothing held is ever sent.
+//             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
+//             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
+// Chats       On Windows, a Claude session shows as a chat (Settings, `prefs.showAs`) unless a
+//             terminal here runs it, the operator switched it to one, or its profile or folder cannot
+//             be a chat. Opening its tab starts nothing: the first send opens its channel, after
+//             asking, as a resume does, when it runs elsewhere. `hostOf` says whether a terminal or a
+//             chat of this app runs a session.
 
 import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
-import { resumeProfileFor, substituteArgs } from './args';
+import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
+import { ChatChannel } from './chat.svelte';
+import type { ChatEnvelope } from './chat-types';
+import type { FileLink } from './file-links';
+import { claimantState, isClaudeProgram, pickUpArgs, pickUpPrompt, type ClaimantState } from './handoffs';
 import {
   decodeBase64,
   displayHost,
@@ -77,6 +93,7 @@ import {
   type Stage,
 } from './groups';
 import { dropInput, hold, isMouseReport, isTerminalReply, pressKey, shouldHold, type GuardKey, type GuardState } from './guard';
+import { promptAfter, promptSeen, statusHere, type Unsent } from './reply';
 import { anyHistory, buildSearch, matchesWords, queryWords, sessionMatches, type HistoryFilter, type SearchIndex } from './search';
 import { deriveStatus, EXTERNAL_ACTIVE_MS, quietMs, writtenElsewhere, type HostState, type StatusInfo } from './status';
 import type { TerminalSize } from './terminal';
@@ -84,6 +101,10 @@ import { emptyTrail, peek, renameCycle, renameRecent, renameTrail, startCycle, s
 import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from './tree';
 import type {
   AppConfig,
+  ChangedFile,
+  FileDiff,
+  GitChanges,
+  Handoff,
   LaunchProfile,
   LiveSession,
   PtyDataEvent,
@@ -95,9 +116,24 @@ import type {
 } from './types';
 import { advance, nextTarget, renameOrigin, type Place, type Walk } from './walk';
 
+interface StartOptions {
+  cwd: string;
+  profileId: string;
+  /** The operator chose the folder in the system's own dialog. */
+  picked?: boolean;
+  /** Tells this start from others in the same folder with the same profile. */
+  tag?: string;
+  /** The arguments, instead of the profile's own for a new session. */
+  args?: (profile: LaunchProfile, vars: ArgVars) => string[];
+}
+
 export const POLL_MS = 3000;
 export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
+/** Handoff briefs are looked for again at most this often while only the sessions change. */
+export const HANDOFF_SCAN_MS = 30_000;
+/** At most this many folders are looked in for briefs (the backend looks in no more either). */
+export const HANDOFF_FOLDERS_MAX = 400;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 520;
 export const SIDEBAR_DEFAULT = 300;
@@ -111,6 +147,8 @@ const DEFAULT_SIZE = { cols: 100, rows: 30 };
 const DEFAULT_COLUMN_PX = 7.8;
 /** Sessions remembered as set aside. */
 const ASIDE_MAX = 200;
+/** Sessions whose view is remembered as chosen by hand. */
+const VIEWS_MAX = 200;
 /** Where the sizes of running terminals outlive a reload of the window. */
 const SIZES_KEY = 'command-center.pty-sizes';
 /** Where the sessions that terminals have moved to, and the tabs, outlive a reload of the window. */
@@ -150,6 +188,8 @@ export interface SessionsStoreOptions {
   config?: ConfigPort;
   /** Makes session and pty ids. Defaults to `crypto.randomUUID()`. */
   newId?: () => string;
+  /** Chats run on Windows only. Defaults to what the browser says it runs on. */
+  windows?: boolean;
 }
 
 /** What this view keeps under `config.ui.sessions`. */
@@ -161,6 +201,8 @@ interface SessionsUiState {
   collapsedSections: string[];
   /** When each session was set aside. */
   aside: Record<string, number>;
+  /** What was chosen by hand to be shown of each session. */
+  views: Record<string, SessionView>;
   layout: Layout;
   /** What is in `layout`, as versions without groups read it. */
   openTabs: string[];
@@ -183,6 +225,34 @@ export interface ResumePrompt {
   title: string;
   answer(resume: boolean): void;
 }
+
+/** A session whose turn is running, about to be switched between its chat and its terminal. */
+export interface SwitchPrompt {
+  sessionId: string;
+  title: string;
+  answer(go: boolean): void;
+}
+
+/** What of this app runs a session: a terminal (by pty id) or a chat (by channel id). */
+export interface SessionHost {
+  kind: 'pty' | 'chat';
+  id: string;
+  alive: boolean;
+}
+
+/** A Claude session shown as a chat. It has a channel from its first send on. */
+interface ChatHost {
+  channel: ChatChannel | null;
+  cwd: string;
+  profileId: string;
+  /** Started here and not sent to yet: there is no transcript to resume. */
+  fresh: boolean;
+  /** When it was started or opened, and when its channel last told its status. */
+  startedAtMs: number;
+  statusSinceMs: number;
+}
+
+const CARD_FIRST = 'Answer the card first.';
 
 interface OutputChunk {
   /** The stream position of the first byte. */
@@ -226,6 +296,7 @@ interface Hosted {
 }
 
 interface Remembered extends Pick<SessionsUiState, 'openTabs' | 'selectedTab'> {
+  views: [string, SessionView][];
   hosts: Record<string, Hosted>;
   /** Null when there is none, as in what a version without groups remembered. */
   layout: Layout | null;
@@ -307,6 +378,18 @@ export type TabView =
     }
   | { kind: 'terminal'; key: string; title: string; pty: PtyInfo };
 
+/** A folder whose changes are being looked at, from the tab they were opened from. */
+export interface ChangesTarget {
+  key: string;
+  folder: string;
+  title: string;
+}
+
+const NOT_AGREED = 'This folder is on another computer, and connecting to it was not allowed.';
+
+/** What a session with a terminal here shows of itself. */
+export type SessionView = 'conversation' | 'terminal';
+
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
 
@@ -317,8 +400,17 @@ function asTimes(value: unknown): [string, number][] {
   return Object.entries(value).filter((e): e is [string, number] => Number.isFinite(e[1])).slice(-ASIDE_MAX);
 }
 
+function asViews(value: unknown): [string, SessionView][] {
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).filter((e): e is [string, SessionView] => e[1] === 'conversation' || e[1] === 'terminal');
+}
+
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+function without<T>(set: ReadonlySet<T>, item: T): ReadonlySet<T> {
+  return set.has(item) ? new Set([...set].filter((x) => x !== item)) : set;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -328,6 +420,17 @@ function clamp(n: number, lo: number, hi: number): number {
 /** The summary of a file that could not be read, or had nothing in it: only its name is known. */
 function unread(s: SessionSummary): boolean {
   return !s.projectDir && s.title === null && s.startedAtMs === null && s.lastEntry === null;
+}
+
+/** Stop reasons after which the agent goes on by itself. */
+const GOES_ON: readonly (string | null)[] = [null, 'tool_use', 'pause_turn'];
+
+/** Whether the agent has ended a turn of this session, with the last thing it wrote or before that. */
+function hasEndedTurn(s: SessionSummary, live: LiveSession | null): boolean {
+  if (!GOES_ON.includes(s.lastStopReason)) return true;
+  // An interrupted one has no reason. Idle since before it was asked anything says nothing.
+  const asked = s.lastEntry !== null && s.lastEntry !== 'other';
+  return asked && live?.status === 'idle' && (live.statusSinceMs ?? -Infinity) >= s.lastActivityMs;
 }
 
 /** Which of two transcripts of one session to show. Total, so the scan order does not matter. */
@@ -354,13 +457,14 @@ function readSizes(): Map<string, TerminalSize> {
 }
 
 function readRemembered(): Remembered {
-  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null, layout: null };
+  const remembered: Remembered = { hosts: {}, openTabs: [], selectedTab: null, layout: null, views: [] };
   const textOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
   try {
     const saved = JSON.parse(sessionStorage.getItem(HOSTS_KEY) ?? '{}') as Partial<Record<keyof Remembered, unknown>>;
     remembered.openTabs = asStringArray(saved.openTabs);
     if (typeof saved.selectedTab === 'string') remembered.selectedTab = saved.selectedTab;
     remembered.layout = readLayout(saved.layout, isTabKey);
+    remembered.views = Array.isArray(saved.views) ? asViews(Object.fromEntries(saved.views.filter(Array.isArray))) : [];
     for (const [ptyId, h] of Object.entries((saved.hosts ?? {}) as Record<string, Hosted | null>)) {
       const valid = h && textOrNull(h.sessionId) && textOrNull(h.title) && textOrNull(h.left);
       if (valid && (h.plain === null || textOrNull(h.plain?.title))) remembered.hosts[ptyId] = h;
@@ -418,6 +522,10 @@ export class SessionsStore {
   readonly networkPrompt = $derived.by((): NetworkPrompt | null => this.#networkPrompts[0] ?? null);
   /** The question to put to the operator before a second process starts on a session. */
   readonly resumePrompt = $derived.by((): ResumePrompt | null => this.#resumePrompts[0] ?? null);
+  /** The question to put to the operator before a running turn is stopped to switch hosts. */
+  readonly switchPrompt = $derived.by((): SwitchPrompt | null => this.#switchPrompts[0] ?? null);
+  /** The folder whose changes are open over the groups, and the tab they were opened from. */
+  changes = $state.raw<ChangesTarget | null>(null);
   /** What agent processes report of themselves, by session id. Empty when nothing is known. */
   live = $state.raw<ReadonlyMap<string, LiveSession>>(new Map());
 
@@ -435,6 +543,14 @@ export class SessionsStore {
   #recent = $state.raw<readonly string[]>([]);
   /** When the operator set each session aside. Some may have gone on since. */
   #aside = $state.raw<ReadonlyMap<string, number>>(new Map());
+  /** What was chosen by hand for each session, the latest choice last. */
+  #views = $state.raw<ReadonlyMap<string, SessionView>>(new Map());
+  /** Terminals that show themselves until the operator chooses, whatever is kept for their session. */
+  #terminalFirst = $state.raw<ReadonlySet<string>>(new Set());
+  /** Terminals whose session is new and has not ended its first turn. */
+  #firstTurn = $state.raw<ReadonlySet<string>>(new Set());
+  /** What may be in the prompts of terminals, by pty id. Never saved. */
+  #unsent = $state.raw<ReadonlyMap<string, Unsent>>(new Map());
   #networkPrompts = $state.raw<NetworkPrompt[]>([]);
   #resumePrompts = $state.raw<ResumePrompt[]>([]);
   /** When the last terminal here that ran a session ended, or moved on to another session. */
@@ -472,20 +588,43 @@ export class SessionsStore {
   #earlyExits = new Map<string, number | null>();
   /** Sessions being started or resumed right now. */
   #launching = new Set<string>();
-  /** New sessions being started right now, by folder and profile. */
-  #starting = new Map<string, Promise<void>>();
+  /** New sessions being started right now, by folder and profile (and brief), with their session ids. */
+  #starting = new Map<string, Promise<string | null>>();
+  /** Open and active handoff briefs, as the last look found them. */
+  handoffs = $state.raw<Handoff[]>([]);
+  /** Briefs picked up here, with the session started for each, until a look shows a claim. */
+  #pickedUp = $state.raw<ReadonlyMap<string, string>>(new Map());
+  #handoffLook = { at: -Infinity, folders: '', data: -1, busy: false };
   /** Hosts the operator has agreed to contact. Never saved. */
-  #allowedHosts = new Set<string>();
+  #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
+  readonly #windows: boolean;
+  /** Claude sessions shown as chats, by session id. */
+  #chatHosts = $state.raw<ReadonlyMap<string, ChatHost>>(new Map());
+  /** Sessions whose chat could not be opened, and why. They are terminals until the app restarts. */
+  #noChat = $state.raw<ReadonlyMap<string, string>>(new Map());
+  /** Sessions the operator switched to their terminal. */
+  #inTerminal = $state.raw<ReadonlySet<string>>(new Set());
+  #switchPrompts = $state.raw<SwitchPrompt[]>([]);
 
   constructor(options: SessionsStoreOptions) {
     this.api = options.api;
     this.#clock = options.clock ?? systemClock;
     this.#config = options.config ?? appConfig;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
+    this.#windows = options.windows ?? (typeof navigator !== 'undefined' && /\bWindows\b/.test(navigator.userAgent));
     this.prefs = new Preferences(this.#config);
     this.now = this.#clock.now();
     this.dataNow = this.now;
+  }
+
+  get clock(): Clock {
+    return this.#clock;
+  }
+
+  /** The Sessions view is in front, and not another one. */
+  get active(): boolean {
+    return this.#active;
   }
 
   // ── derived ────────────────────────────────────────────────────────────────
@@ -509,29 +648,37 @@ export class SessionsStore {
     return hosts;
   });
 
-  readonly hostedIds = $derived.by(() => new Set(this.hostBySession.keys()));
-  readonly runningIds = $derived.by(
-    () => new Set([...this.hostBySession].filter(([, pty]) => pty.alive).map(([sessionId]) => sessionId)),
+  /** The chats with a channel, by session id. */
+  readonly chats: ReadonlyMap<string, ChatChannel> = $derived.by(
+    () => new Map([...this.#chatHosts].flatMap(([id, chat]) => (chat.channel ? [[id, chat.channel] as const] : []))),
   );
 
-  /** Rows for sessions started here that no scan has returned yet, built from their terminal. */
+  readonly hostedIds = $derived.by(() => new Set([...this.hostBySession.keys(), ...this.chats.keys()]));
+  readonly runningIds = $derived.by(
+    () =>
+      new Set([
+        ...[...this.hostBySession].filter(([, pty]) => pty.alive).map(([sessionId]) => sessionId),
+        ...this.chats.keys(),
+      ]),
+  );
+
+  /** Rows for sessions started here that no scan has returned yet, built from their terminal or chat. */
   readonly provisional = $derived.by(() => {
     const rows: SessionSummary[] = [];
-    for (const [sessionId, pty] of this.hostBySession) {
-      if (this.byId.has(sessionId)) continue;
+    const row = (id: string, profileId: string | null, projectDir: string, title: string | null, startedAtMs: number) =>
       rows.push({
-        id: sessionId,
-        source: this.profiles.find((p) => p.id === pty.profileId)?.source ?? '',
+        id,
+        source: this.profiles.find((p) => p.id === profileId)?.source ?? '',
         storeKey: '',
-        projectDir: this.live.get(sessionId)?.cwd || pty.cwd,
-        title: pty.title,
+        projectDir,
+        title,
         lastPrompt: null,
         gitBranch: null,
         model: null,
         permissionMode: null,
-        startedAtMs: pty.startedAtMs,
-        lastActivityMs: pty.startedAtMs,
-        fileMtimeMs: pty.startedAtMs,
+        startedAtMs,
+        lastActivityMs: startedAtMs,
+        fileMtimeMs: startedAtMs,
         fileSizeBytes: 0,
         lastEntry: null,
         lastStopReason: null,
@@ -539,6 +686,13 @@ export class SessionsStore {
         contextTokens: null,
         totalCostUsd: null,
       });
+    for (const [sessionId, pty] of this.hostBySession) {
+      if (this.byId.has(sessionId)) continue;
+      row(sessionId, pty.profileId, this.live.get(sessionId)?.cwd || pty.cwd, pty.title, pty.startedAtMs);
+    }
+    for (const [sessionId, chat] of this.#chatHosts) {
+      if (this.byId.has(sessionId) || this.hostBySession.has(sessionId)) continue;
+      row(sessionId, chat.profileId, chat.cwd, 'New session', chat.startedAtMs);
     }
     return rows;
   });
@@ -587,7 +741,7 @@ export class SessionsStore {
     const standings = new Map<string, Standing>();
     for (const s of this.sessions) {
       const quiet = quietMs(s, this.now) >= EXTERNAL_ACTIVE_MS;
-      if (quiet && !this.hostBySession.has(s.id) && !this.live.has(s.id)) continue;
+      if (quiet && !this.hostOf(s.id) && !this.live.has(s.id)) continue;
       standings.set(s.id, this.#standing(s.id));
     }
     for (const s of this.provisional) standings.set(s.id, this.#standing(s.id));
@@ -631,7 +785,7 @@ export class SessionsStore {
       if (!s.section) continue;
       const f = at(this.folderOf(s.id));
       f[s.section]++;
-      if (s.section === 'waiting' && s.need === 'approval') f.approvals++;
+      if (s.section === 'waiting' && (s.need === 'approval' || s.need === 'question')) f.approvals++;
     }
     for (const t of this.terminals) if (t.alive) at(t.cwd).idle++;
     return folders;
@@ -640,7 +794,7 @@ export class SessionsStore {
   /** The one solid fill on screen: the mark of the waiting session that goes cold next. */
   readonly solid: { id: string; where: SolidPlace } | null = $derived.by(() =>
     solidAt(this.sections.waiting, {
-      isShown: (id) => this.#active && !this.history && shownTabs(this.layout).includes(sessionTab(id)),
+      isShown: (id) => this.isShown(id),
       isListed: (id) =>
         this.#active && this.explorerOpen && !this.collapsedSections.has('waiting') && this.matchesFilter(id),
     }),
@@ -685,16 +839,24 @@ export class SessionsStore {
     const summary = this.byId.get(sessionId) ?? null;
     const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live);
     const setAside = this.#aside.get(sessionId);
+    const chat = this.#chatOf(sessionId);
     return standingOf({
       id: sessionId,
       summary,
-      pty,
+      // A chat runs here as a terminal does.
+      pty: chat ? { alive: true, startedAtMs: chat.startedAtMs } : pty,
       live,
+      question: chat?.channel?.pending[0]?.kind === 'question',
       status,
       elsewhere: this.runningElsewhere(sessionId),
       asideAtMs: setAside !== undefined && staysAside(setAside, status.status, summary, live) ? setAside : null,
       nowMs: this.now,
     });
+  }
+
+  /** Whether a session is in front in one of the groups, with the Sessions view in front and nothing over it. */
+  isShown(sessionId: string): boolean {
+    return this.#active && !this.history && !this.changes && shownTabs(this.layout).includes(sessionTab(sessionId));
   }
 
   /** Where a session stands, running or not. */
@@ -710,7 +872,7 @@ export class SessionsStore {
   /** The folder a session runs in; '' when that is not recorded. */
   folderOf(sessionId: string): string {
     const recorded = this.byId.get(sessionId)?.projectDir || this.live.get(sessionId)?.cwd;
-    return recorded || (this.hostBySession.get(sessionId)?.cwd ?? '');
+    return recorded || (this.hostBySession.get(sessionId)?.cwd ?? this.#chatHosts.get(sessionId)?.cwd ?? '');
   }
 
   readonly #folderNames = $derived.by(() => new Map(this.groups.map((g) => [g.key, g.name])));
@@ -751,11 +913,92 @@ export class SessionsStore {
     return this.#resolveTab(key);
   }
 
+  // ── conversation or terminal ───────────────────────────────────────────────
+
+  /** Whether a session has a conversation to show: it can be read, and a new one has ended a turn. */
+  canConverse(key: string): boolean {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session' || !tab.summary || unread(tab.summary)) return false;
+    return !tab.pty?.alive || !this.#firstTurn.has(tab.pty.ptyId);
+  }
+
+  /** Which of the two a tab shows. A session without a terminal here has only its conversation. */
+  shownView(key: string): SessionView {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session') return 'terminal';
+    if (!tab.pty) return 'conversation';
+    const chosen = this.#views.get(tab.sessionId);
+    if (this.#terminalFirst.has(tab.pty.ptyId) || chosen === 'terminal') return 'terminal';
+    if (chosen === undefined && this.prefs.showAs === 'terminal') return 'terminal';
+    // Before the first scan there is nothing to read yet, and no terminal that would give way to it.
+    return this.canConverse(key) || !this.ready ? 'conversation' : 'terminal';
+  }
+
+  /** Whether to point out that a session showing its terminal has a conversation now. */
+  offersConversation(key: string): boolean {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session' || !tab.pty || !this.#terminalFirst.has(tab.pty.ptyId)) return false;
+    const chosen = this.#views.get(tab.sessionId);
+    // Who prefers terminals is not pointed elsewhere, unless they chose this one's conversation.
+    if (this.prefs.showAs === 'terminal' && chosen !== 'conversation') return false;
+    return chosen !== 'terminal' && this.canConverse(key);
+  }
+
+  /**
+   * The operator's choice for a session with a terminal here. If it is on screen, the keyboard goes
+   * to what is shown; to a terminal, unless by mouse, that is an arrival like any other.
+   */
+  setView(key: string, view: SessionView, { pointer = false }: ByPointer = {}): void {
+    const tab = this.#resolveTab(key);
+    if (tab?.kind !== 'session' || !tab.pty) return;
+    if (view === 'conversation' && !this.canConverse(key)) return;
+    const { ptyId } = tab.pty;
+    const before = this.shownView(key);
+    this.#terminalFirst = without(this.#terminalFirst, ptyId);
+    const views = new Map(this.#views);
+    views.delete(tab.sessionId);
+    this.#views = new Map([...views, [tab.sessionId, view] as const].slice(-VIEWS_MAX));
+    this.#persist();
+    if (this.history || !shownTabs(this.layout).includes(key)) return;
+    this.#arrive(selectTab(this.layout, key), { how: 'side', pointer });
+    if (view === 'terminal' && before !== view && !pointer && this.#alive(ptyId)) {
+      // Keys that are held stay so, whatever has been answered since.
+      if (this.guards.has(ptyId)) this.#setGuard(ptyId, hold(this.#clock.now()));
+      else this.#holdIfAsked(tab.sessionId, tab.pty);
+    }
+  }
+
+  /** After each poll: the new sessions here that have ended their first turn. */
+  #settleTurns(): void {
+    for (const ptyId of this.#firstTurn) {
+      const pty = this.ptys.find((p) => p.ptyId === ptyId);
+      const summary = pty?.sessionId ? this.byId.get(pty.sessionId) : undefined;
+      if (summary && !hasEndedTurn(summary, this.#liveOf(summary.id, pty))) continue;
+      if (summary || !pty) this.#firstTurn = without(this.#firstTurn, ptyId);
+    }
+  }
+
+  /**
+   * At the first scan: what was running here and cannot be read shows its terminal from now on. A
+   * session in front that shows its terminal came there by itself, as the app opened; now that what
+   * it waits on is known, its keys are held as on any arrival.
+   */
+  #settleAttached(): void {
+    const front = this.inFront;
+    const silent = this.ptys.filter((p) => p.sessionId && !this.canConverse(sessionTab(p.sessionId)));
+    this.#terminalFirst = new Set([...this.#terminalFirst, ...silent.map((p) => p.ptyId)]);
+    this.ready = true;
+    if (front === null || this.#resolveTab(front)?.kind !== 'session') return;
+    if (this.shownView(front) === 'terminal') this.#guardArrival(null, false);
+  }
+
   #resolveTabs(keys: readonly string[]): TabView[] {
     return keys.map((key) => this.#resolveTab(key)).filter((t): t is TabView => t !== null);
   }
 
   #host(sessionId: string, pty: PtyInfo | null | undefined): HostState {
+    const chat = this.#chatOf(sessionId);
+    if (chat) return { hostedHere: true, alive: true, startedAtMs: chat.startedAtMs };
     return {
       hostedHere: !!pty,
       alive: !!pty?.alive,
@@ -764,10 +1007,21 @@ export class SessionsStore {
     };
   }
 
-  /** What the process running a session reports, unless that process has ended here since. */
+  /**
+   * What the process running a session reports, unless that process has ended here since. A chat's
+   * channel says it itself: a card pending is waiting for the operator, as a terminal's prompt is.
+   */
   #liveOf(sessionId: string, pty: PtyInfo | null | undefined): LiveSession | null {
+    const chat = this.#chatOf(sessionId);
+    if (chat?.channel) {
+      const { channel, cwd, statusSinceMs } = chat;
+      const status = channel.pending.length > 0 ? 'waiting' : channel.status === 'running' ? 'busy' : 'idle';
+      return { sessionId, status, statusSinceMs, cwd, entrypoint: null, ptyId: null, hostKind: 'chat' };
+    }
     const live = this.live.get(sessionId);
     if (!live) return null;
+    // A chat of this app's that it no longer holds has been closed.
+    if (live.hostKind === 'chat') return null;
     if (pty?.alive || live.ptyId === null) return live;
     const ended = this.ptys.some((p) => p.ptyId === live.ptyId && !p.alive) || this.#gone.has(live.ptyId);
     return ended ? null : live;
@@ -784,13 +1038,60 @@ export class SessionsStore {
     );
   }
 
-  /** True while a session that no terminal here is running seems to be running all the same. */
+  /** True while a session that no terminal or chat here is running seems to be running all the same. */
   runningElsewhere(sessionId: string): boolean {
     const pty = this.hostBySession.get(sessionId);
-    if (pty?.alive) return false;
+    if (this.hostOf(sessionId)?.alive) return false;
     if (this.#liveOf(sessionId, pty)) return true;
     const summary = this.byId.get(sessionId);
     return !!summary && writtenElsewhere(summary, this.#host(sessionId, pty), this.now);
+  }
+
+  /** What of this app runs a session: its running terminal, its chat, or the terminal it ended in. */
+  hostOf(sessionId: string): SessionHost | null {
+    const pty = this.hostBySession.get(sessionId);
+    if (pty?.alive) return { kind: 'pty', id: pty.ptyId, alive: true };
+    const channel = this.#chatHosts.get(sessionId)?.channel;
+    if (channel) return { kind: 'chat', id: channel.channelId, alive: !channel.closed };
+    return pty ? { kind: 'pty', id: pty.ptyId, alive: false } : null;
+  }
+
+  /** The chat that runs a session here; none while a terminal here does, or once its process has gone. */
+  #chatOf(sessionId: string): ChatHost | null {
+    const chat = this.#chatHosts.get(sessionId);
+    return chat?.channel && !chat.channel.closed && !this.hostBySession.get(sessionId)?.alive ? chat : null;
+  }
+
+  /** A session's chat channel, once its first message has opened one. */
+  chatFor(sessionId: string): ChatChannel | null {
+    return this.#chatHosts.get(sessionId)?.channel ?? null;
+  }
+
+  /** Whether a tab shows its session as a chat. */
+  showsChat(key: string): boolean {
+    if (!key.startsWith('s:')) return false;
+    const sessionId = key.slice(2);
+    if (this.hostBySession.get(sessionId)?.alive) return false;
+    if (this.#chatHosts.has(sessionId)) return true;
+    if (this.#inTerminal.has(sessionId) || this.#noChat.has(sessionId)) return false;
+    const summary = this.byId.get(sessionId);
+    const profile = summary ? this.resumeProfile(summary) : null;
+    return !!summary && this.#wantsChat(profile) && this.#chatRefusal(profile!, summary.projectDir) === null;
+  }
+
+  /** Sessions of this profile are to be chats, as far as the operator and the platform go. */
+  #wantsChat(profile: LaunchProfile | null): boolean {
+    return this.#windows && this.prefs.showAs === 'chat' && profile?.source === 'claude-code';
+  }
+
+  /** Why a chat cannot be opened with this profile in this folder; null when nothing here says so. */
+  #chatRefusal(profile: LaunchProfile, cwd: string): string | null {
+    // As the backend's `chat_args`: the chat sets the session's id itself, and takes no other argument.
+    const own = ['--session-id', '--resume', '{sessionId}'];
+    const other = [...profile.newArgs, ...(profile.resumeArgs ?? [])].find((arg) => !own.includes(arg));
+    if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    if (networkHost(cwd) !== null) return 'This folder is on another computer, so it opens in the terminal.';
+    return null;
   }
 
   profile(id: string | null | undefined): LaunchProfile | null {
@@ -815,10 +1116,19 @@ export class SessionsStore {
     }
     const sessionId = key.slice(2);
     const summary = this.byId.get(sessionId) ?? null;
-    const pty = this.hostBySession.get(sessionId) ?? null;
+    let pty = this.hostBySession.get(sessionId) ?? null;
+    // A terminal that has ended gives way to the chat the session now is.
+    if (pty && !pty.alive && this.showsChat(key)) pty = null;
+    const chat = this.#chatHosts.has(sessionId);
     // Before the first scan a restored tab has neither; keep it, with a neutral title.
-    if (!summary && !pty && this.ready) return null;
-    const title = summary ? sessionTitle(summary) : pty ? sessionTitle({ title: pty.title, lastPrompt: null }) : 'Session';
+    if (!summary && !pty && !chat && this.ready) return null;
+    const title = summary
+      ? sessionTitle(summary)
+      : pty
+        ? sessionTitle({ title: pty.title, lastPrompt: null })
+        : chat
+          ? 'New session'
+          : 'Session';
     return { kind: 'session', key, sessionId, title, summary, pty };
   }
 
@@ -831,9 +1141,13 @@ export class SessionsStore {
     this.#unsubs.push(
       this.api.onPtyData((e) => this.#onData(e)),
       this.api.onPtyExit((e) => this.#onExit(e)),
+      this.api.onChatEvent((e) => this.#onChat(e)),
     );
     if (typeof document !== 'undefined') {
-      const onVisibility = () => this.#syncTick();
+      const onVisibility = () => {
+        this.#syncTick();
+        if (!document.hidden) this.#lookForHandoffs(true);
+      };
       document.addEventListener('visibilitychange', onVisibility);
       this.#unsubs.push(() => document.removeEventListener('visibilitychange', onVisibility));
     }
@@ -853,6 +1167,7 @@ export class SessionsStore {
     } catch (err) {
       this.scanError = `Could not list this app's terminals: ${errorText(err)}`;
     }
+    await this.#adoptChats();
     if (this.#stopped) return;
 
     this.#pollHandle = this.#clock.setInterval(() => void this.poll(), POLL_MS);
@@ -868,7 +1183,7 @@ export class SessionsStore {
     this.#pollHandle = this.#tickHandle = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
-    for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts]) prompt.answer(false);
+    for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts, ...this.#switchPrompts]) prompt.answer(false);
   }
 
   /**
@@ -926,9 +1241,11 @@ export class SessionsStore {
       this.scanError = `Could not read sessions: ${errorText(err)}`;
     } finally {
       this.#polling = false;
-      this.ready = true;
+      this.#settleTurns();
+      if (!this.ready) this.#settleAttached();
       this.now = this.#clock.now();
       this.#settleAside();
+      this.#lookForHandoffs();
     }
   }
 
@@ -987,6 +1304,8 @@ export class SessionsStore {
     const live = new Map((list ?? []).map((r) => [r.sessionId, r]));
     if (JSON.stringify([...live]) !== JSON.stringify([...this.live])) this.live = live;
     if (list) this.#followLive(list);
+    for (const [ptyId, unsent] of this.#unsent) this.#setUnsent(ptyId, promptSeen(unsent, this.#statusIn(ptyId)));
+    this.#settleTurns();
   }
 
   /** Moves each running terminal to the session that is now running in it. */
@@ -1065,13 +1384,47 @@ export class SessionsStore {
     // Of several terminals claiming one session, the tab shows one; the others take no tab with them.
     const shown = changes.filter(({ pty }) => !pty.sessionId || this.hostBySession.get(pty.sessionId)?.ptyId === pty.ptyId);
     for (const { pty } of changes) this.#noteEnded(pty);
+    const front = this.inFront;
+    const covered = front !== null && this.shownView(front) === 'conversation';
+    const views = shown.map(({ pty, sessionId }) => ({ pty, sessionId, was: this.shownView(this.#tabOf(pty)) }));
     this.ptys = this.ptys.map((p) => (byPty.has(p.ptyId) ? { ...p, ...byPty.get(p.ptyId) } : p));
+    this.#moveViews(views);
     this.#moveTabs(new Map(shown.map(({ pty, sessionId }) => [this.#tabOf(pty), this.#tabOf({ ...pty, sessionId })])));
     // A past session that a terminal here has gone on with is not for the next one to replace.
     const { previewTab } = this;
     if (previewTab !== null && this.#resolveTab(previewTab)?.pty) this.#arrange(keepTab(this.layout, previewTab));
+    // A terminal that comes to the front by itself, from under a conversation, is sent nothing.
+    const pty = covered && this.inFront !== null && this.shownView(this.inFront) === 'terminal' ? this.#resolveTab(this.inFront)?.pty : null;
+    if (pty?.alive && shouldHold({ mode: this.prefs.guard, pointer: false, awaitsAnswer: true })) {
+      this.#setGuard(pty.ptyId, hold(this.#clock.now()));
+    }
+    this.#persist();
     this.#remember();
   }
+
+  /** Choices go with the terminals. What each shows stays, as far as its new session has that. */
+  #moveViews(moves: readonly { pty: PtyInfo; sessionId: string | null; was: SessionView }[]): void {
+    const chosen = moves.map(({ pty }) => (pty.sessionId ? this.#views.get(pty.sessionId) : undefined));
+    const views = new Map(this.#views);
+    for (const { pty } of moves) if (pty.sessionId) views.delete(pty.sessionId);
+    for (const [i, { pty, sessionId, was }] of moves.entries()) {
+      const summary = sessionId ? this.byId.get(sessionId) : undefined;
+      const old = !!summary && (hasEndedTurn(summary, this.#liveOf(summary.id, pty)) || (summary.startedAtMs ?? Infinity) < pty.startedAtMs);
+      this.#firstTurn = sessionId && !old ? new Set([...this.#firstTurn, pty.ptyId]) : without(this.#firstTurn, pty.ptyId);
+      if (!sessionId) {
+        this.#terminalFirst = without(this.#terminalFirst, pty.ptyId);
+      } else if (was === 'conversation' && this.canConverse(sessionTab(sessionId))) {
+        this.#terminalFirst = without(this.#terminalFirst, pty.ptyId);
+        views.delete(sessionId);
+        if (chosen[i] === 'conversation') views.set(sessionId, 'conversation');
+      } else {
+        this.#terminalFirst = new Set([...this.#terminalFirst, pty.ptyId]);
+        if (chosen[i] === 'terminal') views.set(sessionId, 'terminal');
+      }
+    }
+    this.#views = new Map([...views].slice(-VIEWS_MAX));
+  }
+
   /** No terminal here runs its session any more. What it wrote until now was its own. */
   #noteEnded(pty: PtyInfo): void {
     if (pty.sessionId) this.#endedAt = new Map(this.#endedAt).set(pty.sessionId, this.#clock.now());
@@ -1136,6 +1489,7 @@ export class SessionsStore {
       p.ptyId === event.ptyId ? { ...p, alive: false, exitCode: event.exitCode } : p,
     );
     this.#setGuard(event.ptyId, null);
+    this.#setUnsent(event.ptyId, null);
   }
 
   /** A pty as the backend described it, ended if its exit has been announced since. */
@@ -1265,16 +1619,73 @@ export class SessionsStore {
 
   /**
    * What a terminal widget sends. Dropped once the process has ended, and, but for what the
-   * terminal answers by itself, while its keys are held: whichever way it came in.
+   * terminal answers by itself, while its keys are held: whichever way it came in. False when it
+   * was dropped.
    */
-  write(ptyId: string, data: string): void {
-    if (!this.#alive(ptyId)) return;
+  write(ptyId: string, data: string): boolean {
+    if (!this.#alive(ptyId)) return false;
     const guard = this.guards.get(ptyId);
     if (guard && !isTerminalReply(data)) {
       if (!isMouseReport(data)) this.#setGuard(ptyId, dropInput(guard, this.#clock.now()));
-      return;
+      return false;
     }
-    this.#inOrder(ptyId, () => this.api.ptyWrite(ptyId, data));
+    this.#inOrder(ptyId, this.#input(ptyId, data));
+    return true;
+  }
+
+  /** The call for what goes to a terminal. What it may leave in the prompt is there from now on. */
+  #input(ptyId: string, data: string): () => Promise<void> {
+    const before = this.unsentOf(ptyId);
+    const after = promptAfter(before, data, { nowMs: this.#clock.now(), status: this.#statusIn(ptyId).status });
+    if (after) this.#setUnsent(ptyId, after);
+    return async () => {
+      await this.api.ptyWrite(ptyId, data);
+      // What empties it has only once it has got there, and not of what has been typed since.
+      if (!after && this.unsentOf(ptyId) === before) this.#setUnsent(ptyId, null);
+    };
+  }
+
+  #statusIn(ptyId: string): ReturnType<typeof statusHere> {
+    const sessionId = this.ptys.find((p) => p.ptyId === ptyId)?.sessionId ?? null;
+    return statusHere([...this.live.values()], { ptyId, sessionId });
+  }
+
+  #setUnsent(ptyId: string, unsent: Unsent | null): void {
+    if (this.unsentOf(ptyId) === unsent) return;
+    const all = new Map(this.#unsent);
+    if (unsent) all.set(ptyId, unsent);
+    else all.delete(ptyId);
+    this.#unsent = all;
+  }
+
+  /** What may be in a terminal's prompt; null as well where that is not known, as after a reload of the window. */
+  unsentOf(ptyId: string): Unsent | null {
+    return this.#unsent.get(ptyId) ?? null;
+  }
+
+  /** Whether a terminal was started for an agent, and is not a shell in which one was started by hand. */
+  runsOwnAgent(ptyId: string): boolean {
+    const pty = this.ptys.find((p) => p.ptyId === ptyId);
+    return !!this.profile(pty?.profileId)?.source && !this.#follows.get(ptyId)?.plain;
+  }
+
+  /**
+   * For what must not come late or go unnoticed: sent at once or, when something else is being sent,
+   * keys are held or the process has ended, not at all ('refused'). Says once the terminal has it.
+   */
+  async writeNow(ptyId: string, data: string): Promise<'sent' | 'refused' | 'failed'> {
+    if (!this.#alive(ptyId) || this.guards.has(ptyId) || this.#calls.has(ptyId)) return 'refused';
+    const input = this.#input(ptyId, data);
+    return new Promise((resolve) => {
+      this.#inOrder(ptyId, async () => {
+        try {
+          await input();
+          resolve('sent');
+        } catch {
+          resolve('failed');
+        }
+      });
+    });
   }
 
   /** A terminal widget was measured. Remembered as the size the next pty starts with. */
@@ -1330,7 +1741,7 @@ export class SessionsStore {
         folder: cwd,
         answer: (allowed) => {
           this.#networkPrompts = this.#networkPrompts.filter((p) => p !== prompt);
-          if (allowed) this.#allowedHosts.add(host);
+          if (allowed) this.#allowedHosts = new Set([...this.#allowedHosts, host]);
           resolve(allowed);
         },
       };
@@ -1359,7 +1770,12 @@ export class SessionsStore {
    * `picked` says the operator chose the folder in the system's own dialog.
    */
   startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
-    const key = `${opts.profileId}\n${projectKey(opts.cwd)}`;
+    return this.#startOnce(opts).then(() => undefined);
+  }
+
+  /** One start per folder, profile and `tag` at a time. Resolves to the new session's id, if it has one. */
+  #startOnce(opts: StartOptions): Promise<string | null> {
+    const key = [opts.profileId, projectKey(opts.cwd), ...(opts.tag ? [opts.tag] : [])].join('\n');
     let starting = this.#starting.get(key);
     if (!starting) {
       starting = this.#startSession(opts).finally(() => this.#starting.delete(key));
@@ -1368,15 +1784,32 @@ export class SessionsStore {
     return starting;
   }
 
-  async #startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
+  async #startSession(opts: StartOptions): Promise<string | null> {
     const profile = this.profile(opts.profileId);
     if (!profile) throw new Error('That launch profile no longer exists. Pick another one.');
     const cwd = normalizePath(opts.cwd);
     const at = this.#mark();
+    const refused = this.#wantsChat(profile) ? this.#chatRefusal(profile, cwd) : null;
+    if (this.#wantsChat(profile) && refused === null) {
+      // A chat: nothing starts until its first message.
+      const sessionId = this.#newId();
+      const now = this.#clock.now();
+      this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, fresh: true, startedAtMs: now, statusSinceMs: now });
+      this.#unhide(cwd);
+      this.#openStarted(sessionTab(sessionId), at);
+      return sessionId;
+    }
     if (!opts.picked && !(await this.#mayUseFolder(cwd))) {
       throw new Error(`the folder is on ${displayHost(networkHost(cwd) ?? cwd)}, and connecting to it was not allowed.`);
     }
     const sessionId = profile.source ? this.#newId() : null;
+    const info = await this.#spawnNew(profile, cwd, sessionId, opts.args, at);
+    if (refused !== null) this.tabErrors = { ...this.tabErrors, [this.#tabOf(info)]: refused };
+    return sessionId;
+  }
+
+  /** Starts a new session, or a plain terminal, in a terminal here and opens its tab. */
+  async #spawnNew(profile: LaunchProfile, cwd: string, sessionId: string | null, args: StartOptions['args'], at: Mark): Promise<PtyInfo> {
     if (sessionId) this.#launching.add(sessionId);
     let info: PtyInfo;
     this.#markUses(at);
@@ -1384,7 +1817,7 @@ export class SessionsStore {
       info = await this.#spawn({
         cwd,
         program: profile.program,
-        args: substituteArgs(profile.newArgs, { sessionId: sessionId ?? '', cwd }),
+        args: (args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
         env: profile.env,
         sessionId,
         profileId: profile.id,
@@ -1393,8 +1826,326 @@ export class SessionsStore {
     } finally {
       if (sessionId) this.#launching.delete(sessionId);
     }
+    this.#terminalFirst = new Set([...this.#terminalFirst, info.ptyId]);
+    if (sessionId) this.#firstTurn = new Set([...this.#firstTurn, info.ptyId]);
     this.#unhide(cwd);
     this.#openStarted(this.#tabOf(info), at);
+    return info;
+  }
+
+  // ── chats ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Sends a message from a chat tab. The first one opens the session's channel: after asking, as a
+   * resume does, when its process says it runs elsewhere. Rejects when the message was not sent.
+   * Where no chat can be opened, the session is a terminal from then on, with the reason in its tab.
+   */
+  async sendFromChat(sessionId: string, text: string): Promise<void> {
+    const summary = this.byId.get(sessionId);
+    const open = this.chatFor(sessionId);
+    if (open) {
+      // A closed channel resumes its session on this send: ask first, as a first send does.
+      if (open.closed && summary && this.#liveOf(sessionId, this.hostBySession.get(sessionId)) && !(await this.#askToResume(summary))) {
+        throw new Error('Not sent: the session is running in another window.');
+      }
+      return open.send(text);
+    }
+    const at = this.#mark();
+    const chat = this.#chatHosts.get(sessionId);
+    const profile = chat ? this.profile(chat.profileId) : summary ? this.resumeProfile(summary) : null;
+    const cwd = chat?.cwd || normalizePath(summary?.projectDir ?? '');
+    if (!profile || !cwd) throw new Error('This session cannot be opened as a chat.');
+    if (summary && this.#liveOf(sessionId, this.hostBySession.get(sessionId)) && !(await this.#askToResume(summary))) {
+      throw new Error('Not sent: the session is running in another window.');
+    }
+    const fresh = !!chat?.fresh;
+    const channelId = this.#newId();
+    try {
+      const permissionMode = this.prefs.startMode;
+      await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
+    } catch (err) {
+      return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
+    }
+    const channel = new ChatChannel(this.api, sessionId, channelId);
+    try {
+      await channel.attach();
+    } catch (err) {
+      void this.api.chatClose(channelId).catch(() => undefined);
+      throw err;
+    }
+    const now = this.#clock.now();
+    this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
+    this.#keepAside(sessionId, null);
+    await channel.send(text);
+  }
+
+  /** No chat could be opened: the session is a terminal. A new one starts in one, told what was written. */
+  async #refuseChat(
+    sessionId: string,
+    reason: string,
+    { profile, cwd, fresh, text, at }: { profile: LaunchProfile; cwd: string; fresh: boolean; text: string; at: Mark },
+  ): Promise<void> {
+    this.#noChat = new Map([...this.#noChat, [sessionId, reason]]);
+    this.#dropChat(sessionId);
+    this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };
+    if (!fresh) throw new Error(reason);
+    const told = (p: LaunchProfile, vars: ArgVars) => [...substituteArgs(p.newArgs, vars), ...(isClaudeProgram(p.program) ? [text] : [])];
+    await this.#spawnNew(profile, cwd, sessionId, told, at);
+  }
+
+  /** Whether Ctrl+Shift+T can switch this session between its chat and its terminal. */
+  canSwitchHost(sessionId: string): boolean {
+    const summary = this.byId.get(sessionId);
+    const profile = this.profileOf(sessionId);
+    if (!summary || !this.#wantsChat(profile) || this.#noChat.has(sessionId)) return false;
+    if (this.hostOf(sessionId)?.alive) return this.#chatRefusal(profile!, summary.projectDir) === null;
+    return this.showsChat(sessionTab(sessionId));
+  }
+
+  /**
+   * Switches a session between its chat and its terminal: closes the one, and resumes in the other.
+   * A chat resumes with its next message. Refused while a card waits for an answer, and asked about
+   * while a turn runs. Resolves to what to tell the operator, or null.
+   */
+  async toggleHost(sessionId: string): Promise<string | null> {
+    if (!this.canSwitchHost(sessionId)) return null;
+    const host = this.hostOf(sessionId);
+    const channel = this.chatFor(sessionId);
+    if (channel && channel.pending.length > 0) return CARD_FIRST;
+    const running = channel ? channel.status === 'running' : this.statusOf(sessionId).status === 'working';
+    if (running && !(await this.#askToSwitch(sessionId))) return null;
+    if (host?.kind === 'pty' && host.alive) {
+      this.#inTerminal = without(this.#inTerminal, sessionId);
+      await this.endSession(host.id);
+      return null;
+    }
+    if (channel) await channel.close();
+    this.#dropChat(sessionId);
+    this.#inTerminal = new Set([...this.#inTerminal, sessionId]);
+    const views = new Map(this.#views);
+    views.delete(sessionId);
+    this.#views = new Map([...views, [sessionId, 'terminal'] as const].slice(-VIEWS_MAX));
+    await this.resume(sessionId);
+    return null;
+  }
+
+  #askToSwitch(sessionId: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const prompt: SwitchPrompt = {
+        sessionId,
+        title: this.titleOf(sessionId),
+        answer: (go) => {
+          this.#switchPrompts = this.#switchPrompts.filter((p) => p !== prompt);
+          resolve(go);
+        },
+      };
+      this.#switchPrompts = [...this.#switchPrompts, prompt];
+    });
+  }
+
+  #setChat(sessionId: string, chat: ChatHost): void {
+    this.#chatHosts = new Map([...this.#chatHosts, [sessionId, chat]]);
+  }
+
+  #dropChat(sessionId: string): void {
+    if (!this.#chatHosts.has(sessionId)) return;
+    const hosts = new Map(this.#chatHosts);
+    hosts.delete(sessionId);
+    this.#chatHosts = hosts;
+  }
+
+  /** What the store follows of a chat's events: since when its status is, and the session it is on. */
+  #onChat({ channelId, event }: ChatEnvelope): void {
+    const found = [...this.#chatHosts].find(([, chat]) => chat.channel?.channelId === channelId);
+    if (!found) return;
+    const [sessionId, chat] = found;
+    if (event.type === 'status') this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
+    if (event.type !== 'sessionChanged' || event.sessionId === sessionId) return;
+    // After /clear the chat goes on in a new session; its tab goes with it. The one it left ended
+    // here now: what was written to it before does not make it seem to run in another window.
+    this.#endedAt = new Map(this.#endedAt).set(sessionId, this.#clock.now());
+    this.#dropChat(sessionId);
+    this.#setChat(event.sessionId, chat);
+    this.#moveTabs(new Map([[sessionTab(sessionId), sessionTab(event.sessionId)]]));
+  }
+
+  /** Takes back the chats that were open before the window was reloaded. */
+  async #adoptChats(): Promise<void> {
+    if (!this.#windows) return;
+    try {
+      for (const { channelId, sessionId } of await this.api.chatsList()) {
+        if (this.#chatHosts.has(sessionId)) continue;
+        const channel = new ChatChannel(this.api, sessionId, channelId);
+        await channel.attach();
+        const now = this.#clock.now();
+        this.#setChat(sessionId, { channel, cwd: '', profileId: '', fresh: false, startedAtMs: now, statusSinceMs: now });
+      }
+    } catch {
+      // Those not taken back are opened again by their next message.
+    }
+  }
+
+  // ── handoffs ───────────────────────────────────────────────────────────────
+
+  /**
+   * Where briefs are looked for: the operator's workspaces, then the folders of running sessions, then
+   * those of the rest, most recently used first, up to `HANDOFF_FOLDERS_MAX`. A folder on another
+   * machine is left out unless the operator pinned it or agreed to contact that machine, as looking
+   * in it would make the system connect there (and the folder may come from a transcript). `key`
+   * changes only when the set of folders does.
+   */
+  readonly #handoffFolders: { list: string[]; key: string } = $derived.by(() => {
+    const running = this.runningIds;
+    const sessions = [...this.sessions].sort(
+      (a, b) => Number(running.has(b.id)) - Number(running.has(a.id)) || b.lastActivityMs - a.lastActivityMs,
+    );
+    const folders = new Map<string, string>();
+    const add = (path: string, chosen: boolean) => {
+      if (!path || folders.size >= HANDOFF_FOLDERS_MAX) return;
+      const host = networkHost(path);
+      if (host !== null && !chosen && !this.#allowedHosts.has(host)) return;
+      const key = projectKey(path);
+      if (!folders.has(key)) folders.set(key, normalizePath(path));
+    };
+    for (const w of this.workspaces) add(w.path, w.pinned);
+    for (const s of sessions) add(s.projectDir, false);
+    const list = [...folders.values()];
+    return { list, key: [...list].sort().join('\n') };
+  });
+
+  /** The briefs to show: as the last look found them, with those picked up here counted as taken. */
+  readonly resumable: Handoff[] = $derived.by(() =>
+    this.handoffs.map((h) => {
+      const by = this.#pickedUp.get(h.id);
+      return by && !h.claimedBy ? { ...h, status: 'active' as const, claimedBy: by } : h;
+    }),
+  );
+
+  /** How the session with this id is doing, for a brief it has claimed. */
+  claimantOf(sessionId: string): ClaimantState {
+    return claimantState(this.standings.get(sessionId)?.section);
+  }
+
+  /**
+   * Looks for briefs when there are new folders, when asked to (`now`), or when the sessions have
+   * changed and the last look is old enough. Never two at once; a failed look keeps what was found.
+   */
+  #lookForHandoffs(now = false): void {
+    const look = this.#handoffLook;
+    const { list, key: folders } = this.#handoffFolders;
+    const at = this.#clock.now();
+    const due = now || folders !== look.folders || (this.dataNow !== look.data && at - look.at >= HANDOFF_SCAN_MS);
+    if (!due || look.busy || this.#stopped || !this.#started) return;
+    Object.assign(look, { at, folders, data: this.dataNow });
+    if (!folders) {
+      this.#tookHandoffs([]);
+      return;
+    }
+    look.busy = true;
+    this.api
+      .handoffsScan(list)
+      .then(
+        (list) => {
+          if (!this.#stopped && Array.isArray(list)) this.#tookHandoffs(list);
+        },
+        () => undefined,
+      )
+      .finally(() => (look.busy = false));
+  }
+
+  #tookHandoffs(list: readonly Handoff[]): void {
+    const valid = list.filter(
+      (h) => typeof h?.id === 'string' && typeof h.folder === 'string' && typeof h.file === 'string' && (h.status === 'open' || h.status === 'active'),
+    );
+    if (JSON.stringify(valid) !== JSON.stringify(this.handoffs)) this.handoffs = valid;
+    const byId = new Map(valid.map((h) => [h.id, h]));
+    const kept = [...this.#pickedUp].filter(([id]) => byId.has(id) && !byId.get(id)!.claimedBy);
+    if (kept.length !== this.#pickedUp.size) this.#pickedUp = new Map(kept);
+  }
+
+  /** The profile a brief is picked up with: the default one. */
+  readonly #pickUpProfile: LaunchProfile | undefined = $derived.by(
+    () => this.profile(this.config.defaultProfileId) ?? this.profiles[0],
+  );
+
+  /** Whether picking up a brief tells the agent about it. Only Claude is told. */
+  readonly pickUpTells: boolean = $derived.by(() => !!this.#pickUpProfile && isClaudeProgram(this.#pickUpProfile.program));
+
+  /**
+   * Starts a successor on a brief: the default profile in the brief's folder, told (when it is Claude)
+   * to read the brief and claim it. Only then is the brief counted as picked up. Rejects with what
+   * went wrong.
+   */
+  async pickUp(id: string): Promise<void> {
+    const h = this.resumable.find((x) => x.id === id);
+    if (!h) throw new Error('that brief is no longer there. Someone may have finished or closed it.');
+    const profile = this.#pickUpProfile;
+    if (!profile) throw new Error('there is no launch profile to start it with. Add one in Settings.');
+    const sessionId = await this.#startOnce({
+      cwd: h.folder,
+      profileId: profile.id,
+      tag: `handoff:${h.id}`,
+      args: (p, vars) => pickUpArgs(p, vars, h.file),
+    });
+    if (sessionId && this.#chatHosts.get(sessionId)?.fresh) await this.sendFromChat(sessionId, pickUpPrompt(h.file, sessionId));
+    if (sessionId && isClaudeProgram(profile.program)) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
+  }
+
+  /** A brief's text. */
+  readHandoff(h: Pick<Handoff, 'folder' | 'file'>): Promise<string> {
+    return this.api.handoffRead(h.folder, h.file);
+  }
+
+  // ── changes ────────────────────────────────────────────────────────────────
+
+  /** The folder a tab's session or terminal runs in; '' when that is not known. */
+  folderOfTab(key: string): string {
+    const view = this.#resolveTab(key);
+    if (!view) return '';
+    return view.kind === 'session' ? this.folderOf(view.sessionId) : view.pty.cwd;
+  }
+
+  /**
+   * Opens what has changed in a tab's folder since the last commit. A folder on another computer is
+   * looked at only once the operator has agreed to connect to it, as running git there would.
+   */
+  async openChanges(key: string): Promise<void> {
+    const folder = normalizePath(this.folderOfTab(key));
+    if (!folder || !(await this.#mayUseFolder(folder))) return;
+    this.changes = { key, folder, title: this.#resolveTab(key)?.title ?? this.nameOfFolder(folder) };
+  }
+
+  closeChanges(): void {
+    this.changes = null;
+  }
+
+  /** What git says has changed in `folder`. Never asks: a network folder must have been agreed to. */
+  readChanges(folder: string): Promise<GitChanges> {
+    return this.#mayLookIn(folder) ? this.api.gitChanges(folder) : Promise.reject(new Error(NOT_AGREED));
+  }
+
+  /** One file's diff in `folder`, as `readChanges` listed it. */
+  readDiff(folder: string, file: Pick<ChangedFile, 'path' | 'status'>): Promise<FileDiff> {
+    if (!this.#mayLookIn(folder)) return Promise.reject(new Error(NOT_AGREED));
+    return this.api.gitDiff(folder, file.path, file.status === 'untracked');
+  }
+
+  #mayLookIn(folder: string): boolean {
+    const host = networkHost(folder);
+    return host === null || this.#allowedHosts.has(host);
+  }
+
+  /**
+   * Opens a file named in a terminal or a conversation in the operator's editor; a relative path
+   * is found in `cwd`, the session's folder. What to tell the operator, or null when it opened as
+   * they chose.
+   */
+  async openFile(link: FileLink, cwd: string): Promise<string | null> {
+    try {
+      return (await this.api.openInEditor(link.path, link.line, link.col, cwd || undefined)).note;
+    } catch (err) {
+      return errorText(err);
+    }
   }
 
   /** Starting work in a folder the operator had hidden brings it back. */
@@ -1414,7 +2165,8 @@ export class SessionsStore {
     const at = this.#mark();
     this.#clearTabError(key);
     if (!summary) return fail('This session has no transcript yet, so there is nothing to resume.');
-    if (this.hostBySession.get(sessionId)?.alive) return this.#openTab(key);
+    // A chat resumes with its next message.
+    if (this.hostBySession.get(sessionId)?.alive || this.showsChat(key)) return this.#openTab(key);
     const profile = this.resumeProfile(summary);
     if (!profile?.resumeArgs) {
       return fail('No launch profile can resume this session. Add one with resume arguments in Settings.');
@@ -1444,6 +2196,8 @@ export class SessionsStore {
       this.#unhide(cwd);
       this.#keepAside(sessionId, null);
       this.#openStarted(key, at);
+      const refused = this.#wantsChat(profile) ? this.#chatRefusal(profile, cwd) : null;
+      if (refused !== null) fail(refused);
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -1465,6 +2219,8 @@ export class SessionsStore {
     this.#channels.delete(ptyId);
     this.#sizes.delete(ptyId);
     this.#follows.delete(ptyId);
+    this.#terminalFirst = without(this.#terminalFirst, ptyId);
+    this.#firstTurn = without(this.#firstTurn, ptyId);
     this.#setGuard(ptyId, null);
     // A tab with nothing left to show closes: a plain terminal, or a session never written.
     const key = this.#tabOf(pty);
@@ -1508,6 +2264,8 @@ export class SessionsStore {
   /** Closes a tab. A running session stays running and listed; an ended terminal is forgotten. */
   closeTab(key: string, opts: ByPointer = {}): void {
     const view = this.tabViews.find((t) => t.key === key);
+    // A chat that was never sent to was never a session.
+    if (key.startsWith('s:') && this.#chatHosts.get(key.slice(2))?.fresh) this.#dropChat(key.slice(2));
     this.#removeTab(key, opts);
     this.#clearTabError(key);
     if (view?.pty && !view.pty.alive) void this.forget(view.pty.ptyId);
@@ -1809,8 +2567,13 @@ export class SessionsStore {
     const pty = view?.pty;
     if (!view || !pty?.alive) return;
     if (pointer) return this.#setGuard(pty.ptyId, null);
-    if (key === before) return;
-    const awaitsAnswer = view.kind === 'session' && this.#liveOf(view.sessionId, pty)?.status === 'waiting';
+    if (key === before || this.shownView(view.key) === 'conversation') return;
+    this.#holdIfAsked(view.kind === 'session' ? view.sessionId : null, pty);
+  }
+
+  #holdIfAsked(sessionId: string | null, pty: PtyInfo): void {
+    const awaitsAnswer = sessionId !== null && this.#liveOf(sessionId, pty)?.status === 'waiting';
+    const pointer = false;
     if (shouldHold({ mode: this.prefs.guard, pointer, awaitsAnswer })) this.#setGuard(pty.ptyId, hold(this.#clock.now()));
   }
 
@@ -1820,6 +2583,11 @@ export class SessionsStore {
     if (guard) guards.set(ptyId, guard);
     else guards.delete(ptyId);
     this.guards = guards;
+  }
+
+  /** Holds its keys, whatever is chosen for jumps: it comes to the front when nobody asked for it. */
+  holdKeys(ptyId: string): void {
+    if (this.#alive(ptyId)) this.#setGuard(ptyId, hold(this.#clock.now()));
   }
 
   /** Set while the keys of a terminal are held. */
@@ -1937,6 +2705,13 @@ export class SessionsStore {
     this.collapsed = new Set(asStringArray(saved.collapsed));
     this.collapsedSections = new Set(asStringArray(saved.collapsedSections));
     this.#aside = new Map([...asTimes(saved.aside), ...this.#aside]);
+    const views = new Map(asViews(saved.views).slice(-VIEWS_MAX));
+    // Later choices are kept for longer.
+    for (const [id, view] of [...(remembered?.views ?? []), ...this.#views]) {
+      views.delete(id);
+      views.set(id, view);
+    }
+    this.#views = new Map([...views].slice(-VIEWS_MAX));
 
     const savedTabs = asStringArray(saved.openTabs).filter(isTabKey);
     const rememberedTabs = (remembered?.openTabs ?? []).filter(isTabKey);
@@ -1969,6 +2744,7 @@ export class SessionsStore {
       collapsed: [...this.collapsed],
       collapsedSections: [...this.collapsedSections],
       aside: Object.fromEntries(this.#aside),
+      views: Object.fromEntries(this.#views),
       layout: this.layout,
       openTabs: this.tabs,
       selectedTab: this.selectedTab,
@@ -1986,7 +2762,8 @@ export class SessionsStore {
       const follow = this.#follows.get(ptyId);
       hosts[ptyId] = { sessionId, title, plain: follow?.plain ?? null, left: follow?.left ?? null };
     }
-    const remembered: Remembered = { hosts, openTabs: this.tabs, selectedTab: this.selectedTab, layout: this.layout };
+    const { tabs: openTabs, selectedTab, layout } = this;
+    const remembered: Remembered = { hosts, openTabs, selectedTab, layout, views: [...this.#views] };
     try {
       sessionStorage.setItem(HOSTS_KEY, JSON.stringify(remembered));
     } catch {

@@ -1,4 +1,4 @@
-// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config}`) and the UI.
+// Contract of record between the Tauri backend (`src-tauri/src/{sessions,pty,config,handoffs,changes,tray,editor}`) and the UI.
 //
 // Every command below is called with `invoke(name, args)` from `@tauri-apps/api/core`; every event
 // is received with `listen(name, handler)` from `@tauri-apps/api/event`. All JSON is camelCase.
@@ -8,6 +8,8 @@
 //   sessions_scan      { modifiedSinceMs?: number }                 -> SessionSummary[]
 //   sessions_live      {}                                           -> LiveSession[]
 //   session_transcript { storeKey: string, id: string, maxEntries?: number } -> TranscriptEntry[]
+//                      (without maxEntries: back to the last operator line, up to the hard limits)
+//   session_agents     { storeKey: string, id: string } -> SessionAgent[]
 //   pty_spawn          { req: PtySpawnRequest }                     -> PtyInfo
 //   pty_write          { ptyId: string, data: string }              -> void   (data is UTF-8 text)
 //   pty_resize         { ptyId: string, cols: number, rows: number } -> void
@@ -17,8 +19,16 @@
 //   pty_snapshot       { ptyId: string }                            -> PtySnapshot (the retained output)
 //   config_get         {}                                           -> AppConfig
 //   config_set         { config: AppConfig }                        -> void
-//   pick_folder        {}                                           -> string | null
+//   pick_folder        { startDir? }                                -> string | null
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
+//   open_in_editor     { path: string, line?: number, col?: number, cwd?: string } -> OpenedFile
+//                      (an existing regular file only, in the editor of `AppConfig.editor`; a
+//                      relative path is found in `cwd`; never the system's default handler)
+//   handoffs_scan      { folders: string[] }                        -> Handoff[] (open and active, newest first)
+//   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
+//   git_changes        { folder: string }                           -> GitChanges (since the last commit)
+//   git_diff           { folder: string, path: string, untracked: boolean } -> FileDiff (one file's unified diff)
+//   tray_set_waiting   { count: number }                            -> void   (sessions waiting on you, for the tray)
 //
 // Events
 //   pty://data  PtyDataEvent
@@ -94,13 +104,35 @@ export interface LiveSession {
   entrypoint: string | null;
   /** The terminal of this app it runs in, whatever session that terminal was started for. */
   ptyId: string | null;
+  /** What of this app runs it: one of its terminals, or one of its chats. Null: runs elsewhere. */
+  hostKind?: 'pty' | 'chat' | null;
 }
 
 export type TranscriptBlock =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
-  | { kind: 'tool_use'; name: string; inputPreview: string }
-  | { kind: 'tool_result'; preview: string; isError: boolean };
+  | {
+      kind: 'tool_use';
+      name: string;
+      inputPreview: string;
+      id?: string | null;
+      tool?: ToolKind;
+      /** What it is about: a file's name, the first line of a command, a pattern. */
+      target?: string | null;
+      /** What an agent asks the operator, when the transcript has it whole. */
+      questions?: ToolQuestion[];
+    }
+  | { kind: 'tool_result'; preview: string; isError: boolean; toolUseId?: string | null };
+
+export type ToolKind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'agent' | 'question' | 'other';
+
+export interface ToolQuestion {
+  text: string;
+  choices: string[];
+}
+
+/** Whose words a user line is. Only `operator` ones start a turn; `queued` ones were sent while the agent worked. */
+export type UserLineKind = 'operator' | 'queued' | 'command' | 'shell' | 'compaction' | 'interruption' | 'notification' | 'other';
 
 /** One main-chain conversation entry, reduced for read-only display. */
 export interface TranscriptEntry {
@@ -109,6 +141,32 @@ export interface TranscriptEntry {
   role: 'user' | 'assistant' | 'system';
   model: string | null;
   blocks: TranscriptBlock[];
+  /** Why the agent stopped here, as it says. */
+  stopReason?: string | null;
+  /** For a user or system line. */
+  userKind?: UserLineKind | null;
+  /** The agent's program wrote this in place of an answer. */
+  apiError?: boolean;
+  /** What tells the entry apart, the same from the transcript file and the live stream. */
+  key?: string;
+}
+
+/** An agent that the session's own agent started. All of it is undocumented, so any part may be missing. */
+export interface SessionAgent {
+  id: string;
+  /** The agent that started it, when that was not the session's own. */
+  parentId: string | null;
+  /** The call that started it. */
+  toolUseId: string | null;
+  type: string | null;
+  description: string | null;
+  startedMs: number | null;
+  lastMs: number | null;
+  /** Null when it cannot be told. */
+  finished: boolean | null;
+  report: string | null;
+  /** The report is longer than what is here. */
+  reportCut: boolean;
 }
 
 export interface PtySpawnRequest {
@@ -196,4 +254,91 @@ export interface AppConfig {
   defaultProfileId: string;
   /** UI state the shell wants back after a restart (selection, pane sizes, open tabs). */
   ui: Record<string, unknown>;
+  /** What opens a file named in the app. Absent until the operator chooses. */
+  editor?: EditorSetting;
+}
+
+/**
+ * The editor files open in. Without a preset, VS Code where it is installed and the file's folder
+ * where it is not; with one that is not installed, the folder, and a note that says so.
+ */
+export interface EditorSetting {
+  preset: EditorPreset;
+  /** For `custom`: the program, started directly (no shell). */
+  program?: string;
+  /** For `custom`: its arguments, with `{path}`, `{line}` and `{col}` filled in. */
+  args?: string[];
+}
+
+export type EditorPreset = 'vscode' | 'cursor' | 'notepadpp' | 'notepad' | 'folder' | 'custom';
+
+/** What `open_in_editor` did. */
+export interface OpenedFile {
+  with: 'editor' | 'folder';
+  /** For the operator: it was not opened the way they chose, or a folder was opened in its place, and why. */
+  note: string | null;
+}
+
+/** A handoff brief that is open or active (`handoffs_scan`). One per brief, however many worktrees hold it. */
+export interface Handoff {
+  /** The same for every copy of the brief: its repo and file name. */
+  id: string;
+  /** Where its successor starts: the worktree with the newest copy. */
+  folder: string;
+  /** Relative to `folder`, with forward slashes: `docs/handoffs/<name>.md`. */
+  file: string;
+  status: 'open' | 'active';
+  goal: string | null;
+  /** The session that wrote it. */
+  session: string | null;
+  /** The successor's session, while it is active. */
+  claimedBy: string | null;
+  /** GitHub `owner/name`. */
+  repo: string | null;
+  branch: string | null;
+  /** `YYYY-MM-DD`. */
+  updated: string | null;
+  mtimeMs: number;
+}
+
+/** What has changed in a folder's git repository since its last commit (`git_changes`). */
+export interface GitChanges {
+  /** False when the folder is not in a git repository; then nothing else is filled in. */
+  repo: boolean;
+  /** The top of the repository, as git writes it. */
+  root: string;
+  /** The branch checked out; null when none is (a detached HEAD). */
+  branch: string | null;
+  /** Nothing has been committed yet: everything is new. */
+  unborn: boolean;
+  /** Sorted by path. */
+  files: ChangedFile[];
+  /** There were more files than are listed. */
+  more: boolean;
+}
+
+export type ChangeStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'conflicted' | 'typeChanged';
+
+export interface ChangedFile {
+  /** Relative to the repository's top, with forward slashes. */
+  path: string;
+  status: ChangeStatus;
+  /** Some of the change is in the index. */
+  staged: boolean;
+  /** Some of the change is only in the working tree. */
+  unstaged: boolean;
+  /** Lines added and removed since the last commit; null when not counted (binary, too big). */
+  added: number | null;
+  removed: number | null;
+  binary: boolean;
+}
+
+/** One file's unified diff against the last commit (`git_diff`). */
+export interface FileDiff {
+  path: string;
+  /** As git writes it; empty when there is no difference, or for a binary file. */
+  text: string;
+  binary: boolean;
+  /** It was too long and has been cut. */
+  truncated: boolean;
 }

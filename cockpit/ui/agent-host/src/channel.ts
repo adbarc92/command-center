@@ -1,0 +1,162 @@
+import { spawn as nodeSpawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import type { query, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import { InputQueue } from './input-queue.js';
+import { QUERY_METHODS } from './protocol.js';
+import type { HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
+
+type Emit = (e: HostEvent) => void;
+
+/** One open chat: one SDK `query()`, its input queue and its pending permission requests. */
+export class Channel {
+  private input = new InputQueue();
+  private q: any;
+  private pending = new Map<string, (r: PermissionResult) => void>();
+  private closedEmitted = false;
+  private requestedClose = false;
+
+  constructor(
+    private cmd: OpenCommand,
+    private emit: Emit,
+    private queryFn: typeof query,
+    private spawnFn: typeof nodeSpawn = nodeSpawn,
+  ) {}
+
+  get id(): string { return this.cmd.channelId; }
+
+  start(): void {
+    const c = this.cmd;
+    const options: Record<string, unknown> = {
+      cwd: c.cwd,
+      permissionMode: c.permissionMode,
+      settingSources: ['user', 'project', 'local'],
+      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      includePartialMessages: true,
+      pathToClaudeCodeExecutable: c.claudePath,
+      env: { ...process.env, ...c.env, NoDefaultCurrentDirectoryInExePath: '1' },
+      canUseTool: (toolName: string, input: Record<string, unknown>, o: any) => this.canUseTool(toolName, input, o),
+      spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
+    };
+    if (c.model) options.model = c.model;
+    if (c.resume) options.resume = c.sessionId;
+    else options.sessionId = c.sessionId;
+    this.q = this.queryFn({ prompt: this.input, options } as any);
+    void this.pump();
+  }
+
+  private async pump(): Promise<void> {
+    try {
+      for await (const message of this.q) this.emit({ type: 'sdk', channelId: this.id, message });
+      this.emitClosed(this.requestedClose ? 'requested' : 'ended');
+    } catch (err) {
+      if (this.requestedClose) this.emitClosed('requested');
+      else this.emitClosed('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private emitClosed(reason: 'requested' | 'ended' | 'error', error?: string): void {
+    if (this.closedEmitted) return;
+    this.closedEmitted = true;
+    this.emit(error === undefined
+      ? { type: 'closed', channelId: this.id, reason }
+      : { type: 'closed', channelId: this.id, reason, error });
+  }
+
+  /** Wraps the spawn the SDK would do, so each `claude` child's pid can be reported. */
+  spawnForSdk(o: SpawnOptions): SpawnedProcess {
+    const child = this.spawnFn(o.command, o.args, {
+      cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, signal: o.signal,
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    } as any) as any;
+    child.stderr?.on('data', (d: Buffer) => process.stderr.write(d));
+    if (typeof child.pid === 'number') this.emit({ type: 'pid', channelId: this.id, pid: child.pid });
+    return child as SpawnedProcess;
+  }
+
+  private canUseTool(toolName: string, input: Record<string, unknown>, o: any): Promise<PermissionResult> {
+    return new Promise<PermissionResult>((resolve) => {
+      const requestId = randomUUID();
+      this.pending.set(requestId, resolve);
+      o.signal?.addEventListener('abort', () => {
+        if (this.pending.delete(requestId)) this.emit({ type: 'withdrawn', channelId: this.id, requestId });
+      }, { once: true });
+      if (toolName === 'AskUserQuestion') {
+        this.emit({ type: 'question', channelId: this.id, requestId, toolUseId: o.toolUseID,
+          questions: (input as any).questions ?? [] });
+        return;
+      }
+      const ev: HostEvent = { type: 'permission', channelId: this.id, requestId, toolName, input, toolUseId: o.toolUseID };
+      if (o.title !== undefined) ev.title = o.title;
+      if (o.decisionReason !== undefined) ev.reason = o.decisionReason;
+      if (o.blockedPath !== undefined) ev.blockedPath = o.blockedPath;
+      if (o.suggestions !== undefined) ev.suggestions = o.suggestions;
+      if (o.suppressAlwaysAllowRule !== undefined) ev.suppressAlwaysAllowRule = o.suppressAlwaysAllowRule;
+      if (o.defaultToNo !== undefined) ev.defaultToNo = o.defaultToNo;
+      this.emit(ev);
+    });
+  }
+
+  /** Resolves a pending request. Returns false when it is unknown (already answered or withdrawn). */
+  answer(requestId: string, result: PermissionResult): boolean {
+    const r = this.pending.get(requestId);
+    if (!r) return false;
+    this.pending.delete(requestId);
+    r(result);
+    return true;
+  }
+
+  send(uuid: string, text: string): void {
+    const msg: SDKUserMessage = {
+      type: 'user', uuid: uuid as SDKUserMessage['uuid'], parent_tool_use_id: null,
+      message: { role: 'user', content: text },
+    } as SDKUserMessage;
+    this.input.push(msg);
+  }
+
+  async interrupt(): Promise<void> {
+    try {
+      const res = await this.q.interrupt({ cancelQueued: true });
+      this.emit({ type: 'stillQueued', channelId: this.id, uuids: res?.cancelled ?? [] });
+    } catch (err) {
+      this.emit({ type: 'error', channelId: this.id, message: `interrupt failed: ${err instanceof Error ? err.message : err}` });
+    }
+  }
+
+  async setMode(mode: PermissionMode): Promise<void> {
+    try { await this.q.setPermissionMode(mode); } catch (err) {
+      this.emit({ type: 'error', channelId: this.id, message: `setMode failed: ${err instanceof Error ? err.message : err}` });
+    }
+  }
+
+  async setModel(model: string): Promise<void> {
+    try { await this.q.setModel(model); } catch (err) {
+      this.emit({ type: 'error', channelId: this.id, message: `setModel failed: ${err instanceof Error ? err.message : err}` });
+    }
+  }
+
+  async runQuery(callId: string, method: string, args: unknown[]): Promise<void> {
+    const base = { type: 'queryResult' as const, channelId: this.id, callId };
+    if (!QUERY_METHODS.includes(method as QueryMethod)) {
+      this.emit({ ...base, ok: false, error: `unknown query method: ${method}` });
+      return;
+    }
+    try {
+      const value = await this.q[method](...args);
+      this.emit({ ...base, ok: true, value });
+    } catch (err) {
+      this.emit({ ...base, ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async close(): Promise<void> {
+    this.requestedClose = true;
+    this.input.close();
+    for (const [requestId, resolve] of this.pending) {
+      resolve({ behavior: 'deny', message: 'Session closed' } as PermissionResult);
+      this.emit({ type: 'withdrawn', channelId: this.id, requestId });
+    }
+    this.pending.clear();
+    try { this.q?.close?.(); } catch { /* already closed */ }
+    this.emitClosed('requested');
+  }
+}

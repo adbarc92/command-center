@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
+import { workbench } from '../lib/shell/workbench.svelte';
 import Settings from './Settings.svelte';
 import { AppConfigStore, appConfig, defaultConfig } from '../lib/config.svelte';
 import { COMMANDS } from '../lib/sessions/keys';
@@ -62,7 +63,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
   });
 });
 
@@ -70,11 +71,26 @@ describe('Settings: getting around', () => {
   it('goes to a section from the list on the left, which marks it', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
-    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Appearance', 'Holding keys', 'Keyboard']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
     expect(document.activeElement).toBe(getByRole('heading', { name: 'Keyboard' }));
+  });
+
+  it('is left with Escape, but not from a field that has a use for it', async () => {
+    const { getByTestId, getAllByTestId } = render(Settings);
+    workbench.show('settings');
+    await fireEvent.click(getAllByTestId('profile-edit')[0]);
+    await fireEvent.keyDown(getByTestId('profile-name'), { key: 'Escape' });
+    expect(workbench.view).toBe('settings');
+    await fireEvent.keyDown(getByTestId('settings-nav').querySelector('button')!, { key: 'Escape' });
+    expect(workbench.view).toBe('sessions');
+  });
+
+  it('says which version this is', () => {
+    const { getByTestId } = render(Settings);
+    expect(getByTestId('settings-version').textContent).toMatch(/^\s*Version \d+\.\d+\.\d+\s*$/);
   });
 
   it('takes the keyboard when what had it is gone, and not otherwise', async () => {
@@ -359,6 +375,35 @@ describe('Settings: appearance and holding keys', () => {
     expect(within(group).getByRole('radio', { name: 'Light' })).toBe(choice(group, 'light'));
   });
 
+  it('has the colours, each with a sample of its own, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('palette');
+    expect(group.tagName).toBe('FIELDSET');
+    const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
+    expect(radios.map((r) => r.value)).toEqual(['ink', 'graphite', 'mono', 'midnight', 'plum', 'slate', 'teal']);
+    expect(new Set(radios.map((r) => r.name)).size).toBe(1); // one choice: arrow keys go through them
+    expect(choice(group, 'ink').checked).toBe(true);
+    const samples = [...group.querySelectorAll<HTMLElement>('[data-palette]')];
+    expect(samples.map((s) => s.dataset.palette)).toEqual(radios.map((r) => r.value));
+    for (const s of samples) expect(s.getAttribute('aria-hidden')).toBe('true');
+    expect(within(group).getByRole('radio', { name: 'Plum and rose' })).toBe(choice(group, 'plum'));
+    expect(choice(group, 'plum').getAttribute('aria-describedby')).toBeTruthy();
+    await fireEvent.click(choice(group, 'plum'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ palette: 'plum' });
+    expect(choice(group, 'plum').checked).toBe(true);
+  });
+
+  it('is comfortable unless told otherwise, and keeps the choice', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('density');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['comfortable', 'compact']);
+    expect(choice(group, 'comfortable').checked).toBe(true);
+    await fireEvent.click(choice(group, 'compact'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ density: 'compact' });
+    expect(within(group).getByRole('radio', { name: 'Compact' })).toBe(choice(group, 'compact'));
+    expect(choice(group, 'compact').checked).toBe(true);
+  });
+
   it('says what each way of holding keys does, and keeps the choice', async () => {
     const { getByTestId } = render(Settings);
     const group = getByTestId('guard-mode');
@@ -372,6 +417,97 @@ describe('Settings: appearance and holding keys', () => {
     expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'every' });
     await fireEvent.click(choice(group, 'never'));
     expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'never' });
+  });
+
+  it('shows Claude sessions as chats in auto mode unless told otherwise, and keeps the choices', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('show-as');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['chat', 'terminal']);
+    expect(choice(group, 'chat').checked).toBe(true);
+    expect(within(group).getByRole('radio', { name: 'Terminal' })).toBe(choice(group, 'terminal'));
+    await fireEvent.click(choice(group, 'terminal'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ showAs: 'terminal' });
+    expect(choice(group, 'terminal').checked).toBe(true);
+
+    const modes = getByTestId('start-mode');
+    expect(within(modes).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['auto', 'plan', 'default', 'acceptEdits']);
+    for (const label of ['auto', 'plan', 'ask', 'accept edits']) expect(within(modes).getByRole('radio', { name: label })).toBeTruthy();
+    expect(choice(modes, 'auto').checked).toBe(true);
+    await fireEvent.click(choice(modes, 'default'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ startMode: 'default' });
+  });
+
+  it('keeps a default folder for new sessions, typed or browsed for', async () => {
+    const pickFolder = vi.fn(async (_start?: string) => 'E:/Picked');
+    workbench.store = { api: { pickFolder } } as never;
+    try {
+      const { getByTestId } = render(Settings);
+      const field = getByTestId('default-folder') as HTMLInputElement;
+      expect(field.value).toBe('');
+      await type(field, '  E:/Projects ');
+      expect(appConfig.value.ui.workbench).toMatchObject({ defaultFolder: 'E:/Projects' });
+      await fireEvent.click(within(getByTestId('settings-open')).getByRole('button', { name: 'Browse…' }));
+      await settle();
+      expect(pickFolder).toHaveBeenCalledWith('E:/Projects');
+      expect(appConfig.value.ui.workbench).toMatchObject({ defaultFolder: 'E:/Picked' });
+      expect(field.value).toBe('E:/Picked');
+      await type(field, '');
+      expect((appConfig.value.ui.workbench as Record<string, unknown>).defaultFolder).toBeUndefined();
+    } finally {
+      workbench.store = null;
+    }
+  });
+});
+
+describe('Settings: notifications', () => {
+  const box = (testid: string) => document.querySelector<HTMLInputElement>(`[data-testid="${testid}"]`)!;
+
+  it('are on, and only for when Vantage is in the background, until chosen otherwise', () => {
+    render(Settings);
+    expect([box('notifications-on').checked, box('notifications-background').checked]).toEqual([true, true]);
+    for (const id of ['notifications-on', 'notifications-background']) {
+      expect(document.getElementById(box(id).getAttribute('aria-describedby')!)!.textContent).not.toBe('');
+    }
+  });
+
+  it('keep what is chosen, and offer the second only while they are on', async () => {
+    render(Settings);
+    await fireEvent.click(box('notifications-background'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ notifyOnlyInBackground: false });
+    await fireEvent.click(box('notifications-on'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ notifications: false });
+    expect(box('notifications-background').disabled).toBe(true);
+    await fireEvent.click(box('notifications-on'));
+    expect(appConfig.value.ui.workbench).toMatchObject({ notifications: true });
+    expect(box('notifications-background').disabled).toBe(false);
+  });
+});
+
+describe('Settings: opening files', () => {
+  const choice = (group: HTMLElement, value: string) => group.querySelector<HTMLInputElement>(`input[value="${value}"]`)!;
+
+  it('offers the editors, with VS Code until one is chosen, and keeps the choice in config.editor', async () => {
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('editor-choice');
+    expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['vscode', 'cursor', 'notepadpp', 'notepad', 'folder']);
+    expect(within(group).getByText('Open files with')).toBeTruthy();
+    expect(choice(group, 'vscode').checked).toBe(true);
+    expect(appConfig.value.editor).toBeUndefined();
+    await fireEvent.click(choice(group, 'notepadpp'));
+    expect(appConfig.value.editor).toEqual({ preset: 'notepadpp' });
+    await fireEvent.click(choice(group, 'folder'));
+    expect(appConfig.value.editor).toEqual({ preset: 'folder' });
+    expect(getByTestId('settings-editor').textContent).toContain('never run');
+  });
+
+  it('keeps a program of your own from the config file, and shows it', async () => {
+    appConfig.value = { ...defaultConfig(), editor: { preset: 'custom', program: 'C:/Tools/zed.exe', args: ['{path}'] } };
+    const { getByTestId } = render(Settings);
+    const group = getByTestId('editor-choice');
+    expect(choice(group, 'custom').checked).toBe(true);
+    expect(group.textContent).toContain('Your own: C:/Tools/zed.exe');
+    await fireEvent.click(choice(group, 'cursor'));
+    expect(appConfig.value.editor).toEqual({ preset: 'cursor' });
   });
 });
 
@@ -387,7 +523,7 @@ describe('Settings: keyboard', () => {
     expect(listed.sort()).toEqual(COMMANDS.map((c) => c.id).sort());
     for (const { id, label } of COMMANDS) {
       expect(keyRow(id).querySelector('th')!.textContent).toContain(label);
-      const none = id === 'recent' || id === 'recentBack';
+      const none = id === 'recent' || id === 'recentBack' || id === 'toggleView';
       expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);
       expect(keyRow(id).textContent!.includes('None'), id).toBe(none);
     }

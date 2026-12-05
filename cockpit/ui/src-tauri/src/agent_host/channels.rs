@@ -1,0 +1,2155 @@
+//! The chats: one channel per chat tab, all in one helper process.
+//!
+//! Each channel keeps what the UI needs to pick up where it was after a reload (`seq`, the
+//! session id, its status and mode, the cards pending) and turns what the helper says into
+//! [`ChatEvent`]s, numbered per channel. Everything else the UI re-reads from the transcript.
+//!
+//! - **Status** is derived here: `waiting` while a card is pending, else `running` from a send
+//!   until the turn's `result`, else `idle`. What the SDK itself reports (compacting, say) rides
+//!   along as `sdk`.
+//! - **Cards** ([`Requests`]) are pending until answered or withdrawn; only the first counts.
+//! - **The helper** starts with the first chat, not with the app. When it dies, every card is
+//!   withdrawn (`helperRestarted`) and every channel reopens, resuming its session, on its next
+//!   send. A message sent to a channel that is still opening is held until the session's
+//!   `system/init` says it has started; if the channel ends first, the message goes back to the
+//!   composer (`requeue`).
+//! - **Idle channels close** after [`IDLE_CLOSE_MS`] with no turn running and no card pending, so
+//!   their `claude` and MCP servers end. The next send reopens them.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::convert::{convert, Converted, KeyedEntry, Usage};
+use super::protocol::{ClosedReason, HostCommand, HostEvent, PermissionMode, QueryMethod};
+use super::requests::{PendingRequest, Requests};
+use super::HelperEvent;
+
+/// A channel with no turn running and no card pending for this long is closed.
+pub const IDLE_CLOSE_MS: u64 = 20 * 60 * 1000;
+/// How often idle channels are looked for.
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// How long a `chat_query` waits for the helper's answer.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+const STOPPED: &str = "The chat helper has stopped. Send a message to start it again.";
+/// What the failure band says of a turn the helper's crash cut short, with no card pending.
+const HELPER_STOPPED_MID_TURN: &str =
+    "The chat helper stopped in the middle of the turn. Send a message to continue.";
+const NOT_RUNNING: &str = "The chat is not running. Send a message first.";
+
+/// What the bridge needs of a running helper. [`super::HelperProcess`] is the real one.
+pub trait HelperLink: Send {
+    /// Queue a command. Never waits on the helper.
+    fn send(&self, cmd: &HostCommand) -> io::Result<()>;
+    fn pid(&self) -> u32;
+    /// Ask it to exit, give it up to `grace`, then end its whole tree.
+    fn shutdown(self: Box<Self>, grace: Duration);
+}
+
+/// Starts a helper: the link to it, and what it says.
+pub type Spawn =
+    dyn Fn() -> io::Result<(Box<dyn HelperLink>, mpsc::Receiver<HelperEvent>)> + Send + Sync;
+/// Hands an event to the UI.
+pub type Emit = dyn Fn(ChatEnvelope) + Send + Sync;
+
+// ---------------------------------------------------------------------------------------------
+// Contract types (`chat://event`, `chat_attach`, `chats_list`, `chat_answer`)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatStatus {
+    Running,
+    Idle,
+    Waiting,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WithdrawReason {
+    /// The agent took it back: the turn was interrupted, or the channel ended.
+    Aborted,
+    /// The helper stopped; the next send continues the session.
+    HelperRestarted,
+}
+
+/// What the UI is told, through `chat://event`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChatEvent {
+    Message {
+        entries: Vec<KeyedEntry>,
+        parent_tool_use_id: Option<String>,
+        /// The API message's id, whose `partial`s this message replaces.
+        message_id: Option<String>,
+    },
+    Partial {
+        message_id: String,
+        block_index: usize,
+        text: String,
+    },
+    Permission {
+        request: PendingRequest,
+    },
+    Question {
+        request: PendingRequest,
+    },
+    Withdrawn {
+        request_id: String,
+        why: WithdrawReason,
+    },
+    Status {
+        status: ChatStatus,
+        mode: PermissionMode,
+        /// What the SDK reports it is doing, such as `compacting`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sdk: Option<String>,
+    },
+    Usage {
+        model: Option<String>,
+        context_used: Option<u64>,
+        context_max: Option<u64>,
+    },
+    TurnFailed {
+        text: String,
+        subtype: String,
+    },
+    /// Sent messages that will not run, back to the composer.
+    Requeue {
+        uuids: Vec<String>,
+    },
+    Task {
+        task: Value,
+    },
+    SessionChanged {
+        session_id: String,
+    },
+    /// The channel's `claude` has ended: `idle`, `ended`, `error` or `requested`. The next send
+    /// starts it again.
+    Closed {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// One `chat://event`: the event, the channel it is on, and its number there (from 1).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatEnvelope {
+    pub channel_id: String,
+    pub seq: u64,
+    pub event: ChatEvent,
+}
+
+/// `chat_attach`: what a reloaded page needs besides the transcript.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSnapshot {
+    pub seq: u64,
+    pub session_id: String,
+    pub status: ChatStatus,
+    pub mode: PermissionMode,
+    pub pending: Vec<PendingRequest>,
+}
+
+/// One of `chats_list`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatListing {
+    pub channel_id: String,
+    pub session_id: String,
+    pub status: ChatStatus,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AnswerOutcome {
+    Ok,
+    /// Answered already, or withdrawn: the answer went nowhere.
+    Stale,
+}
+
+/// A chat to open, everything about it checked and resolved (`commands::plan_open`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRequest {
+    pub channel_id: String,
+    pub session_id: String,
+    pub resume: bool,
+    pub cwd: String,
+    pub permission_mode: PermissionMode,
+    pub claude_path: String,
+    pub env: BTreeMap<String, String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------------------------
+
+struct Channel {
+    id: String,
+    seq: u64,
+    session_id: String,
+    cwd: String,
+    claude_path: String,
+    env: BTreeMap<String, String>,
+    mode: PermissionMode,
+    model: Option<String>,
+    requests: Requests,
+    /// From a send, or the SDK starting a turn, until the turn's `result`.
+    running: bool,
+    /// What the SDK last said it is doing.
+    sdk_status: Option<String>,
+    /// Not open in the helper: the next send opens it, resuming its session if it has one.
+    reopen_on_send: bool,
+    /// Opened, and no `system/init` seen since.
+    awaiting_init: bool,
+    /// Has a session to resume: opened to resume one, or its `system/init` was seen.
+    started: bool,
+    /// Sent while awaiting init: back to the composer if the channel ends before it.
+    held: Vec<String>,
+    last_activity: Instant,
+    last_sent_text: Option<String>,
+    /// Its `claude` processes.
+    pids: Vec<u32>,
+    /// The model of the main agent's last message.
+    model_seen: Option<String>,
+    /// The status last told to the UI.
+    shown: Option<(ChatStatus, PermissionMode, Option<String>)>,
+}
+
+/// The running helper, and which one it is: events from an earlier one are not its.
+struct Live {
+    link: Box<dyn HelperLink>,
+    generation: u64,
+}
+
+struct QueryWait {
+    channel_id: String,
+    reply: mpsc::Sender<Result<Value, String>>,
+}
+
+#[derive(Default)]
+struct State {
+    channels: HashMap<String, Channel>,
+    helper: Option<Live>,
+    generation: u64,
+    /// Channels the helper was asked to close, whose `closed` is still to come.
+    closing: HashSet<String>,
+    queries: HashMap<String, QueryWait>,
+    next_call: u64,
+}
+
+/// Every chat, and the helper they run in. One per app, managed by Tauri.
+pub struct Channels {
+    state: Mutex<State>,
+    spawn: Box<Spawn>,
+    emit: Box<Emit>,
+    sweeper: Once,
+    /// Helper events taken in, for tests to wait on.
+    #[cfg(test)]
+    handled: std::sync::atomic::AtomicUsize,
+}
+
+impl Channel {
+    fn new(req: OpenRequest) -> Channel {
+        Channel {
+            id: req.channel_id,
+            seq: 0,
+            session_id: req.session_id,
+            cwd: req.cwd,
+            claude_path: req.claude_path,
+            env: req.env,
+            mode: req.permission_mode,
+            model: None,
+            requests: Requests::default(),
+            running: false,
+            sdk_status: None,
+            reopen_on_send: false,
+            awaiting_init: true,
+            started: req.resume,
+            held: Vec::new(),
+            last_activity: Instant::now(),
+            last_sent_text: None,
+            pids: Vec::new(),
+            model_seen: None,
+            shown: None,
+        }
+    }
+
+    fn status(&self) -> ChatStatus {
+        if !self.requests.is_empty() {
+            ChatStatus::Waiting
+        } else if self.running {
+            ChatStatus::Running
+        } else {
+            ChatStatus::Idle
+        }
+    }
+
+    fn open_command(&self, resume: bool) -> HostCommand {
+        HostCommand::Open {
+            channel_id: self.id.clone(),
+            session_id: self.session_id.clone(),
+            resume,
+            cwd: self.cwd.clone(),
+            permission_mode: self.mode,
+            claude_path: self.claude_path.clone(),
+            env: self.env.clone(),
+            model: self.model.clone(),
+        }
+    }
+
+    /// No longer open in the helper; the next send opens it again.
+    fn put_away(&mut self) {
+        self.reopen_on_send = true;
+        self.running = false;
+        self.awaiting_init = false;
+        self.held.clear();
+        self.sdk_status = None;
+        self.pids.clear();
+    }
+
+    fn emit(&mut self, emit: &Emit, event: ChatEvent) {
+        self.seq += 1;
+        emit(ChatEnvelope {
+            channel_id: self.id.clone(),
+            seq: self.seq,
+            event,
+        });
+    }
+
+    /// Tell the UI the status, if it is not what it was last told.
+    fn sync_status(&mut self, emit: &Emit) {
+        let now = (self.status(), self.mode, self.sdk_status.clone());
+        if self.shown.as_ref() == Some(&now) {
+            return;
+        }
+        self.shown = Some(now.clone());
+        let (status, mode, sdk) = now;
+        self.emit(emit, ChatEvent::Status { status, mode, sdk });
+    }
+
+    /// Messages sent before the session started go back to the composer: they will not run.
+    fn requeue_held(&mut self, emit: &Emit) {
+        if self.awaiting_init && !self.held.is_empty() {
+            let uuids = std::mem::take(&mut self.held);
+            self.emit(emit, ChatEvent::Requeue { uuids });
+        }
+    }
+
+    fn withdraw_all(&mut self, emit: &Emit, why: WithdrawReason) {
+        for request_id in self.requests.withdraw_all() {
+            self.emit(emit, ChatEvent::Withdrawn { request_id, why });
+        }
+    }
+
+    /// Its `claude` has ended, and the helper has forgotten it.
+    fn ended(&mut self, emit: &Emit, reason: ClosedReason, error: Option<String>) {
+        self.withdraw_all(emit, WithdrawReason::Aborted);
+        self.requeue_held(emit);
+        self.put_away();
+        if let Some(message) = error {
+            self.emit(emit, ChatEvent::Error { message });
+        }
+        let reason = match reason {
+            ClosedReason::Requested => "requested",
+            ClosedReason::Ended => "ended",
+            ClosedReason::Error => "error",
+        };
+        self.emit(
+            emit,
+            ChatEvent::Closed {
+                reason: reason.into(),
+            },
+        );
+        self.sync_status(emit);
+    }
+
+    fn on_sdk(&mut self, emit: &Emit, msg: &Value) {
+        let main_agent = msg.get("parent_tool_use_id").map_or(true, Value::is_null);
+        if main_agent && msg.get("type").and_then(Value::as_str) == Some("assistant") {
+            if let Some(model) = msg.pointer("/message/model").and_then(Value::as_str) {
+                self.model_seen = Some(model.to_owned());
+            }
+        }
+        match convert(msg) {
+            Converted::Message {
+                entries,
+                parent_tool_use_id,
+            } => {
+                self.running = true;
+                let message_id = msg
+                    .pointer("/message/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.emit(
+                    emit,
+                    ChatEvent::Message {
+                        entries,
+                        parent_tool_use_id,
+                        message_id,
+                    },
+                );
+            }
+            Converted::Partial {
+                message_id,
+                block_index,
+                text,
+            } => {
+                self.running = true;
+                self.emit(
+                    emit,
+                    ChatEvent::Partial {
+                        message_id,
+                        block_index,
+                        text,
+                    },
+                );
+            }
+            Converted::Status(sdk) => {
+                self.sdk_status = sdk.status;
+                if let Some(mode) = sdk.permission_mode.and_then(parse_mode) {
+                    self.mode = mode;
+                }
+            }
+            Converted::Usage(usage) => {
+                self.running = false;
+                let event = self.usage_event(&usage, msg);
+                self.emit(emit, event);
+            }
+            Converted::TurnFailed { text, subtype } => {
+                self.running = false;
+                self.emit(emit, ChatEvent::TurnFailed { text, subtype });
+            }
+            Converted::TurnEnded => self.running = false,
+            Converted::Task(task) => self.emit(emit, ChatEvent::Task { task }),
+            // Every turn starts with one.
+            Converted::SessionChanged(session_id) => {
+                self.running = true;
+                self.awaiting_init = false;
+                self.started = true;
+                self.held.clear();
+                if session_id != self.session_id {
+                    self.session_id = session_id.clone();
+                    self.emit(emit, ChatEvent::SessionChanged { session_id });
+                }
+            }
+            Converted::Ignore => {}
+        }
+        self.sync_status(emit);
+    }
+
+    /// The main agent's model, and how much of its context the turn's last request filled.
+    fn usage_event(&self, usage: &Usage, msg: &Value) -> ChatEvent {
+        let model = self.model_seen.clone().or_else(|| usage.model.clone());
+        let sum = |parts: [Option<u64>; 4]| parts.into_iter().flatten().reduce(|a, b| a + b);
+        let last_request = msg
+            .pointer("/usage/iterations")
+            .and_then(Value::as_array)
+            .and_then(|requests| requests.last());
+        let context_used = match last_request {
+            Some(request) => {
+                let count = |key: &str| request.get(key).and_then(Value::as_u64);
+                sum([
+                    count("input_tokens"),
+                    count("cache_read_input_tokens"),
+                    count("cache_creation_input_tokens"),
+                    count("output_tokens"),
+                ])
+            }
+            None => sum([
+                usage.input_tokens,
+                usage.cache_read_input_tokens,
+                usage.cache_creation_input_tokens,
+                usage.output_tokens,
+            ]),
+        };
+        let context_max = model.as_deref().and_then(|model| {
+            msg.get("modelUsage")?
+                .get(model)?
+                .get("contextWindow")?
+                .as_u64()
+        });
+        ChatEvent::Usage {
+            model,
+            context_used,
+            context_max,
+        }
+    }
+}
+
+fn parse_mode(mode: String) -> Option<PermissionMode> {
+    serde_json::from_value(Value::String(mode)).ok()
+}
+
+fn no_such(channel_id: &str) -> String {
+    format!("There is no chat {channel_id}.")
+}
+
+/// Queue `cmd` for the helper, if there is one that is still running.
+fn send_to(helper: &Option<Live>, cmd: &HostCommand) -> Result<(), String> {
+    let live = helper.as_ref().ok_or_else(|| STOPPED.to_owned())?;
+    live.link.send(cmd).map_err(|_| STOPPED.to_owned())
+}
+
+/// Answer the queries waiting on `channel_id` (on every channel, for `None`) with `error`.
+fn fail_queries(queries: &mut HashMap<String, QueryWait>, channel_id: Option<&str>, error: &str) {
+    queries.retain(|_, wait| {
+        let fails = channel_id.map_or(true, |id| wait.channel_id == id);
+        if fails {
+            let _ = wait.reply.send(Err(error.to_owned()));
+        }
+        !fails
+    });
+}
+
+impl Channels {
+    pub fn new(spawn: Box<Spawn>, emit: Box<Emit>) -> Arc<Self> {
+        Arc::new(Channels {
+            state: Mutex::new(State::default()),
+            spawn,
+            emit,
+            sweeper: Once::new(),
+            #[cfg(test)]
+            handled: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic halfway through an update leaves a channel no worse than a lost event would.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open a chat in the helper, starting the helper if it is not running. A chat that is open
+    /// already is left as it is.
+    pub fn open(self: &Arc<Self>, req: OpenRequest) -> Result<(), String> {
+        let mut state = self.lock();
+        if state.channels.contains_key(&req.channel_id) {
+            return Ok(());
+        }
+        self.ensure_helper(&mut state)?;
+        let resume = req.resume;
+        let mut channel = Channel::new(req);
+        send_to(&state.helper, &channel.open_command(resume))?;
+        channel.sync_status(&*self.emit);
+        state.channels.insert(channel.id.clone(), channel);
+        Ok(())
+    }
+
+    /// Send a message. A chat that is not open in the helper (it was idle, it ended, the helper
+    /// stopped) is opened first, resuming its session.
+    pub fn send(self: &Arc<Self>, channel_id: &str, uuid: &str, text: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let reopen = state
+            .channels
+            .get(channel_id)
+            .ok_or_else(|| no_such(channel_id))?
+            .reopen_on_send;
+        if reopen {
+            self.ensure_helper(&mut state)?;
+        }
+        let State {
+            channels, helper, ..
+        } = &mut *state;
+        let Some(channel) = channels.get_mut(channel_id) else {
+            return Err(no_such(channel_id));
+        };
+        if channel.reopen_on_send {
+            send_to(helper, &channel.open_command(channel.started))?;
+            channel.reopen_on_send = false;
+            channel.awaiting_init = true;
+        }
+        send_to(
+            helper,
+            &HostCommand::Send {
+                channel_id: channel_id.to_owned(),
+                uuid: uuid.to_owned(),
+                text: text.to_owned(),
+            },
+        )?;
+        if channel.awaiting_init {
+            channel.held.push(uuid.to_owned());
+        }
+        channel.last_sent_text = Some(text.to_owned());
+        channel.running = true;
+        channel.last_activity = Instant::now();
+        channel.sync_status(&*self.emit);
+        Ok(())
+    }
+
+    /// Interrupt the turn. The messages it cancels come back as a `requeue`.
+    pub fn interrupt(&self, channel_id: &str) -> Result<(), String> {
+        self.command(channel_id, |_| {
+            Some(HostCommand::Interrupt {
+                channel_id: channel_id.to_owned(),
+            })
+        })
+    }
+
+    pub fn set_mode(&self, channel_id: &str, mode: PermissionMode) -> Result<(), String> {
+        self.command(channel_id, |channel| {
+            channel.mode = mode;
+            Some(HostCommand::SetMode {
+                channel_id: channel_id.to_owned(),
+                mode,
+            })
+        })
+    }
+
+    pub fn set_model(&self, channel_id: &str, model: &str) -> Result<(), String> {
+        self.command(channel_id, |channel| {
+            channel.model = Some(model.to_owned());
+            Some(HostCommand::SetModel {
+                channel_id: channel_id.to_owned(),
+                model: model.to_owned(),
+            })
+        })
+    }
+
+    /// Update a chat with `change`, and send the helper the command it returns if the chat is
+    /// open there (if not, the change is kept for when it opens).
+    fn command(
+        &self,
+        channel_id: &str,
+        change: impl FnOnce(&mut Channel) -> Option<HostCommand>,
+    ) -> Result<(), String> {
+        let mut state = self.lock();
+        let State {
+            channels, helper, ..
+        } = &mut *state;
+        let channel = channels
+            .get_mut(channel_id)
+            .ok_or_else(|| no_such(channel_id))?;
+        let cmd = change(channel);
+        channel.last_activity = Instant::now();
+        channel.sync_status(&*self.emit);
+        match cmd {
+            Some(cmd) if !channel.reopen_on_send => send_to(helper, &cmd),
+            _ => Ok(()),
+        }
+    }
+
+    /// Answer a card. Only the first answer to a pending one goes to the agent.
+    pub fn answer(
+        &self,
+        channel_id: &str,
+        request_id: &str,
+        result: Value,
+    ) -> Result<AnswerOutcome, String> {
+        let mut state = self.lock();
+        let State {
+            channels, helper, ..
+        } = &mut *state;
+        let channel = channels
+            .get_mut(channel_id)
+            .ok_or_else(|| no_such(channel_id))?;
+        if channel.requests.answer(request_id).is_err() {
+            return Ok(AnswerOutcome::Stale);
+        }
+        channel.last_activity = Instant::now();
+        let sent = send_to(
+            helper,
+            &HostCommand::Answer {
+                channel_id: channel_id.to_owned(),
+                request_id: request_id.to_owned(),
+                result,
+            },
+        );
+        channel.sync_status(&*self.emit);
+        sent.map(|()| AnswerOutcome::Ok)
+    }
+
+    /// Ask the chat's SDK session something, and wait for its answer.
+    pub fn query(
+        &self,
+        channel_id: &str,
+        method: QueryMethod,
+        args: Vec<Value>,
+    ) -> Result<Value, String> {
+        let (call_id, reply) = {
+            let mut state = self.lock();
+            let channel = state
+                .channels
+                .get(channel_id)
+                .ok_or_else(|| no_such(channel_id))?;
+            if channel.reopen_on_send {
+                return Err(NOT_RUNNING.into());
+            }
+            state.next_call += 1;
+            let call_id = format!("q{}", state.next_call);
+            let (tx, reply) = mpsc::channel();
+            let wait = QueryWait {
+                channel_id: channel_id.to_owned(),
+                reply: tx,
+            };
+            state.queries.insert(call_id.clone(), wait);
+            let cmd = HostCommand::Query {
+                channel_id: channel_id.to_owned(),
+                call_id: call_id.clone(),
+                method,
+                args,
+            };
+            if let Err(err) = send_to(&state.helper, &cmd) {
+                state.queries.remove(&call_id);
+                return Err(err);
+            }
+            (call_id, reply)
+        };
+        match reply.recv_timeout(QUERY_TIMEOUT) {
+            Ok(answer) => answer,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.lock().queries.remove(&call_id);
+                Err("The chat did not answer in time.".into())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(STOPPED.into()),
+        }
+    }
+
+    /// Forget a chat, and close it in the helper.
+    pub fn close(&self, channel_id: &str) {
+        let mut state = self.lock();
+        let Some(channel) = state.channels.remove(channel_id) else {
+            return;
+        };
+        if !channel.reopen_on_send {
+            let close = HostCommand::Close {
+                channel_id: channel_id.to_owned(),
+            };
+            if send_to(&state.helper, &close).is_ok() {
+                state.closing.insert(channel_id.to_owned());
+            }
+        }
+        fail_queries(&mut state.queries, Some(channel_id), "The chat was closed.");
+    }
+
+    pub fn attach(&self, channel_id: &str) -> Result<ChatSnapshot, String> {
+        let state = self.lock();
+        let channel = state
+            .channels
+            .get(channel_id)
+            .ok_or_else(|| no_such(channel_id))?;
+        Ok(ChatSnapshot {
+            seq: channel.seq,
+            session_id: channel.session_id.clone(),
+            status: channel.status(),
+            mode: channel.mode,
+            pending: channel.requests.pending().cloned().collect(),
+        })
+    }
+
+    pub fn list(&self) -> Vec<ChatListing> {
+        let state = self.lock();
+        let mut list: Vec<ChatListing> = state
+            .channels
+            .values()
+            .map(|channel| ChatListing {
+                channel_id: channel.id.clone(),
+                session_id: channel.session_id.clone(),
+                status: channel.status(),
+            })
+            .collect();
+        list.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+        list
+    }
+
+    /// The chats with a turn running or a card pending: what quitting would cut off.
+    pub fn busy_count(&self) -> usize {
+        let state = self.lock();
+        state
+            .channels
+            .values()
+            .filter(|channel| channel.status() != ChatStatus::Idle)
+            .count()
+    }
+
+    /// Each chat's `claude` processes, and the chat's id.
+    pub fn live_pids(&self) -> Vec<(u32, String)> {
+        let state = self.lock();
+        state
+            .channels
+            .values()
+            .filter(|channel| !channel.reopen_on_send)
+            .flat_map(|channel| channel.pids.iter().map(|pid| (*pid, channel.id.clone())))
+            .collect()
+    }
+
+    /// Close the chats that have had no turn running and no card pending for
+    /// [`IDLE_CLOSE_MS`], so their `claude` and MCP servers end. They reopen on their next send.
+    pub fn sweep_idle(&self, now: Instant) {
+        let idle_for = Duration::from_millis(IDLE_CLOSE_MS);
+        let mut state = self.lock();
+        let State {
+            channels,
+            helper,
+            closing,
+            queries,
+            ..
+        } = &mut *state;
+        for channel in channels.values_mut() {
+            let idle = !channel.reopen_on_send
+                && !channel.running
+                && channel.requests.is_empty()
+                && now.saturating_duration_since(channel.last_activity) >= idle_for;
+            if !idle {
+                continue;
+            }
+            let close = HostCommand::Close {
+                channel_id: channel.id.clone(),
+            };
+            if send_to(helper, &close).is_ok() {
+                closing.insert(channel.id.clone());
+            }
+            channel.put_away();
+            fail_queries(queries, Some(&channel.id), "The chat was closed.");
+            channel.emit(
+                &*self.emit,
+                ChatEvent::Closed {
+                    reason: "idle".into(),
+                },
+            );
+            channel.sync_status(&*self.emit);
+        }
+    }
+
+    /// App exit: tell the helper to close its chats and exit, give it up to `grace`, then end
+    /// everything it started. The UI is going, so it is told nothing.
+    pub fn shutdown(&self, grace: Duration) {
+        let live = {
+            let mut state = self.lock();
+            for channel in state.channels.values_mut() {
+                channel.put_away();
+            }
+            fail_queries(&mut state.queries, None, STOPPED);
+            state.closing.clear();
+            state.helper.take()
+        };
+        if let Some(live) = live {
+            live.link.shutdown(grace);
+        }
+    }
+
+    #[cfg(test)]
+    fn helper_pid(&self) -> Option<u32> {
+        self.lock().helper.as_ref().map(|live| live.link.pid())
+    }
+
+    /// Start the helper if it is not running, and the thread that hears what it says.
+    fn ensure_helper(self: &Arc<Self>, state: &mut State) -> Result<(), String> {
+        if state.helper.is_some() {
+            return Ok(());
+        }
+        let (link, events) =
+            (self.spawn)().map_err(|e| format!("The chat helper could not start: {e}"))?;
+        state.generation += 1;
+        let generation = state.generation;
+        log::info!("chat helper started, pid {}", link.pid());
+        state.helper = Some(Live { link, generation });
+        state.closing.clear();
+        let channels = Arc::clone(self);
+        let listening = std::thread::Builder::new()
+            .name("agent-host-events".into())
+            .spawn(move || {
+                for event in events {
+                    channels.handle(generation, event);
+                }
+            });
+        if let Err(err) = listening {
+            // A helper nobody listens to is no use; dropping it ends it.
+            state.helper = None;
+            return Err(format!("The chat helper could not start: {err}"));
+        }
+        self.start_sweeper();
+        Ok(())
+    }
+
+    /// Look for idle chats every [`SWEEP_EVERY`], for as long as there are chats.
+    fn start_sweeper(self: &Arc<Self>) {
+        self.sweeper.call_once(|| {
+            let channels = Arc::downgrade(self);
+            let started = std::thread::Builder::new()
+                .name("chat-idle-sweep".into())
+                .spawn(move || loop {
+                    std::thread::sleep(SWEEP_EVERY);
+                    let Some(channels) = channels.upgrade() else {
+                        return;
+                    };
+                    channels.sweep_idle(Instant::now());
+                });
+            if let Err(err) = started {
+                log::warn!("cannot start the idle chat sweep: {err}");
+            }
+        });
+    }
+
+    /// One thing helper number `generation` said. Nothing an earlier helper says counts.
+    fn handle(&self, generation: u64, event: HelperEvent) {
+        {
+            let mut state = self.lock();
+            let current = state.helper.as_ref().map(|live| live.generation);
+            if current == Some(generation) {
+                match event {
+                    HelperEvent::Exited => self.helper_exited(&mut state),
+                    HelperEvent::Event(event) => self.on_event(&mut state, event),
+                }
+            }
+        }
+        #[cfg(test)]
+        self.handled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The helper died. Its job goes at once, and everything in it; every card is withdrawn, and
+    /// every chat reopens on its next send.
+    fn helper_exited(&self, state: &mut State) {
+        if let Some(dead) = state.helper.take() {
+            log::warn!("the chat helper (pid {}) stopped", dead.link.pid());
+            drop(dead);
+        }
+        state.closing.clear();
+        fail_queries(&mut state.queries, None, STOPPED);
+        for channel in state.channels.values_mut() {
+            let mid_turn = channel.running;
+            let waiting = !channel.requests.is_empty();
+            channel.withdraw_all(&*self.emit, WithdrawReason::HelperRestarted);
+            if mid_turn {
+                // A withdrawn card already tells the failure band that the turn stopped.
+                if !waiting {
+                    channel.emit(
+                        &*self.emit,
+                        ChatEvent::Error {
+                            message: HELPER_STOPPED_MID_TURN.into(),
+                        },
+                    );
+                }
+                channel.emit(
+                    &*self.emit,
+                    ChatEvent::Closed {
+                        reason: "error".into(),
+                    },
+                );
+            }
+            channel.requeue_held(&*self.emit);
+            channel.put_away();
+            channel.sync_status(&*self.emit);
+        }
+    }
+
+    fn on_event(&self, state: &mut State, event: HostEvent) {
+        let emit = &*self.emit;
+        let State {
+            channels,
+            closing,
+            queries,
+            ..
+        } = state;
+        match event {
+            HostEvent::Ready {
+                sdk_version,
+                claude_version,
+            } => log::info!(
+                "chat helper ready: Agent SDK {sdk_version}, Claude Code {}",
+                claude_version.as_deref().unwrap_or("unknown")
+            ),
+            HostEvent::Sdk {
+                channel_id,
+                message,
+            } => {
+                if let Some(channel) = channels.get_mut(&channel_id) {
+                    channel.last_activity = Instant::now();
+                    channel.on_sdk(emit, &message);
+                }
+            }
+            card @ (HostEvent::Permission { .. } | HostEvent::Question { .. }) => {
+                let question = matches!(card, HostEvent::Question { .. });
+                let Some((channel_id, request)) = PendingRequest::from_event(card) else {
+                    return;
+                };
+                if let Some(channel) = channels.get_mut(&channel_id) {
+                    channel.last_activity = Instant::now();
+                    channel.requests.add(request.clone());
+                    let event = if question {
+                        ChatEvent::Question { request }
+                    } else {
+                        ChatEvent::Permission { request }
+                    };
+                    channel.emit(emit, event);
+                    channel.sync_status(emit);
+                }
+            }
+            HostEvent::Withdrawn {
+                channel_id,
+                request_id,
+            } => {
+                if let Some(channel) = channels.get_mut(&channel_id) {
+                    if channel.requests.withdraw(&request_id) {
+                        let why = WithdrawReason::Aborted;
+                        channel.emit(emit, ChatEvent::Withdrawn { request_id, why });
+                        channel.sync_status(emit);
+                    }
+                }
+            }
+            HostEvent::StillQueued { channel_id, uuids } => {
+                if let Some(channel) = channels.get_mut(&channel_id) {
+                    channel.held.retain(|uuid| !uuids.contains(uuid));
+                    if !uuids.is_empty() {
+                        channel.emit(emit, ChatEvent::Requeue { uuids });
+                    }
+                }
+            }
+            HostEvent::QueryResult {
+                call_id,
+                ok,
+                value,
+                error,
+                ..
+            } => {
+                if let Some(wait) = queries.remove(&call_id) {
+                    let answer = if ok {
+                        Ok(value.unwrap_or(Value::Null))
+                    } else {
+                        Err(error.unwrap_or_else(|| "The query failed.".into()))
+                    };
+                    let _ = wait.reply.send(answer);
+                }
+            }
+            HostEvent::Closed {
+                channel_id,
+                reason,
+                error,
+            } => {
+                // The answer to a close this side asked for, whatever reason it gives (the
+                // stream may have ended on its own first): the chat was put away when it was
+                // asked, and may have been opened again since.
+                if closing.remove(&channel_id) {
+                    return;
+                }
+                fail_queries(queries, Some(&channel_id), "The chat has ended.");
+                if let Some(channel) = channels.get_mut(&channel_id) {
+                    channel.ended(emit, reason, error);
+                }
+            }
+            HostEvent::Pid { channel_id, pid } => {
+                if let Some(channel) = channels.get_mut(&channel_id) {
+                    if !channel.pids.contains(&pid) {
+                        channel.pids.push(pid);
+                    }
+                }
+            }
+            HostEvent::Error {
+                channel_id,
+                message,
+            } => match channel_id.and_then(|id| channels.get_mut(&id)) {
+                Some(channel) => channel.emit(emit, ChatEvent::Error { message }),
+                None => log::warn!("chat helper: {message}"),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    const P01: &str = include_str!("../../../agent-host/samples/p01-queue-interrupt.ndjson");
+    /// The session p01 ran in.
+    const P01_SESSION: &str = "81c4c586-1939-4d56-9bc4-f4c007346592";
+
+    /// What the helper would have said for a probe's recorded lines: its SDK messages, its
+    /// permission requests and what `interrupt` returned.
+    fn sample(text: &str, channel: &str) -> Vec<HostEvent> {
+        let mut out = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).unwrap();
+            if v["dir"] != "out" {
+                continue;
+            }
+            let msg = &v["msg"];
+            let string = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+            if msg.get("type").is_some() {
+                out.push(HostEvent::Sdk {
+                    channel_id: channel.into(),
+                    message: msg.clone(),
+                });
+            } else if let Some(p) = msg.get("__canUseTool") {
+                out.push(HostEvent::Permission {
+                    channel_id: channel.into(),
+                    request_id: string(&p["requestId"]),
+                    tool_name: string(&p["toolName"]),
+                    input: p["input"].clone(),
+                    title: None,
+                    reason: p["decisionReason"].as_str().map(str::to_owned),
+                    blocked_path: None,
+                    suggestions: p["suggestions"].as_array().cloned(),
+                    suppress_always_allow_rule: None,
+                    default_to_no: None,
+                    tool_use_id: string(&p["toolUseID"]),
+                });
+            } else if let Some(r) = msg.get("__interrupt_cancelQueued_return") {
+                out.push(HostEvent::StillQueued {
+                    channel_id: channel.into(),
+                    uuids: serde_json::from_value(r["cancelled"].clone()).unwrap(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The helpers started so far: what each was sent, and the test's end of its events.
+    #[derive(Default)]
+    struct Fake {
+        sent: Mutex<Vec<Vec<HostCommand>>>,
+        feeds: Mutex<Vec<mpsc::Sender<HelperEvent>>>,
+        shutdowns: Mutex<Vec<Duration>>,
+        envelopes: Mutex<Vec<ChatEnvelope>>,
+    }
+
+    struct FakeLink {
+        fake: Arc<Fake>,
+        n: usize,
+    }
+
+    impl HelperLink for FakeLink {
+        fn send(&self, cmd: &HostCommand) -> io::Result<()> {
+            self.fake.sent.lock().unwrap()[self.n].push(cmd.clone());
+            Ok(())
+        }
+        fn pid(&self) -> u32 {
+            1000 + self.n as u32
+        }
+        fn shutdown(self: Box<Self>, grace: Duration) {
+            self.fake.shutdowns.lock().unwrap().push(grace);
+        }
+    }
+
+    fn host() -> (Arc<Channels>, Arc<Fake>) {
+        let fake = Arc::new(Fake::default());
+        let (spawned, emitted) = (Arc::clone(&fake), Arc::clone(&fake));
+        let chats = Channels::new(
+            Box::new(move || {
+                let (tx, rx) = mpsc::channel();
+                let mut sent = spawned.sent.lock().unwrap();
+                sent.push(Vec::new());
+                spawned.feeds.lock().unwrap().push(tx);
+                let link = FakeLink {
+                    fake: Arc::clone(&spawned),
+                    n: sent.len() - 1,
+                };
+                Ok((Box::new(link) as Box<dyn HelperLink>, rx))
+            }),
+            Box::new(move |envelope| emitted.envelopes.lock().unwrap().push(envelope)),
+        );
+        (chats, fake)
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    impl Fake {
+        /// Hand the newest helper's events to the channels, and wait until they have them.
+        fn feed(&self, chats: &Channels, events: impl IntoIterator<Item = HelperEvent>) {
+            let feed = self.feeds.lock().unwrap().last().unwrap().clone();
+            self.feed_on(chats, &feed, events);
+        }
+
+        fn feed_on(
+            &self,
+            chats: &Channels,
+            feed: &mpsc::Sender<HelperEvent>,
+            events: impl IntoIterator<Item = HelperEvent>,
+        ) {
+            for event in events {
+                let before = chats.handled.load(Ordering::SeqCst);
+                feed.send(event).unwrap();
+                wait_until("the event", || {
+                    chats.handled.load(Ordering::SeqCst) > before
+                });
+            }
+        }
+
+        fn helpers(&self) -> usize {
+            self.sent.lock().unwrap().len()
+        }
+
+        /// What helper `n` was sent.
+        fn sent(&self, n: usize) -> Vec<HostCommand> {
+            self.sent.lock().unwrap()[n].clone()
+        }
+
+        fn envelopes(&self, channel: &str) -> Vec<ChatEnvelope> {
+            let all = self.envelopes.lock().unwrap();
+            all.iter()
+                .filter(|e| e.channel_id == channel)
+                .cloned()
+                .collect()
+        }
+
+        fn events(&self, channel: &str) -> Vec<ChatEvent> {
+            self.envelopes(channel)
+                .into_iter()
+                .map(|e| e.event)
+                .collect()
+        }
+
+        fn statuses(&self, channel: &str) -> Vec<ChatStatus> {
+            self.events(channel)
+                .into_iter()
+                .filter_map(|e| match e {
+                    ChatEvent::Status { status, .. } => Some(status),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn forget_events(&self) {
+            self.envelopes.lock().unwrap().clear();
+        }
+    }
+
+    fn open_req(channel: &str, session: &str) -> OpenRequest {
+        OpenRequest {
+            channel_id: channel.into(),
+            session_id: session.into(),
+            resume: false,
+            cwd: "C:/work".into(),
+            permission_mode: PermissionMode::Auto,
+            claude_path: "C:/claude.exe".into(),
+            env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+        }
+    }
+
+    fn event(e: HostEvent) -> HelperEvent {
+        HelperEvent::Event(e)
+    }
+
+    fn permission(channel: &str, request: &str) -> HelperEvent {
+        event(HostEvent::Permission {
+            channel_id: channel.into(),
+            request_id: request.into(),
+            tool_name: "Bash".into(),
+            input: json!({"command": "ls"}),
+            title: None,
+            reason: None,
+            blocked_path: None,
+            suggestions: None,
+            suppress_always_allow_rule: None,
+            default_to_no: None,
+            tool_use_id: format!("tool-{request}"),
+        })
+    }
+
+    fn sdk(channel: &str, message: Value) -> HelperEvent {
+        event(HostEvent::Sdk {
+            channel_id: channel.into(),
+            message,
+        })
+    }
+
+    fn init(channel: &str, session: &str) -> HelperEvent {
+        sdk(
+            channel,
+            json!({"type": "system", "subtype": "init", "session_id": session}),
+        )
+    }
+
+    fn closed(channel: &str, reason: ClosedReason, error: Option<&str>) -> HelperEvent {
+        event(HostEvent::Closed {
+            channel_id: channel.into(),
+            reason,
+            error: error.map(str::to_owned),
+        })
+    }
+
+    fn withdrawn(request: &str, why: WithdrawReason) -> ChatEvent {
+        ChatEvent::Withdrawn {
+            request_id: request.into(),
+            why,
+        }
+    }
+
+    fn answers(fake: &Fake, n: usize) -> usize {
+        let sent = fake.sent(n);
+        sent.iter()
+            .filter(|c| matches!(c, HostCommand::Answer { .. }))
+            .count()
+    }
+
+    #[test]
+    fn opening_starts_the_helper_once_and_opens_the_channel_in_it() {
+        let (chats, fake) = host();
+        assert_eq!(fake.helpers(), 0, "nothing starts before a chat opens");
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.open(open_req("b", "s-b")).unwrap();
+        // Opening one that is open already changes nothing.
+        chats.open(open_req("a", "s-other")).unwrap();
+        assert_eq!(fake.helpers(), 1);
+        let opened: Vec<HostCommand> = fake.sent(0);
+        assert_eq!(opened.len(), 2, "{opened:?}");
+        assert_eq!(
+            opened[0],
+            HostCommand::Open {
+                channel_id: "a".into(),
+                session_id: "s-a".into(),
+                resume: false,
+                cwd: "C:/work".into(),
+                permission_mode: PermissionMode::Auto,
+                claude_path: "C:/claude.exe".into(),
+                env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+                model: None,
+            }
+        );
+        assert_eq!(chats.attach("a").unwrap().session_id, "s-a");
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+        let mut listed = chats.list();
+        listed.sort_by(|x, y| x.channel_id.cmp(&y.channel_id));
+        assert_eq!(
+            listed,
+            [
+                ChatListing {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                    status: ChatStatus::Idle
+                },
+                ChatListing {
+                    channel_id: "b".into(),
+                    session_id: "s-b".into(),
+                    status: ChatStatus::Idle
+                },
+            ]
+        );
+        assert!(chats.attach("nope").is_err());
+    }
+
+    #[test]
+    fn seq_increases_per_channel_and_attach_returns_the_current_one() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        chats.open(open_req("b", "s-b")).unwrap();
+        chats.send("a", "u1", "hello").unwrap();
+        let replay = sample(P01, "a");
+        assert!(replay.len() > 50, "{}", replay.len());
+        fake.feed(&chats, replay.into_iter().take(60).map(event));
+        fake.feed(&chats, [init("b", "s-b")]);
+
+        for channel in ["a", "b"] {
+            let seqs: Vec<u64> = fake.envelopes(channel).iter().map(|e| e.seq).collect();
+            let expected: Vec<u64> = (1..=seqs.len() as u64).collect();
+            assert_eq!(seqs, expected, "{channel}");
+            assert_eq!(chats.attach(channel).unwrap().seq, seqs.len() as u64);
+        }
+        assert!(fake.envelopes("a").len() > 10);
+    }
+
+    #[test]
+    fn session_changed_is_told_only_when_the_id_changes() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        // p01's turns each start with a `system/init` of the same session.
+        fake.feed(&chats, sample(P01, "a").into_iter().map(event));
+        let changed = |fake: &Fake| {
+            let events = fake.events("a");
+            events
+                .into_iter()
+                .filter(|e| matches!(e, ChatEvent::SessionChanged { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert!(changed(&fake).is_empty());
+        // `/clear` starts a new one.
+        fake.feed(&chats, [init("a", "s-new"), init("a", "s-new")]);
+        assert_eq!(
+            changed(&fake),
+            [ChatEvent::SessionChanged {
+                session_id: "s-new".into()
+            }]
+        );
+        assert_eq!(chats.attach("a").unwrap().session_id, "s-new");
+    }
+
+    #[test]
+    fn a_message_carries_its_api_message_id() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        let replay = sample(P01, "a");
+        let raw = replay
+            .iter()
+            .find_map(|e| match e {
+                HostEvent::Sdk { message, .. } if message["type"] == "assistant" => {
+                    Some(message.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        fake.feed(&chats, [sdk("a", raw.clone())]);
+        let message_id = fake.events("a").into_iter().find_map(|e| match e {
+            ChatEvent::Message {
+                message_id,
+                entries,
+                parent_tool_use_id,
+            } => {
+                assert!(!entries.is_empty());
+                assert_eq!(parent_tool_use_id, None);
+                Some(message_id)
+            }
+            _ => None,
+        });
+        let expected = raw["message"]["id"].as_str().unwrap().to_owned();
+        assert!(expected.starts_with("msg_"), "{expected}");
+        assert_eq!(message_id, Some(Some(expected)));
+    }
+
+    #[test]
+    fn answer_after_withdraw_returns_stale() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        fake.feed(&chats, [permission("a", "r1")]);
+        fake.feed(
+            &chats,
+            [event(HostEvent::Withdrawn {
+                channel_id: "a".into(),
+                request_id: "r1".into(),
+            })],
+        );
+        assert!(fake
+            .events("a")
+            .contains(&withdrawn("r1", WithdrawReason::Aborted)));
+        let outcome = chats.answer("a", "r1", json!({"behavior": "allow"}));
+        assert_eq!(outcome, Ok(AnswerOutcome::Stale));
+        assert_eq!(answers(&fake, 0), 0, "a stale answer goes nowhere");
+        assert!(chats.attach("a").unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn second_answer_returns_stale() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        fake.feed(&chats, [permission("a", "r1")]);
+        let allow = json!({"behavior": "allow", "updatedInput": {"command": "ls"}});
+        assert_eq!(
+            chats.answer("a", "r1", allow.clone()),
+            Ok(AnswerOutcome::Ok)
+        );
+        assert_eq!(
+            chats.answer("a", "r1", json!({"behavior": "deny"})),
+            Ok(AnswerOutcome::Stale)
+        );
+        assert_eq!(answers(&fake, 0), 1);
+        assert_eq!(
+            fake.sent(0).last(),
+            Some(&HostCommand::Answer {
+                channel_id: "a".into(),
+                request_id: "r1".into(),
+                result: allow
+            })
+        );
+        // The agent takes back the answered request as it moves on: nothing to tell.
+        fake.forget_events();
+        fake.feed(
+            &chats,
+            [event(HostEvent::Withdrawn {
+                channel_id: "a".into(),
+                request_id: "r1".into(),
+            })],
+        );
+        assert!(fake.events("a").is_empty(), "{:?}", fake.events("a"));
+    }
+
+    #[test]
+    fn status_is_waiting_while_a_request_is_pending() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(&chats, [permission("a", "r1")]);
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Waiting);
+        let pending = chats.attach("a").unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request_id, "r1");
+        // A question is a card too.
+        fake.feed(
+            &chats,
+            [event(HostEvent::Question {
+                channel_id: "a".into(),
+                request_id: "r2".into(),
+                tool_use_id: "t2".into(),
+                questions: vec![json!({"question": "Which?"})],
+            })],
+        );
+        chats
+            .answer("a", "r1", json!({"behavior": "allow"}))
+            .unwrap();
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Waiting);
+        chats
+            .answer("a", "r2", json!({"behavior": "allow"}))
+            .unwrap();
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Running);
+        let result = sample(P01, "a")
+            .into_iter()
+            .find(|e| matches!(e, HostEvent::Sdk { message, .. } if message["type"] == "result"))
+            .unwrap();
+        fake.feed(&chats, [event(result)]);
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+        assert_eq!(
+            fake.statuses("a"),
+            [
+                ChatStatus::Idle,
+                ChatStatus::Running,
+                ChatStatus::Waiting,
+                ChatStatus::Running,
+                ChatStatus::Idle
+            ]
+        );
+        assert!(fake
+            .events("a")
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Usage { .. })));
+    }
+
+    #[test]
+    fn an_interrupted_turn_ends_without_a_failure() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        let aborted = sample(P01, "a")
+            .into_iter()
+            .find(|e| {
+                matches!(e, HostEvent::Sdk { message, .. }
+                    if message["type"] == "result" && message["terminal_reason"] == "aborted_tools")
+            })
+            .unwrap();
+        fake.feed(&chats, [event(aborted)]);
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+        assert!(!fake
+            .events("a")
+            .iter()
+            .any(|e| matches!(e, ChatEvent::TurnFailed { .. })));
+    }
+
+    #[test]
+    fn what_the_sdk_says_it_is_doing_rides_along_with_the_status() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        fake.forget_events();
+        fake.feed(
+            &chats,
+            [sdk(
+                "a",
+                json!({"type": "system", "subtype": "status", "status": "compacting",
+                       "permissionMode": "plan"}),
+            )],
+        );
+        assert_eq!(
+            fake.events("a"),
+            [ChatEvent::Status {
+                status: ChatStatus::Idle,
+                mode: PermissionMode::Plan,
+                sdk: Some("compacting".into())
+            }]
+        );
+        assert_eq!(chats.attach("a").unwrap().mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn interrupt_requeues_still_queued_messages() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", P01_SESSION)).unwrap();
+        chats.interrupt("a").unwrap();
+        assert_eq!(
+            fake.sent(0).last(),
+            Some(&HostCommand::Interrupt {
+                channel_id: "a".into()
+            })
+        );
+        let replay = sample(P01, "a");
+        let cancelled = replay
+            .iter()
+            .find_map(|e| match e {
+                HostEvent::StillQueued { uuids, .. } => Some(uuids.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(cancelled.len(), 2);
+        fake.feed(&chats, replay.into_iter().map(event));
+        let requeued: Vec<ChatEvent> = fake
+            .events("a")
+            .into_iter()
+            .filter(|e| matches!(e, ChatEvent::Requeue { .. }))
+            .collect();
+        assert_eq!(requeued, [ChatEvent::Requeue { uuids: cancelled }]);
+    }
+
+    #[test]
+    fn a_channel_that_ends_withdraws_its_cards_as_aborted() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(&chats, [init("a", "s"), permission("a", "r1")]);
+        fake.forget_events();
+        fake.feed(
+            &chats,
+            [closed("a", ClosedReason::Error, Some("claude exited"))],
+        );
+        assert_eq!(
+            fake.events("a"),
+            [
+                withdrawn("r1", WithdrawReason::Aborted),
+                ChatEvent::Error {
+                    message: "claude exited".into()
+                },
+                ChatEvent::Closed {
+                    reason: "error".into()
+                },
+                ChatEvent::Status {
+                    status: ChatStatus::Idle,
+                    mode: PermissionMode::Auto,
+                    sdk: None
+                },
+            ]
+        );
+        assert_eq!(chats.answer("a", "r1", json!({})), Ok(AnswerOutcome::Stale));
+        // The next send opens it again, resuming the session.
+        chats.send("a", "u2", "again").unwrap();
+        let sent = fake.sent(0);
+        assert!(
+            matches!(
+                &sent[sent.len() - 2],
+                HostCommand::Open { resume: true, .. }
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn helper_exit_withdraws_pending_with_helper_restarted_and_marks_reopen() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.open(open_req("b", "s-b")).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(
+            &chats,
+            [
+                init("a", "s-a"),
+                permission("a", "r1"),
+                event(HostEvent::Pid {
+                    channel_id: "a".into(),
+                    pid: 4242,
+                }),
+            ],
+        );
+        assert_eq!(chats.live_pids(), [(4242, "a".to_owned())]);
+        fake.forget_events();
+
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert_eq!(
+            fake.events("a"),
+            [
+                withdrawn("r1", WithdrawReason::HelperRestarted),
+                // Mid-turn. The withdrawn card already says the turn stopped while waiting.
+                ChatEvent::Closed {
+                    reason: "error".into()
+                },
+                ChatEvent::Status {
+                    status: ChatStatus::Idle,
+                    mode: PermissionMode::Auto,
+                    sdk: None
+                },
+            ]
+        );
+        assert!(chats.attach("a").unwrap().pending.is_empty());
+        assert!(chats.live_pids().is_empty());
+        assert_eq!(chats.helper_pid(), None, "the dead helper was let go");
+        assert!(
+            fake.shutdowns.lock().unwrap().is_empty(),
+            "dropped, not waited on"
+        );
+        {
+            let state = chats.lock();
+            assert!(state.channels.values().all(|c| c.reopen_on_send));
+        }
+        // Anything the old helper still says is not listened to.
+        fake.forget_events();
+        fake.feed(&chats, [permission("a", "r9")]);
+        assert!(fake.events("a").is_empty());
+        assert!(chats.attach("a").unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn a_helper_crash_mid_turn_closes_the_chat_with_an_error() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.open(open_req("b", "s-b")).unwrap();
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(&chats, [init("a", "s-a")]);
+        fake.forget_events();
+
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert_eq!(
+            fake.events("a"),
+            [
+                ChatEvent::Error {
+                    message: HELPER_STOPPED_MID_TURN.into()
+                },
+                ChatEvent::Closed {
+                    reason: "error".into()
+                },
+                ChatEvent::Status {
+                    status: ChatStatus::Idle,
+                    mode: PermissionMode::Auto,
+                    sdk: None
+                },
+            ]
+        );
+        assert!(
+            !fake
+                .events("b")
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Closed { .. } | ChatEvent::Error { .. })),
+            "a chat with no turn running only goes idle"
+        );
+    }
+
+    #[test]
+    fn chats_with_a_turn_running_or_a_card_pending_count_as_live() {
+        let (chats, fake) = host();
+        for (id, session) in [("a", "s-a"), ("b", "s-b"), ("c", "s-c")] {
+            chats.open(open_req(id, session)).unwrap();
+        }
+        assert_eq!(chats.busy_count(), 0);
+        chats.send("a", "u1", "go").unwrap();
+        fake.feed(&chats, [init("b", "s-b"), permission("b", "r1")]);
+        assert_eq!(chats.busy_count(), 2);
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert_eq!(chats.busy_count(), 0);
+    }
+
+    #[test]
+    fn send_after_a_helper_exit_reopens_with_resume_and_holds_the_message_until_init() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.set_model("a", "opus").unwrap();
+        chats.set_mode("a", PermissionMode::AcceptEdits).unwrap();
+        fake.feed(&chats, [init("a", "s-a")]);
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert_eq!(fake.helpers(), 1, "a crash alone starts nothing");
+
+        chats.send("a", "u2", "again").unwrap();
+        assert_eq!(fake.helpers(), 2);
+        assert_eq!(
+            fake.sent(1),
+            [
+                HostCommand::Open {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                    resume: true,
+                    cwd: "C:/work".into(),
+                    permission_mode: PermissionMode::AcceptEdits,
+                    claude_path: "C:/claude.exe".into(),
+                    env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+                    model: Some("opus".into()),
+                },
+                HostCommand::Send {
+                    channel_id: "a".into(),
+                    uuid: "u2".into(),
+                    text: "again".into()
+                },
+            ]
+        );
+        assert_eq!(chats.lock().channels["a"].held, ["u2"]);
+
+        // The resume fails before the session starts: the message is not lost.
+        fake.forget_events();
+        fake.feed(
+            &chats,
+            [closed("a", ClosedReason::Error, Some("no such session"))],
+        );
+        assert!(fake.events("a").contains(&ChatEvent::Requeue {
+            uuids: vec!["u2".into()]
+        }));
+
+        // Sent again, and this time the session starts: the message is no longer held.
+        chats.send("a", "u3", "again").unwrap();
+        assert_eq!(fake.helpers(), 2, "the helper is still running");
+        assert_eq!(chats.lock().channels["a"].held, ["u3"]);
+        fake.feed(&chats, [init("a", "s-a")]);
+        assert!(chats.lock().channels["a"].held.is_empty());
+        fake.forget_events();
+        fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
+        assert!(!fake
+            .events("a")
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Requeue { .. })));
+    }
+
+    #[test]
+    fn a_chat_whose_session_never_started_is_not_resumed() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.send("a", "u1", "hi").unwrap();
+        fake.feed(
+            &chats,
+            [closed("a", ClosedReason::Error, Some("bad config"))],
+        );
+
+        chats.send("a", "u2", "hi").unwrap();
+        let sent = fake.sent(0);
+        assert!(
+            matches!(
+                &sent[sent.len() - 2],
+                HostCommand::Open { resume: false, .. }
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn sweep_idle_closes_idle_channels_but_never_one_with_a_pending_request_or_a_running_turn() {
+        let (chats, fake) = host();
+        for (channel, session) in [("idle", "s1"), ("asking", "s2"), ("busy", "s3")] {
+            chats.open(open_req(channel, session)).unwrap();
+        }
+        fake.feed(&chats, [permission("asking", "r1")]);
+        chats.send("busy", "u1", "work").unwrap();
+        let closes = |fake: &Fake| -> Vec<String> {
+            fake.sent(0)
+                .into_iter()
+                .filter_map(|c| match c {
+                    HostCommand::Close { channel_id } => Some(channel_id),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        chats.sweep_idle(Instant::now());
+        assert!(closes(&fake).is_empty(), "nothing has been idle for long");
+
+        fake.forget_events();
+        let later = Instant::now() + Duration::from_millis(IDLE_CLOSE_MS) + Duration::from_secs(1);
+        chats.sweep_idle(later);
+        assert_eq!(closes(&fake), ["idle"]);
+        assert_eq!(
+            fake.events("idle"),
+            [ChatEvent::Closed {
+                reason: "idle".into()
+            }]
+        );
+        assert!(fake.events("asking").is_empty());
+        assert!(fake.events("busy").is_empty());
+        assert_eq!(chats.attach("asking").unwrap().pending.len(), 1);
+
+        // The helper says it has closed it, as asked: nothing more to tell.
+        fake.forget_events();
+        fake.feed(&chats, [closed("idle", ClosedReason::Requested, None)]);
+        assert!(fake.events("idle").is_empty(), "{:?}", fake.events("idle"));
+        chats.sweep_idle(later);
+        assert_eq!(closes(&fake), ["idle"], "closed once");
+
+        // The next send reopens it.
+        chats.send("idle", "u2", "back").unwrap();
+        let sent = fake.sent(0);
+        assert!(
+            matches!(
+                &sent[sent.len() - 2],
+                HostCommand::Open { channel_id, resume: false, .. } if channel_id == "idle"
+            ),
+            "{sent:?}"
+        );
+    }
+
+    /// The helper ends each instance of a channel once, for whatever reason it gives: the answer
+    /// to a close must not end the instance that a send has opened since.
+    #[test]
+    fn the_answer_to_a_close_is_never_taken_for_the_reopened_chat() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        let later = Instant::now() + Duration::from_millis(IDLE_CLOSE_MS) + Duration::from_secs(1);
+        chats.sweep_idle(later);
+        chats.send("a", "u1", "back").unwrap();
+        fake.forget_events();
+        // The old instance's stream had ended on its own just as it was asked to close.
+        fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
+        assert!(fake.events("a").is_empty(), "{:?}", fake.events("a"));
+        assert_eq!(chats.lock().channels["a"].held, ["u1"]);
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Running);
+        // The new instance's own end is the chat's.
+        fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
+        assert!(fake.events("a").contains(&ChatEvent::Requeue {
+            uuids: vec!["u1".into()]
+        }));
+    }
+
+    #[test]
+    fn a_query_without_a_value_answers_null() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        let asking = Arc::clone(&chats);
+        let asked =
+            std::thread::spawn(move || asking.query("a", QueryMethod::SupportedCommands, vec![]));
+        let call_id = {
+            let mut call = None;
+            wait_until("the query", || {
+                call = fake.sent(0).into_iter().find_map(|c| match c {
+                    HostCommand::Query {
+                        call_id, method, ..
+                    } => {
+                        assert_eq!(method, QueryMethod::SupportedCommands);
+                        Some(call_id)
+                    }
+                    _ => None,
+                });
+                call.is_some()
+            });
+            call.unwrap()
+        };
+        fake.feed(
+            &chats,
+            [event(HostEvent::QueryResult {
+                channel_id: "a".into(),
+                call_id,
+                ok: true,
+                value: None,
+                error: None,
+            })],
+        );
+        assert_eq!(asked.join().unwrap(), Ok(Value::Null));
+
+        // A failure is the helper's error.
+        let asking = Arc::clone(&chats);
+        let asked =
+            std::thread::spawn(move || asking.query("a", QueryMethod::GetContextUsage, vec![]));
+        wait_until("the second query", || {
+            fake.sent(0)
+                .iter()
+                .filter(|c| matches!(c, HostCommand::Query { .. }))
+                .count()
+                == 2
+        });
+        let call_id = match fake.sent(0).last() {
+            Some(HostCommand::Query { call_id, .. }) => call_id.clone(),
+            other => panic!("{other:?}"),
+        };
+        fake.feed(
+            &chats,
+            [event(HostEvent::QueryResult {
+                channel_id: "a".into(),
+                call_id,
+                ok: false,
+                value: None,
+                error: Some("nope".into()),
+            })],
+        );
+        assert_eq!(asked.join().unwrap(), Err("nope".into()));
+    }
+
+    #[test]
+    fn a_query_waiting_when_the_helper_dies_fails_at_once() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        let asking = Arc::clone(&chats);
+        let asked =
+            std::thread::spawn(move || asking.query("a", QueryMethod::SupportedModels, vec![]));
+        wait_until("the query", || {
+            fake.sent(0)
+                .iter()
+                .any(|c| matches!(c, HostCommand::Query { .. }))
+        });
+        fake.feed(&chats, [HelperEvent::Exited]);
+        assert!(asked.join().unwrap().is_err());
+        // Not running now: a query does not start it.
+        assert!(chats
+            .query("a", QueryMethod::SupportedModels, vec![])
+            .is_err());
+        assert_eq!(fake.helpers(), 1);
+    }
+
+    #[test]
+    fn closing_a_chat_forgets_it_and_closes_it_in_the_helper() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        fake.feed(
+            &chats,
+            [event(HostEvent::Pid {
+                channel_id: "a".into(),
+                pid: 77,
+            })],
+        );
+        chats.close("a");
+        assert_eq!(
+            fake.sent(0).last(),
+            Some(&HostCommand::Close {
+                channel_id: "a".into()
+            })
+        );
+        assert!(chats.attach("a").is_err());
+        assert!(chats.list().is_empty());
+        assert!(chats.live_pids().is_empty());
+        assert!(chats.send("a", "u", "x").is_err());
+        // Closing what is not there is no error.
+        chats.close("a");
+    }
+
+    #[test]
+    fn shutdown_asks_the_helper_to_exit_and_then_hears_nothing_from_it() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        fake.feed(&chats, [permission("a", "r1")]);
+        let feed = fake.feeds.lock().unwrap()[0].clone();
+        chats.shutdown(Duration::from_millis(2500));
+        assert_eq!(
+            *fake.shutdowns.lock().unwrap(),
+            [Duration::from_millis(2500)]
+        );
+        fake.forget_events();
+        fake.feed_on(&chats, &feed, [HelperEvent::Exited]);
+        assert!(fake.events("a").is_empty());
+        // Nothing to shut down a second time.
+        chats.shutdown(Duration::from_millis(2500));
+        assert_eq!(fake.shutdowns.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn events_reach_the_ui_in_the_wire_shape() {
+        let envelope = ChatEnvelope {
+            channel_id: "a".into(),
+            seq: 7,
+            event: withdrawn("r1", WithdrawReason::HelperRestarted),
+        };
+        assert_eq!(
+            serde_json::to_value(envelope).unwrap(),
+            json!({"channelId": "a", "seq": 7,
+                   "event": {"type": "withdrawn", "requestId": "r1", "why": "helperRestarted"}})
+        );
+        let status = ChatEvent::Status {
+            status: ChatStatus::Waiting,
+            mode: PermissionMode::AcceptEdits,
+            sdk: None,
+        };
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            json!({"type": "status", "status": "waiting", "mode": "acceptEdits"})
+        );
+        let usage = ChatEvent::Usage {
+            model: Some("m".into()),
+            context_used: Some(5),
+            context_max: None,
+        };
+        assert_eq!(
+            serde_json::to_value(usage).unwrap(),
+            json!({"type": "usage", "model": "m", "contextUsed": 5, "contextMax": null})
+        );
+        assert_eq!(
+            serde_json::to_value(ChatEvent::TurnFailed {
+                text: "t".into(),
+                subtype: "s".into()
+            })
+            .unwrap(),
+            json!({"type": "turnFailed", "text": "t", "subtype": "s"})
+        );
+        assert_eq!(
+            serde_json::to_value(AnswerOutcome::Stale).unwrap(),
+            json!("stale")
+        );
+    }
+
+    #[test]
+    fn usage_names_the_main_model_and_the_context_it_used() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        let assistant = json!({"type": "assistant", "uuid": "x1", "session_id": "s",
+            "parent_tool_use_id": null,
+            "message": {"id": "msg_1", "model": "claude-opus-5-5", "role": "assistant",
+                        "content": [{"type": "text", "text": "hi"}]}});
+        let result = json!({"type": "result", "subtype": "success", "is_error": false,
+            "usage": {"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 300,
+                      "cache_creation_input_tokens": 40,
+                      "iterations": [{"input_tokens": 1, "output_tokens": 1,
+                                      "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0},
+                                     {"input_tokens": 1, "output_tokens": 2,
+                                      "cache_read_input_tokens": 200, "cache_creation_input_tokens": 40}]},
+            "modelUsage": {"claude-haiku-5-5": {"contextWindow": 200000},
+                           "claude-opus-5-5": {"contextWindow": 1000000}}});
+        fake.feed(&chats, [sdk("a", assistant), sdk("a", result)]);
+        let usage = fake
+            .events("a")
+            .into_iter()
+            .find(|e| matches!(e, ChatEvent::Usage { .. }));
+        assert_eq!(
+            usage,
+            Some(ChatEvent::Usage {
+                model: Some("claude-opus-5-5".into()),
+                context_used: Some(243),
+                context_max: Some(1_000_000),
+            })
+        );
+    }
+
+    /// The real helper process, but for its script: a crash must end everything it started and
+    /// withdraw the cards it had out.
+    #[cfg(windows)]
+    #[test]
+    fn a_helper_crash_ends_its_tree_and_withdraws_the_cards() {
+        use crate::agent_host::tests::{fake_helper, process};
+        let Some(node) = crate::agent_host::find_node() else {
+            eprintln!("node is not on PATH; skipped");
+            return;
+        };
+        // On `open` it starts a `ping` that holds its stdout, reports it as the channel's
+        // `claude`, and asks for a permission.
+        let dir = fake_helper(
+            "crash",
+            r#"
+            const { spawn } = require('child_process');
+            const emit = (e) => process.stdout.write(JSON.stringify(e) + '\n');
+            require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+              const cmd = JSON.parse(line);
+              if (cmd.type === 'go') emit({ type: 'ready', sdkVersion: 'fake', claudeVersion: null });
+              if (cmd.type !== 'open') return;
+              const ping = spawn('ping', ['-n', '100', '127.0.0.1'], { stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true, detached: true });
+              emit({ type: 'pid', channelId: cmd.channelId, pid: ping.pid });
+              emit({ type: 'permission', channelId: cmd.channelId, requestId: 'r1', toolName: 'Bash',
+                     input: { command: 'ping' }, toolUseId: 't1' });
+            });
+            setInterval(() => {}, 1000);
+            "#,
+        );
+        let envelopes = Arc::new(Mutex::new(Vec::<ChatEnvelope>::new()));
+        let seen = Arc::clone(&envelopes);
+        let chats = Channels::new(
+            super::super::helper_spawner(dir.clone(), dir.join("agent-host.log"), Some(node)),
+            Box::new(move |e| seen.lock().unwrap().push(e)),
+        );
+        chats.open(open_req("a", "s")).unwrap();
+        wait_until("the card and the pid", || {
+            chats.attach("a").unwrap().pending.len() == 1 && !chats.live_pids().is_empty()
+        });
+        let ping = process(chats.live_pids()[0].0);
+        let helper = process(chats.helper_pid().unwrap());
+
+        helper.kill();
+        wait_until("the withdrawal", || {
+            envelopes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.event == withdrawn("r1", WithdrawReason::HelperRestarted))
+        });
+        assert!(ping.ends_within(3000), "ping outlived the helper's job");
+        assert_eq!(chats.helper_pid(), None);
+        assert!(chats.attach("a").unwrap().pending.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

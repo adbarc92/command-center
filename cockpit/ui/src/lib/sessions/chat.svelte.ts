@@ -1,0 +1,342 @@
+// One chat tab's side of a channel: what has arrived on `chat://event` since it attached, and the
+// messages sent from here. The rest of the conversation is the transcript's; `merge` joins the two.
+
+import { SvelteMap } from 'svelte/reactivity';
+import type { SessionsApi } from './api';
+import type {
+  ChatEnvelope,
+  ChatEvent,
+  ChatStatus,
+  ChatUsage,
+  KeyedEntry,
+  PendingRequest,
+  PermissionMode,
+  PermissionResult,
+  QueryMethod,
+} from './chat-types';
+import { GAP } from './turns';
+import type { TranscriptEntry } from './types';
+
+export const STOPPED_WAITING_TEXT = 'The turn stopped while waiting for your answer. Send a message to continue.';
+/** How long a card answered elsewhere stays, saying so. */
+export const STALE_SHOWN_MS = 3000;
+/** What the converter ends a text with that it cut short (sessions.rs). */
+const CUT_MARKER = '\n[… truncated]';
+
+export interface ChatFailure {
+  text: string;
+  subtype: string;
+}
+
+export class ChatChannel {
+  /** Entries from the stream, and those sent from here, in the order they came. */
+  live = $state<KeyedEntry[]>([]);
+  /** Text still arriving, by `${messageId}:${blockIndex}`. */
+  readonly partials = new SvelteMap<string, string>();
+  pending = $state<PendingRequest[]>([]);
+  /** What each subagent said last, by the call that started it. */
+  readonly subagents = new SvelteMap<string, string>();
+  status = $state<ChatStatus>('idle');
+  mode = $state<PermissionMode>('auto');
+  /** What the SDK says it is doing, such as `compacting`. */
+  sdk = $state<string | null>(null);
+  usage = $state<ChatUsage | null>(null);
+  failure = $state<ChatFailure | null>(null);
+  tasks = $state<unknown[]>([]);
+  /** Texts of sent messages that will not run, for the composer to take back. */
+  requeued = $state<string[]>([]);
+  sessionId = $state('');
+  /** Its process has gone (idle, ended, crashed) since the last send; the next one resumes it. */
+  closed = $state(false);
+
+  readonly channelId: string;
+  readonly #api: SessionsApi;
+  /** The texts sent from here, by uuid. */
+  readonly #sent = new Map<string, string>();
+  #lastText: string | null = null;
+  #unlisten: (() => void) | null = null;
+  /** Events at or below this number are in the snapshot already. */
+  #floor = 0;
+  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
+
+  constructor(api: SessionsApi, sessionId: string, channelId: string) {
+    this.#api = api;
+    this.sessionId = sessionId;
+    this.channelId = channelId;
+  }
+
+  /** Listen, then take the channel's snapshot, then whatever came after it. */
+  async attach(): Promise<void> {
+    this.#stopListening();
+    let early: ChatEnvelope[] | null = [];
+    this.#unlisten = this.#api.onChatEvent((envelope) => {
+      if (envelope.channelId !== this.channelId) return;
+      if (early) early.push(envelope);
+      else this.#take(envelope);
+    });
+    try {
+      await this.#api.ready();
+      const snapshot = await this.#api.chatAttach(this.channelId);
+      this.#floor = snapshot.seq;
+      this.sessionId = snapshot.sessionId;
+      this.status = snapshot.status;
+      this.mode = snapshot.mode;
+      this.pending = snapshot.pending;
+    } catch (error) {
+      this.#stopListening();
+      throw error;
+    }
+    const buffered: ChatEnvelope[] = early;
+    early = null;
+    for (const envelope of buffered) this.#take(envelope);
+  }
+
+  /** Send a message, showing it at once. Rejects, and takes it back, if it could not be sent. */
+  async send(text: string): Promise<void> {
+    const uuid = crypto.randomUUID();
+    this.#sent.set(uuid, text);
+    this.#lastText = text;
+    this.failure = null;
+    this.live.push({
+      uuid,
+      key: uuid,
+      pending: true,
+      timestampMs: Date.now(),
+      role: 'user',
+      userKind: this.status === 'idle' ? 'operator' : 'queued',
+      model: null,
+      blocks: [{ kind: 'text', text }],
+    });
+    try {
+      await this.#api.chatSend(this.channelId, uuid, text);
+      this.closed = false;
+    } catch (error) {
+      this.#sent.delete(uuid);
+      this.#unshow([uuid]);
+      throw error;
+    }
+  }
+
+  /** Send the last text again. Nothing was sent from here: nothing happens. */
+  async retry(): Promise<void> {
+    if (this.#lastText !== null) await this.send(this.#lastText);
+  }
+
+  interrupt(): Promise<void> {
+    return this.#api.chatInterrupt(this.channelId);
+  }
+
+  async answer(requestId: string, result: PermissionResult): Promise<void> {
+    if ((await this.#api.chatAnswer(this.channelId, requestId, result)) === 'ok') {
+      this.#dropRequest(requestId);
+      return;
+    }
+    const card = this.pending.find((request) => request.requestId === requestId);
+    if (!card) return;
+    card.answeredElsewhere = true;
+    const timer = setTimeout(() => {
+      this.#timers.delete(timer);
+      this.#dropRequest(requestId);
+    }, STALE_SHOWN_MS);
+    this.#timers.add(timer);
+  }
+
+  setMode(mode: PermissionMode): Promise<void> {
+    return this.#api.chatSetMode(this.channelId, mode);
+  }
+
+  setModel(model: string): Promise<void> {
+    return this.#api.chatSetModel(this.channelId, model);
+  }
+
+  query(method: QueryMethod, ...args: unknown[]): Promise<unknown> {
+    return this.#api.chatQuery(this.channelId, method, args);
+  }
+
+  async close(): Promise<void> {
+    this.#stopListening();
+    for (const timer of this.#timers) clearTimeout(timer);
+    this.#timers.clear();
+    await this.#api.chatClose(this.channelId);
+  }
+
+  /** The transcript, then what it does not hold yet. The transcript's version of an entry wins. */
+  merge(transcript: TranscriptEntry[]): TranscriptEntry[] {
+    return mergeLive(transcript, this.live);
+  }
+
+  #stopListening(): void {
+    this.#unlisten?.();
+    this.#unlisten = null;
+  }
+
+  #take({ seq, event }: ChatEnvelope): void {
+    if (seq > this.#floor) this.#apply(event);
+  }
+
+  #apply(event: ChatEvent): void {
+    switch (event.type) {
+      case 'message':
+        if (event.messageId !== null) {
+          for (const at of [...this.partials.keys()]) {
+            if (at.startsWith(`${event.messageId}:`)) this.partials.delete(at);
+          }
+        }
+        // A subagent's lines are not in the session's transcript, so they would never be replaced.
+        if (event.parentToolUseId === null) for (const entry of event.entries) this.#show(entry);
+        else {
+          for (const entry of event.entries) {
+            const said = entry.role === 'assistant' ? textOf(entry) : '';
+            if (said) this.subagents.set(event.parentToolUseId, said);
+          }
+        }
+        break;
+      case 'partial': {
+        const at = `${event.messageId}:${event.blockIndex}`;
+        this.partials.set(at, (this.partials.get(at) ?? '') + event.text);
+        break;
+      }
+      case 'permission':
+      case 'question':
+        this.#dropRequest(event.request.requestId);
+        this.pending.push(event.request);
+        break;
+      case 'withdrawn':
+        this.#dropRequest(event.requestId);
+        if (event.why === 'helperRestarted') this.failure = { text: STOPPED_WAITING_TEXT, subtype: event.why };
+        break;
+      case 'status':
+        this.status = event.status;
+        this.mode = event.mode;
+        this.sdk = event.sdk ?? null;
+        // The turn is over: text with no final block will get none.
+        if (event.status === 'idle') this.partials.clear();
+        break;
+      case 'usage': {
+        // A turn that asked no model, such as /clear or /compact, reports nothing used: how full the
+        // context is goes unsaid until the next reply, rather than shown as empty.
+        const used = event.contextUsed ? event.contextUsed : null;
+        this.usage = {
+          model: event.model ?? this.usage?.model ?? null,
+          contextUsed: used,
+          contextMax: event.contextMax ?? this.usage?.contextMax ?? null,
+        };
+        break;
+      }
+      case 'turnFailed':
+        this.failure = { text: event.text, subtype: event.subtype };
+        break;
+      case 'requeue':
+        for (const uuid of event.uuids) {
+          const text = this.#sent.get(uuid);
+          if (text === undefined) continue;
+          this.#sent.delete(uuid);
+          this.requeued.push(text);
+        }
+        this.#unshow(event.uuids);
+        break;
+      case 'task':
+        this.tasks.push(event.task);
+        break;
+      case 'sessionChanged':
+        this.sessionId = event.sessionId;
+        break;
+      case 'error':
+        this.failure = { text: event.message, subtype: event.type };
+        break;
+      case 'closed':
+        // The cards, the status and any unread messages have events of their own.
+        this.closed = true;
+        break;
+    }
+  }
+
+  #show(entry: KeyedEntry): void {
+    const at = entry.key ? this.live.findIndex((shown) => shown.key === entry.key) : -1;
+    if (at < 0) this.live.push(entry);
+    else this.live[at] = entry;
+  }
+
+  /** Remove messages sent from here. */
+  #unshow(uuids: string[]): void {
+    this.live = this.live.filter((entry) => !(entry.pending && uuids.includes(entry.key)));
+  }
+
+  #dropRequest(requestId: string): void {
+    this.pending = this.pending.filter((request) => request.requestId !== requestId);
+  }
+}
+
+/** The transcript, then those of `live` that it does not hold and has not left behind. */
+export function mergeLive(transcript: readonly TranscriptEntry[], live: readonly TranscriptEntry[]): TranscriptEntry[] {
+  const filed = new Set(transcript.map((entry) => entry.key).filter(Boolean));
+  const batched = batchedKeys(
+    transcript,
+    live.filter((entry) => (entry as KeyedEntry).pending),
+  );
+  // A read may hold only the end of the session. What is older than where it is unbroken from is
+  // before what was read, or in a gap of it: it would come back at the end.
+  const from = transcript.slice(transcript.lastIndexOf(GAP) + 1).find((entry) => typeof entry.timestampMs === 'number')?.timestampMs;
+  const isBehind = ({ timestampMs }: TranscriptEntry) => from != null && timestampMs !== null && timestampMs < from;
+  return [...transcript, ...live.filter((entry) => !filed.has(entry.key) && !batched.has(entry.key!) && !isBehind(entry))];
+}
+
+/** The text still arriving, as one entry of the agent's for each message of it. */
+export function partialEntries(partials: ReadonlyMap<string, string>): TranscriptEntry[] {
+  const messages = new Map<string, [number, string][]>();
+  for (const [at, text] of partials) {
+    const cut = at.lastIndexOf(':');
+    const id = at.slice(0, cut);
+    if (!messages.has(id)) messages.set(id, []);
+    messages.get(id)!.push([Number(at.slice(cut + 1)), text]);
+  }
+  return [...messages].map(([id, parts]) => ({
+    uuid: `partial:${id}`,
+    timestampMs: null,
+    role: 'assistant',
+    model: null,
+    blocks: parts.sort(([a], [b]) => a - b).map(([, text]) => ({ kind: 'text', text })),
+  }));
+}
+
+function textOf(entry: TranscriptEntry): string {
+  return entry.blocks.flatMap((block) => (block.kind === 'text' ? [block.text] : [])).join('\n');
+}
+
+/**
+ * Messages queued behind an interrupted turn run as one: the transcript has a single line, keyed
+ * by the last one's uuid, with their texts joined. The keys of the others in such a line, among
+ * `own` (the messages sent from here, in order).
+ */
+function batchedKeys(transcript: readonly TranscriptEntry[], live: readonly TranscriptEntry[]): Set<string> {
+  const own = live as readonly KeyedEntry[];
+  const covered = new Set<string>();
+  if (own.length < 2) return covered;
+  const filed = new Map(transcript.map((entry) => [entry.key, entry]));
+  own.forEach((last, end) => {
+    const line = filed.get(last.key);
+    if (!line) return;
+    const whole = textOf(line);
+    if (whole.endsWith(CUT_MARKER)) {
+      // Only its beginning is there: that of the earliest message in it.
+      const head = whole.slice(0, -CUT_MARKER.length);
+      for (let start = end - 1; start >= 0; start--) {
+        const joined = own.slice(start, end + 1).map(textOf).join('\n');
+        if (!joined.startsWith(head)) continue;
+        for (const entry of own.slice(start, end)) covered.add(entry.key);
+        break;
+      }
+      return;
+    }
+    let joined = textOf(last);
+    let start = end;
+    while (start > 0) {
+      const longer = `${textOf(own[start - 1])}\n${joined}`;
+      if (whole !== longer && !whole.endsWith(`\n${longer}`)) break;
+      joined = longer;
+      start--;
+    }
+    if (joined === whole) for (const entry of own.slice(start, end)) covered.add(entry.key);
+  });
+  return covered;
+}

@@ -1,17 +1,32 @@
-// The Sessions view's only door to the backend. One method per command in ./types, plus the
-// two pty events. The view and the store take a `SessionsApi`; nothing else calls `invoke`.
+// The Sessions view's only door to the backend. One method per command in ./types and
+// ./chat-types, plus the pty and chat events. The view and the store take a `SessionsApi`; nothing else calls `invoke`.
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri } from '../config.svelte';
 import { mockFlags } from './mock-flags';
 import type {
+  AnswerOutcome,
+  ChatEnvelope,
+  ChatListing,
+  ChatOpenRequest,
+  ChatSnapshot,
+  PermissionMode,
+  PermissionResult,
+  QueryMethod,
+} from './chat-types';
+import type {
+  FileDiff,
+  GitChanges,
+  Handoff,
   LiveSession,
+  OpenedFile,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
   PtySnapshot,
   PtySpawnRequest,
+  SessionAgent,
   SessionSummary,
   TranscriptEntry,
 } from './types';
@@ -20,6 +35,7 @@ export interface SessionsApi {
   sessionsScan(modifiedSinceMs?: number): Promise<SessionSummary[]>;
   sessionsLive(): Promise<LiveSession[]>;
   sessionTranscript(storeKey: string, id: string, maxEntries?: number): Promise<TranscriptEntry[]>;
+  sessionAgents(storeKey: string, id: string): Promise<SessionAgent[]>;
   ptySpawn(req: PtySpawnRequest): Promise<PtyInfo>;
   ptyWrite(ptyId: string, data: string): Promise<void>;
   ptyResize(ptyId: string, cols: number, rows: number): Promise<void>;
@@ -27,11 +43,35 @@ export interface SessionsApi {
   ptyForget(ptyId: string): Promise<void>;
   ptyList(): Promise<PtyInfo[]>;
   ptySnapshot(ptyId: string): Promise<PtySnapshot>;
-  pickFolder(): Promise<string | null>;
+  /** `startDir`: where the picker opens, if it exists; else where the system chooses. */
+  pickFolder(startDir?: string): Promise<string | null>;
+  /** Open and active handoff briefs in these folders' repos, newest first. */
+  handoffsScan(folders: string[]): Promise<Handoff[]>;
+  /** A brief's text. `file` is `docs/handoffs/<name>.md` under `folder`. */
+  handoffRead(folder: string, file: string): Promise<string>;
+  /** What has changed in the repository `folder` is in, since its last commit. */
+  gitChanges(folder: string): Promise<GitChanges>;
+  /** One file's diff; `path` as `gitChanges` lists it. */
+  gitDiff(folder: string, path: string, untracked: boolean): Promise<FileDiff>;
+  /** Opens a file in the operator's editor. A relative `path` is found in `cwd`. Rejects with a sentence. */
+  openInEditor(path: string, line?: number, col?: number, cwd?: string): Promise<OpenedFile>;
   /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
   onPtyData(handler: (event: PtyDataEvent) => void): () => void;
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
   onPtyExit(handler: (event: PtyExitEvent) => void): () => void;
+  chatOpen(req: ChatOpenRequest): Promise<void>;
+  chatSend(channelId: string, uuid: string, text: string): Promise<void>;
+  chatInterrupt(channelId: string): Promise<void>;
+  chatSetMode(channelId: string, mode: PermissionMode): Promise<void>;
+  chatSetModel(channelId: string, model: string): Promise<void>;
+  chatAnswer(channelId: string, requestId: string, result: PermissionResult): Promise<AnswerOutcome>;
+  /** Asks the chat's SDK session something. */
+  chatQuery(channelId: string, method: QueryMethod, args: unknown[]): Promise<unknown>;
+  chatClose(channelId: string): Promise<void>;
+  chatAttach(channelId: string): Promise<ChatSnapshot>;
+  chatsList(): Promise<ChatListing[]>;
+  /** Subscribes to `chat://event` for every chat. Returns the unsubscribe function. */
+  onChatEvent(handler: (envelope: ChatEnvelope) => void): () => void;
   /** Resolves once the subscriptions made so far are live, so no event is missed after it. */
   ready(): Promise<void>;
 }
@@ -58,6 +98,7 @@ export function createTauriApi(): SessionsApi {
     sessionsLive: () => invoke<LiveSession[]>('sessions_live'),
     sessionTranscript: (storeKey, id, maxEntries) =>
       invoke<TranscriptEntry[]>('session_transcript', { storeKey, id, maxEntries }),
+    sessionAgents: (storeKey, id) => invoke<SessionAgent[]>('session_agents', { storeKey, id }),
     ptySpawn: (req) => invoke<PtyInfo>('pty_spawn', { req }),
     ptyWrite: (ptyId, data) => invoke<void>('pty_write', { ptyId, data }),
     ptyResize: (ptyId, cols, rows) => invoke<void>('pty_resize', { ptyId, cols, rows }),
@@ -65,9 +106,25 @@ export function createTauriApi(): SessionsApi {
     ptyForget: (ptyId) => invoke<void>('pty_forget', { ptyId }),
     ptyList: () => invoke<PtyInfo[]>('pty_list'),
     ptySnapshot: (ptyId) => invoke<PtySnapshot>('pty_snapshot', { ptyId }),
-    pickFolder: () => invoke<string | null>('pick_folder'),
+    pickFolder: (startDir) => invoke<string | null>('pick_folder', startDir ? { startDir } : {}),
+    handoffsScan: (folders) => invoke<Handoff[]>('handoffs_scan', { folders }),
+    handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
+    gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
+    gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),
+    openInEditor: (path, line, col, cwd) => invoke<OpenedFile>('open_in_editor', { path, line, col, cwd }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
+    chatOpen: (req) => invoke<void>('chat_open', { ...req }),
+    chatSend: (channelId, uuid, text) => invoke<void>('chat_send', { channelId, uuid, text }),
+    chatInterrupt: (channelId) => invoke<void>('chat_interrupt', { channelId }),
+    chatSetMode: (channelId, mode) => invoke<void>('chat_set_mode', { channelId, mode }),
+    chatSetModel: (channelId, model) => invoke<void>('chat_set_model', { channelId, model }),
+    chatAnswer: (channelId, requestId, result) => invoke<AnswerOutcome>('chat_answer', { channelId, requestId, result }),
+    chatQuery: (channelId, method, args) => invoke<unknown>('chat_query', { channelId, method, args }),
+    chatClose: (channelId) => invoke<void>('chat_close', { channelId }),
+    chatAttach: (channelId) => invoke<ChatSnapshot>('chat_attach', { channelId }),
+    chatsList: () => invoke<ChatListing[]>('chats_list'),
+    onChatEvent: (handler) => subscribe<ChatEnvelope>('chat://event', handler),
     ready: async () => {
       await Promise.all(pending);
     },
@@ -98,4 +155,9 @@ export async function openExternal(url: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Tells the tray how many sessions wait for the operator (`tray_set_waiting`). Nothing outside the desktop app. */
+export async function setTrayWaiting(count: number): Promise<void> {
+  if (inTauri()) await invoke('tray_set_waiting', { count });
 }

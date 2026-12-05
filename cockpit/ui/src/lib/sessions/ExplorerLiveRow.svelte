@@ -1,6 +1,6 @@
 <script lang="ts">
-  // A session that is running: its title; then what it wants, where it is, and the time its cache
-  // has left. It burns only once it has stopped with its cache warm.
+  // A session that is running: its title; then what it wants and where it is; then the time its cache
+  // has left, beside its line where it waits. It burns only once it has stopped with its cache warm.
   import Archive from '@lucide/svelte/icons/archive';
   import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import Columns2 from '@lucide/svelte/icons/columns-2';
@@ -31,7 +31,7 @@
   const place = $derived(store.nameOfFolder(store.folderOf(s.id)));
   const badge = $derived(store.badgeOf(s.id));
   const profile = $derived(badge && displayText(store.profileOf(s.id)?.label ?? ''));
-  const words = $derived(rowWords(s, profile));
+  const words = $derived(rowWords(s, null)); // its badge says the profile
   const waiting = $derived(s.section === 'waiting');
   const urgent = $derived(s.burning && s.phase === 'last');
   const cold = $derived(waiting && s.phase === 'cold');
@@ -76,7 +76,6 @@
   class="live"
   class:waiting
   class:urgent
-  class:approval={waiting && s.need === 'approval'}
   class:cold
   class:selected
   data-row={key}
@@ -96,7 +95,7 @@
   >
     <span class="mark"><StateGlyph glyph={glyphOf(s)} {urgent} /></span>
     <span class="lines">
-      <span class="line">
+      <span class="line first">
         <span class="ui-truncate title" dir="auto">{title}</span>
         {#if waiting && s.elsewhere}<StateGlyph glyph="elsewhere" label="In another window" size={12} />{/if}
         {#if badge}<ProfileBadge {badge} name={profile ?? ''} />{/if}
@@ -110,110 +109,119 @@
         <span class="ui-truncate place" dir="auto">{place}</span>
         {#if words.extra}<span class="ui-truncate extra">{words.extra}</span>{/if}
         {#if s.here}<span class="ui-sr" data-testid="live-mark">Running in this window.</span>{/if}
-        {#if s.phase !== 'none'}
+      </span>
+      {#if s.phase !== 'none'}
+        <span class="time">
+          {#if s.burning}
+            <span class="fuse" data-testid="row-fuse" aria-hidden="true" style:--fuse={s.fraction.toFixed(4)}></span>
+          {:else if cold}
+            <span class="dashes" aria-hidden="true"></span>
+          {/if}
           <span class="ui-count count" class:quiet={!s.burning && !cold} class:ui-solid={solid} data-phase={s.phase} data-testid="cache-readout">
             {#if cold}<Snowflake size={12} aria-hidden="true" />{/if}{cacheWords(s, store.now)}
           </span>
-        {/if}
-      </span>
+        </span>
+      {/if}
     </span>
   </button>
-  {#if s.burning}
-    <span class="fuse" data-testid="row-fuse" aria-hidden="true" style:--fuse={s.fraction.toFixed(4)}></span>
-  {/if}
   <ExplorerActions {actions} {stop} />
 </li>
 
 <style>
   .live {
     position: relative;
+    margin: 0 var(--row-inset);
     list-style: none;
   }
   .main {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--sp-2);
     width: 100%;
     height: var(--row-live-h);
-    padding: 2px var(--sp-2) 0 var(--sp-2);
+    padding: 0 var(--row-pad);
     border: 0;
+    border-radius: var(--radius-row);
     background: transparent;
     text-align: left;
     cursor: pointer;
   }
   .waiting .main {
     height: var(--row-wait-h);
-    padding-top: var(--sp-1);
-  }
-  .approval .main {
-    background: var(--st-waiting-wash);
   }
   .live:hover .main {
-    background: var(--surface-3);
+    background: var(--row-hover);
   }
   .selected .main,
   .selected:hover .main {
-    background: var(--surface-4);
-  }
-  .waiting.urgent .main {
-    background: var(--urgent-wash);
-  }
-  .selected .main::before {
-    content: '';
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 3px;
-    background: var(--fg);
+    background: var(--row-selected);
   }
   .mark {
     flex: none;
+    align-self: flex-start;
     display: inline-flex;
     align-items: center;
-    height: 18px;
+    height: var(--lh-row);
+    margin-top: calc((var(--row-live-h) - var(--lh-row) - var(--lh-row-sm)) / 2);
   }
+  .waiting .mark {
+    margin-top: calc((var(--row-wait-h) - var(--lh-row) - 2 * var(--lh-row-sm)) / 2);
+  }
+  /* The title; what it wants and where; the time. The time has a line to itself where it burns down. */
   .lines {
     flex: 1;
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--sp-2);
   }
   .line {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
-    height: 18px;
+  }
+  .first {
+    grid-column: 1 / -1;
+    height: var(--lh-row);
+    font-size: var(--fs-row);
   }
   .title {
     flex: 1;
     color: var(--fg);
   }
-  .waiting .title {
-    font-weight: 600;
-  }
-  .second {
-    font-size: var(--fs-sm);
+  .live:not(.waiting, .selected) .title {
     color: var(--fg-muted);
   }
-  /* With too little room, the folder gives way first, and what comes after it before that. The
-     shares are far apart, for a fraction of a pixel less already cuts the words. */
-  .why {
-    flex: 0 1 auto;
-    color: var(--fg);
+  .second,
+  .time {
+    height: var(--lh-row-sm);
+    font-size: var(--fs-row-sm);
+    color: var(--fg-muted);
   }
-  .approval .why {
-    font-weight: 600;
+  /* What it wants is there whole, then the folder as far as there is room, and what else there is to
+     say in what is left. Not by shares of one row: a fraction of a pixel less already cuts a name. */
+  .second {
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+    column-gap: 0.35em;
+    justify-content: start;
   }
-  .place {
-    flex: 0 100000 auto;
+  .second:has(.why) {
+    grid-template-columns: auto minmax(0, 1fr);
   }
-  .extra {
-    flex: 0 10000000 auto;
+  .why::after,
+  .place:has(+ .extra)::after {
+    content: ',';
   }
-  .selected .second,
-  .urgent .second {
-    color: var(--fg);
+  .time {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .waiting .time {
+    grid-column: 1 / -1;
   }
   .count {
     display: inline-flex;
@@ -221,28 +229,22 @@
     gap: var(--sp-1);
     margin-left: auto;
   }
-  .waiting .count {
-    font-size: var(--fs-md);
-  }
-  .waiting.cold .count {
-    font-size: var(--fs-sm);
-    font-weight: 400;
+  .count.ui-solid {
+    line-height: var(--lh-row-sm);
   }
   .count.quiet {
-    font-weight: 400;
     color: inherit;
   }
   .fuse {
-    position: absolute;
-    left: calc(var(--sp-2) * 2 + var(--glyph));
-    right: var(--sp-2);
-    bottom: 2px;
-    height: 2px;
-    background: var(--fuse-track);
-    pointer-events: none;
+    flex: 1;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--bar-track);
+    overflow: hidden;
   }
-  .selected .fuse {
-    background: var(--border-strong);
+  .dashes {
+    flex: 1;
+    border-top: 1px dashed var(--border-strong);
   }
   @media (forced-colors: active) {
     .fuse {
@@ -253,12 +255,31 @@
     content: '';
     display: block;
     height: 100%;
-    background: var(--wait-mark);
+    border-radius: inherit;
+    background: var(--bar);
     transform: scaleX(var(--fuse));
     transform-origin: left;
     transition: transform 1s linear;
   }
   .urgent .fuse::after {
     background: var(--urgent);
+  }
+
+  /* Two lines: the time is at the end of the second, and the fuse runs under both. */
+  :global([data-density='compact']) .waiting .time {
+    grid-column: auto;
+  }
+  :global([data-density='compact']) .waiting .mark {
+    margin-top: calc((var(--row-wait-h) - var(--lh-row) - var(--lh-row-sm)) / 2);
+  }
+  :global([data-density='compact']) .dashes {
+    display: none;
+  }
+  :global([data-density='compact']) .fuse {
+    position: absolute;
+    left: calc(var(--row-pad) + var(--glyph) + var(--sp-2));
+    right: var(--row-pad);
+    bottom: 2px;
+    height: 2px;
   }
 </style>

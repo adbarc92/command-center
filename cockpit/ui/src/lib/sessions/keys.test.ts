@@ -17,7 +17,9 @@ describe('the default keys', () => {
   it.each(PLATFORMS)('are chords, no two alike, and none reserved, on %s', (platform) => {
     const map = keyMap({}, platform);
     expect(map.map((b) => b.command.id)).toEqual(COMMANDS.map((c) => c.id));
-    for (const b of map) expect(b.parsed === null, b.command.id).toBe(b.command.id === 'recent' || b.command.id === 'recentBack');
+    // Off macOS, Ctrl+Shift+T is the chat / terminal switch, which shows the conversation where there is no chat.
+    const none = (id: string) => id === 'recent' || id === 'recentBack' || (id === 'toggleView' && platform === 'other');
+    for (const b of map) expect(b.parsed === null, b.command.id).toBe(none(b.command.id));
     expect(clashes(map, platform)).toEqual([]);
   });
 

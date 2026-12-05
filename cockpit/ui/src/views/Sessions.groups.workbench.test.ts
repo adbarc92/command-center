@@ -66,12 +66,13 @@ describe('the context strip and the seam', () => {
     expect(count.className).toContain('ui-solid');
     expect(document.querySelectorAll('.ui-solid')).toHaveLength(1);
     const line = document.querySelector('[data-testid="context-strip"]')!;
-    expect(line.textContent).toContain('of 5 minutes, estimated');
-    expect(line.textContent).toContain('claude-test');
+    // What explains it, and what does not change, is in tooltips and in Details.
+    expect(line.textContent).not.toMatch(/of 5 minutes|estimated|claude-test|Claude Code/);
+    expect(count.parentElement!.title).toMatch(/^Of 5 minutes\. An estimate/);
+    expect(strip().getByTestId('strip-facts').title).toBe('Model: claude-test\nProfile: Claude Code');
     expect(line.textContent).toContain('50k context');
     expect(line.textContent).toContain('$1.25');
     expect([seam().dataset.kind, seam().dataset.phase]).toEqual(['burn', 'last']);
-    expect(seam().querySelectorAll('u')).toHaveLength(4); // minutes
   });
 
   it('do not count down a session that is working, and say so quietly', async () => {
@@ -86,13 +87,13 @@ describe('the context strip and the seam', () => {
     expect(strip().queryByRole('button', { name: 'Set aside' })).toBeNull();
   });
 
-  it('dash the seam of a cold one, and say what the next message re-sends', async () => {
+  it('dash the seam of a cold one, and say what the next message re-sends in its tooltip', async () => {
     await mount();
     await open('cold');
     expect(seam().dataset.kind).toBe('cold');
     const text = document.querySelector('[data-testid="context-strip"]')!.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('cold 30 min ago');
-    expect(text).toContain('next message re-sends 80k tokens at full price');
+    expect(text).not.toContain('re-sends');
     expect(strip().getByTestId('strip-cache').parentElement!.title).toContain('The next message re-sends 80k tokens at full price.');
   });
 
@@ -101,8 +102,7 @@ describe('the context strip and the seam', () => {
     await open('else');
     const text = document.querySelector('[data-testid="context-strip"]')!.textContent!;
     expect(text).toContain('Working, in another window');
-    expect(text).toContain('No cache data');
-    expect(text).not.toMatch(/\$|null|NaN/);
+    expect(text).not.toMatch(/\$|null|NaN|cache/i);
     expect(strip().queryByTestId('strip-cache')).toBeNull();
     expect(strip().queryByRole('button', { name: /^End/ })).toBeNull(); // not ours to end
     await open('past');
@@ -125,9 +125,10 @@ describe('the context strip and the seam', () => {
     await mount();
     await open('ask');
     const names = strip().getAllByRole('button').map((b) => [b.textContent!.replace(/\s+/g, ' ').trim(), b.title]);
-    expect(names.map(([n]) => n)).toEqual(['Set aside', 'Details', 'End session']);
+    expect(names.map(([n]) => n)).toEqual(['Show conversation', 'Set aside', 'Details', 'Changes', 'End session']);
     for (const [, title] of names) expect(title).not.toBe('');
-    expect(names[1][1]).toBe(`Details (${store().prefs.chord('details')})`);
+    expect(names[2][1]).toBe(`Details (${store().prefs.chord('details')})`);
+    expect(names[3][1]).toBe(`See what changed since the last commit (${store().prefs.chord('changes')})`);
   });
 
   it('show a hostile branch, model and profile with nothing hidden in them', async () => {
@@ -137,7 +138,46 @@ describe('the context strip and the seam', () => {
     const line = document.querySelector('[data-testid="context-strip"]')!;
     const seen = [line, ...line.querySelectorAll('*')].flatMap((el) => [el.textContent, el.getAttribute('title')]).join('|');
     expect(seen).not.toContain('\u202e');
-    expect(line.textContent!.split('a\\u{202e}b')).toHaveLength(4);
+    expect(line.textContent!.split('a\\u{202e}b')).toHaveLength(3); // the folder and the branch
+    expect(strip().getByTestId('strip-facts').title).toContain('Model: a\\u{202e}b');
+  });
+});
+
+describe('the head of a group', () => {
+  const tabRow = () => document.querySelector<HTMLElement>('[data-testid="group"][data-focused="true"] [data-testid="tab-strip"]')!;
+
+  it('has the title of its one session where the tabs would be, and says it once', async () => {
+    await mount();
+    await openKept('turn');
+    expect(tabRow().dataset.single).toBe('true');
+    expect(within(tabRow()).getByRole('tab', { name: 'Has finished' })).toBeTruthy();
+    expect(strip().queryByTestId('strip-title')).toBeNull();
+    // It is still a tab: it can be closed, and the keyboard goes to it.
+    expect(within(tabRow()).getByRole('button', { name: 'Close Has finished' })).toBeTruthy();
+  });
+
+  it('has tabs when there are more, and the title of the one in front under them', async () => {
+    await mount();
+    await openKept('turn');
+    await openKept('busy');
+    expect(tabRow().dataset.single).toBe('false');
+    expect(strip().getByTestId('strip-title').textContent).toBe('Is busy');
+    expect(strip().getByTestId('strip-title').getAttribute('dir')).toBe('auto');
+    await click(within(tab('turn')).getByRole('tab'));
+    expect(strip().getByTestId('strip-title').textContent).toBe('Has finished');
+    store().closeTab('s:busy', { pointer: true });
+    await waitFor(() => expect(tabRow().dataset.single).toBe('true'));
+    expect(strip().queryByTestId('strip-title')).toBeNull();
+  });
+
+  it('is the same for each group by itself', async () => {
+    await mount();
+    await openKept('turn');
+    await openKept('busy');
+    store().openToSide('s:busy', { pointer: true });
+    await settle();
+    expect(screen.getAllByTestId('tab-strip').map((el) => el.dataset.single)).toEqual(['true', 'true']);
+    expect(screen.queryByTestId('strip-title')).toBeNull();
   });
 });
 
@@ -628,7 +668,7 @@ describe('a session in another window', () => {
     const entry = (n: number) => ({ uuid: `u${n}`, timestampMs: T0, role: 'assistant' as const, model: null, blocks: [{ kind: 'text' as const, text: `m${n}` }] });
     api.transcripts.else = [entry(1)];
     await open('else');
-    const transcript = await screen.findByTestId('transcript');
+    const transcript = await screen.findByTestId('conversation');
     expect(within(transcript).getByText('Read only')).toBeTruthy();
     const follow = within(transcript).getByRole('button', { name: 'Follow' });
     expect(follow.getAttribute('aria-pressed')).toBe('true');
@@ -636,21 +676,28 @@ describe('a session in another window', () => {
     expect(within(transcript).queryByRole('button', { name: 'Resume' })).toBeNull();
     expect(strip().getByRole('button', { name: 'Resume' }).className).not.toContain('primary');
 
-    const list = transcript.querySelector<HTMLElement>('.entries')!;
-    await waitFor(() => expect(within(transcript).getAllByTestId('entry')).toHaveLength(1));
-    const height = () => 500 + 500 * list.querySelectorAll('.entry').length;
+    const list = within(transcript).getByRole('region', { name: 'Conversation' });
+    await waitFor(() => expect(within(transcript).getAllByTestId('prose')).toHaveLength(1));
+    const height = () => 500 + 500 * list.querySelectorAll('[data-testid="prose"]').length;
+    const talk = transcript.querySelector<HTMLElement>('.talk')!;
+    talk.getBoundingClientRect = () => ({ top: -list.scrollTop, bottom: height() - list.scrollTop }) as DOMRect;
     Object.defineProperty(list, 'scrollHeight', { get: height });
     Object.defineProperty(list, 'clientHeight', { get: () => 300 });
+    // Reads are at least two seconds apart.
+    const real = performance.now.bind(performance);
+    let skipped = 0;
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => real() + skipped);
     const grow = async (n: number) => {
+      skipped += 2000;
       api.transcripts.else = [...api.transcripts.else, entry(n)];
       api.sessions = api.sessions.map((s) => (s.id === 'else' ? { ...s, fileMtimeMs: clock.now(), lastActivityMs: clock.now() } : s));
       clock.advance(3000);
-      await waitFor(() => expect(within(transcript).getAllByTestId('entry')).toHaveLength(n));
+      await waitFor(() => expect(within(transcript).getAllByTestId('prose')).toHaveLength(n));
       await settle();
     };
     list.scrollTop = 700;
     await grow(2);
-    expect(list.scrollTop).toBe(height());
+    expect(list.scrollTop).toBe(height() - 300);
 
     // Scrolling away stops it; Follow goes to the end and stays.
     list.scrollTop = 100;
@@ -660,18 +707,18 @@ describe('a session in another window', () => {
     expect(list.scrollTop).toBe(100);
     await click(follow);
     expect(follow.getAttribute('aria-pressed')).toBe('true');
-    expect(list.scrollTop).toBe(height());
-    list.scrollTop = height() - 300;
+    expect(list.scrollTop).toBe(height() - 300);
     await click(follow); // off, at the end: what comes stays below
     const left = list.scrollTop;
     await grow(4);
     expect(list.scrollTop).toBe(left);
+    time.mockRestore();
   });
 
   it('a past one has no Follow', async () => {
     await mount();
     await openKept('past');
-    expect(within(await screen.findByTestId('transcript')).queryByRole('button', { name: 'Follow' })).toBeNull();
+    expect(within(await screen.findByTestId('conversation')).queryByRole('button', { name: 'Follow' })).toBeNull();
   });
 });
 

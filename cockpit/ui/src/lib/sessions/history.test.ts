@@ -127,7 +127,7 @@ describe('the History view', () => {
     await waitFor(() => expect(screen.queryByTestId('history')).toBeNull());
     expect(workbench.store!.previewTab).toBe('s:codex');
     // Nothing to type into there: the keyboard is on its tab.
-    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
+    await waitFor(() => expect(document.activeElement?.matches('[data-shown="true"] [data-conversation-scroll]')).toBe(true));
   });
 
   it('holds the keys of a terminal that Enter goes to, and not of one that is clicked', async () => {

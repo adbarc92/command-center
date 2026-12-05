@@ -34,9 +34,27 @@ pub struct AppConfig {
     pub profiles: Vec<LaunchProfile>,
     pub default_profile_id: String,
     pub ui: Map<String, Value>,
+    /// What opens a file named in the app (`open_in_editor`). None until the operator chooses.
+    /// A custom editor is set by editing the file by hand, so a mistake in it is likely: it reads
+    /// as none chosen, rather than making the whole config unreadable.
+    #[serde(
+        default,
+        deserialize_with = "lenient_editor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub editor: Option<crate::editor::EditorSetting>,
     /// Fields this build does not know, kept so a round trip does not lose them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// `editor` as written, or None when it is not an editor setting.
+fn lenient_editor<'de, D>(deserializer: D) -> Result<Option<crate::editor::EditorSetting>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -90,6 +108,7 @@ impl Default for AppConfig {
             ],
             default_profile_id: "claude".into(),
             ui: Map::new(),
+            editor: None,
             extra: Map::new(),
         }
     }
@@ -242,7 +261,12 @@ pub async fn config_get(
     app: AppHandle,
     store: tauri::State<'_, ConfigStore>,
 ) -> Result<AppConfig, String> {
-    let dir = config_dir(&app)?;
+    load(&app, &store)
+}
+
+/// The saved config, read as `config_get` reads it. For commands that act on a setting.
+pub fn load(app: &AppHandle, store: &ConfigStore) -> Result<AppConfig, String> {
+    let dir = config_dir(app)?;
     let _reading = store.write_lock.lock().unwrap();
     load_from(&dir)
 }
@@ -259,21 +283,30 @@ pub async fn config_set(
     save_to(&dir, &config)
 }
 
-/// `pick_folder {} -> string | null` — a native folder picker; the chosen path with forward
-/// slashes, or null when the operator cancels.
+/// `pick_folder { startDir? } -> string | null` — a native folder picker, opened in `startDir`
+/// when that is a folder; the chosen path with forward slashes, or null when the operator cancels.
 #[tauri::command]
-pub async fn pick_folder(window: tauri::Window) -> Result<Option<String>, String> {
+pub async fn pick_folder(
+    window: tauri::Window,
+    start_dir: Option<String>,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
     // An async command runs on a worker, which is where the plugin's blocking API must be
     // called from: the dialog itself is shown on the main thread and this waits for it.
-    let picked = window
+    let mut dialog = window
         .app_handle()
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("Choose a project folder")
-        .blocking_pick_folder();
+        .set_title("Choose a project folder");
+    if let Some(dir) = start_dir
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+    {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = dialog.blocking_pick_folder();
     Ok(picked
         .and_then(|path| path.into_path().ok())
         .map(|path| crate::sessions::normalise_dir(&path.to_string_lossy())))
@@ -478,6 +511,20 @@ mod tests {
         assert_eq!(on_disk["workspaces"][0]["hidden"], false);
         assert_eq!(on_disk["profiles"][0]["env"]["A"], "b");
         assert_eq!(on_disk["ui"]["sidebarWidth"], 320);
+        assert!(
+            on_disk.get("editor").is_none(),
+            "no editor until one is chosen"
+        );
+
+        config.editor = Some(crate::editor::EditorSetting {
+            preset: "notepadpp".into(),
+            ..Default::default()
+        });
+        save_to(&dir, &config).unwrap();
+        assert_eq!(load_from(&dir).unwrap(), config);
+        let on_disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(on_disk["editor"]["preset"], "notepadpp");
     }
 
     #[test]
@@ -513,6 +560,33 @@ mod tests {
         // An empty object is every default.
         fs::write(dir.join(FILE_NAME), "{}").unwrap();
         assert_eq!(load_from(&dir).unwrap(), defaults);
+    }
+
+    #[test]
+    fn a_hand_edited_editor_with_a_mistake_in_it_spoils_only_itself() {
+        let dir = tmp();
+        for editor in [
+            json!({ "preset": "custom", "program": "zed", "args": "{path}" }),
+            json!({ "preset": null }),
+            json!("vscode"),
+            json!(null),
+            json!([1, 2]),
+        ] {
+            let text = json!({ "defaultProfileId": "codex", "editor": editor }).to_string();
+            fs::write(dir.join(FILE_NAME), &text).unwrap();
+            let config = load_from(&dir).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(config.default_profile_id, "codex", "{text}");
+            assert_eq!(config.editor, None, "{text}: as if none were chosen");
+        }
+        // One without mistakes is read as written.
+        fs::write(
+            dir.join(FILE_NAME),
+            r#"{ "editor": { "preset": "custom", "program": "zed", "args": ["{path}"] } }"#,
+        )
+        .unwrap();
+        let editor = load_from(&dir).unwrap().editor.unwrap();
+        assert_eq!(editor.program, "zed");
+        assert_eq!(editor.args, ["{path}"]);
     }
 
     #[test]

@@ -140,8 +140,8 @@ describe('Next, Return and the approval guard', () => {
     expect(workbench.can('return')).toBe(true);
     await chord('H', 'KeyH');
     expect(workbench.store!.selectedTab).toBe('s:past');
-    // Nothing to type into there: the keyboard is on its tab.
-    await waitFor(() => expect(document.activeElement?.getAttribute('role')).toBe('tab'));
+    // Nothing to type into there: the keyboard scrolls the conversation.
+    await waitFor(() => expect(document.activeElement?.matches('[data-shown="true"] [data-conversation-scroll]')).toBe(true));
   });
 
   it('a click on the terminal releases it, and does not reach the program', async () => {

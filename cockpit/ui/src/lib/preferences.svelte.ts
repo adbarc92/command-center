@@ -1,13 +1,34 @@
-// What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, which
-// keyboard jumps are held, and the keys. A view over the one config store, so every instance made
-// over the same store sees the same values; nothing is cached.
+// What the operator chose for the app as a whole, kept under `config.ui.workbench`: the theme, the
+// colours, how much room things take, which keyboard jumps are held, the keys, how Claude sessions
+// show, the mode and the folder they start in, and notifications. A view over the one config store, so every
+// instance made over the same store sees the same values; nothing is cached.
 
+import type { PermissionMode } from './sessions/chat-types';
 import { GUARD_MODES, type GuardMode } from './sessions/guard';
 import { keyMap, platformOf, readKeyPrefs, type Binding, type CommandId, type KeyPref, type KeyPrefs, type Platform } from './sessions/keys';
+import { clampFontSize, type ZoomStep } from './sessions/terminal';
 import type { AppConfig } from './sessions/types';
 
 export type ThemeChoice = 'system' | 'dark' | 'light';
 export const THEME_CHOICES: readonly ThemeChoice[] = ['system', 'dark', 'light'];
+
+/** The colours, each in the dark and in the light (see app.css). The first is the default. */
+export const PALETTES = ['ink', 'graphite', 'mono', 'midnight', 'plum', 'slate', 'teal'] as const;
+export type Palette = (typeof PALETTES)[number];
+export const DEFAULT_PALETTE: Palette = PALETTES[0];
+
+export type Density = 'comfortable' | 'compact';
+export const DENSITIES: readonly Density[] = ['comfortable', 'compact'];
+
+/**
+ * How a Claude session shows: as a chat, or in its terminal. Where a session cannot be a chat, `chat`
+ * shows its conversation first, as the setting it replaces (`openIn: 'conversation'`) did.
+ */
+export type ShowAs = 'chat' | 'terminal';
+export const SHOW_AS: readonly ShowAs[] = ['chat', 'terminal'];
+
+/** The permission mode a chat starts in. */
+export const START_MODES: readonly PermissionMode[] = ['auto', 'plan', 'default', 'acceptEdits'];
 
 /** The part of the app's config store that preferences need. */
 export interface PreferencesPort {
@@ -26,6 +47,8 @@ function oneOf<T extends string>(value: unknown, choices: readonly T[], fallback
   return choices.find((c) => c === value) ?? fallback;
 }
 
+const flag = (value: unknown, fallback: boolean): boolean => (typeof value === 'boolean' ? value : fallback);
+
 export class Preferences {
   #config: PreferencesPort;
   readonly platform: Platform;
@@ -38,16 +61,68 @@ export class Preferences {
   readonly #saved = $derived.by(() => saved(this.#config.value));
 
   readonly theme: ThemeChoice = $derived.by(() => oneOf(this.#saved.theme, THEME_CHOICES, 'system'));
+  readonly palette: Palette = $derived.by(() => oneOf(this.#saved.palette, PALETTES, DEFAULT_PALETTE));
+  readonly density: Density = $derived.by(() => oneOf(this.#saved.density, DENSITIES, 'comfortable'));
   readonly guard: GuardMode = $derived.by(() => oneOf(this.#saved.guard, GUARD_MODES, 'approval'));
+  readonly showAs: ShowAs = $derived.by(() => {
+    const { showAs, openIn } = this.#saved;
+    return oneOf(showAs, SHOW_AS, openIn === 'terminal' ? 'terminal' : 'chat');
+  });
+  readonly startMode: PermissionMode = $derived.by(() => oneOf(this.#saved.startMode, START_MODES, 'auto'));
+  /** Where a new session starts when nothing more specific says, and where Browse opens. '' for none. */
+  readonly defaultFolder: string = $derived.by(() => (typeof this.#saved.defaultFolder === 'string' ? this.#saved.defaultFolder : ''));
   readonly keyPrefs: KeyPrefs = $derived.by(() => readKeyPrefs(this.#saved.keys));
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
+  /** Tell the operator, outside the window, when a session starts waiting for them. */
+  readonly notifications: boolean = $derived.by(() => flag(this.#saved.notifications, true));
+  /** Only while the window does not have the focus; otherwise also for a session out of sight. */
+  readonly notifyOnlyInBackground: boolean = $derived.by(() => flag(this.#saved.notifyOnlyInBackground, true));
+  /** The terminals' font size in pixels, as zoomed to; null for the look's own. */
+  readonly terminalFontSize: number | null = $derived.by(() => {
+    const px = this.#saved.terminalFontSize;
+    return typeof px === 'number' && Number.isFinite(px) ? clampFontSize(px) : null;
+  });
+
+  /** Bigger (1) or smaller (-1) than now, or back to the look's own `themed` size (0). */
+  zoomTerminal(step: ZoomStep, themed: number): void {
+    const now = this.terminalFontSize ?? themed;
+    this.#set({ terminalFontSize: step === 0 ? undefined : clampFontSize(now + step) });
+  }
 
   setTheme(theme: ThemeChoice): void {
     this.#set({ theme });
   }
 
+  setPalette(palette: Palette): void {
+    this.#set({ palette });
+  }
+
+  setDensity(density: Density): void {
+    this.#set({ density });
+  }
+
   setGuard(guard: GuardMode): void {
     this.#set({ guard });
+  }
+
+  setShowAs(showAs: ShowAs): void {
+    this.#set({ showAs });
+  }
+
+  setStartMode(startMode: PermissionMode): void {
+    this.#set({ startMode });
+  }
+
+  setDefaultFolder(path: string): void {
+    this.#set({ defaultFolder: path.trim() || undefined });
+  }
+
+  setNotifications(notifications: boolean): void {
+    this.#set({ notifications });
+  }
+
+  setNotifyOnlyInBackground(notifyOnlyInBackground: boolean): void {
+    this.#set({ notifyOnlyInBackground });
   }
 
   setKey(id: CommandId, change: KeyPref): void {

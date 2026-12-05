@@ -191,3 +191,44 @@ describe('New session: choosing a folder and a profile', () => {
     expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ profileId: 'shell', sessionId: null });
   });
 });
+
+describe('New session: the default folder from Settings', () => {
+  async function dialog({ folder, defaultFolder }: { folder?: string; defaultFolder?: string } = {}) {
+    const api = fakeApi({ sessions: [summary({ id: 's0', projectDir: 'C:/work/recent' })] });
+    const { store: config } = memoryConfig(defaultFolder === undefined ? {} : { ui: { workbench: { defaultFolder } } });
+    const store = new SessionsStore({ api, clock: new FakeClock(), config });
+    await store.start();
+    render(NewSessionDialog, { props: { store, folder, onclose: vi.fn() } });
+    return { api };
+  }
+  const where = () => screen.getByRole('dialog').querySelector('.path')?.textContent?.trim();
+
+  it('starts there when no folder is passed in and nothing is selected', async () => {
+    await dialog({ defaultFolder: 'E:/Projects' });
+    expect(where()).toBe('E:/Projects');
+  });
+
+  it('a folder passed in wins over it', async () => {
+    await dialog({ folder: 'C:/work/recent', defaultFolder: 'E:/Projects' });
+    expect(where()).toBe('C:/work/recent');
+  });
+
+  it('without one, the most recent folder is chosen as before', async () => {
+    await dialog();
+    expect(where()).toBe('C:/work/recent');
+  });
+
+  it('Browse opens in it', async () => {
+    const { api } = await dialog({ folder: 'C:/work/recent', defaultFolder: 'E:/Projects' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Browse…' }));
+    await settle();
+    expect(api.callsTo('pickFolder')).toEqual([['E:/Projects']]);
+  });
+
+  it('Browse opens where the system chooses when there is none', async () => {
+    const { api } = await dialog();
+    await fireEvent.click(screen.getByRole('button', { name: 'Browse…' }));
+    await settle();
+    expect(api.callsTo('pickFolder')).toEqual([[undefined]]);
+  });
+});

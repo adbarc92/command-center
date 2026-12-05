@@ -182,8 +182,8 @@ describe('Sessions view: where the keyboard goes', () => {
     await waitFor(() => expect(focusedPane()).toBe('p-live'));
     await chord('Tab', 'Tab', { ctrlKey: true });
     await waitFor(() => expect(selected()).toBe(0));
-    // Nothing to type into there: the keyboard is on its tab, not lost with the hidden terminal.
-    await waitFor(() => expect(document.activeElement).toBe(within(tabs()[0]).getByRole('tab')));
+    // Nothing to type into there: the keyboard scrolls the conversation, and is not lost with the hidden terminal.
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector('[data-shown="true"] [data-conversation-scroll]')));
     await chord('Tab', 'Tab');
     await waitFor(() => expect(focusedPane()).toBe('p-live'));
     await chord('Tab', 'Tab');

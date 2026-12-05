@@ -1,74 +1,212 @@
-/* Command Center: design tokens and shared primitives.
+/* Vantage: design tokens and shared primitives.
 
-   The interface is a workbench whose unit is the session: one explorer, tabs in up to three groups,
-   a context strip over each terminal, a status bar. These rules hold everywhere:
-     1. Chrome is mid graphite above a darker terminal, so the terminal is the well. Hue appears only
-        for a session's state, its cache, the focus ring and errors, and never alone: every state
-        also has a shape (StateGlyph) and words.
-     2. Amber is "waiting on you" and nothing else. --urgent is the last stretch of a cache. --cold
-        goes with a dashed line or a flake.
-     3. One solid fill on the whole screen, `.ui-solid`, on the session that goes cold next
-        (`store.solid` says where). The seam over a terminal is the only prominent fuse.
-     4. Time left reads "17m left", time since "3 h ago". Never a bare number.
+   The interface is a place to read what agents did and to answer them. Its unit is the session: one
+   explorer, tabs in up to three groups, a head over each conversation or terminal, a status bar.
+   These rules hold everywhere:
+     1. One sheet on one ground. The sheet (--surface-0) is what is read or typed in; the ground
+        (--surface-1) holds the top bar, the explorer and the status bar, without lines between them.
+        A line or a box is drawn only where it separates or raises something.
+     2. One accent: the primary action, focus, what is working, and the time left as a line. Amber is
+        the mark that says it is the operator's turn, and nothing else. --urgent is the last stretch of
+        a cache. --cold goes with a dashed line or a flake. No state is said by colour alone: each has a
+        shape (StateGlyph) and words.
+     3. One urgent fill on the whole screen, `.ui-solid`, on the session that goes cold next
+        (`store.solid` says where). The seam over a session is the only prominent fuse.
+     4. Quiet: facts are ordinary muted text, and only a title is heavier. What does not change while one
+        works is in Details or a tooltip. Time left reads "17m left", time since "3 h ago".
      5. Sentence case, tabular numerals for anything that counts, monospace only for terminals,
-        paths, code and badges. Panes, rows and tabs are square, because they tile; what floats or
-        takes input is rounded.
+        paths, code, key names and badges. What can be pressed or typed in is rounded; a card is
+        rounder than a row, and a row than a button in it.
 
-   Dark is the default. Light follows the system, or `data-theme` on the root: the two light blocks
-   must stay the same (app.css.test.ts checks that, and the contrast of both themes).
+   A palette is fourteen colours for each mode, in the dark (--d-) and in the light (--l-): `data-palette`
+   on the root names it. Everything else is made of those, once, in the rule under them; only that rule
+   and the two light ones use them. Dark is the default. Light follows the system, or `data-theme` on
+   the root: the two light rules must stay the same. An element with `data-palette` has that palette's
+   tokens, whatever the root's: a sample of it. app.css.test.ts works out the contrast of every palette.
+
+   Comfortable is the default; `data-density='compact'` on the root has the smaller sizes, and changes
+   no colours. A terminal's text has its own size, which neither changes.
 
    Components style themselves with these tokens and the `ui-` classes below. A component that
    needs a colour or size not listed here adds a token here; it does not hard-code one. */
 
-:root {
+/* Ink and iris: the default, so it needs no name on the root. */
+:root,
+[data-palette='ink'] {
+  --d-app: #15161f; --d-side: #0f1018; --d-card: #1f2130; --d-hover: #282b3c; --d-line: #303448;
+  --d-ink: #ebecf6; --d-ink2: #b2b5cb; --d-ink3: #979bb5;
+  --d-accent: #ada3ff; --d-on-accent: #1a1440; --d-select: #ada3ff38;
+  --d-wait: #f2c06c; --d-wait-soft: #3a3022; --d-code: #191b27;
+
+  --l-app: #fafafd; --l-side: #f0f0f8; --l-card: #ffffff; --l-hover: #e5e5f2; --l-line: #dadaea;
+  --l-ink: #191a26; --l-ink2: #4c4e66; --l-ink3: #62647e;
+  --l-accent: #5344c4; --l-on-accent: #ffffff; --l-select: #5344c430;
+  --l-wait: #8a5200; --l-wait-soft: #fcefd8; --l-code: #f2f2f9;
+}
+
+/* Graphite and blue. */
+[data-palette='graphite'] {
+  --d-app: #17181b; --d-side: #111214; --d-card: #212327; --d-hover: #2a2d32; --d-line: #31353b;
+  --d-ink: #eceef1; --d-ink2: #b3b8c0; --d-ink3: #979da7;
+  --d-accent: #82aaff; --d-on-accent: #0b1a38; --d-select: #82aaff38;
+  --d-wait: #f0bd6a; --d-wait-soft: #38301f; --d-code: #1b1d20;
+
+  --l-app: #fbfbfc; --l-side: #f1f2f4; --l-card: #ffffff; --l-hover: #e6e8ec; --l-line: #dcdfe4;
+  --l-ink: #1a1c20; --l-ink2: #4d535c; --l-ink3: #626973;
+  --l-accent: #2459c9; --l-on-accent: #ffffff; --l-select: #2459c930;
+  --l-wait: #8a5200; --l-wait-soft: #fcefd8; --l-code: #f3f4f6;
+}
+
+/* Black and white. */
+[data-palette='mono'] {
+  --d-app: #141414; --d-side: #0e0e0e; --d-card: #1e1e1e; --d-hover: #282828; --d-line: #303030;
+  --d-ink: #f2f2f2; --d-ink2: #b5b5b5; --d-ink3: #999999;
+  --d-accent: #f2f2f2; --d-on-accent: #141414; --d-select: #f2f2f238;
+  --d-wait: #f0bd6a; --d-wait-soft: #372e1f; --d-code: #191919;
+
+  --l-app: #fcfcfc; --l-side: #f2f2f2; --l-card: #ffffff; --l-hover: #e7e7e7; --l-line: #dddddd;
+  --l-ink: #161616; --l-ink2: #505050; --l-ink3: #656565;
+  --l-accent: #161616; --l-on-accent: #ffffff; --l-select: #16161630;
+  --l-wait: #8a5200; --l-wait-soft: #fcefd8; --l-code: #f4f4f4;
+}
+
+/* Midnight. */
+[data-palette='midnight'] {
+  --d-app: #101a2b; --d-side: #0b1322; --d-card: #18253a; --d-hover: #21304a; --d-line: #2a3a55;
+  --d-ink: #e8eff9; --d-ink2: #adbcd2; --d-ink3: #91a3be;
+  --d-accent: #6cc7f5; --d-on-accent: #04202f; --d-select: #6cc7f538;
+  --d-wait: #f3c06a; --d-wait-soft: #37301f; --d-code: #132034;
+
+  --l-app: #f8fbff; --l-side: #eaf1fa; --l-card: #ffffff; --l-hover: #dde8f5; --l-line: #d0deee;
+  --l-ink: #11203a; --l-ink2: #44556f; --l-ink3: #596b86;
+  --l-accent: #0b659a; --l-on-accent: #ffffff; --l-select: #0b659a30;
+  --l-wait: #8a5200; --l-wait-soft: #fcefd8; --l-code: #eff5fb;
+}
+
+/* Plum and rose. */
+[data-palette='plum'] {
+  --d-app: #1b161d; --d-side: #141016; --d-card: #271f2a; --d-hover: #312735; --d-line: #3a2f3f;
+  --d-ink: #f2ebf3; --d-ink2: #c0b2c3; --d-ink3: #a697aa;
+  --d-accent: #f29bbd; --d-on-accent: #3a0f22; --d-select: #f29bbd38;
+  --d-wait: #f2bf6d; --d-wait-soft: #3a2d1e; --d-code: #201a23;
+
+  --l-app: #fdfafc; --l-side: #f5eff4; --l-card: #ffffff; --l-hover: #ebe2ea; --l-line: #e1d6e0;
+  --l-ink: #241a26; --l-ink2: #5a4b5d; --l-ink3: #706073;
+  --l-accent: #a32a5f; --l-on-accent: #ffffff; --l-select: #a32a5f30;
+  --l-wait: #8a5200; --l-wait-soft: #fcefd8; --l-code: #f6f0f5;
+}
+
+/* Slate and lime. */
+[data-palette='slate'] {
+  --d-app: #181d22; --d-side: #12161a; --d-card: #222930; --d-hover: #2b343d; --d-line: #333d47;
+  --d-ink: #eaf0f4; --d-ink2: #b0bcc6; --d-ink3: #94a2ae;
+  --d-accent: #b7d968; --d-on-accent: #1b2606; --d-select: #b7d96838;
+  --d-wait: #f2b866; --d-wait-soft: #3a2e1e; --d-code: #1c2228;
+
+  --l-app: #fafbfc; --l-side: #eef1f4; --l-card: #ffffff; --l-hover: #e2e7ec; --l-line: #d7dee4;
+  --l-ink: #182028; --l-ink2: #4a5763; --l-ink3: #5e6c79;
+  --l-accent: #4a6a0a; --l-on-accent: #ffffff; --l-select: #4a6a0a30;
+  --l-wait: #8f4d00; --l-wait-soft: #fdeedb; --l-code: #f1f4f6;
+}
+
+/* Green and teal. */
+[data-palette='teal'] {
+  --d-app: #171d1b; --d-side: #131917; --d-card: #202826; --d-hover: #26302d; --d-line: #2c3734;
+  --d-ink: #e7eeeb; --d-ink2: #aab8b2; --d-ink3: #93a29c;
+  --d-accent: #6fcbb8; --d-on-accent: #0c211c; --d-select: #6fcbb838;
+  --d-wait: #f0bd6a; --d-wait-soft: #3a2e18; --d-code: #1a211f;
+
+  --l-app: #f7f9f8; --l-side: #eff3f1; --l-card: #ffffff; --l-hover: #e4ebe8; --l-line: #dce4e0;
+  --l-ink: #1c2623; --l-ink2: #52605b; --l-ink3: #64726d;
+  --l-accent: #1c6f62; --l-on-accent: #ffffff; --l-select: #1c6f6230;
+  --l-wait: #955a08; --l-wait-soft: #fbeed6; --l-code: #f1f5f3;
+}
+
+/* What the colours are for. A terminal reads its own from here, so those are plain, not mixed. */
+:root,
+[data-palette] {
   /* Surfaces. */
-  --surface-0: #1a1e22; /* the well: terminal, transcript, inputs */
-  --surface-1: #262b30; /* chrome: explorer, status bar */
-  --surface-2: #2d3339; /* top bar, tab strip, popovers */
-  --surface-3: #343b42; /* hover */
-  --surface-4: #3b444c; /* selected, pressed */
-  --border: #3c444c;
-  --border-strong: #74808a; /* the edge of a control */
+  --surface-0: var(--d-app); /* the sheet: conversation, terminal, inputs */
+  --surface-1: var(--d-side); /* the ground: top bar, explorer, status bar */
+  --surface-2: var(--d-card); /* what is raised or floats: cards, popovers */
+  --surface-3: var(--d-hover); /* hover */
+  --surface-4: color-mix(in srgb, var(--surface-3) 94%, var(--fg)); /* selected, pressed */
+  --border: var(--d-line);
+  --border-strong: color-mix(in srgb, var(--d-ink3) 82%, var(--surface-0)); /* the edge of a control */
+
+  /* Rows of a list on the ground. */
+  --row-hover: color-mix(in srgb, var(--surface-3) 60%, var(--surface-1));
+  --row-selected: var(--surface-3);
 
   /* Text. */
-  --fg: #e2e6e9;
-  --fg-muted: #bac3cb;
-  --fg-subtle: #b0b9c1;
-  --fg-faint: #7b868f; /* disabled, and nothing else */
+  --fg: var(--d-ink);
+  --fg-muted: var(--d-ink2);
+  --fg-subtle: color-mix(in srgb, var(--d-ink3) 25%, var(--fg-muted));
+  --fg-faint: color-mix(in srgb, var(--d-ink3) 70%, var(--surface-0)); /* disabled, and nothing else */
 
-  /* Focus, selection and links. */
-  --accent: #86b6f6;
-  --accent-contrast: #0e1826; /* text on an accent fill */
-  --accent-wash: rgba(134, 182, 246, 0.2);
-  --btn: #dfe4e8; /* the one primary action */
-  --btn-ink: #1a1e22;
-  --btn-hover: #f3f6f8;
+  /* The accent: focus, selection, the one primary action. */
+  --accent: var(--d-accent);
+  --accent-contrast: var(--d-on-accent); /* text on an accent fill */
+  --accent-wash: color-mix(in srgb, var(--accent) 18%, transparent);
+  --terminal-selection: var(--d-select);
+  --btn: var(--accent);
+  --btn-ink: var(--accent-contrast);
+  --btn-hover: color-mix(in srgb, var(--accent) 88%, var(--surface-0));
+  --btn-soft: color-mix(in srgb, var(--surface-3) 75%, var(--surface-0)); /* a secondary one */
+  --btn-soft-hover: color-mix(in srgb, var(--surface-3) 96%, var(--fg));
 
   /* Session state. */
-  --st-working: #86c9ac;
-  --st-waiting: #e9b350; /* waiting on the operator: text */
-  --st-idle: #b0b9c1;
-  --st-ok: #86c9ac;
-  --st-error: #ffa8a2;
-  --st-working-wash: #2a3d37;
-  --st-waiting-wash: #37342c;
-  --st-error-wash: #42292b;
-  --st-ok-wash: #2a3d37;
-  --wait-mark: #e9b350; /* the same, for shapes: glyphs, dots, the fuse */
-  --urgent: #ff9878; /* the last stretch */
-  --urgent-ink: #24100a; /* text on an urgent fill */
-  --urgent-wash: #452f2b;
-  --cold: #a9bdd3;
-  --fuse-track: #3c444c;
+  --st-working: var(--accent);
+  --st-ok: var(--accent);
+  --st-idle: var(--fg-subtle);
+  --st-waiting: var(--d-wait); /* waiting on the operator: text */
+  --st-error: #ff9f9a;
+  --st-working-wash: color-mix(in srgb, var(--accent) 14%, var(--surface-0));
+  --st-ok-wash: var(--st-working-wash);
+  --st-waiting-wash: var(--d-wait-soft);
+  --st-error-wash: color-mix(in srgb, var(--st-error) 14%, var(--surface-0));
+  --wait-mark: var(--d-wait); /* the same, for shapes: glyphs and dots */
+  --bar: var(--accent); /* the time left, as a line */
+  --bar-track: color-mix(in srgb, var(--fg) 15%, var(--surface-0));
+  --urgent: #ff8a64; /* the last stretch */
+  --urgent-ink: #2a0f06; /* text on an urgent fill */
+  --urgent-wash: color-mix(in srgb, var(--urgent) 14%, var(--surface-0));
+  --cold: #a9bfd6;
+
+  /* The conversation. What is read is on the sheet (--read-bg), prose and headings in --fg.
+       The operator's message   --said-*   a bubble at the end side, at most --said-w wide
+       A fold of commands       --fg-muted at --fs-sm; what is in it on --code-bg in --font-mono
+       The summary of a turn    --card-*   the one raised card: title --fs-summary-title, 600; text --fs-summary
+       "Your turn: …" in it     --ask-*    the card that says the agent waits has --ask-border
+       An agent's report        --agent-*  beside the conversation, --agents-w wide; --fs-agent, notes --fs-sm
+       The reply box            --reply-*  on the sheet, as wide as the conversation */
+  --read-bg: var(--surface-0);
+  --card-bg: var(--surface-2);
+  --card-border: var(--border);
+  --card-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+  --said-bg: var(--surface-3);
+  --said-ink: var(--fg);
+  --agent-bg: color-mix(in srgb, var(--surface-2) 55%, var(--surface-0));
+  --agent-border: var(--border);
+  --code-bg: var(--d-code);
+  --ask-bg: var(--st-waiting-wash);
+  --ask-ink: var(--fg);
+  --ask-border: color-mix(in srgb, var(--wait-mark) 45%, var(--border)); /* around what waits */
+  --reply-bg: var(--surface-2);
+  --reply-border: var(--border-strong);
 
   /* Profile badges. */
-  --badge-fill: #acb6be;
-  --badge-fill-ink: #262b30;
-  --badge-notch: #56616b;
-  --badge-notch-ink: #ffffff;
+  --badge-fill: var(--fg-muted);
+  --badge-fill-ink: var(--surface-0);
+  --badge-notch: color-mix(in srgb, var(--fg) 20%, var(--surface-0));
+  --badge-notch-ink: var(--fg);
+
+  --shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.5);
+  --scrim: rgba(5, 5, 10, 0.6); /* dims the workbench behind a modal */
+  --thumb: color-mix(in srgb, var(--d-ink3) 42%, var(--surface-0)); /* of a scrollbar */
 
   /* What programs call the sixteen colours. `--terminal-min-contrast` lifts whatever else they use. */
-  --ansi-black: #3c444c;
+  --ansi-black: #3c3f48;
   --ansi-red: #ff8d86;
   --ansi-green: #86c9ac;
   --ansi-yellow: #e9b350;
@@ -76,7 +214,7 @@
   --ansi-magenta: #cfa8e8;
   --ansi-cyan: #7fcfd6;
   --ansi-white: #c9d1d7;
-  --ansi-bright-black: #8a959e;
+  --ansi-bright-black: #8c909b;
   --ansi-bright-red: #ffaaa4;
   --ansi-bright-green: #a4dcc2;
   --ansi-bright-yellow: #f4c876;
@@ -85,17 +223,49 @@
   --ansi-bright-cyan: #a2e0e5;
   --ansi-bright-white: #f3f6f8;
   --terminal-min-contrast: 1;
-  --terminal-dim-contrast: 5; /* of text that programs call dim, in both themes */
+}
 
-  /* Type. 13 for everything you act on, 12 for what qualifies it, 14 for a live countdown. */
+:root {
+  /* Type. */
   --font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', 'Cascadia Code', ui-monospace, Consolas, 'Liberation Mono', monospace;
   --font-terminal: 'Cascadia Code', 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Consolas, monospace;
-  --fs-xs: 11px; /* badges and key names only */
-  --fs-sm: 12px;
-  --fs-md: 13px;
-  --fs-count: 14px;
-  --fs-lg: 15px;
+  --fs-terminal: 13px; /* the same in every setting: a terminal's size in columns hangs on it. Ctrl+= and Ctrl+- zoom from here (preferences) */
+  --fs-xs: 12px; /* badges and key names only */
+  --fs-sm: 13px; /* what qualifies something */
+  --fs-row: 14px; /* the rows of lists, and tabs */
+  --fs-row-sm: 12.5px; /* the second line of a row */
+  --fs-md: 15px; /* text, and everything you act on */
+  --fs-count: 15px; /* a live countdown */
+  --fs-lg: 17px; /* a heading, and the title over a session */
+  --fs-title: 19px; /* the title of a session that has the head to itself */
+  --lh-row: 20px; /* the lines of a row: its title, and what qualifies it */
+  --lh-row-sm: 18px;
+
+  /* Reading. */
+  --fs-read: 15px;
+  --lh-read: 1.6;
+  --measure: 68ch; /* the longest a line of prose gets */
+  --talk-w: 780px; /* a conversation, with --gutter at either side inside it; it is centred */
+  --talk-gap: 18px; /* between what was said, done and written */
+  --fs-summary: 16.5px;
+  --lh-summary: 1.6;
+  --fs-summary-title: 20px;
+  --fs-agent: 14px;
+  --lh-agent: 1.5;
+  --agents-w: 320px;
+  --said-w: 85%;
+  --said-radius: 18px 18px 5px 18px;
+  --said-pad: 10px 16px;
+  --card-radius: 18px;
+  --card-pad: 22px 26px;
+  --agent-radius: 14px;
+  --agent-pad: 13px 16px;
+  --ask-radius: 12px;
+  --ask-pad: 12px 16px;
+  --reply-radius: 18px;
+  --reply-pad: 12px 12px 12px 18px;
+  --reply-min-h: 62px;
 
   /* Metrics. */
   --sp-1: 4px;
@@ -103,28 +273,39 @@
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --topbar-h: 36px;
-  --tab-h: 32px;
-  --strip-h: 32px;
+  --gutter: 20px; /* from the edge of the sheet to what is on it */
+  --row-inset: 6px; /* from the edge of the explorer to a row's fill, and on to what is in it */
+  --row-pad: 10px;
+  --topbar-h: 50px;
+  --tab-h: 46px;
+  --tab-pill-h: 34px;
+  --tab-pad: 12px;
+  --strip-h: 64px; /* two lines, and a little room under them */
+  --strip-top-h: 32px;
+  --strip-facts-h: 26px;
   --seam-h: 4px;
+  --seam-room: 8px; /* under the seam */
   /* What is above the terminal in a group: always this, so nothing a session does resizes one. */
-  --head-h: calc(var(--tab-h) + var(--strip-h) + var(--seam-h));
-  --statusbar-h: 26px;
-  --row-h: 28px; /* menus and lists */
-  --row-wait-h: 48px; /* the explorer: waiting, other running, folder and past rows */
-  --row-live-h: 40px;
-  --row-tree-h: 24px;
-  --control-h: 28px;
-  --control-sm-h: 24px;
+  --head-h: calc(var(--tab-h) + var(--strip-h) + var(--seam-h) + var(--seam-room));
+  --statusbar-h: 36px;
+  --row-h: 34px; /* menus and lists */
+  --row-wait-h: 64px; /* the explorer: waiting, other running, folder and past rows */
+  --row-live-h: 46px;
+  --row-tree-h: 30px;
+  --section-h: 34px; /* the explorer's headings */
+  --control-h: 36px;
+  --control-sm-h: 28px;
   --glyph: 14px; /* the state mark, and its smaller form on tabs */
   --glyph-sm: 8px;
   --goto-w: 460px; /* the top bar's go-to field */
   --goto-min-w: 160px;
-  --settings-nav-w: 176px;
+  --settings-nav-w: 192px;
   --settings-page-w: 820px;
-  --radius: 4px;
-  --radius-sm: 3px;
-  --radius-pop: 6px;
+  --radius: 10px;
+  --radius-sm: 7px;
+  --radius-row: 10px;
+  --radius-pop: 14px;
+  --radius-sheet: 16px;
 
   /* Layers within the window. */
   --z-head: 4;
@@ -132,9 +313,7 @@
   --z-dialog: 40;
   --z-menu: 50;
 
-  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.45);
-  --scrim: rgba(8, 10, 12, 0.55); /* dims the workbench behind a modal */
-  --thumb: #56616b; /* of a scrollbar */
+  --terminal-dim-contrast: 5; /* of text that programs call dim, whatever the colours */
 
   color-scheme: dark;
   font-family: var(--font-ui);
@@ -145,118 +324,98 @@
   text-rendering: optimizeLegibility;
 }
 
+/* The sizes from before the conversation: more on screen at once. */
+:root[data-density='compact'] {
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-row: 13px;
+  --fs-row-sm: 12px;
+  --fs-md: 13px;
+  --fs-count: 14px;
+  --fs-lg: 15px;
+  --fs-title: 13px;
+  --lh-row: 18px;
+  --lh-row-sm: 18px;
+
+  --fs-read: 13.5px;
+  --lh-read: 1.5;
+  --talk-gap: 12px;
+  --fs-summary: 15px;
+  --lh-summary: 1.5;
+  --fs-summary-title: 17px;
+  --fs-agent: 13px;
+  --agents-w: 280px;
+  --said-pad: 6px 12px;
+  --card-radius: 12px;
+  --card-pad: 14px 18px;
+  --agent-radius: 10px;
+  --agent-pad: 9px 12px;
+  --ask-radius: 8px;
+  --ask-pad: 8px 12px;
+  --reply-radius: 12px;
+  --reply-pad: 6px 6px 6px 12px;
+  --reply-min-h: 44px;
+
+  --gutter: 12px;
+  --row-inset: 4px;
+  --row-pad: 8px;
+  --topbar-h: 36px;
+  --tab-h: 32px;
+  --tab-pill-h: 26px;
+  --tab-pad: 8px;
+  --strip-h: 32px;
+  --seam-room: 0px;
+  --statusbar-h: 26px;
+  --row-h: 28px;
+  --row-wait-h: 48px;
+  --row-live-h: 40px;
+  --row-tree-h: 24px;
+  --section-h: 28px;
+  --control-h: 28px;
+  --control-sm-h: 24px;
+  --settings-nav-w: 176px;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-row: 6px;
+  --radius-pop: 10px;
+  --radius-sheet: 10px;
+}
+
 @media (prefers-color-scheme: light) {
   :root:not([data-theme='dark']) {
     color-scheme: light;
-
-      --surface-0: #fbfcfc;
-      --surface-1: #e8ebed;
-      --surface-2: #dfe3e6;
-      --surface-3: #d8dde1;
-      --surface-4: #c9d1d7;
-      --border: #c3cad0;
-      --border-strong: #737e87;
-
-      --fg: #1b2126;
-      --fg-muted: #434e57;
-      --fg-subtle: #4a555e;
-      --fg-faint: #7c8790;
-
-      --accent: #1858b8;
-      --accent-contrast: #ffffff;
-      --accent-wash: rgba(24, 88, 184, 0.16);
-      --btn: #27313a;
-      --btn-ink: #ffffff;
-      --btn-hover: #36424d;
-
-      --st-working: #1e6549;
-      --st-waiting: #724600;
-      --st-idle: #4f5a63;
-      --st-ok: #1e6549;
-      --st-error: #a01d15;
-      --st-working-wash: #d3e6dd;
-      --st-waiting-wash: #f5e9cf;
-      --st-error-wash: #fadfdc;
-      --st-ok-wash: #d3e6dd;
-      --wait-mark: #a86400;
-      --urgent: #a32c0b;
-      --urgent-ink: #ffffff;
-      --urgent-wash: #f7d9cf;
-      --cold: #35506f;
-      --fuse-track: #c3cad0;
-
-      --badge-fill: #47525b;
-      --badge-fill-ink: #ffffff;
-      --badge-notch: #5b6771;
-      --badge-notch-ink: #ffffff;
-
-      --ansi-black: #1b2126;
-      --ansi-red: #a82018;
-      --ansi-green: #1e6549;
-      --ansi-yellow: #7a4b00;
-      --ansi-blue: #1a5a91;
-      --ansi-magenta: #7a2f92;
-      --ansi-cyan: #0d6470;
-      --ansi-white: #c9d1d7;
-      --ansi-bright-black: #5b6771;
-      --ansi-bright-red: #b5330f;
-      --ansi-bright-green: #14543a;
-      --ansi-bright-yellow: #85540a;
-      --ansi-bright-blue: #1858b8;
-      --ansi-bright-magenta: #8a3ba3;
-      --ansi-bright-cyan: #12707c;
-      --ansi-bright-white: #e8ebed;
-      --terminal-min-contrast: 4.5;
-
-      --shadow-pop: 0 10px 30px rgba(30, 40, 50, 0.22);
-      --scrim: rgba(30, 38, 45, 0.35);
-      --thumb: #9aa5ad;
   }
-}
+  :root:not([data-theme='dark']),
+  :root:not([data-theme='dark']) [data-palette] {
+    --surface-0: var(--l-app);
+    --surface-1: var(--l-side);
+    --surface-2: var(--l-card);
+    --surface-3: var(--l-hover);
+    --border: var(--l-line);
+    --border-strong: color-mix(in srgb, var(--l-ink3) 82%, var(--surface-0));
 
-:root[data-theme='light'] {
-  color-scheme: light;
+    --fg: var(--l-ink);
+    --fg-muted: var(--l-ink2);
+    --fg-subtle: color-mix(in srgb, var(--l-ink3) 25%, var(--fg-muted));
+    --fg-faint: color-mix(in srgb, var(--l-ink3) 70%, var(--surface-0));
 
-    --surface-0: #fbfcfc;
-    --surface-1: #e8ebed;
-    --surface-2: #dfe3e6;
-    --surface-3: #d8dde1;
-    --surface-4: #c9d1d7;
-    --border: #c3cad0;
-    --border-strong: #737e87;
+    --accent: var(--l-accent);
+    --accent-contrast: var(--l-on-accent);
+    --terminal-selection: var(--l-select);
 
-    --fg: #1b2126;
-    --fg-muted: #434e57;
-    --fg-subtle: #4a555e;
-    --fg-faint: #7c8790;
-
-    --accent: #1858b8;
-    --accent-contrast: #ffffff;
-    --accent-wash: rgba(24, 88, 184, 0.16);
-    --btn: #27313a;
-    --btn-ink: #ffffff;
-    --btn-hover: #36424d;
-
-    --st-working: #1e6549;
-    --st-waiting: #724600;
-    --st-idle: #4f5a63;
-    --st-ok: #1e6549;
-    --st-error: #a01d15;
-    --st-working-wash: #d3e6dd;
-    --st-waiting-wash: #f5e9cf;
-    --st-error-wash: #fadfdc;
-    --st-ok-wash: #d3e6dd;
-    --wait-mark: #a86400;
-    --urgent: #a32c0b;
+    --st-waiting: var(--l-wait);
+    --st-waiting-wash: var(--l-wait-soft);
+    --wait-mark: #ad6500;
+    --st-error: #9e1b32;
+    --urgent: #a82810;
     --urgent-ink: #ffffff;
-    --urgent-wash: #f7d9cf;
-    --cold: #35506f;
-    --fuse-track: #c3cad0;
+    --cold: #3d556f;
+    --code-bg: var(--l-code);
 
-    --badge-fill: #47525b;
-    --badge-fill-ink: #ffffff;
-    --badge-notch: #5b6771;
-    --badge-notch-ink: #ffffff;
+    --card-shadow: 0 8px 28px rgba(20, 20, 40, 0.08);
+    --shadow-pop: 0 14px 40px rgba(20, 20, 40, 0.18);
+    --scrim: rgba(24, 24, 36, 0.32);
+    --thumb: color-mix(in srgb, var(--l-ink3) 42%, var(--surface-0));
 
     --ansi-black: #1b2126;
     --ansi-red: #a82018;
@@ -275,10 +434,61 @@
     --ansi-bright-cyan: #12707c;
     --ansi-bright-white: #e8ebed;
     --terminal-min-contrast: 4.5;
+  }
+}
 
-    --shadow-pop: 0 10px 30px rgba(30, 40, 50, 0.22);
-    --scrim: rgba(30, 38, 45, 0.35);
-    --thumb: #9aa5ad;
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='light'],
+:root[data-theme='light'] [data-palette] {
+  --surface-0: var(--l-app);
+  --surface-1: var(--l-side);
+  --surface-2: var(--l-card);
+  --surface-3: var(--l-hover);
+  --border: var(--l-line);
+  --border-strong: color-mix(in srgb, var(--l-ink3) 82%, var(--surface-0));
+
+  --fg: var(--l-ink);
+  --fg-muted: var(--l-ink2);
+  --fg-subtle: color-mix(in srgb, var(--l-ink3) 25%, var(--fg-muted));
+  --fg-faint: color-mix(in srgb, var(--l-ink3) 70%, var(--surface-0));
+
+  --accent: var(--l-accent);
+  --accent-contrast: var(--l-on-accent);
+  --terminal-selection: var(--l-select);
+
+  --st-waiting: var(--l-wait);
+  --st-waiting-wash: var(--l-wait-soft);
+  --wait-mark: #ad6500;
+  --st-error: #9e1b32;
+  --urgent: #a82810;
+  --urgent-ink: #ffffff;
+  --cold: #3d556f;
+  --code-bg: var(--l-code);
+
+  --card-shadow: 0 8px 28px rgba(20, 20, 40, 0.08);
+  --shadow-pop: 0 14px 40px rgba(20, 20, 40, 0.18);
+  --scrim: rgba(24, 24, 36, 0.32);
+  --thumb: color-mix(in srgb, var(--l-ink3) 42%, var(--surface-0));
+
+  --ansi-black: #1b2126;
+  --ansi-red: #a82018;
+  --ansi-green: #1e6549;
+  --ansi-yellow: #7a4b00;
+  --ansi-blue: #1a5a91;
+  --ansi-magenta: #7a2f92;
+  --ansi-cyan: #0d6470;
+  --ansi-white: #c9d1d7;
+  --ansi-bright-black: #5b6771;
+  --ansi-bright-red: #b5330f;
+  --ansi-bright-green: #14543a;
+  --ansi-bright-yellow: #85540a;
+  --ansi-bright-blue: #1858b8;
+  --ansi-bright-magenta: #8a3ba3;
+  --ansi-bright-cyan: #12707c;
+  --ansi-bright-white: #e8ebed;
+  --terminal-min-contrast: 4.5;
 }
 
 * {
@@ -292,7 +502,7 @@ body {
 }
 
 body {
-  background: var(--surface-0);
+  background: var(--surface-1);
   overflow: hidden;
 }
 
@@ -411,7 +621,7 @@ input[type='radio']:focus-visible {
   align-items: center;
   gap: var(--sp-2);
   height: var(--tab-h);
-  padding: 0 var(--sp-2) 0 var(--sp-3);
+  padding: 0 var(--sp-2) 0 var(--gutter);
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--fg-muted);
@@ -442,10 +652,11 @@ input[type='radio']:focus-visible {
   border: 0;
   background: transparent;
   text-align: left;
-  font-size: var(--fs-md);
+  font-size: var(--fs-row);
   color: var(--fg-muted);
   cursor: pointer;
   position: relative;
+  border-radius: var(--radius-row);
 }
 .ui-row:hover {
   background: var(--surface-3);
@@ -456,38 +667,28 @@ input[type='radio']:focus-visible {
   background: var(--surface-4);
   color: var(--fg);
 }
-.ui-row.selected::before,
-.ui-row[aria-selected='true']::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: var(--fg);
-}
 
 /* ── tabs ───────────────────────────────────────────────────────────────── */
 .ui-tabs {
   flex: none;
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 2px;
   height: var(--tab-h);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--border);
   overflow-x: auto;
   overflow-y: hidden;
 }
 .ui-tab {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: var(--sp-2);
-  max-width: 240px;
+  height: var(--tab-pill-h);
+  max-width: 340px;
   padding: 0 var(--sp-3);
   border: 0;
-  border-right: 1px solid var(--border);
+  border-radius: var(--radius);
   background: transparent;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-row);
   color: var(--fg-muted);
   cursor: pointer;
   white-space: nowrap;
@@ -499,12 +700,11 @@ input[type='radio']:focus-visible {
 .ui-tab.active,
 .ui-tab[aria-selected='true'] {
   color: var(--fg);
-  background: var(--surface-0);
-  box-shadow: inset 0 2px 0 var(--border-strong);
+  background: var(--surface-3);
 }
 /* In the group that has the keyboard. */
 .ui-tab.active.focused {
-  box-shadow: inset 0 2px 0 var(--fg);
+  font-weight: 500;
 }
 /* The tab that the next past session replaces. */
 .ui-tab.preview .ui-truncate {
@@ -518,21 +718,19 @@ input[type='radio']:focus-visible {
   justify-content: center;
   gap: 6px;
   height: var(--control-h);
-  padding: 0 10px;
-  border: 1px solid var(--border-strong);
+  padding: 0 14px;
+  border: 1px solid transparent;
   border-radius: var(--radius);
-  background: transparent;
-  font-size: var(--fs-sm);
+  background: var(--btn-soft);
+  font-size: var(--fs-row);
   font-weight: 500;
   color: var(--fg);
   cursor: pointer;
   white-space: nowrap;
 }
-.ui-btn:hover:not(:disabled) {
-  background: var(--surface-3);
-}
+.ui-btn:hover:not(:disabled),
 .ui-btn:active:not(:disabled) {
-  background: var(--surface-4);
+  background: var(--btn-soft-hover);
 }
 .ui-btn:disabled {
   color: var(--fg-faint);
@@ -549,19 +747,21 @@ input[type='radio']:focus-visible {
 }
 .ui-btn.primary:disabled {
   background: var(--surface-3);
-  border-color: var(--border);
+  border-color: transparent;
   color: var(--fg-faint);
 }
 .ui-btn.small {
   height: var(--control-sm-h);
-  padding: 0 9px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
 }
 .ui-btn.danger {
-  border-color: var(--st-error);
+  background: var(--st-error-wash);
   color: var(--st-error);
 }
 .ui-btn.danger:hover:not(:disabled) {
-  background: var(--st-error-wash);
+  border-color: var(--st-error);
 }
 .ui-btn.ghost {
   border-color: transparent;
@@ -598,11 +798,11 @@ input[type='radio']:focus-visible {
 .ui-input,
 .ui-select {
   height: var(--control-h);
-  padding: 0 8px;
+  padding: 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface-0);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-row);
   color: var(--fg);
   min-width: 0;
 }
@@ -623,8 +823,8 @@ input[type='radio']:focus-visible {
 }
 
 /* ── state marks ────────────────────────────────────────────────────────── */
-/* The colour of a state mark or its words. Set data-state to a `Glyph`; add data-urgent in the
-   last stretch. The shape is StateGlyph's. */
+/* The colour of a state mark or its words. Set data-state to a `Glyph`. The shape is StateGlyph's.
+   The last stretch is said by the time and its bar: the mark stays what it is. */
 .ui-state {
   color: var(--fg-muted);
 }
@@ -635,32 +835,22 @@ input[type='radio']:focus-visible {
 .ui-state[data-state='working'] {
   color: var(--st-working);
 }
-.ui-state[data-urgent] {
-  color: var(--urgent);
-}
-/* A countdown. Set data-phase to a `CachePhase`. */
+/* A countdown: ordinary text until the last stretch. Set data-phase to a `CachePhase`. */
 .ui-count {
   flex: none;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--fg-muted);
 }
-.ui-count[data-phase='warm'] {
-  color: var(--st-waiting);
-  font-weight: 600;
-}
 .ui-count[data-phase='last'] {
   color: var(--urgent);
   font-weight: 600;
 }
-.ui-count[data-phase='cold'] {
-  color: var(--cold);
-}
 /* The one solid fill on screen. */
 .ui-solid,
 .ui-count.ui-solid {
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
+  padding: 0 8px;
+  border-radius: 99px;
   background: var(--urgent);
   color: var(--urgent-ink);
   font-weight: 600;
@@ -670,6 +860,18 @@ input[type='radio']:focus-visible {
 }
 .ui-solid .ui-kbd {
   font-weight: 400;
+}
+/* Whose turn it is, where it has a place to itself. */
+.ui-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 10px;
+  border-radius: 99px;
+  background: var(--st-waiting-wash);
+  font-weight: 500;
+  color: var(--st-waiting);
 }
 /* The waiting dot of a tab. */
 .ui-wait-dot {
@@ -685,7 +887,7 @@ input[type='radio']:focus-visible {
   min-width: 20px;
   padding: 0 3px;
   border: 1px solid var(--border-strong);
-  border-radius: 2px;
+  border-radius: 4px;
   background: var(--surface-1);
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -714,7 +916,7 @@ input[type='radio']:focus-visible {
 
 /* Floats over the workbench: a popover, a menu, a switcher. */
 .ui-pop {
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius-pop);
   background: var(--surface-2);
   box-shadow: var(--shadow-pop);
@@ -798,7 +1000,7 @@ input[type='radio']:focus-visible {
   display: flex;
   align-items: flex-start;
   gap: var(--sp-2);
-  padding: 6px var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius);
   background: var(--surface-2);
   font-size: var(--fs-sm);

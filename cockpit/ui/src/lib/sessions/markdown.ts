@@ -1,13 +1,14 @@
 // Markdown for transcript text. The text is untrusted: it is model output, and it quotes
 // files and tool results. Two layers keep it inert:
 //   1. The renderer escapes raw HTML in the source instead of passing it through, refuses
-//      links that are not http(s) or mailto, and never emits an image.
+//      links that are not http(s), mailto or a path to a file, and never emits an image.
 //   2. The result is parsed into a detached tree and everything outside a short list of
 //      tags and attributes is removed, so a mistake in layer 1 cannot produce live markup.
 //      See sanitize.ts.
-// The view still has to keep link clicks from navigating the app window; see Transcript.svelte.
+// The view still has to keep link clicks from navigating the app window; see Conversation.svelte.
 
 import { Marked, type Tokens } from 'marked';
+import { fileLinkOf } from './file-links';
 import { SAFE_HREF } from './markdown-links';
 import { MAX_HTML, sanitize } from './sanitize';
 
@@ -40,7 +41,8 @@ const marked = new Marked({
       countLink(token);
       const label = this.parser.parseInline(token.tokens);
       const href = token.href.trim();
-      if (!SAFE_HREF.test(href)) return label;
+      // A path to a file is a link the view opens in the operator's editor, never the browser's.
+      if (!SAFE_HREF.test(href)) return fileLinkOf(href) ? `<a href="${escapeHtml(href)}" data-file="">${label}</a>` : label;
       // Its title is left out: it would be shown as if the app said it.
       return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     },

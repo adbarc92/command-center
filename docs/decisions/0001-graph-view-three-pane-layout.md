@@ -51,3 +51,12 @@ repository's own `docs/work-graph.json` is the sample the prototype reads (decid
 - Evidence: the owner's answer, "Yes, use work-graph.json (Recommended)", to the question "Should the format
   be the work-graph.json schema the 17 graphs already use (with vantage's own docs/work-graph.json as the
   sample)?"; and "Merge #104 now (Recommended)". #104 merged as `3ffedb3`.
+
+### 2026-12-05 — amended: agents never edit the graph file; status goes in one run log
+
+- Who: the owner approved the proposal (A4 of the project-mode design).
+- What: the brief's "read-only first" is amended. Agents working a node never edit `docs/work-graph.json`;
+  only the orchestrator records node status and measures, in one run log kept outside git, committed with
+  the morning packet.
+- Evidence: the owner's words on group A: "The rest are approved". Design:
+  [`../superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](../superpowers/specs/2026-12-05-project-mode-orchestration-design.md), A4.

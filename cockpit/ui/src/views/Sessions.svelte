@@ -5,20 +5,27 @@
   // The shell keeps this view mounted while another one is in front (`active` false), so the
   // terminals keep running; while inactive it neither takes focus nor measures anything.
   //
-  // Every terminal and transcript is mounted here, in one place in the page, and put by CSS where
+  // Every terminal and conversation is mounted here, in one place in the page, and put by CSS where
   // its group is. Moving one between groups never takes it out of the page, where it would lose its
   // scrollback. A group's head has a fixed height, so nothing has to be measured for that.
+  // A session that runs here has both in the same rectangle. Its terminal is laid out also under the
+  // conversation, so that it is never resized by which of them is shown.
   import { onMount, tick, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
+  import ChatView from '../lib/sessions/chat/ChatView.svelte';
+  import Conversation from '../lib/sessions/Conversation.svelte';
+  import ChangesView from '../lib/sessions/ChangesView.svelte';
   import CycleList from '../lib/sessions/CycleList.svelte';
   import Divider from '../lib/sessions/Divider.svelte';
   import { displayHost, displayText, errorText } from '../lib/sessions/format';
   import GroupFrame from '../lib/sessions/GroupFrame.svelte';
+  import { listenForFileDrops } from '../lib/sessions/file-drop';
   import { byPointer } from '../lib/sessions/guard';
+  import HandoffDialog from '../lib/sessions/HandoffDialog.svelte';
   import History from '../lib/sessions/History.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
-  import SessionsStatus from '../lib/sessions/SessionsStatus.svelte';
   import Sidebar from '../lib/sessions/Sidebar.svelte';
   import {
     SessionsStore,
@@ -29,6 +36,7 @@
     type ByPointer,
     type Clock,
     type ConfigPort,
+    type SessionView,
     type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
@@ -37,9 +45,8 @@
   import SwitcherPlace from '../lib/sessions/SwitcherPlace.svelte';
   import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
-  import Transcript from '../lib/sessions/Transcript.svelte';
   import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
-  import type { SessionSummary } from '../lib/sessions/types';
+  import type { Handoff, SessionSummary } from '../lib/sessions/types';
   import { workbench } from '../lib/shell/workbench.svelte';
 
   interface Props {
@@ -69,6 +76,9 @@
   /** The terminal the switcher was opened from. */
   let switcherFrom = $state<string | null>(null);
 
+  // Files dragged onto a terminal or a reply are typed in there.
+  onMount(listenForFileDrops);
+
   onMount(() => {
     let cancelled = false;
     void (async () => {
@@ -93,6 +103,7 @@
       workbench.newSession = null;
       workbench.switcher = null;
       workbench.asking = false;
+      workbench.cover = null;
     };
   });
 
@@ -106,25 +117,32 @@
   $effect(() => {
     const s = store;
     const el = stage;
+    const fontSize = s?.prefs.terminalFontSize;
     if (!s || !el || typeof ResizeObserver === 'undefined') return;
-    let columnPx = measureColumn(el);
+    let columnPx = measureColumn(el, fontSize);
     const measure = () => s.setStage(el.clientWidth, el.clientHeight, columnPx);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     // The terminal's font may come later than the page.
     void document.fonts?.ready.then(() => {
-      columnPx = measureColumn(el) ?? columnPx;
+      columnPx = measureColumn(el, fontSize) ?? columnPx;
       measure();
     });
     return () => observer.disconnect();
   });
 
-  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt);
+  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
   $effect(() => {
     workbench.asking = asking;
   });
+  // Changes are only read. They keep the keyboard, but for the keys that go to a session waiting
+  // elsewhere, which close them first; their own key closes them too.
+  $effect(() => {
+    const s = store;
+    workbench.cover = s?.changes ? { command: 'changes', close: () => s.closeChanges() } : null;
+  });
   /** A dialog is open, and keeps the keyboard. */
-  const blocked = $derived(asking || workbench.blocked);
+  const blocked = $derived(asking || !!store?.changes || workbench.blocked);
 
   // ── what is shown where ────────────────────────────────────────────────────
   const groups = $derived(store?.tabGroups ?? []);
@@ -139,6 +157,11 @@
     const seam = group.index > 0 ? 1 : 0;
     const [x, y] = store.direction === 'row' ? [seam, 0] : [0, seam];
     return `left: calc(${left}% + ${x}px); top: calc(${top}% + var(--head-h) + ${y}px); width: calc(${width}% - ${x}px); height: calc(${height}% - var(--head-h) - ${y}px)`;
+  }
+
+  /** In a conversation with an agent that runs here, as in its terminal. */
+  function noteUse(group: TabGroupView | undefined) {
+    if (group?.selected?.pty) store?.noteUse(group.selected.pty.ptyId);
   }
 
   /** The group that is clicked gets the keyboard. */
@@ -167,7 +190,7 @@
   // words is often not read out.
   const held = $derived.by(() => {
     const tab = active && !covered ? groups.find((g) => g.focused)?.selected : null;
-    return tab?.pty && store?.guardOf(tab.pty.ptyId) ? tab : null;
+    return tab?.pty && store?.guardOf(tab.pty.ptyId) && store.shownView(tab.key) === 'terminal' ? tab : null;
   });
   const dropping = $derived(!!held?.pty && (store?.guardOf(held.pty.ptyId)?.dropped ?? 0) > 0);
   let heldIn: TabView | null = null;
@@ -177,7 +200,8 @@
     untrack(() => {
       // Let go of, and not just left.
       const here = groups.find((g) => g.focused)?.selected;
-      released = !now && heldIn && here?.key === heldIn.key ? `Keys go to “${heldIn.title}” again.` : '';
+      const free = !!here?.pty && !store?.guardOf(here.pty.ptyId);
+      released = !now && free && heldIn && here.key === heldIn.key ? `Keys go to “${heldIn.title}” again.` : '';
       heldIn = now;
     });
   });
@@ -191,7 +215,47 @@
     });
   });
 
-  // ── transcripts ────────────────────────────────────────────────────────────
+  // ── the keyboard in a conversation ─────────────────────────────────────────
+  // As with a terminal, which takes it itself: when it comes to the front, and whenever it is chosen.
+  const talking = $derived.by(() => {
+    const tab = active && !covered ? groups.find((g) => g.focused)?.selected : null;
+    return tab?.kind === 'session' && tab.pty && tab.summary && store?.shownView(tab.key) === 'conversation' ? tab.key : null;
+  });
+  let focusWanted: string | null = null;
+  $effect(() => {
+    const withheld = store?.focusTick === store?.focusWithheld;
+    if (talking === null || !withheld) focusWanted = talking;
+  });
+  $effect(() => {
+    void store?.focusTick;
+    if (!talking || blocked || focusWanted !== talking) return;
+    focusWanted = null;
+    void tick().then(() => {
+      const el = document.activeElement;
+      const slot = conversationInFront();
+      if (!slot || slot.contains(el)) return;
+      const gone = el?.closest('[data-testid="terminal-pane"], [data-shown="false"]');
+      if (!gone && el?.closest('[role="dialog"], [role="menu"], input, textarea, select, [contenteditable]')) return;
+      focusFront();
+    });
+  });
+
+  /** The conversation that is shown in the group in focus. */
+  function conversationInFront(): HTMLElement | null {
+    const group = store?.history ? null : groups.find((g) => g.focused);
+    const key = group?.selected?.key;
+    const slots = key ? root.querySelectorAll<HTMLElement>('[data-conversation][data-shown="true"]') : [];
+    return [...slots].find((el) => el.dataset.conversation === key) ?? null;
+  }
+
+  /** The conversation in front has the keyboard where it scrolls, and never in its reply box. */
+  function focusFront() {
+    const scroller = conversationInFront()?.querySelector<HTMLElement>('[data-conversation-scroll]');
+    if (scroller) scroller.focus({ preventScroll: true });
+    else focusTabs();
+  }
+
+  // ── conversations ──────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
   // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
   // each stays with the summary it was last seen with, so it reads nothing while out of sight.
@@ -205,19 +269,25 @@
   }
   let recent: string[] = [];
   const seenSummary = new Map<string, SessionSummary>();
+  /** What is written in each chat and not sent, by tab. */
+  const drafts = new SvelteMap<string, string>();
   const transcripts = $derived.by(() => {
     const open = new Map<string, SessionSummary>();
     for (const t of store?.tabViews ?? []) {
-      if (t.kind === 'session' && !t.pty && t.summary) open.set(t.key, t.summary);
+      if (t.kind !== 'session') continue;
+      // A new chat has no transcript yet.
+      const summary = t.summary ?? (store!.showsChat(t.key) ? store!.provisional.find((p) => p.id === t.sessionId) : undefined);
+      // Under its terminal it is kept as well.
+      if (summary && (!t.pty || store!.canConverse(t.key))) open.set(t.key, summary);
     }
-    const fronts = [...byTab.keys()].filter((key) => open.has(key));
+    const fronts = [...byTab.keys()].filter((key) => open.has(key) && store!.shownView(key) === 'conversation');
     recent = recent.filter((key) => !fronts.includes(key) && open.has(key));
     recent = [...recent, ...fronts].slice(-TRANSCRIPTS_KEPT);
     for (const key of [...seenSummary.keys()]) if (!recent.includes(key)) seenSummary.delete(key);
     for (const key of fronts) seenSummary.set(key, open.get(key)!);
     // In an order of their own: moving an element in the page would lose its scroll position.
     return recent
-      .map((key) => ({ key, group: byTab.get(key), summary: seenSummary.get(key) ?? open.get(key)! }))
+      .map((key) => ({ key, group: fronts.includes(key) ? byTab.get(key) : undefined, summary: seenSummary.get(key) ?? open.get(key)! }))
       .sort((a, b) => (a.key < b.key ? -1 : 1));
   });
 
@@ -239,6 +309,13 @@
     const tab = sessionInFront();
     return !!tab?.summary && !tab.pty?.alive && store!.resumeProfile(tab.summary) !== null;
   }
+  function canToggleView(): boolean {
+    const tab = sessionInFront();
+    return !!tab?.pty && (store!.shownView(tab.key) === 'conversation' || store!.canConverse(tab.key));
+  }
+  /** Shows one of a session's two, and gives it the keyboard. */
+  const showView = (key: string, view: SessionView, by: ByPointer) => void go(by, (s) => s.setView(key, view, by));
+  const replyBox = () => conversationInFront()?.querySelector<HTMLElement>('[data-reply]') ?? null;
   function canSetAside(): boolean {
     const tab = sessionInFront();
     return !!tab && store!.standing(tab.sessionId).need !== null;
@@ -255,7 +332,13 @@
     commands: { can: ready, run: ({ event }) => openSwitcher('>', event) },
     next: { can: () => !!store?.next, run: ({ pointer }) => void go({ pointer }, (s) => s.goNext({ pointer })) },
     return: { can: () => !!store?.returnPlace, run: ({ pointer }) => void go({ pointer }, (s) => s.goReturn({ pointer })) },
-    back: { can: () => !!store?.canGoBack, run: ({ pointer }) => void go({ pointer }, (s) => s.goAlong(-1, { pointer })) },
+    back: {
+      can: () => workbench.view === 'settings' || !!store?.canGoBack,
+      run: ({ pointer }) => {
+        if (workbench.view === 'settings') workbench.show('sessions', { pointer });
+        else void go({ pointer }, (s) => s.goAlong(-1, { pointer }));
+      },
+    },
     forward: { can: () => !!store?.canGoForward, run: ({ pointer }) => void go({ pointer }, (s) => s.goAlong(1, { pointer })) },
     recent: { can: ready, run: () => store?.cycle(1) },
     recentBack: { can: ready, run: () => store?.cycle(-1) },
@@ -275,6 +358,30 @@
       },
     },
     details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },
+    changes: {
+      can: () => !!store?.inFront && store.folderOfTab(store.inFront) !== '',
+      run: () => void store?.openChanges(store.inFront!),
+    },
+    toggleView: {
+      can: canToggleView,
+      run: ({ pointer }) => {
+        const { key } = sessionInFront()!;
+        showView(key, store!.shownView(key) === 'terminal' ? 'conversation' : 'terminal', { pointer });
+      },
+    },
+    toggleHost: {
+      can: () => {
+        const tab = sessionInFront();
+        return !!tab && (store!.canSwitchHost(tab.sessionId) || canToggleView());
+      },
+      run: (context) => {
+        const { sessionId } = sessionInFront()!;
+        if (!store!.canSwitchHost(sessionId)) return handlers.toggleView!.run(context);
+        actionError = null;
+        void store!.toggleHost(sessionId).then((said) => (actionError = said));
+      },
+    },
+    reply: { can: () => replyBox() !== null, run: () => replyBox()?.focus() },
     history: {
       can: ready,
       run: ({ pointer }) => {
@@ -296,9 +403,11 @@
     },
     leave: {
       can: ready,
-      run: ({ event }) => {
+      run: ({ event, pointer }) => {
         if (event) store?.noteBrowsing();
-        focusTabs();
+        // Nobody's command: something has gone to what is in front (see `goTo`).
+        if (!event && pointer === undefined) focusFront();
+        else focusTabs();
       },
     },
     explorer: {
@@ -322,7 +431,14 @@
     },
     filter: {
       can: ready,
-      run: async () => {
+      run: async ({ event }) => {
+        // In a terminal the same keys find text in it, as Ctrl+F does in VS Code's: Ctrl+F itself is
+        // Claude Code's (it pages down, and finds agents).
+        const pane = (event?.target as Element | null | undefined)?.closest?.('[data-testid="terminal-pane"]');
+        if (pane) {
+          pane.dispatchEvent(new CustomEvent('terminal-find'));
+          return;
+        }
         store?.noteBrowsing();
         if (!store?.explorerOpen) store?.setExplorerOpen(true);
         await tick();
@@ -334,6 +450,37 @@
 
   const resume = (id: string) => void store?.resume(id);
   const askToEnd = (tab: TabView) => (confirmEnd = tab);
+
+  /** The handoff brief being read, its text once read, and what went wrong with it. */
+  type Brief = { handoff: Handoff; text: string | null; error: string | null; busy: boolean };
+  let brief = $state.raw<Brief | null>(null);
+
+  /** Changes what is shown of the brief `h`, if it is still the one shown. */
+  function editBrief(h: Handoff, change: (b: Brief) => Partial<Brief>) {
+    if (brief?.handoff.id === h.id) brief = { ...brief, ...change(brief) };
+  }
+
+  function openBrief(h: Handoff, error: string | null = null) {
+    brief = { handoff: h, text: null, error, busy: false };
+    store?.readHandoff(h).then(
+      (text) => editBrief(h, () => ({ text })),
+      (err) => editBrief(h, (b) => ({ error: b.error ?? `Could not read the brief: ${errorText(err)}` })),
+    );
+  }
+
+  /** Starts a session on a brief. A failure is shown with the brief. */
+  async function pickUp(h: Handoff) {
+    if (!store) return;
+    editBrief(h, () => ({ busy: true, error: null }));
+    try {
+      await store.pickUp(h.id);
+      if (brief?.handoff.id === h.id) brief = null;
+    } catch (err) {
+      const message = `Could not pick it up: ${errorText(err)}`;
+      if (brief?.handoff.id === h.id) editBrief(h, () => ({ busy: false, error: message }));
+      else openBrief(h, message);
+    }
+  }
 
   async function addFolder() {
     actionError = null;
@@ -390,7 +537,6 @@
 
 <div class="sessions" data-testid="sessions-view" data-active={active} bind:this={root}>
   {#if store}
-    <SessionsStatus {store} />
     {#if store.explorerOpen}
       <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
         <Sidebar
@@ -399,6 +545,8 @@
           onaddfolder={addFolder}
           onend={askToEnd}
           onresume={resume}
+          onhandoff={(h) => openBrief(h)}
+          onpickup={(h) => void pickUp(h)}
         />
       </div>
       <div class="resizer">
@@ -439,13 +587,15 @@
         {#each store.ptys as pty (pty.ptyId)}
           {@const summary = pty.sessionId ? store.byId.get(pty.sessionId) : undefined}
           {@const group = byPty.get(pty.ptyId)}
+          {@const under = !!group?.selected && store.shownView(group.selected.key) === 'conversation'}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="slot"
             class:away={!group}
-            inert={covered}
+            class:covered={under}
+            inert={covered || under}
             style={slotStyle(group)}
-            role={group ? 'tabpanel' : undefined}
+            role={group && !under ? 'tabpanel' : undefined}
             aria-label={group?.selected?.title}
             onpointerdowncapture={(e) => onslotpointer(e, group)}
             onfocusin={(e) => onslotfocus(e, group)}
@@ -455,6 +605,7 @@
               {pty}
               factory={terminalFactory}
               visible={active && !covered && !!group}
+              covered={under}
               focused={group?.focused ?? false}
               {blocked}
               error={pty.sessionId ? (store.tabErrors[`s:${pty.sessionId}`] ?? null) : null}
@@ -465,6 +616,7 @@
         {/each}
 
         {#each transcripts as t (t.key)}
+          {@const pty = store.viewOf(t.key)?.pty ?? null}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="slot"
@@ -473,16 +625,42 @@
             style={slotStyle(t.group)}
             role={t.group ? 'tabpanel' : undefined}
             aria-label={t.group?.selected?.title}
+            data-conversation={t.key}
             data-shown={!!t.group}
-            onpointerdowncapture={(e) => onslotpointer(e, t.group)}
-            onfocusin={(e) => onslotfocus(e, t.group)}
+            onpointerdowncapture={(e) => {
+              noteUse(t.group);
+              onslotpointer(e, t.group);
+            }}
+            onkeydowncapture={() => noteUse(t.group)}
+            onfocusin={(e) => {
+              noteUse(t.group);
+              onslotfocus(e, t.group);
+            }}
           >
-            <Transcript
-              {store}
-              summary={t.summary}
-              error={store.tabErrors[t.key] ?? null}
-              place={placeOf(t.summary.id)}
-            />
+            {#if store.showsChat(t.key)}
+              {@const sessionId = t.key.slice(2)}
+              <ChatView
+                {store}
+                summary={t.summary}
+                key={t.key}
+                channel={store.chatFor(sessionId)}
+                error={store.tabErrors[t.key] ?? null}
+                place={placeOf(t.summary.id)}
+                startMode={store.prefs.startMode}
+                onsend={(text) => store!.sendFromChat(sessionId, text)}
+                bind:text={() => drafts.get(t.key) ?? '', (text) => drafts.set(t.key, text)}
+              />
+            {:else}
+              <Conversation
+                {store}
+                summary={t.summary}
+                key={t.key}
+                {pty}
+                error={store.tabErrors[t.key] ?? null}
+                place={placeOf(t.summary.id)}
+                onterminal={pty ? (by) => showView(t.key, 'terminal', by) : undefined}
+              />
+            {/if}
           </div>
         {/each}
 
@@ -536,7 +714,7 @@
                 {/if}
               </div>
             </div>
-          {:else if tab.kind === 'session' && !tab.pty && !tab.summary}
+          {:else if tab.kind === 'session' && !tab.summary && store.shownView(tab.key) === 'conversation' && !store.showsChat(tab.key)}
             <p class="slot loading ui-subtle" style={slotStyle(group)}>Reading sessions…</p>
           {/if}
         {/each}
@@ -559,6 +737,19 @@
         folder={workbench.newSession.folder}
         onclose={() => (workbench.newSession = null)}
         onlatefailure={(message) => (actionError = message)}
+      />
+    {/if}
+
+    {#if brief}
+      {@const open = brief}
+      <HandoffDialog
+        {store}
+        handoff={store.resumable.find((h) => h.id === open.handoff.id) ?? open.handoff}
+        text={open.text}
+        error={open.error}
+        busy={open.busy}
+        onpickup={() => void pickUp(open.handoff)}
+        onclose={() => (brief = null)}
       />
     {/if}
 
@@ -585,7 +776,24 @@
       </Modal>
     {/if}
 
-    {#if store.resumePrompt}
+    {#if store.changes}
+      {#key store.changes}
+        <ChangesView {store} target={store.changes} onclose={() => store?.closeChanges()} />
+      {/key}
+    {/if}
+
+    {#if store.switchPrompt}
+      {@const prompt = store.switchPrompt}
+      {#key prompt}
+        <Modal title="Stop the turn to switch?" onclose={() => prompt.answer(false)}>
+          <p class="confirm">“<bdi>{prompt.title}</bdi>” is working. Switching stops the current turn.</p>
+          <div class="row end">
+            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
+            <button type="button" class="ui-btn danger" onclick={() => prompt.answer(true)}>Switch</button>
+          </div>
+        </Modal>
+      {/key}
+    {:else if store.resumePrompt}
       {@const prompt = store.resumePrompt}
       {#key prompt}
         <Modal title="Already running in another window" onclose={() => prompt.answer(false)}>
@@ -635,14 +843,13 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
-    background: var(--surface-0);
-    overflow: hidden;
+    background: var(--surface-1);
+    overflow: clip; /* nothing scrolls it, focus included */
   }
   .sidebar-col {
     flex: none;
     min-width: 0;
     max-width: 60%;
-    border-right: 1px solid var(--border);
   }
   .resizer {
     flex: none;
@@ -650,11 +857,17 @@
     margin: 0 -3px 0 -2px;
     z-index: calc(var(--z-head) + 1);
   }
+  /* The sheet, on the ground that the explorer and the bars are on. */
   .main {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
+    border: solid var(--border);
+    border-width: 1px 0 1px 1px;
+    border-radius: var(--radius-sheet) 0 0 var(--radius-sheet);
+    background: var(--surface-0);
+    overflow: clip; /* nothing scrolls it, focus included */
   }
   .stage {
     position: relative;
@@ -668,6 +881,9 @@
   }
   .slot.away {
     inset: 0;
+    visibility: hidden;
+  }
+  .slot.covered {
     visibility: hidden;
   }
   .problem {
@@ -698,7 +914,9 @@
     overflow: auto;
   }
   .empty .ui-empty {
-    max-width: 640px;
+    max-width: 720px;
+    margin: 0 auto;
+    padding-top: clamp(var(--sp-5), 8vh, 96px);
   }
   .empty p {
     max-width: 60ch;
@@ -717,6 +935,7 @@
   }
   .empty .ui-row {
     font-size: var(--fs-sm);
+    padding-right: var(--sp-3);
   }
   .empty h3 .ui-num {
     font-weight: 400;

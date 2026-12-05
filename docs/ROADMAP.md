@@ -41,6 +41,10 @@ roadmap items in the `product` lane.
 
 ### Build order (set 2026-11-29)
 
+> **Now (owner, 2026-12-03):** the only main objective is that the owner can work in Vantage full time:
+> the chat view through adapters (**O12**), run from source so changes need no reinstall. Next after that, a
+> priority: **spawning separate agent sessions into new tabs** (**O17**). Everything else in O16 waits.
+
 1. **The session organizer's first build** (**O1**) — the new shell, the session index, hosted
    terminals, and the cache and status indicators. 🛠️ **Built on `feat/session-organizer` (not
    merged) and reviewed by several independent automated passes. Not operated by a person; no
@@ -235,7 +239,7 @@ and can be added at any time. A session source is code, and the first task for a
 out what session history it keeps on disk and whether it can be read. This is the organizer's route to
 agent breadth.
 
-### O7. Turn view  ·  💡 requested by the owner 2026-11-30, design under discussion  ·  lane: product
+### O7. Turn view  ·  🛠️ built 2026-11-30 on `feat/conversation-view`, not merged, not used by a person  ·  lane: product
 
 When a session's turn comes back to the operator, the context for answering it is at hand. Partial
 responses written between tool calls are not buried; commands and their output are folded away and can be
@@ -274,6 +278,100 @@ for a program with that full name. `plugins/session-state` ships as a plugin wit
 form, and runs. The owner wants these built into the system rather than installed apart. Open: which are
 still wanted now that the app shows the cache time, and whether the app should say when a hook fails.
 
+### O19. Resume from handoffs  ·  🛠️ built 2026-12-03 on `feat/resume-handoffs`, awaiting a watched run  ·  lane: product
+
+Handoff briefs that agents leave in `docs/handoffs/` with front matter (`status: open` or `active`) are
+listed under **Ready to resume**, above Waiting on you; **Pick up** starts a successor session in the
+brief's folder with the default profile and tells it to claim the brief with `repo-state handoff claim`.
+Design (approved by the owner 2026-12-03):
+[`superpowers/specs/2026-12-03-resume-from-handoffs-design.md`](superpowers/specs/2026-12-03-resume-from-handoffs-design.md).
+Needs the writer side, claude-kit PR #50, for briefs to carry front matter. Still to do: a person picks up a
+real brief in the app and watches the successor claim it.
+
+### O12. Chat view through adapters  ·  ✅ design approved 2026-12-03, not built  ·  lane: product
+
+The app draws its own chat for an agent session instead of showing the agent's terminal, so the owner can
+work fully in Vantage rather than in the VS Code extension's window. For Claude Code the adapter drives the
+same `claude` program in its structured mode, as the VS Code extension itself does (the Agent SDK's
+`--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`), so sessions and
+transcripts stay shared with VS Code and the CLI. This reverses the vision's "terminal, not a chat view"
+decision (owner, 2026-12-02). Design: [`superpowers/specs/2026-12-03-chat-view-adapters-design.md`](superpowers/specs/2026-12-03-chat-view-adapters-design.md).
+
+### O13. Steering a running agent, not only queueing  ·  💡 requested by the owner 2026-12-03, not designed  ·  lane: product
+
+Claude Code only queues a message sent while it works; the message is read at the next turn boundary. The
+owner wants to steer: to change what the agent is doing mid-turn. Likely needs the second-layer harness of
+O14 (for example, interrupt and resume with the new instruction, or a harness that owns the agent loop).
+
+### O14. A second-layer orchestration harness around Claude Code  ·  💡 named by the owner 2026-12-03, not designed  ·  lane: product
+
+The owner expects Vantage to grow into an orchestration layer around Claude Code: owning the session's
+loop well enough to steer (O13), verify and route work. Relates to the separate private orchestrator,
+which today owns orchestration; where the line between them falls is open.
+
+### O15. Cross-provider verification and convergence (Gemini first)  ·  💡 postponed by the owner 2026-12-03  ·  lane: product
+
+The end goal: several providers' agents check each other's work and converge, under orchestration. Gemini
+via a token was the first ask. The owner, 2026-12-03: *"If we need to wrap Antigravity to make that happen
+without violating Google TOS, so be it."* Postponed until the initial feature set is in use. Relates to O6,
+O9 and O14.
+
+### O17. Spawn separate agent sessions into new tabs  ·  ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
+
+When something comes up mid-session that deserves its own agent, start a separate session for it that
+opens in a new tab, without leaving the current one. The owner: *"It would be nice if I could spawn separate
+agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
+prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
+both), and what the new session is told.
+
+### O18. Chat view on macOS and Linux  ·  💡 lower priority (owner, 2026-12-03)  ·  lane: product
+
+The first chat view (O12) is Windows-only, because it relies on a Windows Job Object to end every process
+it started. On macOS and Linux, Claude sessions keep the terminal until process-group containment and
+cross-platform tests are added. The owner: *"Expanding 7 should stay on the roadmap, but is lower
+priority."*
+
+### O20. A turn is the owner's only when every subagent has finished  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+
+The owner's words: "It should not register as my turn until all subagents have finished. Any relevant
+information from subagent runs should be included in the final output. The main agent should wait for all
+subagents to complete their tasks before proceeding to the next step. This ensures that the overall process
+is synchronized and that no data is lost or overlooked." So a session whose main agent has stopped while its
+background subagents still run shows as running, not "waiting on you", and the turn it hands back carries
+what those subagents reported.
+
+### O21. Queued work: "in utero" sessions from handoffs  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+
+The owner's words: "In session mode, when a handoff is triggered by me that will continue the conversation in
+another session, an 'in utero' session should be created and live in a 'queued work' section of the sidebar
+that can be started with the relevant context when I decide to do so." Relates to O19 (resume from handoffs),
+which already lists open briefs under Ready to resume.
+
+### O22. A standing strategy for overnight work  ·  💡 raised by the owner 2026-12-05, not designed  ·  lane: workflow
+
+The owner wants "a concrete and consistent strategy for how to organize work so that we are always working
+overnight as long as we manage our usage properly to allow for any questions to be resolved during the day
+time." Depends on project mode's pilot and its group B questions (design:
+[`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md)).
+
+### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
+
+The only main objective now is that the owner can work in Vantage full time (O12). After that, in no set order:
+
+- **Mobile client integration** (see R, Remote Control).
+- **Hotkeys**: more and better keyboard control.
+- **Automatic session handoff**: a session hands itself off when it should, without being asked (relates to
+  O19 and the cache-expiry handoff hook).
+- **Plan ahead and work-graph construction**: lay out work as a graph before running it (relates to O14).
+- **UI changes**, expected to come out of daily use.
+- **Mining for ideas**:
+  1. the earlier Command Center implementation (fleet engine, Projects board, plugin runtime, in git
+     history and the extracted engine repository), and the owner's development philosophy;
+  2. then the owner's past transcripts, for what they keep doing by hand.
+
+**Direction (owner, 2026-12-03):** Vantage is a harness built on Claude Code for now. It changes gradually
+from there.
+
 ### O11. Graph view  ·  💡 decided by the owner 2026-12-04, prototype first  ·  lane: product
 
 Vantage becomes an orchestration harness as well as a session organizer. A project's work graph (nodes,
@@ -285,7 +383,12 @@ decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md). Open
 
 ---
 
-## 1. Cache-aware approval timer  ·  ✅ shipped (installed & live in `~/.claude/settings.json`)  ·  lane: workflow
+## 1. Cache-aware approval timer  ·  🗑️ removed from the owner's machine 2026-12-03  ·  lane: workflow
+
+> **2026-12-03:** removed at the owner's word ("We won't be long for the CLI"): status line, its two hooks and
+> its state files. It assumed a 5-minute cache, while the owner's sessions use the 1-hour cache, so it said
+> "cold" for most of an hour while the cache was warm. The app's countdown reads the lifetime from the
+> transcript and is the one kept. Source stays at github.com/adbarc92/claude-cache-countdown.
 
 > **2026-11-29:** the cache countdown is now also a feature of the app (O1, 🛠️ built, not yet watched by a person), shown per
 > session in the sidebar and read from the transcript. The hook-based tool described here is
@@ -499,3 +602,7 @@ release gate (H1) and the whole hardening backlog are cleared.
     can also use a 1-hour lifetime.
 - **Release gate:** cleared — the entire hardening backlog (H1–H4) is merged (PR #31 + #34); a
   `0.10.x` session-state plugin release is safe whenever convenient.
+
+## Nice to have
+
+- **New session finds folders it has never seen** (owner, 2026-12-04): folder search in New session should also find folders on disk that no session has run in and that were never added.

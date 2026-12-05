@@ -27,6 +27,10 @@ export type CommandId =
   | 'resume'
   | 'setAside'
   | 'details'
+  | 'changes'
+  | 'toggleView'
+  | 'toggleHost'
+  | 'reply'
   | 'history'
   | 'split'
   | 'otherGroup'
@@ -82,6 +86,23 @@ export const COMMANDS: readonly Command[] = [
   { id: 'resume', label: 'Resume this session', scope: 'sessions', chord: shifted('R') },
   { id: 'setAside', label: 'Set aside, or bring back', scope: 'sessions', chord: shifted('S') },
   { id: 'details', label: 'Show or hide details', scope: 'sessions', chord: shifted('D') },
+  {
+    id: 'changes',
+    label: 'Show changes since the last commit',
+    note: 'What git says has changed in the repository of the session in front.',
+    scope: 'sessions',
+    chord: shifted('A'),
+  },
+  {
+    id: 'toggleHost',
+    label: 'Switch chat / terminal',
+    note: 'Where a session cannot be a chat, it shows its terminal or its conversation.',
+    scope: 'sessions',
+    chord: both('Ctrl+Shift+T'),
+  },
+  // Elsewhere Ctrl+Shift+T does this: it is the switch above.
+  { id: 'toggleView', label: 'Show the terminal, or the conversation', scope: 'sessions', chord: { mac: 'Meta+Shift+T', other: '' } },
+  { id: 'reply', label: 'Write a reply', scope: 'sessions', chord: shifted('M') },
   { id: 'history', label: 'Search all history', scope: 'app', chord: shifted('Y') },
   { id: 'split', label: 'Split, or join', scope: 'sessions', chord: { mac: 'Meta+Backslash', other: 'Ctrl+Shift+Backslash' } },
   { id: 'otherGroup', label: 'Go to the next group', scope: 'sessions', chord: shifted('G') },
@@ -91,7 +112,13 @@ export const COMMANDS: readonly Command[] = [
   { id: 'leave', label: 'From a terminal to its tab', scope: 'sessions', chord: both('Ctrl+Shift+L'), locked: true },
   { id: 'explorer', label: 'Go to the explorer', scope: 'sessions', chord: shifted('E') },
   { id: 'toggleExplorer', label: 'Show or hide the explorer', scope: 'sessions', chord: shifted('B') },
-  { id: 'filter', label: 'Filter the explorer', scope: 'sessions', chord: shifted('F') },
+  {
+    id: 'filter',
+    label: 'Filter the explorer',
+    note: 'In a terminal, it finds text in the terminal instead.',
+    scope: 'sessions',
+    chord: shifted('F'),
+  },
   { id: 'settings', label: 'Settings', scope: 'app', chord: { mac: 'Meta+Comma', other: 'Ctrl+Comma' } },
 ];
 

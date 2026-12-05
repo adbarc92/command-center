@@ -1,4 +1,4 @@
-# Command Center
+# Vantage
 
 **A lightweight, free desktop app that keeps your coding-agent sessions from every project in one window.** The explorer, a list on the left, shows the sessions that are waiting on you first, then the others that are running, then your project folders with their past sessions. Terminals fill the rest. It is a session board, not an IDE. [Claude Code](https://claude.com/claude-code) is the first and primary agent it supports.
 
@@ -26,7 +26,7 @@
 ## Who it is for
 
 Developers who run coding agents in several projects at once and want one place to see
-them all, pick one up, and know which one needs attention. Command Center replaces the
+them all, pick one up, and know which one needs attention. Vantage replaces the
 habit of keeping one editor window open per project just to hold an agent session.
 
 Two terms are used throughout:
@@ -166,7 +166,7 @@ work; which behaviours have been checked, and which have not, is listed under
 
 ```mermaid
 flowchart LR
-  subgraph APP["Command Center (one window)"]
+  subgraph APP["Vantage (one window)"]
     UI["Svelte UI<br/>explorer, tabs in groups, status bar"]
     BE["Rust backend (Tauri)"]
     SRC["session sources<br/>(Claude Code)"]
@@ -211,12 +211,12 @@ The contract between the interface and the backend is written down in
 
 ## Relationship to the orchestrator
 
-Command Center does not orchestrate. Orchestration (deciding what work runs, on which
+Vantage does not orchestrate. Orchestration (deciding what work runs, on which
 agent or model, and verifying it) belongs to a separate, private orchestration project
-by the same owner (called *the orchestrator* here). Command Center is the operator's
+by the same owner (called *the orchestrator* here). Vantage is the operator's
 window: it shows work and lets the operator act on it.
 
-Work from the orchestrator, or from any other program, can appear in Command Center only
+Work from the orchestrator, or from any other program, can appear in Vantage only
 through the *external-source contract*: a documented way for a program outside this
 repository to supply sessions and work items. The adapter that uses the contract lives in
 the other program, not here. The contract is not designed yet; it is a
@@ -224,7 +224,7 @@ the other program, not here. The contract is not designed yet; it is a
 
 ## What was removed
 
-Until 2026-11-29 this repository also held three other things. Command Center is now only
+Until 2026-11-29 this repository also held three other things. Vantage is now only
 a session organizer, and none of the three serves that.
 
 - **The fleet engine** (`fleetd`, `fleet-core` and the harness protocol crates): a job

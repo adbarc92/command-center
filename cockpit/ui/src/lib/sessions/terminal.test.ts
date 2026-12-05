@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from '@xterm/xterm';
+import { Terminal, type ILink, type ITerminalInitOnlyOptions, type ITerminalOptions } from '@xterm/xterm';
+import type { FileLink } from './file-links';
 import { SessionsStore } from './store.svelte';
-import { measureColumn, viewShortcut, xtermFactory, type TerminalAdapter, type TerminalHooks, type TerminalSize, type TerminalTheme } from './terminal';
+import {
+  measureColumn,
+  opaque,
+  viewShortcut,
+  xtermFactory,
+  zoomStep,
+  type FindResult,
+  type TerminalAdapter,
+  type TerminalHooks,
+  type TerminalSize,
+  type TerminalTheme,
+} from './terminal';
 import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle } from './testkit';
 import type { PtyInfo } from './types';
 
@@ -206,14 +218,65 @@ describe('the keyboard and the clipboard', () => {
       textarea.dispatchEvent(event);
       return event;
     };
-    const paste = (text: string) => {
+    const paste = (text: string, items: { kind: string; type: string }[] = []) => {
       const event = new Event('paste', { bubbles: true, cancelable: true });
-      Object.assign(event, { clipboardData: { getData: () => text } });
+      Object.assign(event, { clipboardData: { getData: () => text, items, files: [] } });
       textarea.dispatchEvent(event);
       return event;
     };
     return { term, sent, press, paste };
   }
+
+  it('tells Claude Code to take a picture off the clipboard: Alt+V on Windows, Ctrl+V elsewhere', async () => {
+    const { sent, paste } = await onScreen();
+    const png = [{ kind: 'file', type: 'image/png' }];
+    userAgent(WINDOWS);
+    expect(paste('', png).defaultPrevented).toBe(true);
+    expect(sent).toEqual(['\x1bv']);
+    userAgent(LINUX);
+    paste('', png);
+    expect(sent).toEqual(['\x1bv', '\x16']);
+    // Text goes as text, also beside a picture; a file that is not a picture is nothing to send.
+    userAgent(WINDOWS);
+    paste('hello', png);
+    paste('', [{ kind: 'file', type: 'application/pdf' }]);
+    paste('', [{ kind: 'string', type: 'image/png' }]);
+    expect(sent).toEqual(['\x1bv', '\x16', 'hello']);
+  });
+
+  it('deletes the word before the cursor with Ctrl+Backspace, as Ctrl+W does', async () => {
+    const { sent, press } = await onScreen();
+    expect(press('Backspace', 'Backspace', 8, { ctrlKey: true }).defaultPrevented).toBe(true);
+    press('Backspace', 'Backspace', 8);
+    expect(sent).toEqual(['\x17', '\x7f']);
+  });
+
+  it('makes the font bigger and smaller with Ctrl+= and Ctrl+-, and as it was with Ctrl+0', async () => {
+    const zooms: number[] = [];
+    const container = document.createElement('div');
+    document.body.append(container);
+    const term = await makeTerminal(() => {}, { zoom: (step) => zooms.push(step) });
+    term.open(container);
+    const sent: string[] = [];
+    term.onInput((data) => sent.push(data));
+    const textarea = container.querySelector('textarea')!;
+    const press = (key: string, code: string, keyCode: number, mods: KeyboardEventInit = { ctrlKey: true }) => {
+      const event = new KeyboardEvent('keydown', { key, code, keyCode, bubbles: true, cancelable: true, ...mods });
+      textarea.dispatchEvent(event);
+      return event;
+    };
+    userAgent(WINDOWS);
+    expect(press('=', 'Equal', 187).defaultPrevented).toBe(true); // not the window's own zoom
+    press('+', 'Equal', 187, { ctrlKey: true, shiftKey: true });
+    press('+', 'NumpadAdd', 107);
+    press('-', 'Minus', 189);
+    press('0', 'Digit0', 48);
+    expect(zooms).toEqual([1, 1, 1, -1, 0]);
+    // Ctrl+Shift+- is Ctrl+_, undo in Claude Code: the program's.
+    press('_', 'Minus', 189, { ctrlKey: true, shiftKey: true });
+    press('=', 'Equal', 187, { ctrlKey: true, altKey: true }); // AltGr
+    expect(zooms).toHaveLength(5);
+  });
 
   it('cannot be made to end a bracketed paste early', async () => {
     const { term, sent, paste } = await onScreen();
@@ -363,5 +426,129 @@ describe('the keys the view keeps for itself', () => {
     for (const init of [{ key: 'Tab' }, { key: 'Tab', ctrlKey: true }, { key: 'Escape' }, { key: 'F6' }, { key: 'l', code: 'KeyL', ctrlKey: true }, { key: 'PageDown', ctrlKey: true }, { key: 'L', code: 'KeyL', ctrlKey: true, shiftKey: true, altKey: true }]) {
       expect(viewShortcut(new KeyboardEvent('keydown', init))).toBeNull();
     }
+  });
+});
+
+describe('zoom keys by platform', () => {
+  const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+  it('are Cmd on macOS and Ctrl elsewhere', () => {
+    expect(zoomStep(key({ key: '=', metaKey: true }), 'mac')).toBe(1);
+    expect(zoomStep(key({ key: '=', ctrlKey: true }), 'mac')).toBeNull();
+    expect(zoomStep(key({ key: '-', ctrlKey: true }), 'other')).toBe(-1);
+    expect(zoomStep(key({ key: '0', metaKey: true }), 'other')).toBeNull();
+    expect(zoomStep(key({ key: 'a', ctrlKey: true }), 'other')).toBeNull();
+  });
+});
+
+describe('paths in the output', () => {
+  type Provider = Parameters<Terminal['registerLinkProvider']>[0];
+  async function withPaths(hooks: Partial<TerminalHooks> = {}, size = { cols: 40, rows: 5 }) {
+    const providers: Provider[] = [];
+    const register = Terminal.prototype.registerLinkProvider;
+    vi.spyOn(Terminal.prototype, 'registerLinkProvider').mockImplementation(function (this: Terminal, provider) {
+      providers.push(provider);
+      return register.call(this, provider);
+    });
+    const term = await makeTerminal(() => {}, hooks, size);
+    // Ours is the last: the web addresses' comes first.
+    const linksOn = (row: number) =>
+      new Promise<ILink[]>((done) => providers.at(-1)!.provideLinks(row, (links) => done(links ?? [])));
+    return { term, linksOn };
+  }
+
+  it('are links, at their place in the row, and Ctrl+click opens one', async () => {
+    const opened: FileLink[] = [];
+    const hovered: (FileLink | null)[] = [];
+    const { term, linksOn } = await withPaths({ openFile: (l) => opened.push(l), hoverFile: (l) => hovered.push(l) });
+    term.write(bytes('error src/a.ts:12:5 and C:\\x\\y.ts'));
+    await parsed(term);
+    const links = await linksOn(1);
+    expect(links.map((l) => [l.text, l.range])).toEqual([
+      ['src/a.ts:12:5', { start: { x: 7, y: 1 }, end: { x: 19, y: 1 } }],
+      ['C:\\x\\y.ts', { start: { x: 25, y: 1 }, end: { x: 33, y: 1 } }],
+    ]);
+    // A plain click is for selecting text.
+    links[0].activate(new MouseEvent('click'), links[0].text);
+    expect(opened).toEqual([]);
+    links[0].activate(new MouseEvent('click', { ctrlKey: true }), links[0].text);
+    links[1].activate(new MouseEvent('click', { metaKey: true }), links[1].text);
+    expect(opened).toEqual([{ path: 'src/a.ts', line: 12, col: 5 }, { path: 'C:\\x\\y.ts' }]);
+    links[0].hover!(new MouseEvent('mousemove'), links[0].text);
+    links[0].leave!(new MouseEvent('mousemove'), links[0].text);
+    expect(hovered).toEqual([{ path: 'src/a.ts', line: 12, col: 5 }, null]);
+  });
+
+  it('are found across a wrapped line, and not in a web address', async () => {
+    const { term, linksOn } = await withPaths({}, { cols: 20, rows: 5 });
+    term.write(bytes('see packages/app/src/lib/main.ts:3\r\nhttps://example.com/src/a.ts'));
+    await parsed(term);
+    const [first] = await linksOn(1);
+    expect(first.text).toBe('packages/app/src/lib/main.ts:3');
+    expect(first.range).toEqual({ start: { x: 5, y: 1 }, end: { x: 14, y: 2 } });
+    expect((await linksOn(2)).map((l) => l.text)).toEqual(['packages/app/src/lib/main.ts:3']);
+    expect(await linksOn(3)).toEqual([]);
+    expect(await linksOn(4)).toEqual([]);
+  });
+
+  it('are placed by cells after wide characters', async () => {
+    const { term, linksOn } = await withPaths();
+    term.write(bytes('文档 src/a.ts'));
+    await parsed(term);
+    const [link] = await linksOn(1);
+    expect(link.range).toEqual({ start: { x: 6, y: 1 }, end: { x: 13, y: 1 } });
+  });
+});
+
+describe('finding text in the output', () => {
+  it('counts the matches and steps through them, and forgets them when it ends', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const term = await makeTerminal(undefined, {}, { cols: 40, rows: 5 });
+    term.open(container);
+    const results: FindResult[] = [];
+    term.onFound!((r) => results.push(r));
+    term.write(bytes('one apple\r\ntwo apples\r\nno pears'));
+    await parsed(term);
+    term.find!('apple', 'next');
+    await settle();
+    expect(results.at(-1)).toEqual({ index: 0, count: 2 });
+    term.find!('apple', 'next');
+    await settle();
+    expect(results.at(-1)).toEqual({ index: 1, count: 2 });
+    term.find!('apple', 'previous');
+    await settle();
+    expect(results.at(-1)).toEqual({ index: 0, count: 2 });
+    term.find!('kiwi', 'next');
+    await settle();
+    expect(results.at(-1)).toMatchObject({ count: 0 });
+    term.find!('', 'next');
+    expect(results.at(-1)).toEqual({ index: -1, count: 0 });
+    term.endFind!();
+  });
+});
+
+describe('how it is drawn', () => {
+  it('counts emoji two columns wide, as Unicode 11 does', async () => {
+    const term = await makeTerminal(undefined, {}, { cols: 20, rows: 3 });
+    const sent: string[] = [];
+    term.onInput((d) => sent.push(d));
+    term.write(bytes('\u{1f680}x\x1b[6n'));
+    await parsed(term);
+    expect(sent).toEqual(['\x1b[1;4R']);
+  });
+
+  it('changes its font size with its look', async () => {
+    const term = await makeTerminal();
+    term.setTheme!({ ...theme, fontSize: 18 });
+    const t = vi.spyOn(Terminal.prototype, 'scrollLines').mockImplementation(() => {});
+    term.scroll!({ deltaY: 18 * 1.2, deltaMode: 0 }); // one line at the new size
+    expect(t).toHaveBeenCalledWith(1);
+  });
+
+  it('matches are marked in colours that xterm takes', () => {
+    expect(opaque('#ada3ff38', '#101010')).toMatch(/^#[0-9a-f]{6}$/);
+    expect(opaque('#AbCdEf', '')).toBe('#abcdef');
+    expect(opaque('#ffffff80', '#000000')).toBe('#808080');
+    expect(opaque('rgb(1, 2, 3)', '#000000')).toBeUndefined();
   });
 });
