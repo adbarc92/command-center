@@ -36,8 +36,7 @@ autonomous
 4. Rebuild the owner's daily copy (`scripts/vantage-daily.ps1`) only after they quit it.
 
 **Mechanics learned:** no force-push (owner, 2026-12-05; decision 0005), so update a pushed branch by
-merging `origin/main`, not rebasing. Branch protection requires PRs up to date with `main`: after each
-merge, merge `main` into the next PR and wait for CI (~10 min). The chat-view worktree belongs to a separate
+merging `origin/main`, not rebasing. Branch protection no longer requires PRs up to date with `main` (turned off 2026-12-05). The chat-view worktree belongs to a separate
 clone (`D:/MajorProjects/INFRASTRUCTURE/command-center`); fetch there separately. `repo-state wrap`
 splits list items on `;` and `, `, so write long items by hand.
 
@@ -49,7 +48,6 @@ splits list items on `;` and `, `, so write long items by hand.
 
 ## Open questions (unresolved)
 - Groups B (before the first overnight run) and C of the design doc.
-- Has the owner turned off "Require branches to be up to date before merging" on `main`? (Approved for the pilot; the agent's API call was refused.) If not, keep merging `main` into each PR before its merge.
 - (resolved) Cross-family reviewer: Gemini 4 Neon via the Antigravity CLI, installed and tried: `agy -p "<review prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s` from the node's worktree (plan mode reads, does not edit). Decision 0005.
 - adbarc92/claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
 - Fix the work-graph skill's symlink no-op in claude-kit?

@@ -2,7 +2,7 @@
 
 ## Current state
 
-Status: decided 2026-12-05; not yet implemented. Design:
+Status: implemented 2026-12-05: agents merged #106, #110 and #109 under it; branch protection no longer requires a PR to be up to date with `main`. Design:
 [`../superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](../superpowers/specs/2026-12-05-project-mode-orchestration-design.md)
 (open question A2, and the section "Automated review").
 
@@ -12,8 +12,7 @@ review itself is automated. Standing rule K6 of the work graph ("Push and merge 
 is withdrawn. Changes still reach `main` through a merged pull request, not a direct push.
 
 **Mechanics (2026-12-05):** no force-push: a pushed branch is brought up to date by merging `main` into
-it. During the pilot, a pull request need not be up to date with `main` to merge (owner approved; the setting
-is the owner's to change). The cross-family reviewer is Gemini 4 Neon, run unattended through the
+it. A pull request need not be up to date with `main` to merge (branch protection's strict check is off). The cross-family reviewer is Gemini 4 Neon, run unattended through the
 Antigravity CLI: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s`.
 
 **Open questions:**
@@ -62,3 +61,11 @@ Antigravity CLI: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --pri
   `winget install Google.AntigravityCLI` (1.5.25, `agy`); `agy models` lists `gemini-4-neon-{low,medium,high,xhigh}`;
   an unattended `agy -p ... --model gemini-4-neon-high --mode plan` answered in 38 s, exit 0.
 - Evidence: the owner's words: "Gemini is fine, whatever CLI allows us to use Neon. If not, install AGY."
+
+### 2026-12-05 — implemented: agents merged under the rule; the strict check is off
+
+- Who: the session implemented it, with the owner's permission.
+- What: agents merged #106 (`f6181b6`), #110 (`0d68d94`) and #109 (`d0b6615`) after CI and a fresh-context
+  review, without the owner's word. The session turned off branch protection's "Require branches to be up to
+  date before merging" on `main` (required check: `cargo test (workspace)`, `strict: false`).
+- Evidence: the owner's words: "I give you permission to relax the branch permission."

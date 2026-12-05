@@ -19,8 +19,9 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - **Updated:** 2026-12-05
 - **Branch:** `docs/handoff-pilot-ready`
 - **Focus:** Run the project-mode pilot (O11b then O11c, a steering/fork probe beside them) with automated review and agent merges
-- **Active handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
-- **On main today:** #108 project-mode design and decision 0005; #106 graph file format ruling; #110 archive as in Copilot and amber only for the cache warning; #109 O11a graph parser. No open PRs.
+- **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
+- **On main today:** #108 project-mode design and decision 0005; #106 graph file format ruling; #110 archive as in Copilot and amber only for the cache warning; #109 O11a graph parser. Open: #111 (this STATUS and handoff).
+- **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52).
 - **Next steps:**
   1. Refresh `docs/work-graph.json` from main (A5): O11a and PR104 done, add the probe node, O11b/O11c read `docs/work-graph.json`.
   2. Run the pilot per the handoff; log it in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md`.
@@ -35,7 +36,7 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - #110: the cache warning takes the palette's amber; teal's light amber darkened to #8a5306 for contrast; an archived session not yet scanned now shows under Archived. Hidden-desktop tested.
 - #109: layers no longer depend on file order when a cycle mixes hard and soft deps.
 - Run log started outside git; owner interruptions so far: 0.
-- **Handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
+- **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
 
 ### 2026-12-05 — The daily-use stack is on main; project mode is being designed
 
