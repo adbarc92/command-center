@@ -13,33 +13,41 @@
 //! that the taskbar does not have it. On Linux the question is always asked, the window stays, and
 //! no icon is ever made: one can be created without an error on a desktop that shows none, and
 //! without an indicator library creating one panics.
+//!
+//! The icon's tooltip and its menu also say how many sessions are waiting for the operator. The
+//! page works that out (`tray_set_waiting`); this only shows it. Choosing that item brings the
+//! window back and tells the page (`WAITING_EVENT`), which goes to a session that waits.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::agent_host::channels::Channels;
 use crate::pty::PtyHost;
-
-/// The label Tauri gives the window declared in `tauri.conf.json`.
-pub const MAIN_WINDOW: &str = "main";
+use crate::recovery;
 
 const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
+const WAITING_ID: &str = "tray-waiting";
 const QUIT_ID: &str = "tray-quit";
-const APP_NAME: &str = "Command Center";
+/// Sent to the page when the tray's "waiting for you" is chosen. See `alert-port.ts`.
+const WAITING_EVENT: &str = "tray-waiting";
+const APP_NAME: &str = "Vantage";
 /// Whether a tray icon that `show_tray` has shown without an error can be seen. On Linux that takes
 /// an app-indicator host, which many desktops do not run, and nothing reports that there is none.
 const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
 
-/// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, and
-/// whether the quit question is open.
+/// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, the
+/// waiting item and count likewise, and whether the quit question is open.
 #[derive(Default)]
 pub struct TrayState {
     quit_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    waiting_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    waiting: AtomicUsize,
     asking: Asking,
 }
 
@@ -52,28 +60,64 @@ pub fn quit_label(live_sessions: usize) -> String {
     }
 }
 
-fn tooltip(live_sessions: usize) -> String {
-    match live_sessions {
-        0 => APP_NAME.to_owned(),
-        1 => format!("{APP_NAME} — 1 live session"),
-        n => format!("{APP_NAME} — {n} live sessions"),
+/// The waiting item's label. It brings the window back, so it is only offered with something there.
+fn waiting_label(waiting: usize) -> String {
+    match waiting {
+        0 => "Nothing waiting for you".to_owned(),
+        n => format!("{n} waiting for you"),
     }
 }
 
+fn tooltip(live_sessions: usize, waiting: usize) -> String {
+    let live = match live_sessions {
+        0 => APP_NAME.to_owned(),
+        1 => format!("{APP_NAME} — 1 live session"),
+        n => format!("{APP_NAME} — {n} live sessions"),
+    };
+    match (live_sessions, waiting) {
+        (_, 0) => live,
+        (0, n) => format!("{APP_NAME} — {n} waiting"),
+        (_, n) => format!("{live}, {n} waiting"),
+    }
+}
+
+fn waiting(app: &AppHandle) -> usize {
+    app.state::<TrayState>().waiting.load(Ordering::SeqCst)
+}
+
+/// The page's count of sessions waiting for the operator, for the tooltip and the menu.
+#[tauri::command]
+pub async fn tray_set_waiting(app: AppHandle, count: usize) {
+    app.state::<TrayState>()
+        .waiting
+        .store(count, Ordering::SeqCst);
+    refresh(&app);
+}
+
+/// Running terminals, and the chats that quitting would cut off: a turn running or a card pending.
 fn live_sessions(app: &AppHandle) -> usize {
-    app.state::<Arc<PtyHost>>().live_count()
+    let chats = app
+        .try_state::<Arc<Channels>>()
+        .map_or(0, |chats| chats.busy_count());
+    app.state::<Arc<PtyHost>>().live_count() + chats
 }
 
 /// Builder hook: keep the app alive behind a tray icon when the main window is closed while
 /// sessions are running.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    let WindowEvent::CloseRequested { api, .. } = event else {
-        return;
-    };
-    if window.label() != MAIN_WINDOW {
+    let app = window.app_handle();
+    if window.label() != recovery::main_window(app) {
+        // One that is to replace the main window, and is not shown yet, or has just been replaced.
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+        }
         return;
     }
-    let app = window.app_handle();
+    let api = match event {
+        WindowEvent::CloseRequested { api, .. } => api,
+        WindowEvent::Destroyed if recovery::is_replacing(app) => return app.exit(0),
+        _ => return,
+    };
     let live = live_sessions(app);
     let hide = || {
         let _ = window.hide();
@@ -83,8 +127,13 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             log::warn!("tray: cannot show the tray icon ({e}); asking instead");
         })
     };
-    match on_close(live, TRAY_IS_CERTAIN, hide, show_tray) {
+    let replacing = recovery::is_replacing(app);
+    match on_close(live, replacing, TRAY_IS_CERTAIN, hide, show_tray) {
         OnClose::Close => {}
+        OnClose::Exit => {
+            api.prevent_close();
+            app.exit(0);
+        }
         OnClose::Hide => api.prevent_close(),
         OnClose::Ask => {
             // Staying hidden could strand the window, and refusing could strand the operator.
@@ -99,6 +148,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 enum OnClose {
     /// Nothing is running: let the window close.
     Close,
+    /// Nothing is running, but the window may not be the last one: end the app.
+    Exit,
     /// Keep the sessions running behind a tray icon, whose menu quits.
     Hide,
     /// No tray icon to rely on, so nothing else quits either: ask.
@@ -110,12 +161,17 @@ enum OnClose {
 /// library is installed. Where the answer is to ask, the window may have been hidden.
 fn on_close<E>(
     live: usize,
+    replacing: bool,
     tray_is_certain: bool,
     hide: impl FnOnce(),
     show_tray: impl FnOnce() -> Result<(), E>,
 ) -> OnClose {
     if live == 0 {
-        return OnClose::Close;
+        return if replacing {
+            OnClose::Exit
+        } else {
+            OnClose::Close
+        };
     }
     let tray_shown = tray_is_certain && {
         hide();
@@ -136,6 +192,11 @@ struct Asking(Arc<AtomicBool>);
 struct Question(Arc<AtomicBool>);
 
 impl Asking {
+    #[cfg(windows)]
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
     /// `None` while a question is already open.
     fn begin(&self) -> Option<Question> {
         (!self.0.swap(true, Ordering::SeqCst)).then(|| Question(Arc::clone(&self.0)))
@@ -146,6 +207,12 @@ impl Drop for Question {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
+}
+
+/// Whether the operator is being asked whether to quit, in a dialog of the main window's.
+#[cfg(windows)]
+pub fn is_asking(app: &AppHandle) -> bool {
+    app.state::<TrayState>().asking.is_open()
 }
 
 fn quit_question(live_sessions: usize) -> String {
@@ -182,10 +249,43 @@ fn ask_to_quit(window: &Window, live: usize) {
             if quit {
                 // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
                 answered.exit(0);
-            } else if let Some(window) = answered.get_webview_window(MAIN_WINDOW) {
+            } else if let Some(window) = main_window(&answered) {
                 let _ = window.minimize();
             }
         });
+}
+
+#[cfg(any(windows, test))]
+fn lost_page_message(live_sessions: usize, tray_shown: bool) -> String {
+    let sessions = match live_sessions {
+        0 => String::new(),
+        1 => " Its live session keeps running.".to_owned(),
+        n => format!(" Its {n} live sessions keep running."),
+    };
+    let from_the_tray = if tray_shown {
+        format!("choose Show {APP_NAME} from its tray icon, or ")
+    } else {
+        String::new()
+    };
+    format!(
+        "The {APP_NAME} window keeps losing its page, and bringing it back has been given up.\
+         {sessions} To try again, {from_the_tray}start {APP_NAME} again."
+    )
+}
+
+/// The page could not be brought back. Say so in a native dialog, and see that the tray icon, which
+/// tries again and quits, is there whether or not the window is.
+#[cfg(windows)]
+pub fn page_is_lost(app: &AppHandle) {
+    let live = live_sessions(app);
+    let tray_shown = show_tray(app, live)
+        .inspect_err(|e| log::warn!("tray: cannot show the tray icon ({e})"))
+        .is_ok();
+    app.dialog()
+        .message(lost_page_message(live, tray_shown))
+        .title(APP_NAME)
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
 }
 
 /// Whether the window may stay hidden, given whether its tray icon was shown and whether this is
@@ -221,17 +321,29 @@ fn check_registered<R>(
 }
 
 fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
+    let waiting = waiting(app);
+    let waiting_item = MenuItem::with_id(
+        app,
+        WAITING_ID,
+        waiting_label(waiting),
+        waiting > 0,
+        None::<&str>,
+    )?;
     let show = MenuItem::with_id(app, SHOW_ID, format!("Show {APP_NAME}"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, quit_label(live), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&waiting_item, &show, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(tooltip(live))
+        .tooltip(tooltip(live, waiting))
         .menu(&menu)
         // A left click brings the window back; the menu is on the right click.
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             SHOW_ID => show_main_window(app),
+            WAITING_ID => {
+                show_main_window(app);
+                let _ = app.emit_to(recovery::page(app), WAITING_EVENT, ());
+            }
             // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
             QUIT_ID => app.exit(0),
             _ => {}
@@ -251,13 +363,20 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
     }
     let tray = builder.build(app)?;
 
-    *app.state::<TrayState>().quit_item.lock().unwrap() = Some(quit);
+    let state = app.state::<TrayState>();
+    *state.quit_item.lock().unwrap() = Some(quit);
+    *state.waiting_item.lock().unwrap() = Some(waiting_item);
     Ok(tray)
+}
+
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window(&recovery::main_window(app))
 }
 
 /// Show, restore and focus the main window, and put the tray icon away.
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+    recovery::wanted(app);
+    if let Some(window) = main_window(app) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -267,21 +386,29 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Bring the Quit label and the tooltip up to date. Called whenever a session starts or ends;
-/// a no-op until the tray has been created.
+/// Bring the Quit label, the waiting item and the tooltip up to date. Called whenever a session
+/// starts or ends, and whenever the count of those waiting changes; a no-op until the tray has been
+/// created.
 pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     let live = live_sessions(app);
-    // Take the item out from under the lock first. Menu and tray calls run on the main thread
+    let waiting = waiting(app);
+    // Take the items out from under the locks first. Menu and tray calls run on the main thread
     // and block the caller until they have; this is called from pty threads, and the main
-    // thread takes the same lock in `show_tray`. Holding it across the call would deadlock.
-    let quit = app.state::<TrayState>().quit_item.lock().unwrap().clone();
+    // thread takes the same locks in `show_tray`. Holding one across the call would deadlock.
+    let state = app.state::<TrayState>();
+    let quit = state.quit_item.lock().unwrap().clone();
+    let waiting_item = state.waiting_item.lock().unwrap().clone();
     if let Some(quit) = quit {
         let _ = quit.set_text(quit_label(live));
     }
-    let _ = tray.set_tooltip(Some(tooltip(live)));
+    if let Some(item) = waiting_item {
+        let _ = item.set_text(waiting_label(waiting));
+        let _ = item.set_enabled(waiting > 0);
+    }
+    let _ = tray.set_tooltip(Some(tooltip(live, waiting)));
 }
 
 #[cfg(test)]
@@ -315,15 +442,31 @@ mod tests {
         // Nothing to keep alive: the window closes and the app exits, and no icon is made.
         let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
         let no_hide = || panic!("the window must not be hidden");
-        assert_eq!(on_close(0, true, no_hide, no_tray), OnClose::Close);
-        assert_eq!(on_close(0, false, no_hide, no_tray), OnClose::Close);
+        assert_eq!(on_close(0, false, true, no_hide, no_tray), OnClose::Close);
+        assert_eq!(on_close(0, false, false, no_hide, no_tray), OnClose::Close);
         // The operator can always get back, and quit, from the icon's menu.
-        assert_eq!(on_close(2, true, || {}, || Ok::<(), ()>(())), OnClose::Hide);
+        assert_eq!(
+            on_close(2, false, true, || {}, || Ok::<(), ()>(())),
+            OnClose::Hide
+        );
         // No icon: the close button is the only way to quit, so it offers to.
-        assert_eq!(on_close(2, true, || {}, || Err(())), OnClose::Ask);
+        assert_eq!(on_close(2, false, true, || {}, || Err(())), OnClose::Ask);
         // Where an icon proves nothing none is made: on Linux, making one without an indicator
         // library panics, and takes every session with it.
-        assert_eq!(on_close(2, false, no_hide, no_tray), OnClose::Ask);
+        assert_eq!(on_close(2, false, false, no_hide, no_tray), OnClose::Ask);
+    }
+
+    #[test]
+    fn closing_while_the_page_is_being_brought_back_still_hides_or_exits() {
+        let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
+        let no_hide = || panic!("the window must not be hidden");
+        // The window that is to replace it would keep the app running.
+        assert_eq!(on_close(0, true, true, no_hide, no_tray), OnClose::Exit);
+        assert_eq!(
+            on_close(2, true, true, || {}, || Ok::<(), ()>(())),
+            OnClose::Hide
+        );
+        assert_eq!(on_close(2, true, true, || {}, || Err(())), OnClose::Ask);
     }
 
     #[test]
@@ -337,7 +480,7 @@ mod tests {
             Ok::<(), ()>(())
         };
         assert_eq!(
-            on_close(1, true, || hidden.set(true), show_tray),
+            on_close(1, false, true, || hidden.set(true), show_tray),
             OnClose::Hide
         );
         assert!(hidden.get());
@@ -379,9 +522,39 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_page_is_said_to_cost_no_session_and_how_to_get_it_back() {
+        assert_eq!(
+            lost_page_message(0, true),
+            "The Vantage window keeps losing its page, and bringing it back has been given \
+             up. To try again, choose Show Vantage from its tray icon, or start Vantage \
+             again."
+        );
+        assert!(lost_page_message(1, true).contains(" Its live session keeps running. To try"));
+        let untrayed = lost_page_message(3, false);
+        assert!(untrayed.ends_with(
+            "given up. Its 3 live sessions keep running. To try again, start Vantage again."
+        ));
+    }
+
+    #[test]
     fn the_tooltip_names_the_app_and_its_live_sessions() {
-        assert_eq!(tooltip(0), "Command Center");
-        assert_eq!(tooltip(1), "Command Center — 1 live session");
-        assert_eq!(tooltip(3), "Command Center — 3 live sessions");
+        assert_eq!(tooltip(0, 0), "Vantage");
+        assert_eq!(tooltip(1, 0), "Vantage — 1 live session");
+        assert_eq!(tooltip(3, 0), "Vantage — 3 live sessions");
+    }
+
+    #[test]
+    fn the_tooltip_says_how_many_are_waiting_for_you() {
+        assert_eq!(tooltip(1, 1), "Vantage — 1 live session, 1 waiting");
+        assert_eq!(tooltip(3, 2), "Vantage — 3 live sessions, 2 waiting");
+        // Waiting in another window, with nothing running here.
+        assert_eq!(tooltip(0, 2), "Vantage — 2 waiting");
+    }
+
+    #[test]
+    fn the_waiting_item_says_how_many_are_waiting_for_you() {
+        assert_eq!(waiting_label(0), "Nothing waiting for you");
+        assert_eq!(waiting_label(1), "1 waiting for you");
+        assert_eq!(waiting_label(4), "4 waiting for you");
     }
 }

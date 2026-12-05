@@ -605,7 +605,12 @@ describe('setting aside', () => {
 });
 
 describe('the approval guard', () => {
-  const world = () => hosted({ ask: { status: 'waiting' }, turn: {}, busy: { status: 'busy' } });
+  /** All of them showing their terminals. */
+  const terminals = (w: ReturnType<typeof hosted>) => {
+    const views = Object.fromEntries(w.sessions.map((s) => [s.id, 'terminal']));
+    return { ...w, config: { ui: { sessions: { views } } } };
+  };
+  const world = () => terminals(hosted({ ask: { status: 'waiting' }, turn: {}, busy: { status: 'busy' } }));
   const writes = (api: ReturnType<typeof fakeApi>) => api.callsTo('ptyWrite');
 
   it('holds the keys after a keyboard jump to where an answer is awaited, counts and drops them', async () => {
@@ -728,7 +733,7 @@ describe('the approval guard', () => {
   });
 
   it('does when History, which covers it, is left by splitting', async () => {
-    const { store } = await start(hosted({ ask: { status: 'waiting' }, b: {} }));
+    const { store } = await start(terminals(hosted({ ask: { status: 'waiting' }, b: {} })));
     store.openSession('ask', { pointer: true });
     store.openHistory();
     expect(store.guardOf('p-ask')).toBeNull();

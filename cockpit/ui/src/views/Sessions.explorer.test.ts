@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { liveSession, ptyInfo, settle, summary, T0 } from '../lib/sessions/testkit';
+import { density } from '../lib/shell/density.svelte';
 import { workbench } from '../lib/shell/workbench.svelte';
 import { chord, focusedPane, MIN, mountView, row, rowButton, setupSessionsTests, tabs, typingTerminals, world } from './testing/sessions-world';
 
@@ -85,7 +86,6 @@ describe('the explorer: what is listed', () => {
 
     // And what is running in a folder.
     expect(projects.map((p) => p.querySelector('.meta')!.textContent!.trim())).toEqual(['1 working', '1 waiting']);
-    expect(within(projects[1]).getAllByTestId('state-glyph')[0].dataset.state).toBe('turn');
   });
 
   it('counts the readout down as the clock ticks', async () => {
@@ -348,7 +348,7 @@ describe('the explorer: keys', () => {
   it('walks everything, from what runs into the folders, and opens and closes', async () => {
     await mountView();
     nav('sec:waiting').focus();
-    const order = ['s:live', 'sec:running', 's:other', 'f:c:/work/beta', 'f:c:/work/alpha', 's:past', 'history'];
+    const order = ['s:live', 'sec:running', 's:other', 'sec:folders', 'f:c:/work/beta', 'f:c:/work/alpha', 's:past', 'history'];
     for (const next of order) {
       await key('ArrowDown');
       expect(focusedNav()).toBe(next);
@@ -504,6 +504,66 @@ describe('the explorer: menus and buttons', () => {
   });
 });
 
+describe('the explorer: folders minimized', () => {
+  const heading = () => within(screen.getByTestId('folders')).getByRole('button', { name: /^Folders/ });
+
+  it('by their heading, which keeps the count and Add folder, and is remembered', async () => {
+    const { config } = await mountView();
+    expect(heading().getAttribute('aria-expanded')).toBe('true');
+    expect(heading().textContent!.replace(/\s+/g, ' ').trim()).toBe('Folders 2');
+    await fireEvent.click(heading());
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    expect(heading().textContent!.replace(/\s+/g, ' ').trim()).toBe('Folders 2');
+    expect(screen.queryAllByTestId('project')).toEqual([]);
+    expect(screen.queryByText(/All history/)).toBeNull();
+    expect(within(screen.getByTestId('folders')).getByRole('button', { name: 'Add folder' })).toBeTruthy();
+    expect(rowsIn(section('waiting'))).toEqual(['live']); // what runs is as it was
+    await config.store.flush();
+    expect(JSON.stringify(config.saved())).toContain('"folders"');
+    await fireEvent.click(heading());
+    expect(screen.getAllByTestId('project')).toHaveLength(2);
+  });
+
+  it('with the arrow keys as well, which then pass them by', async () => {
+    await mountView();
+    heading().focus();
+    await key('ArrowLeft');
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(heading());
+    await key('ArrowDown');
+    expect(document.activeElement).toBe(heading()); // there is nothing after it
+    await key('End');
+    expect(document.activeElement).toBe(heading());
+    await key('ArrowRight');
+    expect(heading().getAttribute('aria-expanded')).toBe('true');
+    await key('ArrowRight');
+    expect(focusedNav()).toBe('f:c:/work/beta');
+    await key('ArrowLeft');
+    await key('ArrowLeft');
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it('shows what a filter finds in them all the same, until that is folded', async () => {
+    await mountView();
+    await fireEvent.click(heading());
+    await filter('login');
+    expect(heading().getAttribute('aria-expanded')).toBe('true');
+    expect(rowsIn(screen.getByTestId('folders'))).toEqual(['past']);
+    await fireEvent.click(heading());
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    await filter('logi');
+    expect(rowsIn(screen.getByTestId('folders'))).toEqual(['past']);
+    await filter('');
+    expect(heading().getAttribute('aria-expanded')).toBe('false'); // as it was left
+  });
+
+  it('opens minimized where it was left so', async () => {
+    await mountView({ ...world(), config: { ui: { sessions: { collapsedSections: ['folders'] } } } });
+    expect(heading().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryAllByTestId('project')).toEqual([]);
+  });
+});
+
 describe('the explorer: with a lot in it', () => {
   const FOLDERS = 250;
   const many = () =>
@@ -525,6 +585,18 @@ describe('the explorer: with a lot in it', () => {
     expect(drawn().length).toBeLessThan(15);
     const at = screen.getAllByTestId('project').find((p) => p.dataset.projectKey === 'c:/work/folder-100')!;
     expect([at.style.getPropertyValue('--at'), at.getAttribute('aria-posinset')]).toEqual(['700', '101']);
+  });
+
+  it('draws what is in view also once the rows are of another height', async () => {
+    await mountView({ sessions: many() });
+    const folders = screen.getByTestId('folders');
+    folders.style.setProperty('--row-tree-h', '48px');
+    density.apply('compact');
+    await settle();
+    folders.scrollTop = 48 * 7 * 100;
+    await fireEvent.scroll(folders);
+    expect(drawn()).toContain('c:/work/folder-100');
+    density.apply('comfortable');
   });
 
   it('keeps what is in front and the row in the tab order, and End reaches what was not drawn', async () => {

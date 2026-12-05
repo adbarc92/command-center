@@ -1,104 +1,157 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_PALETTE, PALETTES } from './lib/preferences.svelte';
+import { block, BY_CHOICE, BY_SYSTEM, COLOURS, contrast, css, distance, paletteBlock, rawTokens, resolved, SIZES, type Mode } from './lib/shell/testing/tokens';
 
-// The tokens themselves: that both ways into the light theme are the same one, that light has a
-// value for every colour of the dark one, and that text can be read on what it is put on.
+// The tokens themselves: that both ways into the light theme are the same one, that every palette is
+// whole, and that text can be read on what it is put on, in every palette and mode.
 
-const css = readFileSync(resolve(process.cwd(), 'src/app.css'), 'utf8').replace(/\r\n/g, '\n');
-
-function block(selector: string): Record<string, string> {
-  const at = css.indexOf(`${selector} {`);
-  expect(at, selector).toBeGreaterThanOrEqual(0);
-  const body = css.slice(at, css.indexOf('}', at));
-  return Object.fromEntries([...body.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
-}
-
-const dark = block('\n:root');
-const bySystem = block(":root:not([data-theme='dark'])");
-const byChoice = block(":root[data-theme='light']");
-const themes = { dark, light: { ...dark, ...byChoice } };
-
-function luminance(hex: string): number {
-  expect(hex, hex).toMatch(/^#[0-9a-f]{6}$/);
-  const [r, g, b] = [1, 3, 5].map((i) => {
-    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-function contrast(a: string, b: string): number {
-  const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m);
-  return (x + 0.05) / (y + 0.05);
-}
+const sizes = block(SIZES);
+const compact = block(":root[data-density='compact']");
+const MODES: readonly Mode[] = ['dark', 'light'];
+const CASES = PALETTES.flatMap((id) => MODES.map((mode) => [id, mode] as const));
 
 describe('the light theme', () => {
   it('is the same by system preference and by choice', () => {
-    expect(bySystem).toEqual(byChoice);
+    expect(block(BY_SYSTEM)).toEqual(block(BY_CHOICE));
   });
 
-  it('has its own value for every colour', () => {
-    const colours = Object.entries(dark).filter(([, value]) => /^(?:#|rgba)/.test(value)).map(([name]) => name);
-    expect(colours.filter((name) => !(name in byChoice))).toEqual([]);
+  it('has its own value for every colour that is not a palette’s or made of others', () => {
+    const own = block(BY_CHOICE);
+    const literal = Object.entries(block(COLOURS)).filter(([, value]) => /^(?:#|rgba)|var\(--d-/.test(value));
+    expect(literal.map(([name]) => name).filter((name) => !(name in own))).toEqual([]);
   });
 });
 
-describe.each(Object.entries(themes))('in the %s theme', (_name, tokens) => {
-  const t = (name: string) => tokens[`--${name}`];
-  const SURFACES = ['surface-0', 'surface-1', 'surface-2', 'surface-3', 'surface-4'];
-
-  it('text can be read on every surface', () => {
-    for (const text of ['fg', 'fg-muted', 'fg-subtle']) {
-      for (const surface of SURFACES) {
-        expect(contrast(t(text), t(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
-      }
-    }
+describe('the palettes', () => {
+  it('are all there, each with the same parts, and ink without any attribute', () => {
+    expect(DEFAULT_PALETTE).toBe('ink');
+    const names = Object.keys(paletteBlock('ink')).sort();
+    expect(names.length).toBeGreaterThan(20);
+    for (const id of PALETTES) expect(Object.keys(paletteBlock(id)).sort(), id).toEqual(names);
+    expect(css).toContain("\n:root,\n[data-palette='ink'] {");
   });
 
-  it('so can what says the state of a session, also on its wash and on a hovered or selected row', () => {
-    for (const text of ['st-working', 'st-waiting', 'st-error', 'urgent', 'cold']) {
-      for (const surface of [...SURFACES.slice(0, 4), 'urgent-wash', 'st-waiting-wash']) {
-        expect(contrast(t(text), t(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+  it('are used only through tokens that say what they are for', () => {
+    const uses = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /var\(--[dl]-/.test(body)).map(([, s]) => s.replace(/\/\*[^]*?\*\//g, '').trim());
+    expect(uses).toEqual([COLOURS, BY_SYSTEM, BY_CHOICE].map((s) => s.trim()));
+  });
+
+  it('give a terminal colours that it can read: plain ones', () => {
+    for (const [id, mode] of CASES) {
+      const tokens = rawTokens(id, mode);
+      for (const name of ['surface-0', 'fg', ...Object.keys(tokens).filter((n) => n.startsWith('--ansi-'))]) {
+        expect(resolved(tokens, name), `${id} ${mode} ${name}`).toMatch(/^#[0-9a-f]{6}$/);
+        expect(tokens[name.startsWith('--') ? name : `--${name}`]).not.toContain('color-mix');
       }
+      expect(resolved(tokens, 'terminal-selection')).toMatch(/^#[0-9a-f]{8}$/);
     }
-    for (const state of ['working', 'waiting', 'error', 'ok']) {
-      expect(contrast(t(`st-${state}`), t(`st-${state}-wash`)), state).toBeGreaterThanOrEqual(4.5);
-    }
-    for (const text of ['st-waiting', 'urgent', 'cold']) {
-      expect(contrast(t(text), t('surface-4')), `${text} on surface-4`).toBeGreaterThanOrEqual(4.5);
-    }
+  });
+});
+
+describe.each(CASES)('in %s, %s,', (id, mode) => {
+  const tokens = rawTokens(id, mode);
+  const t = (name: string) => resolved(tokens, name);
+  const SURFACES = ['surface-0', 'surface-1', 'surface-2', 'surface-3', 'surface-4'];
+  const all = (pairs: readonly (readonly [string, string])[], least = 4.5) => {
+    const low = pairs.map(([a, b]) => [`${a} on ${b}`, contrast(t(a), t(b))] as const).filter(([, c]) => c < least);
+    expect(low).toEqual([]);
+  };
+  const cross = (texts: readonly string[], grounds: readonly string[]) => texts.flatMap((a) => grounds.map((b) => [a, b] as const));
+  const TEXT = ['fg', 'fg-muted', 'fg-subtle'];
+
+  it('text can be read on every surface', () => all(cross(TEXT, SURFACES)));
+
+  it('so can what says the state of a session, also on its wash and on a hovered or selected row', () => {
+    all(cross(['st-working', 'st-waiting', 'st-error', 'urgent', 'cold'], SURFACES.slice(0, 4)));
+    all(cross(['st-working', 'st-waiting', 'urgent', 'cold'], ['row-hover', 'row-selected']));
+    all(['working', 'waiting', 'error', 'ok'].map((s) => [`st-${s}`, `st-${s}-wash`] as const));
+    all([['urgent', 'urgent-wash']]);
+    all(cross(['urgent', 'cold'], ['surface-4']));
+  });
+
+  it('so can a conversation: on the sheet, a card, the operator’s bubble, an agent’s card, code and a question', () => {
+    all(cross(TEXT, ['read-bg', 'card-bg', 'said-bg', 'agent-bg', 'reply-bg', 'code-bg', 'ask-bg']));
+    all(cross(['st-waiting', 'st-working', 'st-error', 'accent'], ['read-bg', 'card-bg', 'agent-bg']));
+    all([
+      ['said-ink', 'said-bg'],
+      ['ask-ink', 'ask-bg'],
+      ['st-waiting', 'ask-bg'],
+      ['fg-muted', 'st-error-wash'],
+    ]);
+    // Where something is typed has an edge that can be seen.
+    all(cross(['reply-border'], ['reply-bg', 'read-bg']), 3);
+  });
+
+  it('so can what is on a row or a button', () => {
+    all(cross(TEXT, ['row-hover', 'row-selected', 'btn-soft', 'btn-soft-hover']));
   });
 
   it('so can text on a fill', () => {
-    for (const [ink, fill] of [
+    all([
       ['urgent-ink', 'urgent'],
       ['btn-ink', 'btn'],
       ['btn-ink', 'btn-hover'],
       ['accent-contrast', 'accent'],
       ['badge-fill-ink', 'badge-fill'],
       ['badge-notch-ink', 'badge-notch'],
-    ]) {
-      expect(contrast(t(ink), t(fill)), `${ink} on ${fill}`).toBeGreaterThanOrEqual(4.5);
-    }
+    ]);
   });
 
-  it('marks, focus and the edges of controls stand out', () => {
-    for (const mark of ['wait-mark', 'urgent', 'st-working', 'st-idle', 'cold', 'accent']) {
-      for (const surface of SURFACES) {
-        expect(contrast(t(mark), t(surface)), `${mark} on ${surface}`).toBeGreaterThanOrEqual(3);
-      }
-    }
-    for (const surface of ['surface-0', 'surface-1', 'surface-2']) {
-      expect(contrast(t('border-strong'), t(surface)), `border-strong on ${surface}`).toBeGreaterThanOrEqual(3);
+  it('marks, bars, focus and the edges of controls stand out', () => {
+    all(cross(['wait-mark', 'urgent', 'st-working', 'st-idle', 'cold', 'accent'], SURFACES), 3);
+    all(cross(['bar', 'urgent'], ['bar-track']), 3);
+    all(cross(['border-strong'], ['surface-0', 'surface-1', 'surface-2']), 3);
+  });
+
+  it('the last stretch is like neither the accent nor the operator’s turn, and that is not like the accent', () => {
+    for (const [a, b] of [['urgent', 'accent'], ['urgent', 'st-waiting'], ['urgent', 'wait-mark'], ['wait-mark', 'accent']]) {
+      expect(distance(t(a), t(b)), `${a} and ${b}`).toBeGreaterThan(0.08);
     }
   });
 
   it('the colours that programs write text in can be read in a terminal', () => {
-    for (const name of ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan']) {
-      for (const ansi of [`ansi-${name}`, `ansi-bright-${name}`]) {
-        expect(contrast(t(ansi), t('surface-0')), ansi).toBeGreaterThanOrEqual(4.5);
-      }
+    const names = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan'];
+    all(cross(names.flatMap((n) => [`ansi-${n}`, `ansi-bright-${n}`]), ['surface-0']));
+  });
+});
+
+describe('the compact setting', () => {
+  const px = (value: string) => Number(/^(\d+(?:\.\d+)?)px$/.exec(value)?.[1] ?? NaN);
+
+  it('changes sizes that there are, and no colours', () => {
+    for (const [name, value] of Object.entries(compact)) {
+      expect(sizes, name).toHaveProperty(name);
+      expect(value, name).not.toMatch(/#|rgb/);
+    }
+  });
+
+  it('has the sizes from before: none is larger than the comfortable one', () => {
+    expect([compact['--fs-md'], compact['--fs-sm'], compact['--row-tree-h'], compact['--tab-h'], compact['--strip-h']]).toEqual(['13px', '12px', '24px', '32px', '32px']);
+    expect([sizes['--fs-md'], sizes['--fs-read']]).toEqual(['15px', '15px']);
+    for (const [name, value] of Object.entries(compact)) {
+      if (!Number.isNaN(px(value))) expect(px(value), name).toBeLessThanOrEqual(px(sizes[name]));
+    }
+  });
+
+  it('leaves the text of a terminal alone', () => {
+    expect(sizes['--fs-terminal']).toBe('13px');
+    for (const name of ['--fs-terminal', '--font-terminal']) expect(compact).not.toHaveProperty(name);
+  });
+
+  it('keeps the head of a group the sum of what is in it', () => {
+    expect(sizes['--head-h']).toBe('calc(var(--tab-h) + var(--strip-h) + var(--seam-h) + var(--seam-room))');
+    expect(compact).not.toHaveProperty('--head-h');
+  });
+});
+
+describe('the summary of a turn', () => {
+  it('is larger than what is read before it, and from 16 to 20 px', () => {
+    for (const name of ['--fs-summary', '--fs-summary-title']) {
+      expect(parseFloat(sizes[name]), name).toBeGreaterThanOrEqual(16);
+      expect(parseFloat(sizes[name]), name).toBeLessThanOrEqual(20);
+    }
+    for (const at of [sizes, { ...sizes, ...compact }]) {
+      expect(parseFloat(at['--fs-summary'])).toBeGreaterThan(parseFloat(at['--fs-read']));
     }
   });
 });

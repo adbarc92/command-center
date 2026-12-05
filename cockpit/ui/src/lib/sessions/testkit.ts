@@ -4,18 +4,23 @@
 
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
+import type { AnswerOutcome, ChatEnvelope, ChatEvent, ChatOpenRequest, ChatSnapshot } from './chat-types';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
-import type { TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize } from './terminal';
+import type { FindResult, TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize, TerminalTheme } from './terminal';
 import type {
   AppConfig,
+  FileDiff,
+  GitChanges,
+  Handoff,
   LiveSession,
+  OpenedFile,
   PtyDataEvent,
   PtyExitEvent,
   PtyInfo,
   PtySnapshot,
   PtySpawnRequest,
-  SessionSummary,
+  SessionAgent, SessionSummary,
   TranscriptEntry,
 } from './types';
 
@@ -66,6 +71,24 @@ export function ptyInfo(over: Partial<PtyInfo> = {}): PtyInfo {
 /** A session an agent process reports it is running. */
 export function liveSession(over: Partial<LiveSession> = {}): LiveSession {
   return { sessionId: 'sess-1', status: 'idle', statusSinceMs: T0 - 60_000, cwd: 'C:/work/alpha', entrypoint: 'cli', ptyId: null, ...over };
+}
+
+/** A brief ready to pick up, two hours old. */
+export function handoff(over: Partial<Handoff> = {}): Handoff {
+  return {
+    id: 'owner/alpha|a.md',
+    folder: 'C:/work/alpha',
+    file: 'docs/handoffs/a.md',
+    status: 'open',
+    goal: 'Finish the login page',
+    session: 'writer-1',
+    claimedBy: null,
+    repo: 'owner/alpha',
+    branch: 'feat/login',
+    updated: '2026-11-29',
+    mtimeMs: T0 - 2 * 3_600_000,
+    ...over,
+  };
 }
 
 export interface Deferred<T> {
@@ -134,7 +157,16 @@ export interface FakeApi extends SessionsApi {
   /** What `sessions_live` returns. */
   live: LiveSession[];
   transcripts: Record<string, TranscriptEntry[]>;
+  agents: Record<string, SessionAgent[]>;
   snapshots: Record<string, string>;
+  /** What `handoffs_scan` finds, whatever folders it is given. */
+  handoffs: Handoff[];
+  /** Each brief's text, by its file. */
+  briefs: Record<string, string>;
+  /** What `git_changes` finds, by folder; a folder not here is not a repository. */
+  changes: Record<string, GitChanges>;
+  /** What `git_diff` returns, by path, whatever the folder. */
+  diffs: Record<string, FileDiff>;
   calls: { name: string; args: unknown[] }[];
   /** Replace to control a call: return a pending promise, reject, and so on. */
   scanImpl: (modifiedSinceMs?: number) => Promise<SessionSummary[]>;
@@ -144,6 +176,16 @@ export interface FakeApi extends SessionsApi {
   writeImpl: (ptyId: string, data: string) => Promise<void>;
   resizeImpl: (ptyId: string, cols: number, rows: number) => Promise<void>;
   pickImpl: () => Promise<string | null>;
+  handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
+  changesImpl: (folder: string) => Promise<GitChanges>;
+  diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
+  openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
+  chatOpenImpl: (req: ChatOpenRequest) => Promise<void>;
+  chatSendImpl: (channelId: string, uuid: string, text: string) => Promise<void>;
+  chatAnswerImpl: () => Promise<AnswerOutcome>;
+  attachImpl: (channelId: string) => Promise<ChatSnapshot>;
+  queryImpl: () => Promise<unknown>;
+  emitChat(channelId: string, seq: number, event: ChatEvent): void;
   callsTo(name: string): unknown[][];
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
@@ -153,7 +195,9 @@ export interface FakeApi extends SessionsApi {
 export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; now?: () => number } = {}): FakeApi {
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
+  const chatHandlers = new Set<(e: ChatEnvelope) => void>();
   const now = init.now ?? (() => T0);
+  const chatCall = (name: string, ...args: unknown[]) => void api.calls.push({ name, args });
   const b64 = (text: string) => encodeBase64(new TextEncoder().encode(text));
   const byteLength = (text: string) => new TextEncoder().encode(text).length;
   // How many bytes each pty has emitted. What a snapshot holds at first was emitted before.
@@ -165,7 +209,12 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     ptys: init.ptys ?? [],
     live: [],
     transcripts: {},
+    agents: {},
     snapshots: {},
+    handoffs: [],
+    briefs: {},
+    changes: {},
+    diffs: {},
     calls: [],
     scanImpl: async (since) =>
       structuredClone(since === undefined ? api.sessions : api.sessions.filter((s) => s.fileMtimeMs >= since)),
@@ -186,6 +235,23 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     writeImpl: async () => {},
     resizeImpl: async () => {},
     pickImpl: async () => 'C:/work/picked',
+    handoffsImpl: async () => structuredClone(api.handoffs),
+    changesImpl: async (folder) =>
+      structuredClone(api.changes[folder] ?? { repo: false, root: '', branch: null, unborn: false, files: [], more: false }),
+    diffImpl: async (_folder, path) => {
+      const diff = api.diffs[path];
+      if (!diff) throw new Error(`no diff for ${path}`);
+      return structuredClone(diff);
+    },
+    openImpl: async () => ({ with: 'editor', note: null }),
+    chatOpenImpl: async () => {},
+    chatSendImpl: async () => {},
+    chatAnswerImpl: async () => 'ok',
+    attachImpl: async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] }),
+    queryImpl: async () => null,
+    emitChat(channelId, seq, event) {
+      for (const h of chatHandlers) h({ channelId, seq, event: structuredClone(event) });
+    },
     callsTo: (name) => api.calls.filter((c) => c.name === name).map((c) => c.args),
     emitData(ptyId, text, offset = position(ptyId)) {
       emitted.set(ptyId, Math.max(position(ptyId), offset + byteLength(text)));
@@ -205,7 +271,14 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     },
     async sessionTranscript(storeKey, id, maxEntries) {
       api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
+      // As Rust's validate_component does.
+      if (!storeKey) throw `invalid store key: ""`;
       return api.transcripts[id] ?? [];
+    },
+    async sessionAgents(storeKey, id) {
+      api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
+      if (!storeKey) throw `invalid store key: ""`;
+      return api.agents[id] ?? [];
     },
     ptySpawn(req) {
       api.calls.push({ name: 'ptySpawn', args: [req] });
@@ -233,9 +306,31 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'ptySnapshot', args: [ptyId] });
       return api.snapshotImpl(ptyId);
     },
-    pickFolder() {
-      api.calls.push({ name: 'pickFolder', args: [] });
+    pickFolder(startDir) {
+      api.calls.push({ name: 'pickFolder', args: [startDir] });
       return api.pickImpl();
+    },
+    handoffsScan(folders) {
+      api.calls.push({ name: 'handoffsScan', args: [folders] });
+      return api.handoffsImpl(folders);
+    },
+    openInEditor(path, line, col, cwd) {
+      api.calls.push({ name: 'openInEditor', args: [path, line, col, cwd] });
+      return api.openImpl(path, line, col, cwd);
+    },
+    async handoffRead(folder, file) {
+      api.calls.push({ name: 'handoffRead', args: [folder, file] });
+      const text = api.briefs[file];
+      if (text === undefined) throw new Error(`no such brief: ${file}`);
+      return text;
+    },
+    gitChanges(folder) {
+      api.calls.push({ name: 'gitChanges', args: [folder] });
+      return api.changesImpl(folder);
+    },
+    gitDiff(folder, path, untracked) {
+      api.calls.push({ name: 'gitDiff', args: [folder, path, untracked] });
+      return api.diffImpl(folder, path, untracked);
     },
     onPtyData(handler) {
       dataHandlers.add(handler);
@@ -244,6 +339,46 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     onPtyExit(handler) {
       exitHandlers.add(handler);
       return () => exitHandlers.delete(handler);
+    },
+    chatOpen(req) {
+      chatCall('chatOpen', req);
+      return api.chatOpenImpl(req);
+    },
+    chatSend(channelId, uuid, text) {
+      chatCall('chatSend', channelId, uuid, text);
+      return api.chatSendImpl(channelId, uuid, text);
+    },
+    async chatInterrupt(channelId) {
+      chatCall('chatInterrupt', channelId);
+    },
+    async chatSetMode(channelId, mode) {
+      chatCall('chatSetMode', channelId, mode);
+    },
+    async chatSetModel(channelId, model) {
+      chatCall('chatSetModel', channelId, model);
+    },
+    chatAnswer(channelId, requestId, result) {
+      chatCall('chatAnswer', channelId, requestId, result);
+      return api.chatAnswerImpl();
+    },
+    chatQuery(channelId, method, args) {
+      chatCall('chatQuery', channelId, method, args);
+      return api.queryImpl();
+    },
+    async chatClose(channelId) {
+      chatCall('chatClose', channelId);
+    },
+    chatAttach(channelId) {
+      chatCall('chatAttach', channelId);
+      return api.attachImpl(channelId);
+    },
+    async chatsList() {
+      chatCall('chatsList');
+      return [];
+    },
+    onChatEvent(handler) {
+      chatHandlers.add(handler);
+      return () => chatHandlers.delete(handler);
     },
     async ready() {},
   };
@@ -275,7 +410,31 @@ export class FakeTerminal implements TerminalAdapter {
   /** The size it was made at, and what it was given to call. */
   initialSize: TerminalSize | undefined;
   hooks: TerminalHooks | undefined;
+  /** What it was asked to find, in order. */
+  finds: { query: string; direction: 'next' | 'previous'; incremental: boolean }[] = [];
+  findsEnded = 0;
+  /** Each look it was given after it was made. */
+  themes: TerminalTheme[] = [];
   #handlers = new Set<(data: string) => void>();
+  #found = new Set<(found: FindResult) => void>();
+
+  find(query: string, direction: 'next' | 'previous', incremental = false): void {
+    this.finds.push({ query, direction, incremental });
+  }
+  onFound(handler: (found: FindResult) => void): () => void {
+    this.#found.add(handler);
+    return () => this.#found.delete(handler);
+  }
+  endFind(): void {
+    this.findsEnded++;
+  }
+  setTheme(theme: TerminalTheme): void {
+    this.themes.push(theme);
+  }
+  /** What looking found. */
+  found(result: FindResult): void {
+    for (const h of this.#found) h(result);
+  }
 
   open(container: HTMLElement): void {
     this.container = container;
@@ -308,6 +467,12 @@ export class FakeTerminal implements TerminalAdapter {
   /** The operator types. */
   type(data: string): void {
     for (const h of this.#handlers) h(data);
+  }
+  /** What was pasted into it, in order. Pasted text arrives as typed. */
+  pasted: string[] = [];
+  paste(text: string): void {
+    this.pasted.push(text);
+    this.type(text);
   }
 }
 

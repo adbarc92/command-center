@@ -95,28 +95,23 @@
     gap: var(--sp-2);
     width: 100%;
     height: var(--row-tree-h);
-    padding: 0 var(--sp-2) 0 var(--sp-5);
+    padding: 0 var(--row-pad) 0 calc(var(--row-pad) + var(--glyph) + var(--sp-2));
     border: 0;
+    border-radius: var(--radius-sm);
     background: transparent;
     text-align: left;
+    font-size: var(--fs-row);
     color: var(--fg-muted);
     cursor: pointer;
   }
   .past:hover .main {
-    background: var(--surface-3);
+    background: var(--row-hover);
     color: var(--fg);
   }
   .selected .main,
   .selected:hover .main {
-    background: var(--surface-4);
+    background: var(--row-selected);
     color: var(--fg);
-  }
-  .selected .main::before {
-    content: '';
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 3px;
-    background: var(--fg);
   }
   .title {
     flex: 1;
@@ -126,7 +121,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-row-sm);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     color: var(--fg-subtle);
@@ -135,11 +130,5 @@
   .past:hover .meta,
   .past:has(:focus-visible) .meta {
     opacity: 0;
-  }
-  .meta.ice {
-    color: var(--cold);
-  }
-  .selected .meta:not(.ice) {
-    color: var(--fg);
   }
 </style>

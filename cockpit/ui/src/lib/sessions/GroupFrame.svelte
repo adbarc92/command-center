@@ -70,7 +70,7 @@
   <div class="head" class:lifted={details || menuOpen}>
     <TabStrip {store} {group} {onend} {onresume} bind:menuOpen />
     {#if tab}
-      <ContextStrip {store} {tab} {onend} {onresume} />
+      <ContextStrip {store} {tab} titled={group.tabs.length === 1} {onend} {onresume} />
       <Seam {standing} />
       {#if details}
         <Details {store} {tab} onclose={() => store.toggleDetails(tab.key)} {onend} {onresume} />
@@ -120,6 +120,7 @@
     z-index: var(--z-head);
     display: flex;
     flex-direction: column;
+    background: var(--surface-0);
     pointer-events: auto;
   }
   /* Something opened from it is drawn over the other groups. */
@@ -151,6 +152,7 @@
     display: grid;
     place-items: center;
     border: 2px solid var(--accent);
+    border-radius: var(--radius);
     background: var(--accent-wash);
   }
   .drop[data-direction='row'] {

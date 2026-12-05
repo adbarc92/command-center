@@ -8,11 +8,18 @@
 // for an approval, which 1, 2 or 3 answers. With `big` (`?mock=big` in the address) there are
 // 250 folders and 5,000 sessions. A fake agent session also writes a "transcript" a moment after it starts, so the
 // provisional row can be watched turning into a real one, and starts over as another session
-// on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`.
+// on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`. Two
+// handoff briefs are ready to resume, one of them picked up by a session that is running. Every
+// folder has the same few changes since its last commit, but for `scratch`, which is not a repository.
 
 import type { SessionsApi } from './api';
+import type { ChatEnvelope, ChatSnapshot } from './chat-types';
 import { encodeBase64 } from './format';
+import { mockAgents, mockTranscript, type MockEnding } from './mock-transcript';
 import type {
+  FileDiff,
+  GitChanges,
+  Handoff,
   LastEntryKind,
   LiveSession,
   PtyDataEvent,
@@ -150,6 +157,9 @@ const APPROVAL =
   '  \x1b[2mRun the reconnect test 100 times to confirm it is stable\x1b[0m\r\n\r\nDo you want to proceed?\r\n' +
   "\x1b[36m❯ 1. Yes\x1b[0m\r\n  2. Yes, and don't ask again for npm test in this project\r\n  3. No, and say what to do differently\r\n";
 
+/** How the turns of past sessions ended, over and over. */
+const ENDINGS: readonly MockEnding[] = ['finished', 'interrupted', 'finished', 'cut', 'finished', 'failed', 'finished', 'refused', 'stopped'];
+
 export interface MockOptions {
   now?: () => number;
   /** 250 folders and 5,000 sessions. */
@@ -167,11 +177,31 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
 
   const sessions = new Map<string, SessionSummary>();
   const external = new Set<string>();
+  /** How the last turn of each one ended, or is going. */
+  const endings = new Map<string, MockEnding>();
+  /** What was said in its terminal here. */
+  const extra = new Map<string, TranscriptEntry[]>();
   const live = new Map<string, LiveSession>();
   const ptys = new Map<string, MockPty>();
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
+  /** Open chats. The mock has no agent behind them: nothing ever answers. */
+  const chats = new Map<string, ChatSnapshot>();
+  const chatHandlers = new Set<(e: ChatEnvelope) => void>();
   let picked = 0;
+
+  function chat(channelId: string): ChatSnapshot {
+    const found = chats.get(channelId);
+    if (!found) throw `There is no chat ${channelId}.`;
+    return found;
+  }
+
+  function setChatMode(channelId: string, mode: ChatSnapshot['mode']): void {
+    const state = chat(channelId);
+    state.mode = mode;
+    state.seq++;
+    for (const h of chatHandlers) h({ channelId, seq: state.seq, event: { type: 'status', status: state.status, mode } });
+  }
 
   function addSession(project: string, fields: Partial<SessionSummary> & { lastActivityMs: number }): SessionSummary {
     const id = uuidFrom(rand);
@@ -221,6 +251,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       summary.totalCostUsd = null;
     }
     if (s.external) external.add(summary.id);
+    if (s.asks) endings.set(summary.id, 'approval');
+    else if (s.live === 'waiting') endings.set(summary.id, 'question');
+    else if (s.external || s.here === 'busy') endings.set(summary.id, 'working');
+    else if (s.lastEntry !== 'assistant_text') endings.set(summary.id, 'stopped');
     if (s.live) {
       live.set(summary.id, {
         sessionId: summary.id,
@@ -280,6 +314,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     line: '',
   });
 
+  let ended = 0;
   // The generated rest: idle sessions spread back in time behind each project's newest.
   for (const p of PROJECTS) {
     const scripted = SCRIPTED.filter((s) => s.project === p.name).length;
@@ -287,13 +322,15 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       const lastActivityMs = t0 - p.ageMs - (i + 1) * (3 * HOUR + Math.floor(rand() * 20 * HOUR));
       const title = TITLES[Math.floor(rand() * TITLES.length)];
       const roll = rand();
-      addSession(p.name, {
+      const summary = addSession(p.name, {
         // Mostly titled; some fall back to the last prompt, a few have neither.
         title: roll < 0.75 ? title : null,
         lastPrompt: roll < 0.93 ? title : null,
         lastActivityMs,
         cache: { lastTouchMs: lastActivityMs, ttlSeconds: rand() < 0.5 ? 300 : 3600, cachedTokens: 30_000 + Math.floor(rand() * 120_000) },
       });
+      const ending = ENDINGS[ended++ % ENDINGS.length];
+      if (ending !== 'finished') endings.set(summary.id, ending);
     }
   }
 
@@ -308,6 +345,41 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       addSession(`folder-${String(folder + 1).padStart(3, '0')}`, { title, lastPrompt: title, lastActivityMs });
     }
   }
+
+  // Two briefs ready to resume: one nobody has, and one a session that is running here picked up.
+  const claimant = [...live.keys()][0] ?? null;
+  const handoffs: Handoff[] = [
+    {
+      id: 'dev/billing-service|2026-12-02-invoice-retries.md',
+      folder: `${ROOT}/billing-service`,
+      file: 'docs/handoffs/2026-12-02-invoice-retries.md',
+      status: 'open',
+      goal: 'Finish retrying failed invoice webhooks, then run the whole suite',
+      session: 'mock-writer-1',
+      claimedBy: null,
+      repo: 'dev/billing-service',
+      branch: 'feat/invoice-retries',
+      updated: new Date(t0 - 3 * HOUR).toISOString().slice(0, 10),
+      mtimeMs: t0 - 3 * HOUR,
+    },
+    {
+      id: 'dev/docs-site|search-box.md',
+      folder: `${ROOT}/docs-site`,
+      file: 'docs/handoffs/search-box.md',
+      status: 'active',
+      goal: 'Ship the search box on the docs home page',
+      session: 'mock-writer-2',
+      claimedBy: claimant,
+      repo: 'dev/docs-site',
+      branch: 'feat/search-box',
+      updated: new Date(t0 - DAY).toISOString().slice(0, 10),
+      mtimeMs: t0 - DAY,
+    },
+  ];
+  const briefText = (h: Handoff) =>
+    `---\ntype: handoff\nstatus: ${h.status}\nrepo: ${h.repo}\nbranch: ${h.branch}\ngoal: "${h.goal}"\nupdated: ${h.updated}\n---\n\n` +
+    `# Handoff — ${h.goal}\n\n**Branch:** \`${h.branch}\`\n\n## State\n\n- The happy path works and has tests.\n- Retries back off, but the limit is not settled.\n\n` +
+    `## Successor next action\n\n1. Read the open questions below.\n2. Run \`npm test\` and fix what fails.\n\n## Open questions\n\n- Should a retry give up after five tries or ten?\n`;
 
   /** The mock keeps everything, so the stream position is what it holds. */
   function emitted(pty: MockPty): number {
@@ -362,17 +434,34 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     sessions.set(id, next);
   }
 
+  function record(pty: MockPty, role: 'user' | 'assistant', text: string): void {
+    const id = sessionIn(pty);
+    if (!id) return;
+    const list = extra.get(id) ?? [];
+    list.push({
+      uuid: `${id}-extra-${list.length}`,
+      timestampMs: now(),
+      role,
+      model: role === 'assistant' ? MODELS[0] : null,
+      blocks: [{ kind: 'text', text }],
+      userKind: role === 'user' ? 'operator' : null,
+      stopReason: role === 'assistant' ? 'end_turn' : null,
+    });
+    extra.set(id, list);
+  }
+
   function say(pty: MockPty, status: LiveSession['status']): void {
     if (pty.status) Object.assign(pty, { status, statusSinceMs: now() });
   }
 
   /** The agent goes on for a while, and then it is the operator's turn. */
-  function goOn(pty: MockPty, ms: number, reply: string): void {
+  function goOn(pty: MockPty, ms: number, reply: string, says?: string): void {
     say(pty, 'busy');
     setTimeout(() => {
       if (!pty.info.alive) return;
       emit(pty, reply);
       say(pty, 'idle');
+      if (says) record(pty, 'assistant', says);
       touchSession(pty, (s) => {
         s.lastEntry = 'assistant_text';
         s.lastStopReason = 'end_turn';
@@ -414,12 +503,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       emit(pty, `mock: ${line}: nothing runs here\r\n${prompt}`);
       return;
     }
+    record(pty, 'user', line);
     touchSession(pty, (s) => {
       s.title ??= line.slice(0, 120);
       s.lastPrompt = line;
       s.lastEntry = 'user';
     });
-    goOn(pty, 2500, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`);
+    goOn(pty, 2500, `\x1b[2m(mock agent)\x1b[0m I would now work on: ${line}\r\n${prompt}`, `I would now work on this.\n\n> ${line}\n\nAnything else?`);
   }
 
   return {
@@ -453,10 +543,21 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return structuredClone([...inside, ...live.values()]);
     },
 
-    async sessionTranscript(_storeKey, id) {
+    async sessionTranscript(storeKey, id, maxEntries) {
+      // As Rust's validate_component does.
+      if (!storeKey) throw `invalid store key: ""`;
       const s = sessions.get(id);
       if (!s) throw `No transcript found for session ${id}`;
-      return mockTranscript(s);
+      const all = [...(s.storeKey === 'mock-new' ? [] : mockTranscript(s, endings.get(id) ?? 'finished')), ...(extra.get(id) ?? [])];
+      if (maxEntries !== undefined) return all.slice(-maxEntries);
+      return all.slice(Math.max(0, all.findLastIndex((e) => e.userKind === 'operator')));
+    },
+
+    async sessionAgents(storeKey, id) {
+      if (!storeKey) throw `invalid store key: ""`;
+      const s = sessions.get(id);
+      if (!s || s.storeKey === 'mock-new') return [];
+      return mockAgents(s, endings.get(id) ?? 'finished', now());
     },
 
     async ptySpawn(req: PtySpawnRequest) {
@@ -496,13 +597,14 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     async ptyWrite(ptyId, data) {
       const pty = ptys.get(ptyId);
       if (!pty?.info.alive) return;
-      for (const ch of data) {
+      // Without the marks around what is pasted.
+      for (const ch of data.replace(/\x1b\[20[01]~/g, '')) {
         if (pty.asks && /[123]/.test(ch)) {
           pty.asks = false;
           emit(pty, ch === '3' ? '\r\nWhat should it do instead?\r\n> ' : '\r\nRunning...\r\n');
           touchSession(pty, (s) => (s.lastEntry = 'tool_result'));
           if (ch === '3') say(pty, 'idle');
-          else goOn(pty, 7000, '  100 passed\r\n\r\nStable across 100 runs. Commit it?\r\n> ');
+          else goOn(pty, 7000, '  100 passed\r\n\r\nStable across 100 runs. Commit it?\r\n> ', '100 runs passed.\n\nStable across all of them. Commit it?');
         } else if (ch === '\r' || ch === '\n') {
           emit(pty, '\r\n');
           const line = pty.line;
@@ -551,6 +653,33 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return { dataB64: encodeBase64(all), endOffset: total };
     },
 
+    async handoffsScan(folders) {
+      const known = new Set(folders);
+      return structuredClone(handoffs.filter((h) => known.has(h.folder)));
+    },
+
+    async handoffRead(folder, file) {
+      const h = handoffs.find((x) => x.folder === folder && x.file === file);
+      if (!h) throw `No such brief: ${file}`;
+      return briefText(h);
+    },
+
+    async gitChanges(folder) {
+      return mockChanges(folder);
+    },
+
+    async gitDiff(_folder, path) {
+      const diff = MOCK_DIFFS[path];
+      if (diff === undefined) throw `No changes in ${path}`;
+      return structuredClone(diff);
+    },
+
+    // In a plain browser there is no editor to start: it says so, as the app does when one is missing.
+    async openInEditor(path, line) {
+      const place = line === undefined ? path : `${path}, line ${line}`;
+      return { with: 'folder', note: `This is a preview without the app, so ${place} was not opened.` };
+    },
+
     async pickFolder() {
       picked++;
       return `${ROOT}/picked-folder-${picked}`;
@@ -566,110 +695,121 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return () => exitHandlers.delete(handler);
     },
 
+    async chatOpen({ channelId, sessionId, permissionMode }) {
+      if (!chats.has(channelId)) chats.set(channelId, { seq: 0, sessionId, status: 'idle', mode: permissionMode, pending: [] });
+    },
+    async chatSend(channelId) {
+      chat(channelId);
+    },
+    async chatInterrupt(channelId) {
+      chat(channelId);
+    },
+    async chatSetMode(channelId, mode) {
+      setChatMode(channelId, mode);
+    },
+    async chatSetModel(channelId) {
+      chat(channelId);
+    },
+    async chatAnswer(channelId) {
+      chat(channelId);
+      return 'stale';
+    },
+    async chatQuery(channelId) {
+      chat(channelId);
+      return null;
+    },
+    async chatClose(channelId) {
+      chats.delete(channelId);
+    },
+    async chatAttach(channelId) {
+      return structuredClone(chat(channelId));
+    },
+    async chatsList() {
+      return [...chats].map(([channelId, { sessionId, status }]) => ({ channelId, sessionId, status }));
+    },
+    onChatEvent(handler) {
+      chatHandlers.add(handler);
+      return () => chatHandlers.delete(handler);
+    },
+
     async ready() {},
   };
 }
 
-/** A plausible conversation: prose, a code block, tool calls with results, an error, thinking. */
-function mockTranscript(s: SessionSummary): TranscriptEntry[] {
-  const start = s.startedAtMs ?? s.lastActivityMs - 20 * MIN;
-  const step = Math.max(1000, Math.floor((s.lastActivityMs - start) / 8));
-  let n = 0;
-  const at = () => start + step * n;
-  const id = () => `${s.id}-${n++}`;
-  const title = s.title ?? s.lastPrompt ?? 'Take a look at the failing test';
-  return [
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [{ kind: 'text', text: `${title}.\n\nStart with \`src/server/limits.ts\` and keep the change small.` }],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        { kind: 'thinking', text: 'The request is narrow. Read the file first, then check who calls it before changing the signature.' },
-        { kind: 'text', text: "I'll read the current implementation and its callers first." },
-        { kind: 'tool_use', name: 'Read', inputPreview: '{ "file_path": "src/server/limits.ts" }' },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [
-        {
-          kind: 'tool_result',
-          isError: false,
-          preview:
-            "export function allow(key: string): boolean {\n  const bucket = buckets.get(key) ?? newBucket();\n  return bucket.take(1);\n}\n// <script>alert('this is file content, shown as text')</script>",
-        },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        { kind: 'tool_use', name: 'Bash', inputPreview: '{ "command": "npm test -- limits" }' },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [
-        {
-          kind: 'tool_result',
-          isError: true,
-          preview: 'FAIL src/server/limits.test.ts\n  ✕ refills after the window (31 ms)\n\nExpected: true\nReceived: false',
-        },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        {
-          kind: 'text',
-          text:
-            'The bucket never refills because the window start is only set once. Two changes:\n\n' +
-            '1. Reset `windowStart` when the window has passed.\n' +
-            '2. Take the clock as a parameter so the test does not sleep.\n\n' +
-            '```ts\nif (now - bucket.windowStart >= WINDOW_MS) {\n  bucket.tokens = LIMIT;\n  bucket.windowStart = now;\n}\n```\n\n' +
-            'Raw HTML in a reply stays text: <img src=x onerror="alert(1)"> and <b>this is not bold</b>.\n\n' +
-            'Background on the algorithm: [token bucket](https://en.wikipedia.org/wiki/Token_bucket).',
-        },
-        { kind: 'tool_use', name: 'Edit', inputPreview: '{ "file_path": "src/server/limits.ts", "old_string": "return bucket.take(1);", "new_string": "refill(bucket, now);\\n  return bucket.take(1);" }' },
-      ],
-    },
-    {
-      uuid: id(),
-      timestampMs: at(),
-      role: 'user',
-      model: null,
-      blocks: [{ kind: 'tool_result', isError: false, preview: 'The file src/server/limits.ts has been updated.' }],
-    },
-    {
-      uuid: id(),
-      timestampMs: s.lastActivityMs,
-      role: 'assistant',
-      model: s.model,
-      blocks: [
-        {
-          kind: 'text',
-          text: 'Done. The limiter now refills each window and the test passes without sleeping.\n\n| File | Change |\n| --- | --- |\n| `limits.ts` | refill per window |\n| `limits.test.ts` | inject the clock |\n\nWant me to apply the same pattern to the upload endpoint?',
-        },
-      ],
-    },
-  ];
+// ── changes ─────────────────────────────────────────────────────────────────
+
+function mockChanges(folder: string): GitChanges {
+  if (/scratch\/?$/i.test(folder)) return { repo: false, root: '', branch: null, unborn: false, files: [], more: false };
+  const file = (path: string, status: GitChanges['files'][number]['status'], added: number | null, removed: number | null) => ({
+    path,
+    status,
+    staged: status === 'added',
+    unstaged: status !== 'added',
+    added,
+    removed,
+    binary: added === null,
+  });
+  return {
+    repo: true,
+    root: folder,
+    branch: 'feat/rate-limits',
+    unborn: false,
+    files: [
+      file('docs/limits.md', 'untracked', 3, 0),
+      file('src/limits.ts', 'added', 6, 0),
+      file('src/logo.png', 'modified', null, null),
+      file('src/server.ts', 'modified', 3, 2),
+    ],
+    more: false,
+  };
 }
+
+const lines = (...all: string[]) => all.map((l) => `${l}\n`).join('');
+
+const MOCK_DIFFS: Record<string, FileDiff> = {
+  'docs/limits.md': {
+    path: 'docs/limits.md',
+    text: lines('--- /dev/null', '+++ b/docs/limits.md', '@@ -0,0 +1,3 @@', '+# Rate limits', '+', '+Each client may make 100 requests a minute.'),
+    binary: false,
+    truncated: false,
+  },
+  'src/limits.ts': {
+    path: 'src/limits.ts',
+    text: lines(
+      'diff --git a/src/limits.ts b/src/limits.ts',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/src/limits.ts',
+      '@@ -0,0 +1,6 @@',
+      '+export const PER_MINUTE = 100;',
+      '+',
+      '+export function allowed(count: number): boolean {',
+      '+  return count < PER_MINUTE;',
+      '+}',
+      '+',
+    ),
+    binary: false,
+    truncated: false,
+  },
+  'src/logo.png': { path: 'src/logo.png', text: '', binary: true, truncated: false },
+  'src/server.ts': {
+    path: 'src/server.ts',
+    text: lines(
+      'diff --git a/src/server.ts b/src/server.ts',
+      '--- a/src/server.ts',
+      '+++ b/src/server.ts',
+      '@@ -1,6 +1,7 @@',
+      " import { createServer } from 'node:http';",
+      "+import { allowed } from './limits';",
+      ' ',
+      ' const counts = new Map<string, number>();',
+      '-const server = createServer((req, res) => {',
+      "-  res.end('ok');",
+      '+const server = createServer((req, res) => {',
+      "+  res.end(allowed(counts.size) ? 'ok' : 'slow down');",
+      ' });',
+    ),
+    binary: false,
+    truncated: false,
+  },
+};

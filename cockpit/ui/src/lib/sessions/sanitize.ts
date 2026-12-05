@@ -1,6 +1,7 @@
 // The allowlist pass every piece of rendered Markdown goes through on the page, over a tree
 // that is not attached to the document. See markdown.ts for the layer before it.
 
+import { fileLinkOf } from './file-links';
 import { labelLinks, linkTarget } from './markdown-links';
 
 // Bounds on the work done on the page for one text.
@@ -13,7 +14,7 @@ const ALLOWED_TAGS = new Set([
 ]);
 const DROPPED_WITH_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'NOSCRIPT']);
 const ALLOWED_ATTRS: Record<string, readonly string[]> = {
-  A: ['href', 'target', 'rel'],
+  A: ['href', 'target', 'rel', 'data-file', 'data-line', 'data-col'],
   TH: ['align'],
   TD: ['align'],
   OL: ['start'],
@@ -72,13 +73,28 @@ export function sanitize(html: string): string | null {
     for (const attr of Array.from(el.attributes)) {
       if (!allowed.includes(attr.name)) el.removeAttribute(attr.name);
     }
-    if (tag === 'A') {
+    if (tag === 'A' && el.hasAttribute('data-file')) {
+      // A path to a file, read again here: what the view opens is only what these say.
+      const file = fileLinkOf(el.getAttribute('href') ?? '');
+      if (!file) {
+        el.replaceWith(document.createTextNode(el.textContent ?? ''));
+        continue;
+      }
+      el.setAttribute('data-file', file.path);
+      for (const [name, value] of [['data-line', file.line], ['data-col', file.col]] as const) {
+        if (value === undefined) el.removeAttribute(name);
+        else el.setAttribute(name, String(value));
+      }
+      el.removeAttribute('target');
+      el.removeAttribute('rel');
+    } else if (tag === 'A') {
       const target = linkTarget(el.getAttribute('href') ?? '');
       if (!target) {
         el.replaceWith(document.createTextNode(el.textContent ?? ''));
         continue;
       }
       el.setAttribute('href', target);
+      for (const name of ['data-line', 'data-col']) el.removeAttribute(name);
       el.setAttribute('target', '_blank');
       el.setAttribute('rel', 'noopener noreferrer');
     }

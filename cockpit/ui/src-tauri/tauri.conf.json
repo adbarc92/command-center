@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Command Center",
+  "productName": "Vantage",
   "version": "0.1.0",
   "identifier": "com.command-center.fleet",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Command Center",
+        "title": "Vantage",
         "width": 1440,
         "height": 900,
         "minWidth": 980,

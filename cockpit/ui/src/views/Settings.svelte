@@ -4,19 +4,27 @@
   // Its sections read `appConfig.value` and change it only through `appConfig.update`, which saves
   // shortly after each change, so there is no Save button.
   import { onMount } from 'svelte';
+  import { version } from '../../package.json';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from '../lib/config.svelte';
   import { Preferences } from '../lib/preferences.svelte';
+  import { workbench } from '../lib/shell/workbench.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
+  import EditorSettings from './settings/EditorSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
+  import NotificationSettings from './settings/NotificationSettings.svelte';
+  import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
 
   const prefs = new Preferences(appConfig);
 
   const SECTIONS = [
     { id: 'set-profiles', label: 'Launch profiles' },
+    { id: 'set-open', label: 'Opening sessions' },
     { id: 'set-appearance', label: 'Appearance' },
+    { id: 'set-notifications', label: 'Notifications' },
+    { id: 'set-editor', label: 'Opening files' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
   ];
@@ -46,6 +54,15 @@
     pickedAt = scroller.scrollTop;
   }
 
+  /** Back to Sessions, except from where Escape means something else. */
+  function onkeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || workbench.blocked) return;
+    const at = event.target as Element;
+    if (at.closest?.('[role="dialog"], [role="menu"], input:not([type="radio"], [type="checkbox"]), textarea, select')) return;
+    event.preventDefault();
+    workbench.show('sessions');
+  }
+
   /** The section being read: the last one whose heading has come near the top. */
   function onscroll(): void {
     if (scroller.scrollTop === pickedAt) return;
@@ -55,6 +72,8 @@
     current = (read.at(-1) ?? SECTIONS[0]).id;
   }
 </script>
+
+<svelte:window {onkeydown} />
 
 <section class="settings" data-testid="settings-view" aria-labelledby="set-title">
   <header class="ui-pane-header bar">
@@ -85,6 +104,7 @@
           {s.label}
         </button>
       {/each}
+      <p class="version ui-num" data-testid="settings-version">Version {version}</p>
     </nav>
 
     <div class="scroll" bind:this={scroller} {onscroll}>
@@ -93,7 +113,12 @@
           <p class="ui-muted" role="status" data-testid="settings-loading">Reading your settings…</p>
         {:else}
           <div class="group"><ProfileSettings /></div>
+          <div class="group">
+            <OpenSettings {prefs} pickFolder={workbench.store ? (dir) => workbench.store!.api.pickFolder(dir) : undefined} />
+          </div>
           <div class="group"><AppearanceSettings {prefs} /></div>
+          <div class="group"><NotificationSettings {prefs} /></div>
+          <div class="group"><EditorSettings /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
         {/if}
@@ -108,14 +133,15 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--surface-0);
+    background: var(--surface-1);
   }
   .bar {
-    background: var(--surface-1);
+    padding-right: var(--gutter);
+    border-bottom: 0;
   }
   .title {
     margin: 0;
-    font-size: var(--fs-md);
+    font-size: var(--fs-lg);
     font-weight: 600;
     color: var(--fg);
   }
@@ -137,12 +163,24 @@
     min-height: 0;
   }
   nav {
-    padding: var(--sp-2) 0;
-    border-right: 1px solid var(--border);
-    background: var(--surface-1);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-2);
     overflow: auto;
   }
+  .version {
+    margin: auto 0 0;
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  /* The sheet. */
   .scroll {
+    border: solid var(--border);
+    border-width: 1px 0 1px 1px;
+    border-radius: var(--radius-sheet) 0 0 var(--radius-sheet);
+    background: var(--surface-0);
     overflow: auto;
   }
   .page {

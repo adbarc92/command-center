@@ -32,3 +32,7 @@
 
 # Root-level tooling artifacts (cockpit/ui has its own ignore for its tree).
 node_modules/
+
+# agent-host helper
+/cockpit/ui/agent-host/dist/
+/cockpit/ui/agent-host/node_modules/
