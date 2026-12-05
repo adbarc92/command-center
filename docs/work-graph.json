@@ -1,7 +1,7 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "d0b6615",
+  "built_from": "1731b2f",
   "updated": "2026-12-05",
   "constraints": [
     {
@@ -43,11 +43,6 @@
       "id": "K9",
       "rule": "The UI tests parse the live docs/work-graph.json (cockpit/ui/src/lib/graph/parse.test.ts, state.test.ts): every graph edit keeps it parseable (known kinds and statuses, deps on existing nodes, no hard-dep cycle), and a refresh runs those tests.",
       "learned_from": "O11a (#109)"
-    },
-    {
-      "id": "K10",
-      "rule": "A node's branch starts from main once its hard dependencies have merged, never stacked on another node's unmerged branch: O7, C8 and P-rename were built as stacked branches and could land only together, in #107.",
-      "learned_from": "#102 and #107 (2026-12-05)"
     }
   ],
   "omitted": [
@@ -364,6 +359,11 @@
           "on": "O11a",
           "hard": false,
           "why": "fixes may touch any app file; the new graph module lands first"
+        },
+        {
+          "on": "O11c",
+          "hard": false,
+          "why": "the pilot runs the graph view first (design A1, owner-approved); trial fixes follow, before later features that write the same files"
         }
       ],
       "writes": [
@@ -533,11 +533,6 @@
           "why": "the pane sits beside the conversation, and PR #102 rewrites the same layout"
         },
         {
-          "on": "O2c",
-          "hard": false,
-          "why": "STATUS: what the trial breaks is fixed before new features"
-        },
-        {
           "on": "C8",
           "hard": false,
           "why": "both edit lib.rs and the shell"
@@ -558,8 +553,7 @@
       "undo": "wide",
       "size": "M",
       "open": [
-        "Does the sidebar project-to-graph selector belong in the prototype? The roadmap item names it; the brief's done-when does not",
-        "Which base branch: main or the conversation view?"
+        "Does the sidebar project-to-graph selector belong in the prototype? The roadmap item names it; the brief's done-when does not"
       ]
     },
     {
@@ -695,12 +689,12 @@
       "deps": [
         {
           "on": "O11c",
-          "hard": true,
+          "hard": false,
           "why": "the log records the pilot nodes O11b and O11c (design A1)"
         },
         {
           "on": "O13a",
-          "hard": true,
+          "hard": false,
           "why": "the log records the probe node, the pilot's third (design A1)"
         }
       ],
@@ -793,6 +787,11 @@
           "on": "O11c",
           "hard": false,
           "why": "the pilot (design A1) runs the graph-view nodes first; both edit the sessions code"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "both write the shell and the sessions store; trial fixes land first"
         }
       ],
       "writes": [
