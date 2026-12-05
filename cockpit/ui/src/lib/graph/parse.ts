@@ -196,18 +196,48 @@ function rejectHardCycles(nodes: GraphNode[], edges: GraphEdge[]): void {
   for (const n of nodes) if (!state.has(n.id)) visit(n.id);
 }
 
-function assignLayers(nodes: GraphNode[], edges: GraphEdge[]): void {
+// Which strongly connected component each node is in (Tarjan): nodes that reach each other share one.
+function components(nodes: GraphNode[], edges: GraphEdge[]): Map<string, number> {
   const ups = upstream(edges);
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const comp = new Map<string, number>();
+  const stack: string[] = [];
+  let next = 0;
+  const visit = (id: string): void => {
+    index.set(id, next);
+    low.set(id, next++);
+    stack.push(id);
+    for (const u of ups.get(id) ?? []) {
+      if (!index.has(u)) {
+        visit(u);
+        low.set(id, Math.min(low.get(id)!, low.get(u)!));
+      } else if (!comp.has(u)) low.set(id, Math.min(low.get(id)!, index.get(u)!));
+    }
+    if (low.get(id) === index.get(id)) {
+      let w: string;
+      do {
+        w = stack.pop()!;
+        comp.set(w, index.get(id)!);
+      } while (w !== id);
+    }
+  };
+  for (const n of nodes) if (!index.has(n.id)) visit(n.id);
+  return comp;
+}
+
+// A soft dep inside a cycle is a preference that conflicts with the rest of the cycle: it is left out of
+// the layering, whatever order the file lists the nodes in. Hard-only cycles were refused, so what is
+// left has none.
+function assignLayers(nodes: GraphNode[], edges: GraphEdge[]): void {
+  const comp = components(nodes, edges);
+  const ups = upstream(edges.filter((e) => e.kind === 'hard' || comp.get(e.from) !== comp.get(e.to)));
   const layer = new Map<string, number>();
-  const onPath = new Set<string>();
   const layerOf = (id: string): number => {
     const known = layer.get(id);
     if (known !== undefined) return known;
-    if (onPath.has(id)) return -1; // a soft cycle: ignore the edge that closes it
-    onPath.add(id);
     let l = 0;
     for (const u of ups.get(id) ?? []) l = Math.max(l, layerOf(u) + 1);
-    onPath.delete(id);
     layer.set(id, l);
     return l;
   };

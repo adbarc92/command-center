@@ -96,6 +96,15 @@ describe('parseGraph', () => {
     expect(g.nodes).toHaveLength(2);
   });
 
+  it('in a cycle of hard and soft deps, drops the soft one, in whatever order the file lists them', () => {
+    const b = task('b', { deps: [{ on: 'a', hard: false }] });
+    const a = task('a', { deps: [{ on: 'b', why: 'x' }] });
+    for (const order of [[b, a], [a, b]]) {
+      const g = parseGraph(graphOf(order));
+      expect([node(g, 'b').layer, node(g, 'a').layer]).toEqual([0, 1]);
+    }
+  });
+
   describe('rejects malformed input with a clear error', () => {
     it.each([
       ['not JSON', '{nodes:', /not valid JSON/],
