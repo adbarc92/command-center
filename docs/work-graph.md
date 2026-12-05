@@ -4,7 +4,9 @@
 
 ## Ready now
 
-_No agent-ready tasks._
+| Node | Title | Done when | Undo | Writes |
+|---|---|---|---|---|
+| **O11a** | Graph view: parser and node-state rules for docs/work-graph.json | The parser reads this repository's docs/work-graph.json (the graph file format, decision 0001), and tests show it reading that file and the rules deciding passed, running, ready, blocked, failed and waiting-on-a-person | cheap | cockpit/ui/src/lib/graph/parse*, cockpit/ui/src/lib/graph/state* |
 
 ## In flight
 
@@ -16,7 +18,6 @@ _No agent-ready tasks._
 
 - **G-O7** (gate) Owner's word to merge the conversation view (PR #102) — Merge PR #102 (still a draft) by itself, or land it as part of the later unmerged branches stacked on it?
 - **O2-build** (decision) Choose the build the watched run exercises — Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch; Guided run against written criteria, or free use first?
-- **PR104** (decision) Owner merges PR #104 (graph view brief, layout decision and roadmap item O11) — Merge #104 first, or dispatch O11a from its branch?
 - **O8-q** (decision) Metrics and benchmarks: settle the questions they answer — Which questions should it answer?
 - **O10-q** (decision) Session hooks: choose which to build in — Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?
 - **S2** (decision) Swarm Handoff: say what remains beyond the skill form — The skill form exists and the engine form moved away; is anything left to build here?
@@ -34,11 +35,11 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: G-O7, C8, P-rename, O2-build, O2f, PR104, C7a, O4a, O5a, O6a, R-spec, O8-q, O9a, O10-q, S2, S3-conn, G-S3, S6E, S6B-ext, G-HB, Certs, G-history, P-gc
-- Wave 2: O7, O2a, O11a, C7b, G-O4, O5b, G-R, O8a, G-O9, O10, S3, S6B, HB-pub
-- Wave 3: O2b, O2d, O11b, O4b, R-build, O8b, O9b, HB-inst, History
-- Wave 4: O2c, O2e, O11c, O6b
-- Wave 5: O11-trial, G-release
+- Wave 1: G-O7, C8, P-rename, O2-build, O2f, O11a, C7a, O4a, O5a, O6a, R-spec, O8-q, O9a, O10-q, S2, S3-conn, G-S3, S6E, S6B-ext, G-HB, Certs, G-history, P-gc
+- Wave 2: O7, O2a, O11b, C7b, G-O4, O5b, G-R, O8a, G-O9, O10, S3, S6B, HB-pub
+- Wave 3: O2b, O2d, O11c, O4b, R-build, O8b, O9b, HB-inst, History
+- Wave 4: O2c, O2e, O11-trial, O6b
+- Wave 5: G-release
 - Wave 6: P-release
 
 ## Critical path
@@ -64,8 +65,7 @@ flowchart LR
   O2d{{"O2d: Watched smoke run on macOS and Linux"}}:::blocked
   O2e["O2e: Fix what the macOS and Linux runs turn up"]:::blocked
   O2f["O2f: README screenshot of the new interface"]:::blocked
-  PR104{{"PR104: Owner merges PR #35;104 (graph view brief, layout decision and roadmap item O11)"}}:::ready
-  O11a["O11a: Graph view: sample graph file, parser and node-state rules"]:::blocked
+  O11a["O11a: Graph view: parser and node-state rules for docs/work-graph.json"]:::ready
   O11b["O11b: Graph view: read-only right-hand pane from the file on disk"]:::blocked
   O11c["O11c: Graph view: selecting a node opens its session in the conversation"]:::blocked
   O11_trial{{"O11-trial: Owner uses the graph prototype once and says what to change"}}:::blocked
@@ -106,6 +106,7 @@ flowchart LR
   History["History: One-time rewrite of the repository's git history"]:::blocked
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
   O1["O1: First build of the session organizer"]:::done
+  PR104{{"PR104: Owner merges PR #35;104 (graph view brief, layout decision and roadmap item O11)"}}:::done
   G_O7 --> O7
   O1 --> C8
   O7 -.-> C8
@@ -341,21 +342,21 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### PR104 — Owner merges PR #104 (graph view brief, layout decision and roadmap item O11)
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)
-- **Open:** Merge #104 first, or dispatch O11a from its branch?
+- **Open:** Answered 2026-12-05: merge first. Merged as 3ffedb3.
 
-### O11a — Graph view: sample graph file, parser and node-state rules
+### O11a — Graph view: parser and node-state rules for docs/work-graph.json
 
-- **Kind / status:** task · blocked · size M
-- **Source:** ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)
+- **Kind / status:** task · ready · size M
+- **Source:** ROADMAP.md#O11
 - **Depends on:**
-  - PR104 (hard): docs/design/graph-view-brief.md and ADR 0001, which the parser and sample follow, exist only on the PR #104 branch
-- **Writes:** cockpit/ui/src/lib/graph/parse*, cockpit/ui/src/lib/graph/state*, docs/design/graph-sample*
-- **Done when:** A hand-written sample graph of this repository's roadmap is committed, and tests show the parser reading it and the rules deciding passed, running, ready, blocked, failed and waiting-on-a-person
+  - PR104 (hard): docs/design/graph-view-brief.md and decision 0001, which the parser follows (merged in #104)
+- **Writes:** cockpit/ui/src/lib/graph/parse*, cockpit/ui/src/lib/graph/state*
+- **Done when:** The parser reads this repository's docs/work-graph.json (the graph file format, decision 0001), and tests show it reading that file and the rules deciding passed, running, ready, blocked, failed and waiting-on-a-person
 - **Verify:** `UI tests (vitest) for the parser and state rules pass in CI`
 - **Undo:** cheap
-- **Open:** The graph format spec is being written separately; until it lands the brief says keep the sample minimal and isolate the parser; Is docs/work-graph.json (this graph) meant to be the sample, or is a separate file written in the coming format?
+- **Open:** The schema stores todo/doing/done/dropped and computes ready and blocked; it has no failed state. Derive failed from CI, or leave it out of the prototype?
 
 ### O11b — Graph view: read-only right-hand pane from the file on disk
 

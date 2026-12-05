@@ -29,6 +29,11 @@ through the external-source contract (roadmap O5), with the adapter on the other
 `plugins/session-state/` (a Claude Code plugin) and `tools/` stay. The vision is in
 [`command-center-vision.md`](command-center-vision.md) and the plan in [`ROADMAP.md`](ROADMAP.md).
 
+**Graph view (2026-12-05).** #104 merged (`3ffedb3`): the graph-view brief, decision 0001 (three panes)
+and roadmap item O11. The owner decided the graph file is each repository's `docs/work-graph.json` in its
+existing schema, with this repository's own graph as the sample. O11a (parser and node-state rules) is ready
+to start; O11b and O11c follow it. The work-graph gap patches are in #106.
+
 **The first build, with its new interface design, is merged to `main`** (#100, `e921450`, on the owner's
 instruction), and the removal with it. The design pass (roadmap D) is done: on 2026-11-30 the owner
 chose the design called *Workbench*, with three behaviours (listed below). Three independent automated verifiers reported 31 defects. After the
@@ -231,6 +236,14 @@ _Also open: **#54** (retire the spike branches/worktrees; not re-checked), **#56
 item D in the roadmap, done on the branch, may answer it), **#58** (signing certs, then the first signed release)._
 
 ## Session log
+
+### 2026-12-05 — #104 merged; the graph file format decided
+
+- #104 (graph-view brief, decision 0001, roadmap O11) merged as `3ffedb3` after its branch was updated and CI
+  passed, on the owner's answer "Merge #104 now (Recommended)".
+- The owner decided the graph file format: "Yes, use work-graph.json (Recommended)". Recorded as a
+  `resolved` entry in decision 0001; the brief's first step now parses `docs/work-graph.json`.
+- In #106 the PR104 node is done and O11a is ready, rewritten to parse this repository's own graph.
 
 ### 2026-11-30 (later) — #100 merged; the owner's trial begins
 
