@@ -14,6 +14,9 @@ const CASES = [
   'p09-auto-mode',
   'p10-failure-usage',
   'p11-idle-memory',
+  'p12-priority',
+  'p13-fork-session',
+  'p14-should-query',
 ];
 
 async function listProjects(): Promise<Set<string>> {
