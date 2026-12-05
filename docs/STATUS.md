@@ -16,43 +16,27 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
-**TL;DR (2026-12-05).** **Vantage** (formerly Command Center) is a desktop session organizer for
-coding-agent sessions, becoming an orchestration harness as well. On 2026-12-05 the daily-use stack was
-merged to `main` on the owner's word ("put it into main. We're iterating fast on this."): **#107**
-(`75c2470`), which also closed **#102** as merged. It carries the conversation view, the rename to Vantage,
-resume from handoffs (roadmap O19, renumbered from a clashing O11), OS notifications and the daily-copy
-script, and the chat view through the Claude Agent SDK with four fixes from hidden testing. CI passed on
-all jobs, including Tauri builds on Windows, macOS and Linux.
-
-**Readiness.** The owner uses a daily copy built from source (`scripts/vantage-daily.ps1`, rebuilt
-2026-12-05 from `03f6171`). Not released; no tags.
-
-**In flight.**
-- Archive made to match Copilot's, and yellow used only for cache-expiry risk (owner feedback 2026-12-05),
-  on `feat/chat-view` after `03f6171`; not yet merged.
-- O11a, the graph parser and node-state rules: done on `feat/graph-parser` (2 commits, not pushed).
-- Project mode: an orchestrator working through the work graph. Draft design
-  [`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md),
-  group A of its questions answered by the owner (agents push and merge after automated review, decision
-  0005); groups B and C open. A pilot run is planned for today.
-
-**Open PRs.** #106 (work-graph gap patches; graph file format decided).
-
-**Known gaps.** Chat-view quirks: a new chat's header says "Past session" until the first send; context
-"of 1M" vs `/context` 400000; one test chat ran Opus despite the Sonnet setting; edit diffs cut at 2000
-characters; 10 minor items from the final review. The work graph (`docs/work-graph.json`) predates #107
-and leaves out what it merged (rule K1). Code-signing certificates and the first signed release (#58);
-repository clean-up (#52).
-
-**Next steps.**
-1. Merge the archive and yellow fixes and O11a.
-2. Refresh the work graph from `main`.
-3. Run the pilot (O11b then O11c, a steering/fork probe in parallel) and log it.
-
-_The State summary before 2026-12-05 described the first build (#100) in detail; the session log and git
-history keep that record._
+- **Updated:** 2026-12-05
+- **Branch:** `docs/handoff-pilot-ready`
+- **Focus:** Run the project-mode pilot (O11b then O11c, a steering/fork probe beside them) with automated review and agent merges
+- **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
+- **On main today:** #108 project-mode design and decision 0005; #106 graph file format ruling; #110 archive as in Copilot and amber only for the cache warning; #109 O11a graph parser. Open: #111 (this STATUS and handoff).
+- **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52).
+- **Next steps:**
+  1. Refresh `docs/work-graph.json` from main (A5): O11a and PR104 done, add the probe node, O11b/O11c read `docs/work-graph.json`.
+  2. Run the pilot per the handoff; log it in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md`.
+  3. Rebuild the owner's daily copy only after they quit it.
+- **Open questions:** see the handoff (groups B and C of the design; claudekit#54 waits for the owner).
 
 ## Session log
+
+### 2026-12-05 — Landed the day's work; the pilot is ready to run
+- **Branch:** `docs/handoff-pilot-ready`
+- Merged after CI and one fresh-context reviewer each (one blocker fixed per PR): #108 (`87404af`), #106 (`f6181b6`), #110 (`0d68d94`), #109 (`d0b6615`).
+- #110: the cache warning takes the palette's amber; teal's light amber darkened to #8a5306 for contrast; an archived session not yet scanned now shows under Archived. Hidden-desktop tested.
+- #109: layers no longer depend on file order when a cycle mixes hard and soft deps.
+- Run log started outside git; owner interruptions so far: 0.
+- **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
 
 ### 2026-12-05 — The daily-use stack is on main; project mode is being designed
 
