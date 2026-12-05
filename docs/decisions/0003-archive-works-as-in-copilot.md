@@ -51,3 +51,10 @@ It replaces "Set aside", which moved a waiting session to Idle.
 - Evidence: commit 6371b3e; `attention.ts` (`archived`, `staysArchived`), `tree.ts` (`archivedIds`),
   `explorer.ts` (`archived` block), `store.svelte.ts` (`setArchived`, `archived`), `ExplorerFolders.svelte`,
   `SessionRow.svelte`, `docs/quickstart.md`.
+
+### 2026-12-05 — resolved: auto-unarchive kept; cap of 1000
+
+- Who: the owner decided.
+- What: an archived session that continues on its own comes back out of the archive; up to 1000 archived
+  sessions are kept.
+- Evidence: "keep auto-unarchive ... cap of 1000 is fine".

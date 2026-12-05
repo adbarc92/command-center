@@ -33,3 +33,10 @@ its words and its section. The last stretch of a cache keeps `--urgent`, the onl
   shape); a new test checks that no token resolves to the palettes' amber. Terminal ANSI yellow (what
   programs print) is not the app's and was left.
 - Evidence: commit 256a70e; `cockpit/ui/src/app.css`, `cockpit/ui/src/app.css.test.ts`.
+
+### 2026-12-05 — resolved: the cache warning is amber; unused amber removed
+
+- Who: the owner decided.
+- What: the cache-expiry warning (today `--urgent`, coral or red) becomes amber, the one place amber is used;
+  amber tokens left unused after that are removed. Not yet implemented.
+- Evidence: "Amber for cache warning ... remove unused amber".
