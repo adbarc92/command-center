@@ -103,10 +103,19 @@ describe.each(CASES)('in %s, %s,', (id, mode) => {
     all(cross(['border-strong'], ['surface-0', 'surface-1', 'surface-2']), 3);
   });
 
-  it('the last stretch is like neither the accent nor the operator’s turn, and that is not like the accent', () => {
-    for (const [a, b] of [['urgent', 'accent'], ['urgent', 'st-waiting'], ['urgent', 'wait-mark'], ['wait-mark', 'accent']]) {
+  // The operator's turn has no colour of its own (below): its mark is told from the accent's by shape.
+  it('the last stretch is like neither the accent nor the operator’s turn', () => {
+    for (const [a, b] of [['urgent', 'accent'], ['urgent', 'st-waiting'], ['urgent', 'wait-mark']]) {
       expect(distance(t(a), t(b)), `${a} and ${b}`).toBeGreaterThan(0.08);
     }
+  });
+
+  it('has no yellow but the last stretch of a cache: the operator’s turn is in plain colours', () => {
+    const p = mode === 'dark' ? 'd' : 'l';
+    const yellow = new Set([t(`${p}-wait`), t(`${p}-wait-soft`), '#ad6500']);
+    const names = Object.keys({ ...block(COLOURS), ...(mode === 'light' ? block(BY_CHOICE) : {}) }).filter((n) => !n.startsWith('--ansi-'));
+    expect(names.filter((n) => yellow.has(t(n)))).toEqual([]);
+    expect([t('wait-mark'), t('st-waiting'), t('st-waiting-wash'), t('ask-bg')]).toEqual([t('fg-muted'), t('fg'), t('surface-3'), t('surface-3')]);
   });
 
   it('the colours that programs write text in can be read in a terminal', () => {
