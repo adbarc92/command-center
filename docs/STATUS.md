@@ -18,27 +18,23 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 - **Updated:** 2026-12-05
 - **Branch:** `docs/handoff-pilot-ready`
-- **Focus:** Run the project-mode pilot: refresh the work graph, then O11b and O11c stacked with a steering/fork probe beside them, automated review by undo tier, agents merge, measures logged
+- **Focus:** Run the project-mode pilot (O11b then O11c, a steering/fork probe beside them) with automated review and agent merges
 - **Active handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
+- **On main today:** #108 project-mode design and decision 0005; #106 graph file format ruling; #110 archive as in Copilot and amber only for the cache warning; #109 O11a graph parser. No open PRs.
 - **Next steps:**
-  - 1) Refresh docs/work-graph.json from main per the work-graph skill (A5): mark O11a, PR104 done
-  - add the steering/fork probe node (writes cockpit/ui/agent-host/src/probe/, verify: probe cases pass on SDK 0.3.336, confirming priority, forkSession, shouldQuery:false)
-  - update O11b/O11c done_when to read docs/work-graph.json (no hand-written sample, decision 0001)
-  - drop G-O7/K6 lines saying push and merge only on the owner's word. Run the checker by its real path: node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs check docs/work-graph.json (the ~/.claude/skills symlink path prints nothing and exits 0). PR, one reviewer, merge. 2) Pilot: O11b then O11c stacked, probe in parallel, worktrees in E:/MajorProjects/INFRASTRUCTURE/vantage-wt/<node>. O11b and O11c are undo=wide: three separate fresh-context reviewers (one cross-family, e.g. Codex, if available) and a revert tested on a scratch branch, then agent merge. Probe: cheap tier. Log every node in the run log. 3) Report the headline number: changes merged per owner interruption. 4) Rebuild the owner's daily copy (scripts/vantage-daily.ps1) only after they quit it.
-- **Open questions:**
-  - Groups B (before the first overnight run) and C of the design doc|Force-pushing a rebased branch is refused by this session's permission classifier
-  - branches already on origin are updated by merging main instead. Fine, or allow force-push to feature branches?|Branch protection requires PRs up to date with main, so each merge costs the others another CI run (~10 min): keep, or relax strict up-to-date for the pilot?|No cross-family reviewer has been used yet
-  - is Codex available on this machine for the wide-tier reviews?|Commit the claude-kit AGENTS.global.md change (C:/Users/barclay/repos/claude-kit, on feat/cross-provider-agent-kit, uncommitted) on its own branch?|work-graph skill bug: the symlinked path makes check a silent no-op
-  - fix in claude-kit?|Advisories left from review: #110 per-tick standing() over up to 1000 archived ids, Archived fold not virtualised, idle live rows lack the Archive button
-  - #106 two decision files numbered 0001
+  1. Refresh `docs/work-graph.json` from main (A5): O11a and PR104 done, add the probe node, O11b/O11c read `docs/work-graph.json`.
+  2. Run the pilot per the handoff; log it in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md`.
+  3. Rebuild the owner's daily copy only after they quit it.
+- **Open questions:** see the handoff (groups B and C of the design; force-push; strict up-to-date checks; a cross-family reviewer).
 
 ## Session log
 
-### 2026-12-05 — Run the project-mode pilot: refresh the work graph, then O11b and O11c stacked with a steering/fork probe beside them, automated review by undo tier, agents merge, measures logged
+### 2026-12-05 — Landed the day's work; the pilot is ready to run
 - **Branch:** `docs/handoff-pilot-ready`
-- #108 project-mode design, decision 0005, O20-O22 merged (87404af)|#106 work-graph gap patches and graph file format ruling merged (f6181b6)|#110 archive as in Copilot and amber only for the cache warning merged (0d68d94)
-- hidden-desktop tested in all 7 palettes, dark and light|#109 O11a graph parser and node states merged (d0b6615)|each PR: CI green plus one fresh-context reviewer
-- each had one blocking finding, fixed and passed in round 2|run log started outside git: E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md (owner interruptions so far: 0)
+- Merged after CI and one fresh-context reviewer each (one blocker fixed per PR): #108 (`87404af`), #106 (`f6181b6`), #110 (`0d68d94`), #109 (`d0b6615`).
+- #110: the cache warning takes the palette's amber; teal's light amber darkened to #8a5306 for contrast; an archived session not yet scanned now shows under Archived. Hidden-desktop tested.
+- #109: layers no longer depend on file order when a cycle mixes hard and soft deps.
+- Run log started outside git; owner interruptions so far: 0.
 - **Handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
 
 ### 2026-12-05 — The daily-use stack is on main; project mode is being designed
