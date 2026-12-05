@@ -84,6 +84,34 @@ Full sourced notes in the appendix. The findings that bear on the design:
    `interrupt({cancelQueued:true})`. A probe (the existing `cockpit/ui/agent-host/src/probe/`, on `main` since #107) must confirm `priority`,
    `forkSession` and `shouldQuery:false` on that version. If it does, this replaces O13's premise that
    "Claude Code only queues".
+
+   **Probe result (O13a, 2026-12-05; SDK 0.3.336 driving the installed CLI 2.1.337, haiku model; cases
+   `p12-priority`, `p13-fork-session`, `p14-should-query` in `cockpit/ui/agent-host/src/probe/`).** Each
+   steering message was sent while a foreground Bash `ping` ran:
+   - `'next'`: **confirmed.** Read in the same turn after the running Bash call finished; one result, and
+     the transcript stores it as a `queued_command` attachment (under a new uuid, not the one sent).
+   - `'later'`: **confirmed.** The turn finished its own reply first; the message then ran as its own turn
+     (two results) and is stored as a plain user entry under the uuid sent.
+   - `'now'` with `origin: {kind:'human'}`: **confirmed, and the SDK can send it**: the host stamps
+     `origin` on the `SDKUserMessage` and the CLI honours it from stdin (the transcript keeps the origin).
+     Within a few seconds of the send (2.5-3.5 s in the first run), the Bash call was moved to the background (tool_result: "Command was
+     moved to the background ... it was not interrupted"; `background_tasks_changed` fired); the running
+     turn ended **without its own final reply**; the message was answered 5-6 s after the send (two runs), long
+     before the ping would have ended; when the background ping later finished, a task notification started
+     one more turn. So the UI must expect a cut-short turn plus a later notification turn.
+   - `'now'` without an origin: **refuted as "interrupts".** The Bash call was not killed or backgrounded;
+     it ran to completion, then the running turn ended without its final reply and the message ran as its
+     own turn. In effect it is a stop-after-the-current-step: the steering message waits for the tool.
+   - `forkSession(id, {dir})` and `Options.forkSession: true` with `resume`: **both confirmed.** Each gives
+     a new session id whose model remembers the source's context; the source transcript is unchanged.
+   - `shouldQuery: false`: **confirmed, with one caveat.** No model call is made (no assistant output,
+     `num_turns: 0`, zero tokens) and the next ordinary message sees the text (it is merged into that
+     request). But the CLI still emits a bare `result` frame (`success`, empty `result`) for it, so a host
+     must not read that frame as a turn's answer.
+
+   Not tested: `'now'` while subagent or MCP work runs (only shell work), `upToMessageId` on a fork,
+   `shouldQuery:false` sent mid-turn or as a session's first message, and other origin kinds (`peer`,
+   `channel`).
 2. **Side questions have a ready pattern.** Claude Code's `/btw` answers from current context with no tools
    and adds nothing to history; the SDK has `forkSession` and `shouldQuery:false` (append context without a
    turn), so a side discussion can be forked and only its distilled conclusion promoted into the
