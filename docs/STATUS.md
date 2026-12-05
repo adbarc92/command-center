@@ -16,43 +16,30 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
-**TL;DR (2026-12-05).** **Vantage** (formerly Command Center) is a desktop session organizer for
-coding-agent sessions, becoming an orchestration harness as well. On 2026-12-05 the daily-use stack was
-merged to `main` on the owner's word ("put it into main. We're iterating fast on this."): **#107**
-(`75c2470`), which also closed **#102** as merged. It carries the conversation view, the rename to Vantage,
-resume from handoffs (roadmap O19, renumbered from a clashing O11), OS notifications and the daily-copy
-script, and the chat view through the Claude Agent SDK with four fixes from hidden testing. CI passed on
-all jobs, including Tauri builds on Windows, macOS and Linux.
-
-**Readiness.** The owner uses a daily copy built from source (`scripts/vantage-daily.ps1`, rebuilt
-2026-12-05 from `03f6171`). Not released; no tags.
-
-**In flight.**
-- Archive made to match Copilot's, and yellow used only for cache-expiry risk (owner feedback 2026-12-05),
-  on `feat/chat-view` after `03f6171`; not yet merged.
-- O11a, the graph parser and node-state rules: done on `feat/graph-parser` (2 commits, not pushed).
-- Project mode: an orchestrator working through the work graph. Draft design
-  [`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md),
-  group A of its questions answered by the owner (agents push and merge after automated review, decision
-  0005); groups B and C open. A pilot run is planned for today.
-
-**Open PRs.** #106 (work-graph gap patches; graph file format decided).
-
-**Known gaps.** Chat-view quirks: a new chat's header says "Past session" until the first send; context
-"of 1M" vs `/context` 400000; one test chat ran Opus despite the Sonnet setting; edit diffs cut at 2000
-characters; 10 minor items from the final review. The work graph (`docs/work-graph.json`) predates #107
-and leaves out what it merged (rule K1). Code-signing certificates and the first signed release (#58);
-repository clean-up (#52).
-
-**Next steps.**
-1. Merge the archive and yellow fixes and O11a.
-2. Refresh the work graph from `main`.
-3. Run the pilot (O11b then O11c, a steering/fork probe in parallel) and log it.
-
-_The State summary before 2026-12-05 described the first build (#100) in detail; the session log and git
-history keep that record._
+- **Updated:** 2026-12-05
+- **Branch:** `docs/handoff-pilot-ready`
+- **Focus:** Run the project-mode pilot: refresh the work graph, then O11b and O11c stacked with a steering/fork probe beside them, automated review by undo tier, agents merge, measures logged
+- **Active handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
+- **Next steps:**
+  - 1) Refresh docs/work-graph.json from main per the work-graph skill (A5): mark O11a, PR104 done
+  - add the steering/fork probe node (writes cockpit/ui/agent-host/src/probe/, verify: probe cases pass on SDK 0.3.336, confirming priority, forkSession, shouldQuery:false)
+  - update O11b/O11c done_when to read docs/work-graph.json (no hand-written sample, decision 0001)
+  - drop G-O7/K6 lines saying push and merge only on the owner's word. Run the checker by its real path: node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs check docs/work-graph.json (the ~/.claude/skills symlink path prints nothing and exits 0). PR, one reviewer, merge. 2) Pilot: O11b then O11c stacked, probe in parallel, worktrees in E:/MajorProjects/INFRASTRUCTURE/vantage-wt/<node>. O11b and O11c are undo=wide: three separate fresh-context reviewers (one cross-family, e.g. Codex, if available) and a revert tested on a scratch branch, then agent merge. Probe: cheap tier. Log every node in the run log. 3) Report the headline number: changes merged per owner interruption. 4) Rebuild the owner's daily copy (scripts/vantage-daily.ps1) only after they quit it.
+- **Open questions:**
+  - Groups B (before the first overnight run) and C of the design doc|Force-pushing a rebased branch is refused by this session's permission classifier
+  - branches already on origin are updated by merging main instead. Fine, or allow force-push to feature branches?|Branch protection requires PRs up to date with main, so each merge costs the others another CI run (~10 min): keep, or relax strict up-to-date for the pilot?|No cross-family reviewer has been used yet
+  - is Codex available on this machine for the wide-tier reviews?|Commit the claude-kit AGENTS.global.md change (C:/Users/barclay/repos/claude-kit, on feat/cross-provider-agent-kit, uncommitted) on its own branch?|work-graph skill bug: the symlinked path makes check a silent no-op
+  - fix in claude-kit?|Advisories left from review: #110 per-tick standing() over up to 1000 archived ids, Archived fold not virtualised, idle live rows lack the Archive button
+  - #106 two decision files numbered 0001
 
 ## Session log
+
+### 2026-12-05 — Run the project-mode pilot: refresh the work graph, then O11b and O11c stacked with a steering/fork probe beside them, automated review by undo tier, agents merge, measures logged
+- **Branch:** `docs/handoff-pilot-ready`
+- #108 project-mode design, decision 0005, O20-O22 merged (87404af)|#106 work-graph gap patches and graph file format ruling merged (f6181b6)|#110 archive as in Copilot and amber only for the cache warning merged (0d68d94)
+- hidden-desktop tested in all 7 palettes, dark and light|#109 O11a graph parser and node states merged (d0b6615)|each PR: CI green plus one fresh-context reviewer
+- each had one blocking finding, fixed and passed in round 2|run log started outside git: E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md (owner interruptions so far: 0)
+- **Handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
 
 ### 2026-12-05 — The daily-use stack is on main; project mode is being designed
 
