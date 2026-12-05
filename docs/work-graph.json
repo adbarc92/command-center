@@ -2,7 +2,7 @@
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
   "built_from": "83d0a86",
-  "updated": "2026-12-04",
+  "updated": "2026-12-05",
   "constraints": [
     {
       "id": "K1",
@@ -403,24 +403,38 @@
       "size": "S"
     },
     {
-      "id": "O11a",
-      "title": "Graph view: sample graph file, parser and node-state rules",
-      "kind": "task",
+      "id": "PR104",
+      "title": "Owner merges PR #104 (graph view brief, layout decision and roadmap item O11)",
+      "kind": "decision",
       "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
+      "status": "done",
+      "open": [
+        "Answered 2026-12-05: merge first. Merged as 3ffedb3."
+      ]
+    },
+    {
+      "id": "O11a",
+      "title": "Graph view: parser and node-state rules for docs/work-graph.json",
+      "kind": "task",
+      "source": "ROADMAP.md#O11",
       "status": "todo",
-      "deps": [],
+      "deps": [
+        {
+          "on": "PR104",
+          "hard": true,
+          "why": "docs/design/graph-view-brief.md and decision 0001, which the parser follows (merged in #104)"
+        }
+      ],
       "writes": [
         "cockpit/ui/src/lib/graph/parse*",
-        "cockpit/ui/src/lib/graph/state*",
-        "docs/design/graph-sample*"
+        "cockpit/ui/src/lib/graph/state*"
       ],
-      "done_when": "A hand-written sample graph of this repository's roadmap is committed, and tests show the parser reading it and the rules deciding passed, running, ready, blocked, failed and waiting-on-a-person",
+      "done_when": "The parser reads this repository's docs/work-graph.json (the graph file format, decision 0001), and tests show it reading that file and the rules deciding passed, running, ready, blocked, failed and waiting-on-a-person",
       "verify": "UI tests (vitest) for the parser and state rules pass in CI",
       "undo": "cheap",
       "size": "M",
       "open": [
-        "The graph format spec is being written separately; until it lands the brief says keep the sample minimal and isolate the parser",
-        "Is docs/work-graph.json (this graph) meant to be the sample, or is a separate file written in the coming format?"
+        "The schema stores todo/doing/done/dropped and computes ready and blocked; it has no failed state. Derive failed from CI, or leave it out of the prototype?"
       ]
     },
     {
@@ -919,7 +933,7 @@
         "cockpit/ui/src-tauri/",
         "cockpit/ui/package*.json"
       ],
-      "done_when": "A view shows the chosen per-session and per-model figures, matching hand-computed values on fixture transcripts",
+      "done_when": "A view shows the chosen per-session and per-model figures, matching hand-computed values on synthetic fixture transcripts with no real session content",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
       "undo": "wide",
       "size": "M",
