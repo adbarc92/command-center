@@ -11,9 +11,15 @@ once CI and an automated review pass. The owner no longer gives the word for eac
 review itself is automated. Standing rule K6 of the work graph ("Push and merge only on the owner's word")
 is withdrawn. Changes still reach `main` through a merged pull request, not a direct push.
 
+**Mechanics (2026-12-05):** no force-push: a pushed branch is brought up to date by merging `main` into
+it. During the pilot, a pull request need not be up to date with `main` to merge (owner approved; the setting
+is the owner's to change). The cross-family reviewer is Antigravity.
+
 **Open questions:**
 
 - None. Hard-to-undo or security-sensitive changes still wait for the owner, to be monitored (below).
+- Antigravity has no command-line entry on this machine (only the desktop app): can it review unattended,
+  or is another way to run it needed? (raised 2026-12-05)
 
 ## History
 
@@ -35,3 +41,15 @@ is withdrawn. Changes still reach `main` through a merged pull request, not a di
   hard-to-undo or security-sensitive changes for the owner to merge, accepted for now and to be monitored.
 - Evidence: "Yes, that's what I meant by 'global'." and "That tiering is fine for now, but we'll want to
   monitor that with verification to ensure that's strictly necessary."
+
+### 2026-12-05 — decided: no force-push; relax up-to-date checks for the pilot; Antigravity reviews; the global rule committed alone
+
+- Who: a Claude Code session asked four questions after landing #108, #106, #110 and #109; the owner decided.
+- What: (1) allow force-push to feature branches, or keep merging `main` in? Keep merging `main` in.
+  (2) relax branch protection's "up to date with main" for the pilot, to save a CI run per merge? Yes.
+  (3) is Codex available for the cross-family review? Use Antigravity. (4) commit the claude-kit
+  `AGENTS.global.md` change on its own branch? Yes: adbarc92/claudekit#54, the push-and-merge rule alone,
+  waiting for the owner to merge (agent instructions are an excluded path). The session's attempt to turn
+  off the strict check through the GitHub API was refused by its permission classifier, so the owner
+  changes that setting.
+- Evidence: the owner's words: "Not force push, yes, use antigravity, yes".

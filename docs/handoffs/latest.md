@@ -35,7 +35,7 @@ autonomous
 3. Report the headline number.
 4. Rebuild the owner's daily copy (`scripts/vantage-daily.ps1`) only after they quit it.
 
-**Mechanics learned:** force-push is refused by the permission classifier, so update a pushed branch by
+**Mechanics learned:** no force-push (owner, 2026-12-05; decision 0005), so update a pushed branch by
 merging `origin/main`, not rebasing. Branch protection requires PRs up to date with `main`: after each
 merge, merge `main` into the next PR and wait for CI (~10 min). The chat-view worktree belongs to a separate
 clone (`D:/MajorProjects/INFRASTRUCTURE/command-center`); fetch there separately. `repo-state wrap`
@@ -49,9 +49,8 @@ splits list items on `;` and `, `, so write long items by hand.
 
 ## Open questions (unresolved)
 - Groups B (before the first overnight run) and C of the design doc.
-- Allow force-push to feature branches, or keep merging `main` in?
-- Relax "up to date with main" in branch protection for the pilot, to save a CI run per merge?
-- Is Codex available here for the cross-family wide-tier review? If not, three Claude reviewers (unconfirmed default).
-- Commit the claude-kit `AGENTS.global.md` change (`C:/Users/barclay/repos/claude-kit`, branch `feat/cross-provider-agent-kit`, uncommitted) on its own branch?
+- Has the owner turned off "Require branches to be up to date before merging" on `main`? (Approved for the pilot; the agent's API call was refused.) If not, keep merging `main` into each PR before its merge.
+- Antigravity is the cross-family reviewer (owner), but it has no CLI here (`C:/Users/barclay/AppData/Local/Programs/antigravity`, desktop app only). Can it review unattended? The `gemini` CLI 0.11.2 is installed and headless; using it instead is NOT confirmed.
+- adbarc92/claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
 - Fix the work-graph skill's symlink no-op in claude-kit?
 - Review advisories left: #110 per-tick `standing()` over up to 1000 archived ids, Archived fold not virtualised, idle live rows lack an Archive button; two decision files numbered 0001.
