@@ -1,12 +1,12 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "83d0a86",
+  "built_from": "d0b6615",
   "updated": "2026-12-05",
   "constraints": [
     {
       "id": "K1",
-      "rule": "The graph follows docs/ROADMAP.md on origin/main (d7a3b68) plus item O11 (graph view) from origin/docs/graph-view-brief (PR #104); newer roadmaps on other unmerged branches are not followed.",
+      "rule": "The graph follows docs/ROADMAP.md on origin/main; items that exist only in roadmaps on unmerged branches are not followed.",
       "learned_from": "owner ruling 2026-12-04"
     },
     {
@@ -30,16 +30,27 @@
       "learned_from": "docs/ROADMAP.md, docs/command-center-vision.md"
     },
     {
-      "id": "K6",
-      "rule": "Push and merge only on the owner's word.",
-      "learned_from": "docs/handoffs (2026-12-04)"
+      "id": "K7",
+      "rule": "A pushed branch is brought up to date by merging main into it, never by rebasing and force-pushing. The only force-push in the graph is the History rewrite, behind its gate.",
+      "learned_from": "a pushed branch is updated by merging main, never force-push (owner, 2026-12-05, decision 0005)"
+    },
+    {
+      "id": "K8",
+      "rule": "Agents working a node never edit docs/work-graph.json; node status and measures go in the run log kept outside git. No node lists docs/work-graph.json in writes.",
+      "learned_from": "decision 0001-graph-view-three-pane-layout, amended 2026-12-05 (project-mode design A4)"
+    },
+    {
+      "id": "K9",
+      "rule": "The UI tests parse the live docs/work-graph.json (cockpit/ui/src/lib/graph/parse.test.ts, state.test.ts): every graph edit keeps it parseable (known kinds and statuses, deps on existing nodes, no hard-dep cycle), and a refresh runs those tests.",
+      "learned_from": "O11a (#109)"
+    },
+    {
+      "id": "K10",
+      "rule": "A node's branch starts from main once its hard dependencies have merged, never stacked on another node's unmerged branch: O7, C8 and P-rename were built as stacked branches and could land only together, in #107.",
+      "learned_from": "#102 and #107 (2026-12-05)"
     }
   ],
   "omitted": [
-    {
-      "item": "Items that exist only in roadmaps on unmerged branches (resume from handoffs, chat view and later items; one of them reuses the ID O11)",
-      "why": "owner ruling 2026-12-04: the graph follows main plus the graph-view O11"
-    },
     {
       "item": "6D (checkpoint hook)",
       "why": "optional: the roadmap marks the hook optional beside shipped rule D"
@@ -55,6 +66,14 @@
     {
       "item": "Issue #54 (retire spike branches)",
       "why": "housekeeping about removed features"
+    },
+    {
+      "item": "O15 (cross-provider verification and convergence, Gemini first)",
+      "why": "postponed by the owner 2026-12-03 until the initial feature set is in use"
+    },
+    {
+      "item": "O16 (owner's idea list after the full-time switch)",
+      "why": "conditional: the owner holds it until working in Vantage full time; an unordered list with no done-when, several entries overlap O11, O14, O19 and R"
     }
   ],
   "nodes": [
@@ -79,11 +98,12 @@
       "title": "Owner's word to merge the conversation view (PR #102)",
       "kind": "gate",
       "source": "ROADMAP.md#O7",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner says to merge PR #102, or says it goes another way",
       "open": [
-        "Merge PR #102 (still a draft) by itself, or land it as part of the later unmerged branches stacked on it?"
+        "Merge PR #102 (still a draft) by itself, or land it as part of the later unmerged branches stacked on it?",
+        "Answered 2026-12-05: merge (owner: \"put it into main. We're iterating fast on this.\"). PR #102 merged as 4980f78, landed on main with #107 (75c2470)."
       ]
     },
     {
@@ -91,12 +111,12 @@
       "title": "Merge the turn / conversation view (PR #102)",
       "kind": "task",
       "source": "ROADMAP.md#O7",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "G-O7",
           "hard": true,
-          "why": "pushes and merges happen only on the owner's word (K6)"
+          "why": "the owner's go-ahead to merge PR #102 (required then by standing rule K6, which decision 0005 withdrew)"
         }
       ],
       "branch": "feat/conversation-view",
@@ -128,7 +148,7 @@
       "title": "Land OS notifications when a session needs the operator",
       "kind": "task",
       "source": "ROADMAP.md#O3",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O1",
@@ -168,7 +188,7 @@
       "title": "Rename the app to Vantage in user-visible text",
       "kind": "task",
       "source": "proposed",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O7",
@@ -203,6 +223,58 @@
       "size": "S",
       "open": [
         "The main roadmap has no rename item (STATUS lists a new name as wanted); add one?"
+      ]
+    },
+    {
+      "id": "O12",
+      "title": "Chat view through adapters (Windows)",
+      "kind": "task",
+      "source": "ROADMAP.md#O12",
+      "status": "done",
+      "deps": [],
+      "done_when": "Built and merged to main in #107 (75c2470); the roadmap heading still says \"not built\"",
+      "verify": "PR #107 merged 2026-12-05",
+      "undo": "wide",
+      "size": "L",
+      "writes": [
+        "cockpit/ui/agent-host/",
+        "cockpit/ui/src-tauri/src/agent_host/",
+        "cockpit/ui/src/lib/sessions/"
+      ]
+    },
+    {
+      "id": "O19",
+      "title": "Resume from handoffs: Ready to resume and Pick up",
+      "kind": "task",
+      "source": "ROADMAP.md#O19",
+      "status": "done",
+      "deps": [],
+      "done_when": "Built and merged to main in #107 (75c2470); its acceptance is O19-watch",
+      "verify": "PR #107 merged 2026-12-05",
+      "undo": "wide",
+      "size": "M",
+      "writes": [
+        "cockpit/ui/src-tauri/src/handoffs.rs",
+        "cockpit/ui/src/lib/sessions/"
+      ]
+    },
+    {
+      "id": "O19-watch",
+      "title": "A person picks up a real handoff brief and watches the successor claim it",
+      "kind": "decision",
+      "source": "ROADMAP.md#O19",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O19",
+          "hard": true,
+          "why": "exercises the Ready to resume list and Pick up that O19 built"
+        }
+      ],
+      "done_when": "A person has picked up an open brief from Ready to resume on a main build, the successor session claimed it with repo-state handoff claim, and the result is recorded",
+      "verify": "owner smoke: Pick up one open brief; the brief's status turns active and the successor works in its folder",
+      "open": [
+        "Run it on its own, or as a step of the O2 watched run?"
       ]
     },
     {
@@ -307,7 +379,8 @@
       "open": [
         "Scope is unknown until O2b; split into one node per fix then",
         "Known already: sessions deleted from disk stay listed until restart",
-        "Known already: item D records one defect only partly fixed (folder names cut on some rows) and ten later problems, seven of them fixed"
+        "Known already: item D records one defect only partly fixed (folder names cut on some rows) and ten later problems, seven of them fixed",
+        "Known already: chat-view quirks (STATUS 2026-12-05): a new chat's header says \"Past session\" until the first send; context \"of 1M\" vs /context 400000; a chat ran Opus despite the Sonnet setting; edit diffs cut at 2000 characters. The model one may need cockpit/ui/agent-host/src/ in writes"
       ]
     },
     {
@@ -358,6 +431,11 @@
           "on": "O11c",
           "hard": false,
           "why": "shares app files with the graph pane"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "one order for shared app files"
         }
       ],
       "writes": [
@@ -417,7 +495,7 @@
       "title": "Graph view: parser and node-state rules for docs/work-graph.json",
       "kind": "task",
       "source": "ROADMAP.md#O11",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "PR104",
@@ -475,7 +553,7 @@
         "cockpit/ui/src-tauri/",
         "cockpit/ui/package*.json"
       ],
-      "done_when": "The app shows the sample graph in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload",
+      "done_when": "The app shows this repository's docs/work-graph.json (the sample, decision 0001) in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that reads a changed file and sees the change",
       "undo": "wide",
       "size": "M",
@@ -502,7 +580,7 @@
         "cockpit/ui/src/views/Sessions.svelte",
         "cockpit/ui/src/lib/sessions/store.svelte.ts"
       ],
-      "done_when": "Clicking a sample node that names a session opens that session in the conversation area; a node without one opens nothing",
+      "done_when": "Clicking a node of this repository's docs/work-graph.json that names a session opens that session in the conversation area; a node without one opens nothing",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for both cases",
       "undo": "wide",
       "size": "S"
@@ -525,6 +603,345 @@
       "open": [
         "What should change? How is ready work handed to agents, and where does a person's gate show?",
         "Does graph orchestration stay in this app or become a separate tool?"
+      ]
+    },
+    {
+      "id": "O13a",
+      "title": "Steering and fork probe on the pinned Agent SDK",
+      "kind": "task",
+      "source": "ROADMAP.md#O13",
+      "status": "todo",
+      "deps": [],
+      "writes": [
+        "cockpit/ui/agent-host/src/probe/",
+        "docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md"
+      ],
+      "done_when": "The probe confirms or refutes SDKUserMessage.priority ('next', 'later', 'now'), forkSession and shouldQuery:false on the pinned SDK 0.3.336, and each answer is recorded in the project-mode design (research finding 1)",
+      "verify": "probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes",
+      "undo": "cheap",
+      "size": "M",
+      "open": [
+        "'now' backgrounds running work only for a message with a human origin: can the probe send one through the SDK, or does it record 'now' as an interrupt?"
+      ]
+    },
+    {
+      "id": "O13b",
+      "title": "Steering: design how a message sent mid-turn reaches the agent",
+      "kind": "task",
+      "source": "ROADMAP.md#O13",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O13a",
+          "hard": true,
+          "why": "the probe's answers decide whether SDK priority replaces O13's premise that Claude Code only queues"
+        }
+      ],
+      "writes": [
+        "docs/superpowers/specs/steering-design.md"
+      ],
+      "done_when": "A spec says how the chat view sends a steer (read after the current step) and a queued message (read at the end of the turn), what the composer shows for each, and what replaces any primitive the probe refuted",
+      "verify": "owner smoke: read the spec and confirm it covers steer, queue and the refuted cases",
+      "undo": "cheap",
+      "size": "S"
+    },
+    {
+      "id": "O13c",
+      "title": "Steering: build it in the chat view",
+      "kind": "task",
+      "source": "ROADMAP.md#O13",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O13b",
+          "hard": true,
+          "why": "implements the spec"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "one order for shared session and chat files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/agent-host/src/channel.ts",
+        "cockpit/ui/agent-host/src/protocol.ts",
+        "cockpit/ui/src/lib/sessions/",
+        "cockpit/ui/src-tauri/src/agent_host/"
+      ],
+      "done_when": "In the chat view a message sent while a tool runs is read by the agent after the current step and shown as a steer, and a queued one waits for the end of the turn; tests drive both with recorded probe samples",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; agent-host and UI tests for steer and queue",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "O14-q",
+      "title": "Project mode: answer the design's group B questions",
+      "kind": "decision",
+      "source": "ROADMAP.md#O14",
+      "status": "todo",
+      "deps": [],
+      "done_when": "Questions B0-B5 of the project-mode design are marked answered by the owner",
+      "open": [
+        "Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)"
+      ]
+    },
+    {
+      "id": "O14a",
+      "title": "Project mode pilot: run log and morning packet",
+      "kind": "task",
+      "source": "ROADMAP.md#O14",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O11c",
+          "hard": true,
+          "why": "the log records the pilot nodes O11b and O11c (design A1)"
+        },
+        {
+          "on": "O13a",
+          "hard": true,
+          "why": "the log records the probe node, the pilot's third (design A1)"
+        }
+      ],
+      "writes": [
+        "outside:project-mode run log"
+      ],
+      "done_when": "The run log outside git records, for each pilot node, the measures in the design (done-when passed first try, rework, owner interruptions and steers, gate wait, usage, merged or not) and the headline changes merged per owner interruption, and a morning packet lists every auto-merge",
+      "verify": "owner smoke: read the morning packet against the run log",
+      "undo": "cheap",
+      "size": "S"
+    },
+    {
+      "id": "O14b",
+      "title": "Project mode in Vantage: an orchestrator working through the graph",
+      "kind": "task",
+      "source": "ROADMAP.md#O14",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O14-q",
+          "hard": true,
+          "why": "builds to the answered design"
+        },
+        {
+          "on": "O11c",
+          "hard": true,
+          "why": "zooming into a node starts from the graph pane and node selection"
+        },
+        {
+          "on": "O14a",
+          "hard": false,
+          "why": "the pilot's measures should shape what is built"
+        },
+        {
+          "on": "O13c",
+          "hard": false,
+          "why": "zooming into a node steers it; one order for shared session files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/agent-host/src/channel.ts",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "In project mode the owner chats only with an orchestrator that starts agents on ready nodes in separate worktrees, records status in the run log, and stops at gates; a test runs it over a fixture graph",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test over a fixture graph; owner smoke: one small run in project mode",
+      "undo": "wide",
+      "size": "L",
+      "open": [
+        "Split into PR-sized nodes once the design is approved; group C (side questions, zoom, parser details) is still open"
+      ]
+    },
+    {
+      "id": "O17a",
+      "title": "Spawn sessions into new tabs: design",
+      "kind": "task",
+      "source": "ROADMAP.md#O17",
+      "status": "todo",
+      "deps": [],
+      "writes": [
+        "docs/superpowers/specs/spawn-sessions-design.md"
+      ],
+      "done_when": "A spec says who can start a separate session (the operator, the agent or both), what the new session is told, and how its tab opens without leaving the current one",
+      "verify": "owner smoke: read the spec and confirm it answers who triggers it and what the new session is told",
+      "undo": "cheap",
+      "size": "S",
+      "open": [
+        "Who triggers it (the operator, the agent, or both), and what is the new session told? The spec proposes, the owner confirms"
+      ]
+    },
+    {
+      "id": "O17b",
+      "title": "Spawn sessions into new tabs: build it",
+      "kind": "task",
+      "source": "ROADMAP.md#O17",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O17a",
+          "hard": true,
+          "why": "implements the spec"
+        },
+        {
+          "on": "O12",
+          "hard": true,
+          "why": "opens chat-view sessions in tabs"
+        },
+        {
+          "on": "O11c",
+          "hard": false,
+          "why": "the pilot (design A1) runs the graph-view nodes first; both edit the sessions code"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/src/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "From a running session a separate session starts in a new tab with the context the spec names, and the current tab stays where it was",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test; owner smoke: spawn one session mid-conversation",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "O18",
+      "title": "Chat view on macOS and Linux",
+      "kind": "task",
+      "source": "ROADMAP.md#O18",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O12",
+          "hard": true,
+          "why": "extends the Windows-only chat view"
+        },
+        {
+          "on": "O14b",
+          "hard": false,
+          "why": "lower priority (owner, 2026-12-03); one order for shared app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src-tauri/src/agent_host/",
+        "cockpit/ui/src/lib/sessions/",
+        "cockpit/ui/agent-host/src/main.ts"
+      ],
+      "done_when": "On macOS and Linux a Claude session opens in the chat view, and ending the app ends every process it started, shown by process-group containment tests that run in CI on both",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the containment tests pass on macOS and Linux runners",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "O20",
+      "title": "A turn is the owner's only when every subagent has finished",
+      "kind": "task",
+      "source": "ROADMAP.md#O20",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O17b",
+          "hard": false,
+          "why": "owner priority: O17 right after O12; both edit session status and chat code"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src-tauri/src/",
+        "cockpit/ui/src/lib/sessions/"
+      ],
+      "done_when": "A session whose main agent has stopped while background subagents still run shows as running, not waiting on you, and the turn it hands back shows what those subagents reported; tests with fixture transcripts",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; tests with fixture transcripts",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Needs a short design first: how the app tells that background subagents still run, for chat-view and terminal sessions"
+      ]
+    },
+    {
+      "id": "O21",
+      "title": "Queued work: \"in utero\" sessions from handoffs",
+      "kind": "task",
+      "source": "ROADMAP.md#O21",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O19",
+          "hard": true,
+          "why": "builds on the handoff briefs and Pick up that O19 added"
+        },
+        {
+          "on": "O20",
+          "hard": false,
+          "why": "one order for shared sidebar and session files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/sessions/",
+        "cockpit/ui/src-tauri/src/handoffs.rs",
+        "cockpit/ui/src-tauri/src/lib.rs"
+      ],
+      "done_when": "A handoff the owner triggers creates a queued session in a Queued work section of the sidebar, and starting it later opens a session with the brief as its context",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for queue and start",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Needs a short design first; how does Queued work differ from Ready to resume (O19)?"
+      ]
+    },
+    {
+      "id": "O22",
+      "title": "A standing strategy for overnight work",
+      "kind": "task",
+      "source": "ROADMAP.md#O22",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O14-q",
+          "hard": true,
+          "why": "roadmap: depends on project mode's group B questions (agents at once, night questions, usage, limits, hand-off)"
+        },
+        {
+          "on": "O14a",
+          "hard": true,
+          "why": "roadmap: depends on project mode's pilot, whose measures the strategy uses"
+        }
+      ],
+      "writes": [
+        "docs/playbooks/overnight-work.md"
+      ],
+      "done_when": "A written strategy says how work is queued for the night, how many agents run, how usage is budgeted so daytime questions can still be answered, and where questions raised overnight wait for the day",
+      "verify": "owner smoke: read it and accept it or name changes",
+      "undo": "cheap",
+      "size": "S",
+      "open": [
+        "Where does it live: a playbook in this repository or the global instructions?"
+      ]
+    },
+    {
+      "id": "N1",
+      "title": "New session finds folders it has never seen",
+      "kind": "task",
+      "source": "ROADMAP.md#nice-to-have",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O18",
+          "hard": false,
+          "why": "nice to have, after the owner's priorities; shares session files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/sessions/NewSessionDialog.svelte",
+        "cockpit/ui/src-tauri/src/",
+        "cockpit/ui/src/lib/sessions/api.ts"
+      ],
+      "done_when": "Folder search in New session also lists folders on disk where no session has run and that were never added, in a test with a fixture folder tree",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a dialog test with a fixture folder tree",
+      "undo": "wide",
+      "size": "S",
+      "open": [
+        "Which roots are searched, and how deep?"
       ]
     },
     {
