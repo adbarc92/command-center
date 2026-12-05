@@ -18,19 +18,21 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 - **Updated:** 2026-12-05
 - **Branch:** `docs/resume-and-chat-view-design`
-- **Focus:** Run the project-mode pilot: orchestrate O11b, O11c and a steering/fork probe through the work graph with automated review and agent merges, logging the measures
-- **Active handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
+- **Focus:** Run the project-mode pilot with automated review and agent merges
 - **Next steps:**
-  - 1) Read docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md (PR #108
-  - group A answered, Automated review section). 2) Merge PR #108 once CI passes. 3) Rebase feat/chat-view's 3 fix commits onto main, push, PR, automated review, merge
-  - same for feat/graph-parser (O11a). 4) Refresh docs/work-graph.json from main (A5) adding the probe node. 5) Run the pilot per A1/A3/A4: O11b then O11c stacked, probe in parallel, worktrees in E:/MajorProjects/INFRASTRUCTURE/vantage-wt/<node>, run log outside git, automated review tiers by undo, agents merge. 6) Report the headline number (changes merged per owner interruption). Rebuild the owner's daily copy only after they quit it.
-- **Open questions:**
-  - Group B (before first overnight run) and C in the design doc. From the fix agent: keep cache-risk colour as coral --urgent or switch to amber
-  - keep auto-unarchive when a session continues
-  - remove unused palette amber tokens
-  - 1000 archived-session cap. From O11a: failed source, soft deps and ready, dropped state, node-to-session field. Commit the claude-kit AGENTS.global.md change on its own branch?
+  - Follow docs/handoffs/latest.md. First: on feat/chat-view make the cache-expiry warning amber (reuse the palettes' --d-wait/--l-wait values), remove amber tokens still unused after that, update app.css.test.ts's no-amber test to allow only the cache-risk tokens, hidden-test, then rebase onto main, push, PR, automated review, merge. Then merge #108 and feat/graph-parser the same way, refresh the work graph, run the pilot (O11b then O11c, probe in parallel).
 
 ## Session log
+
+### 2026-12-05 — Run the project-mode pilot with automated review and agent merges
+- **Branch:** `docs/resume-and-chat-view-design`
+- #107 merged (75c2470)
+- PR #108 open (design draft, decision 0005, roadmap O20-O22, STATUS)
+- O11a on feat/graph-parser (not pushed)
+- archive/yellow fixes on feat/chat-view (6371b3e, 256a70e, d891fee, d664cdb
+- not pushed)
+- owner answers recorded in decisions 0003/0004 (d664cdb)
+- global rule edited in claude-kit AGENTS.global.md (uncommitted)
 
 ### 2026-12-05 — Run the project-mode pilot: orchestrate O11b, O11c and a steering/fork probe through the work graph with automated review and agent merges, logging the measures
 - **Branch:** `docs/resume-and-chat-view-design`
