@@ -779,9 +779,9 @@ export class SessionsStore {
   );
   /** Sessions archived and not gone on since: under Archived in the explorer, and nowhere else there. */
   readonly archivedIds: ReadonlySet<string> = $derived.by(() => new Set(this.#archivedText.split('\n').filter(Boolean)));
-  /** Those of them that have a transcript, newest first. */
+  /** Their rows, newest first: one started here and not yet scanned has its provisional row. */
   readonly archived: SessionSummary[] = $derived.by(() =>
-    this.sessions.filter((s) => this.archivedIds.has(s.id)).sort((a, b) => b.lastActivityMs - a.lastActivityMs),
+    [...this.sessions, ...this.provisional].filter((s) => this.archivedIds.has(s.id)).sort((a, b) => b.lastActivityMs - a.lastActivityMs),
   );
 
   /** What is running in each folder, by project key. Folders with nothing running are not in it. */
