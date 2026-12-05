@@ -53,9 +53,9 @@ answers them.
 The owner's words: "This is a good start. Let's play around with this and see what happens." So the first
 deliverable is a **prototype**, not a finished feature:
 
-1. Write one sample graph file by hand for this repository's own roadmap, in the format the graph format
-   spec gives. That spec is being written separately and will sit beside this brief; until it lands, keep
-   the sample minimal and isolate the parser, because the format may change.
+1. Parse this repository's own `docs/work-graph.json`. Its schema is the graph file format (decided
+   2026-12-05, [decision 0001](../decisions/0001-graph-view-three-pane-layout.md)); keep the parser isolated
+   so a later schema change touches one module.
 2. Add the right-hand pane to the Workbench layout, rendering that file read-only, with the node states
    above, using the existing design tokens in `cockpit/ui/src/app.css`.
 3. Wire node selection to open the linked session in the conversation pane.
@@ -75,7 +75,6 @@ and said what to change. Tests cover the parser and the state rules (what makes 
 
 ## Open questions (owner)
 
-- The graph file's format and location in a repository (being settled now; a spec will follow).
 - Whether graph orchestration later splits into its own tool. The owner's current view: "perhaps we need to
   build a separate orchestration tool for managing graphs--but I think we can have it do both".
 - How Vantage distributes a ready node's work to an agent, and where a person's gate shows up.

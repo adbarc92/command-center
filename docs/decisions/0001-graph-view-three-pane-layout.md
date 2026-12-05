@@ -9,9 +9,11 @@ centre as the main surface, and the left sidebar selects the project and its gra
 node's agent session in the conversation. The first step is a prototype ("play around with this and see what
 happens"), worked on in this repository by a dedicated agent.
 
+The graph file is `docs/work-graph.json` in each repository, in the schema that file already uses; this
+repository's own `docs/work-graph.json` is the sample the prototype reads (decided 2026-12-05).
+
 **Open questions:**
 
-- The format and location of a repository's graph file (raised 2026-12-04).
 - Whether graph orchestration should later be a separate tool (raised 2026-12-04).
 
 ## History
@@ -35,6 +37,20 @@ happens"), worked on in this repository by a dedicated agent.
 - Evidence: the owner's notes on the choice: "This is a good start. Let's play around with this and see what
   happens. However, we're going to summarize this idea and save it to the Vantage repository so a dedicated
   agent can work on it there."
+
+### 2026-12-05 — resolved: the graph file format is the existing work-graph schema
+
+- Who: a Claude Code session proposed; the owner decided.
+- What: the session asked whether the graph file format should be the `work-graph.json` schema that this
+  repository's `docs/work-graph.json` and the owner's other project graphs already use, with this
+  repository's own `docs/work-graph.json` as the sample, or a separate minimal sample until a format spec
+  was written. The owner picked the existing schema. This settles the format and location question raised
+  on 2026-12-04: the file is `docs/work-graph.json`. The separate format spec the brief expected becomes a
+  description of that schema, if one is needed. In the same session the owner chose to merge #104 before
+  the first graph task (O11a) starts.
+- Evidence: the owner's answer, "Yes, use work-graph.json (Recommended)", to the question "Should the format
+  be the work-graph.json schema the 17 graphs already use (with vantage's own docs/work-graph.json as the
+  sample)?"; and "Merge #104 now (Recommended)". #104 merged as `3ffedb3`.
 
 ### 2026-12-05 — amended: agents never edit the graph file; status goes in one run log
 

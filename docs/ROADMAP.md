@@ -378,8 +378,8 @@ Vantage becomes an orchestration harness as well as a session organizer. A proje
 dependencies, gates) lives as a file in that project's repository; Vantage shows it in a pane to the right
 of the conversation, and the left sidebar selects project and graph. First a read-only prototype against a
 sample graph of this repository's own roadmap. Brief: [design/graph-view-brief.md](design/graph-view-brief.md);
-decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md). Open: the graph file format
-(spec to follow), and how ready work is handed to agents.
+decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md), which also records the graph file
+format: the existing `work-graph.json` schema (owner, 2026-12-05). Open: how ready work is handed to agents.
 
 ---
 
