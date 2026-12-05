@@ -84,7 +84,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'forward', label: 'Forward', scope: 'app', chord: { mac: 'Meta+BracketRight', other: 'Ctrl+Shift+BracketRight' } },
   { id: 'newSession', label: 'New session', scope: 'app', chord: shifted('N') },
   { id: 'resume', label: 'Resume this session', scope: 'sessions', chord: shifted('R') },
-  { id: 'setAside', label: 'Set aside, or bring back', scope: 'sessions', chord: shifted('S') },
+  { id: 'setAside', label: 'Archive, or unarchive', scope: 'sessions', chord: shifted('S') },
   { id: 'details', label: 'Show or hide details', scope: 'sessions', chord: shifted('D') },
   {
     id: 'changes',

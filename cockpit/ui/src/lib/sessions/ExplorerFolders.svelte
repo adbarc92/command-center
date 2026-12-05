@@ -8,7 +8,7 @@
   import Pin from '@lucide/svelte/icons/pin';
   import Plus from '@lucide/svelte/icons/plus';
   import { onMount, untrack, type Snippet } from 'svelte';
-  import { allKey, blocksInView, countOf, folderMeta, FOLDERS_KEY, OLDER_META, totalRows, type Block } from './explorer';
+  import { allKey, ARCHIVED_OPEN, blocksInView, countOf, folderMeta, FOLDERS_KEY, OLDER_META, totalRows, type Block } from './explorer';
   import type { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerActions, { type RowAction } from './ExplorerActions.svelte';
   import { density } from '../shell/density.svelte';
@@ -205,6 +205,28 @@
                 <span class="meta">{OLDER_META}</span>
               </button>
             </div>
+          {:else if block.kind === 'archived'}
+            <div class="row older" data-row={block.key}>
+              <button
+                type="button"
+                class="main"
+                data-nav={block.key}
+                tabindex={nav.stop === block.key ? 0 : -1}
+                aria-expanded={block.open}
+                title="Archived sessions: kept, and listed only here until they go on or are unarchived"
+                onclick={() => store.toggleSection(ARCHIVED_OPEN)}
+              >
+                <ChevronRight class="chev" size={14} aria-hidden="true" />
+                <span class="ui-truncate name ui-num">Archived, {countOf(block.count, 'session')}</span>
+              </button>
+            </div>
+            {#if block.open}
+              <ul aria-label="Archived" data-testid="archived">
+                {#each block.sessions as summary (summary.id)}
+                  <SessionRow {store} {nav} {summary} {onresume} {onmenu} />
+                {/each}
+              </ul>
+            {/if}
           {:else}
             <div class="row" data-row={block.key}>
               <button

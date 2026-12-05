@@ -1,5 +1,7 @@
 <script lang="ts">
-  // A past session under its folder: one line, with when something last happened in it.
+  // A past session under its folder, or under Archived: one line, with when something last happened in it.
+  import Archive from '@lucide/svelte/icons/archive';
+  import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Play from '@lucide/svelte/icons/play';
   import Snowflake from '@lucide/svelte/icons/snowflake';
@@ -41,6 +43,11 @@
     const list: RowAction[] = [];
     if (canResume(store, summary.id)) {
       list.push({ label: `Resume ${title}`, title: 'Resume', icon: Play, onclick: () => onresume(summary.id) });
+    }
+    if (standing.archived) {
+      list.push({ label: `Unarchive ${title}`, title: 'Unarchive', icon: ArchiveRestore, onclick: () => store.setArchived(summary.id, false) });
+    } else if (standing.status !== 'working') {
+      list.push({ label: `Archive ${title}`, title: 'Archive', icon: Archive, onclick: () => store.setArchived(summary.id, true) });
     }
     list.push({
       label: `More actions for ${title}`,

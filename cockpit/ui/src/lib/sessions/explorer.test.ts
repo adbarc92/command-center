@@ -26,7 +26,7 @@ function standing(id: string, over: Partial<Standing> = {}): Standing {
     live: { status: 'idle', statusSinceMs: T0 - MIN },
     status: { status: 'waiting', reason: 'Your turn' },
     elsewhere: false,
-    asideAtMs: null,
+    archivedAtMs: null,
     nowMs: T0,
   });
   return { ...base, section: 'waiting', ready: false, ...over };
@@ -126,6 +126,18 @@ describe('folder blocks', () => {
     expect(folderBlocks(tree, { ...options, folded: new Set(['/w/a']), history: false }).map((b) => b.rows)).toEqual([1]);
   });
 
+  it('end with what is archived, folded until it is opened, before History', () => {
+    const tree = projectTree(data, [], [], { nowMs: T0 });
+    const archived = sessions('/w/z', 2);
+    const shut = folderBlocks(tree, { ...options, archived: { sessions: archived, open: false } });
+    expect(shut.slice(-2).map((b) => [b.key, b.rows])).toEqual([['archived', 1], ['history', 1]]);
+    expect(shut.at(-2)).toMatchObject({ kind: 'archived', count: 2, open: false });
+    const open = folderBlocks(tree, { ...options, archived: { sessions: archived, open: true } });
+    expect(open.slice(-2).map((b) => [b.key, b.rows])).toEqual([['archived', 3], ['history', 1]]);
+    expect(folderKeys(open).slice(-4)).toEqual(['archived', 's:/w/z#0', 's:/w/z#1', 'history']);
+    expect(folderBlocks(tree, { ...options, archived: { sessions: [], open: true } }).map((b) => b.key)).not.toContain('archived');
+  });
+
   it('are drawn when in view, or when they have to stay', () => {
     const many = Array.from({ length: 100 }, (_, i) => sessions(`/w/${i}`, 2, i * 1000)).flat();
     const blocks = folderBlocks(projectTree(many, [], [], { nowMs: T0 }), { ...options, history: false });
@@ -137,7 +149,7 @@ describe('folder blocks', () => {
 });
 
 describe('where Left goes', () => {
-  const keys = ['sec:waiting', 's:a', 'cold', 's:b', 'sec:folders', 'f:/x', 's:c', 'all:/x', 'older', 'f:/y', 's:d', 'history'];
+  const keys = ['sec:waiting', 's:a', 'cold', 's:b', 'sec:folders', 'f:/x', 's:c', 'all:/x', 'older', 'f:/y', 's:d', 'archived', 's:e', 'history'];
   it.each([
     ['s:a', 'sec:waiting'],
     ['cold', 'sec:waiting'],
@@ -149,6 +161,8 @@ describe('where Left goes', () => {
     ['s:d', 'f:/y'],
     ['sec:waiting', null],
     ['sec:folders', null],
+    ['archived', null],
+    ['s:e', 'archived'],
     ['history', null],
   ])('from %s: %s', (key, parent) => expect(parentKey(keys, key)).toBe(parent));
 });
@@ -163,7 +177,6 @@ describe('words', () => {
     const working = standing('a', { section: 'running', need: null });
     expect(rowWords(working, null)).toEqual({ state: 'Working', said: false, extra: '' });
     expect(rowWords({ ...working, elsewhere: true }, 'Codex').extra).toBe('in another window, Codex');
-    expect(rowWords(standing('a', { section: 'idle', aside: true }), null).extra).toBe('set aside: your turn');
     expect(rowWords(standing('a', { section: 'idle', ready: true }), null).extra).toBe('ready, nothing asked yet');
     expect(rowWords(standing('a', { section: 'idle', need: null }), null).extra).toBe('');
   });

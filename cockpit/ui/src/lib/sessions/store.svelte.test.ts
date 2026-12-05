@@ -1194,7 +1194,7 @@ describe('remembered layout', () => {
         explorerOpen: false,
         collapsed: ['c:/work/alpha'],
         collapsedSections: ['idle'],
-        aside: {},
+        archived: {},
         views: {},
         layout: { groups: [{ id: 'g1', tabs: ['s:a', 's:b'], selected: 's:a', size: 1 }], focus: 0, preview: null, split: 'auto' },
         openTabs: ['s:a', 's:b'],

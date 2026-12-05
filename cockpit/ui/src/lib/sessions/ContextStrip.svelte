@@ -102,15 +102,15 @@
             <span class="text">{label}</span>
           </button>
         {/if}
-        {#if standing && (standing.section === 'waiting' || standing.aside)}
-          {@const label = standing.aside ? 'Bring back' : 'Set aside'}
+        {#if standing && (standing.section === 'waiting' || standing.archived)}
+          {@const label = standing.archived ? 'Unarchive' : 'Archive'}
           <button
             type="button"
             class="ui-btn small ghost sign"
             title={`${label} (${store.prefs.chord('setAside')})`}
-            onclick={() => store.setAside(standing.id, !standing.aside)}
+            onclick={() => store.setArchived(standing.id, !standing.archived)}
           >
-            <span class="icon">{#if standing.aside}<ArchiveRestore size={15} aria-hidden="true" />{:else}<Archive size={15} aria-hidden="true" />{/if}</span>
+            <span class="icon">{#if standing.archived}<ArchiveRestore size={15} aria-hidden="true" />{:else}<Archive size={15} aria-hidden="true" />{/if}</span>
             <span class="text">{label}</span>
           </button>
         {/if}

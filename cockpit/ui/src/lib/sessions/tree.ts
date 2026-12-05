@@ -84,6 +84,8 @@ export interface TreeOptions {
   runningIds?: ReadonlySet<string>;
   /** Sessions listed somewhere else, under Waiting, Running or Idle. Terminals then are too. */
   listedIds?: ReadonlySet<string>;
+  /** Archived sessions: listed under Archived only. A folder of nothing else goes, unless it was added. */
+  archivedIds?: ReadonlySet<string>;
 }
 
 export function groupProjects(
@@ -160,6 +162,12 @@ function unlisted(g: ProjectGroup, listedIds: ReadonlySet<string>): Shown {
   return { ...g, sessions, terminals: [], all: g.sessions, inUse };
 }
 
+function unarchived(g: ProjectGroup, archivedIds: ReadonlySet<string> | undefined): ProjectGroup | null {
+  if (!archivedIds?.size || !g.sessions.some((s) => archivedIds.has(s.id))) return g;
+  const sessions = g.sessions.filter((s) => !archivedIds.has(s.id));
+  return sessions.length + g.terminals.length > 0 || g.isWorkspace ? { ...g, sessions } : null;
+}
+
 function runningOnly(g: ProjectGroup, runningIds: ReadonlySet<string> | undefined): ProjectGroup {
   return {
     ...g,
@@ -188,6 +196,8 @@ export function buildTree(groups: readonly ProjectGroup[], options: TreeOptions)
   const words = queryWords(options.filter ?? '');
   const { listedIds } = options;
   const visible = groups
+    .map((g) => unarchived(g, options.archivedIds))
+    .filter((g): g is ProjectGroup => g !== null)
     .map((g) => (g.hidden ? runningOnly(g, options.runningIds) : g))
     .map((g): Shown => (listedIds ? unlisted(g, listedIds) : { ...g, all: g.sessions }))
     .filter((g) => !g.hidden || g.sessions.length + g.terminals.length > 0);
