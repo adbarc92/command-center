@@ -13,13 +13,12 @@ is withdrawn. Changes still reach `main` through a merged pull request, not a di
 
 **Mechanics (2026-12-05):** no force-push: a pushed branch is brought up to date by merging `main` into
 it. During the pilot, a pull request need not be up to date with `main` to merge (owner approved; the setting
-is the owner's to change). The cross-family reviewer is Antigravity.
+is the owner's to change). The cross-family reviewer is Gemini 4 Neon, run unattended through the
+Antigravity CLI: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s`.
 
 **Open questions:**
 
 - None. Hard-to-undo or security-sensitive changes still wait for the owner, to be monitored (below).
-- Antigravity has no command-line entry on this machine (only the desktop app): can it review unattended,
-  or is another way to run it needed? (raised 2026-12-05)
 
 ## History
 
@@ -53,3 +52,13 @@ is the owner's to change). The cross-family reviewer is Antigravity.
   off the strict check through the GitHub API was refused by its permission classifier, so the owner
   changes that setting.
 - Evidence: the owner's words: "Not force push, yes, use antigravity, yes".
+
+### 2026-12-05 — resolved: the cross-family reviewer is Gemini 4 Neon through the Antigravity CLI
+
+- Who: the owner decided; the session installed and tried it.
+- What: the Antigravity desktop app has no command line, so the session asked whether the `gemini` CLI
+  would do. The owner: Gemini is fine, through whichever CLI offers Neon, else install AGY. The `gemini` CLI
+  (0.11.2 installed, 0.72.0 latest) has no Neon model; the Antigravity CLI does. It was installed with
+  `winget install Google.AntigravityCLI` (1.5.25, `agy`); `agy models` lists `gemini-4-neon-{low,medium,high,xhigh}`;
+  an unattended `agy -p ... --model gemini-4-neon-high --mode plan` answered in 38 s, exit 0.
+- Evidence: the owner's words: "Gemini is fine, whatever CLI allows us to use Neon. If not, install AGY."

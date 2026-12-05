@@ -30,8 +30,8 @@ autonomous
    `node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs check docs/work-graph.json`
    (through the `~/.claude/skills` symlink it prints nothing and exits 0). PR, one reviewer, merge.
 2. **Pilot:** O11b then O11c stacked, probe in parallel; worktrees in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/<node>`.
-   O11b and O11c are `undo: wide`: three separate fresh-context reviewers (one cross-family, e.g. Codex,
-   if available) and a revert tested on a scratch branch, then agent merge. Probe: cheap tier. Log each node.
+   O11b and O11c are `undo: wide`: three separate fresh-context reviewers (one of them Gemini 4 Neon through
+   `agy`, see open questions) and a revert tested on a scratch branch, then agent merge. Probe: cheap tier. Log each node.
 3. Report the headline number.
 4. Rebuild the owner's daily copy (`scripts/vantage-daily.ps1`) only after they quit it.
 
@@ -50,7 +50,7 @@ splits list items on `;` and `, `, so write long items by hand.
 ## Open questions (unresolved)
 - Groups B (before the first overnight run) and C of the design doc.
 - Has the owner turned off "Require branches to be up to date before merging" on `main`? (Approved for the pilot; the agent's API call was refused.) If not, keep merging `main` into each PR before its merge.
-- Antigravity is the cross-family reviewer (owner), but it has no CLI here (`C:/Users/barclay/AppData/Local/Programs/antigravity`, desktop app only). Can it review unattended? The `gemini` CLI 0.11.2 is installed and headless; using it instead is NOT confirmed.
+- (resolved) Cross-family reviewer: Gemini 4 Neon via the Antigravity CLI, installed and tried: `agy -p "<review prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s` from the node's worktree (plan mode reads, does not edit). Decision 0005.
 - adbarc92/claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
 - Fix the work-graph skill's symlink no-op in claude-kit?
 - Review advisories left: #110 per-tick `standing()` over up to 1000 archived ids, Archived fold not virtualised, idle live rows lack an Archive button; two decision files numbered 0001.

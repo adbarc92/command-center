@@ -25,7 +25,7 @@ are frozen history). The front-matter above was read by the Projects board, whic
   1. Refresh `docs/work-graph.json` from main (A5): O11a and PR104 done, add the probe node, O11b/O11c read `docs/work-graph.json`.
   2. Run the pilot per the handoff; log it in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md`.
   3. Rebuild the owner's daily copy only after they quit it.
-- **Open questions:** see the handoff (groups B and C of the design; whether Antigravity can review unattended; claudekit#54 waits for the owner).
+- **Open questions:** see the handoff (groups B and C of the design; claudekit#54 waits for the owner).
 
 ## Session log
 
