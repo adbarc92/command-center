@@ -28,7 +28,7 @@ store is absent. They never block on a tool that may not be connected.
 | Scope | **across sessions** (on disk) | **within the current window** |
 | Action | recall at start / offload at boundaries | evict stale results / pin live ones |
 | Availability | **always** (local files) | **when the MCP is connected** |
-| Ownership | ours to operate (append-only store) | **the user's own product — use as-is, do not rebuild** ([[contextcurator-is-users-own-product]]) |
+| Ownership | ours to operate (append-only store) | **the user's own product — use as-is, do not rebuild** (project-memory note `contextcurator-is-users-own-product`) |
 
 They are **complementary, not competing**. Memory is the durable, cross-session, always-available
 substrate; ContextCurator is the in-window eviction/pinning layer. Tier-1 recall is the floor that

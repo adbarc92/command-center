@@ -278,7 +278,7 @@ for a program with that full name. `plugins/session-state` ships as a plugin wit
 form, and runs. The owner wants these built into the system rather than installed apart. Open: which are
 still wanted now that the app shows the cache time, and whether the app should say when a hook fails.
 
-### O11. Resume from handoffs  ·  🛠️ built 2026-12-03 on `feat/resume-handoffs`, awaiting a watched run  ·  lane: product
+### O19. Resume from handoffs  ·  🛠️ built 2026-12-03 on `feat/resume-handoffs`, awaiting a watched run  ·  lane: product
 
 Handoff briefs that agents leave in `docs/handoffs/` with front matter (`status: open` or `active`) are
 listed under **Ready to resume**, above Waiting on you; **Pick up** starts a successor session in the
@@ -338,7 +338,7 @@ The only main objective now is that the owner can work in Vantage full time (O12
 - **Mobile client integration** (see R, Remote Control).
 - **Hotkeys**: more and better keyboard control.
 - **Automatic session handoff**: a session hands itself off when it should, without being asked (relates to
-  O11 and the cache-expiry handoff hook).
+  O19 and the cache-expiry handoff hook).
 - **Plan ahead and work-graph construction**: lay out work as a graph before running it (relates to O14).
 - **UI changes**, expected to come out of daily use.
 - **Mining for ideas**:
@@ -348,6 +348,15 @@ The only main objective now is that the owner can work in Vantage full time (O12
 
 **Direction (owner, 2026-12-03):** Vantage is a harness built on Claude Code for now. It changes gradually
 from there.
+
+### O11. Graph view  ·  💡 decided by the owner 2026-12-04, prototype first  ·  lane: product
+
+Vantage becomes an orchestration harness as well as a session organizer. A project's work graph (nodes,
+dependencies, gates) lives as a file in that project's repository; Vantage shows it in a pane to the right
+of the conversation, and the left sidebar selects project and graph. First a read-only prototype against a
+sample graph of this repository's own roadmap. Brief: [design/graph-view-brief.md](design/graph-view-brief.md);
+decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md). Open: the graph file format
+(spec to follow), and how ready work is handed to agents.
 
 ---
 
@@ -444,7 +453,7 @@ practice. Concrete mechanisms:
 - **B. Context-window hygiene via ContextCurator** (`cc_evict`/`cc_pin`). Auto-evict large stale
   tool results once their conclusion is captured; pin durable facts. 🔗 **Blocked / in-flight:**
   ContextCurator is the **user's own product**, not ours to build — **integrate its API when it
-  ships.** See [[contextcurator-is-users-own-product]] in project memory.
+  ships.** See the project-memory note `contextcurator-is-users-own-product`.
 - **C. Cheapest-capable-model routing** as a standing rule (mechanical → cheap, judgment/review →
   capable), applied everywhere, not just inside `Workflow`.
 - **D. Proactive checkpoint at boundaries.** Auto-trigger `handoff`/`end-session` at phase/spike
