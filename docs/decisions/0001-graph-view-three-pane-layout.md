@@ -35,3 +35,12 @@ happens"), worked on in this repository by a dedicated agent.
 - Evidence: the owner's notes on the choice: "This is a good start. Let's play around with this and see what
   happens. However, we're going to summarize this idea and save it to the Vantage repository so a dedicated
   agent can work on it there."
+
+### 2026-12-05 — amended: agents never edit the graph file; status goes in one run log
+
+- Who: the owner approved the proposal (A4 of the project-mode design).
+- What: the brief's "read-only first" is amended. Agents working a node never edit `docs/work-graph.json`;
+  only the orchestrator records node status and measures, in one run log kept outside git, committed with
+  the morning packet.
+- Evidence: the owner's words on group A: "The rest are approved". Design:
+  [`../superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](../superpowers/specs/2026-12-05-project-mode-orchestration-design.md), A4.
