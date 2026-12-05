@@ -5,7 +5,7 @@ import { deferred, FakeClock, fakeApi, liveSession, memoryConfig, ptyInfo, settl
 import type { AppConfig, LiveSession, PtyInfo, SessionSummary } from './types';
 
 // What the store does with the parts of the workbench: attention, Next and Return, back and forward,
-// groups, setting aside, the approval guard. Their rules have tests of their own.
+// groups, archiving, the approval guard. Their rules have tests of their own.
 
 const stores: SessionsStore[] = [];
 beforeEach(() => sessionStorage.clear());
@@ -569,41 +569,52 @@ describe('groups', () => {
   });
 });
 
-describe('setting aside', () => {
-  it('moves a waiting session to Idle and out of Next, until it goes on', async () => {
+describe('archiving', () => {
+  it('takes a waiting session out of every section, its folder and Next, into Archived, until it goes on', async () => {
     const { store, api, clock, poll, config } = await start(hosted({ a: { status: 'waiting' }, b: {} }));
-    store.setAside('a', true);
+    store.setArchived('a', true);
     expect(store.sections.waiting.map((s) => s.id)).toEqual(['b']);
-    expect(store.sections.idle).toMatchObject([{ id: 'a', aside: true, need: 'approval' }]);
+    expect([...store.sections.idle, ...store.sections.running].map((s) => s.id)).toEqual([]);
+    expect(store.standing('a')).toMatchObject({ archived: true, section: null, need: 'approval' });
+    expect(store.archived.map((s) => s.id)).toEqual(['a']);
+    expect(store.folders.projects.flatMap((p) => p.sessions.map((s) => s.id))).toEqual([]);
     expect(store.next!.key).toBe('s:b');
     await poll();
-    expect(store.standing('a').aside).toBe(true);
+    expect(store.standing('a').archived).toBe(true);
     await settle();
-    expect((config.saved().ui.sessions as { aside: object }).aside).toEqual({ a: T0 });
+    expect((config.saved().ui.sessions as { archived: object }).archived).toEqual({ a: T0 });
 
     api.live = api.live.map((l) => (l.sessionId === 'a' ? { ...l, status: 'busy', statusSinceMs: clock.now() } : l));
     await poll();
     api.live = api.live.map((l) => (l.sessionId === 'a' ? { ...l, status: 'waiting', statusSinceMs: T0 - 10 * MIN } : l));
     await poll();
     expect(store.sections.waiting.map((s) => s.id)).toEqual(['a', 'b']);
+    expect(store.archived).toEqual([]);
   });
 
-  it('can be undone, and only a waiting session can be', async () => {
-    const { store } = await start(hosted({ a: {}, busy: { status: 'busy' } }));
-    store.setAside('busy', true);
-    expect(store.standing('busy').aside).toBe(false);
-    store.setAside('a', true);
-    store.setAside('a', false);
-    expect(store.sections.waiting.map((s) => s.id)).toEqual(['a']);
+  it('takes a past session out of its folder, and Unarchive puts it back; one that works cannot be', async () => {
+    const past = summary({ id: 'old', title: 'old', projectDir: 'C:/work/alpha', lastActivityMs: T0 - 60 * MIN });
+    const w = hosted({ busy: { status: 'busy' } });
+    const { store } = await start({ ...w, sessions: [...w.sessions, past] });
+    const listed = () => store.folders.projects.flatMap((p) => p.sessions.map((s) => s.id));
+    expect(listed()).toEqual(['old']);
+    store.setArchived('old', true);
+    expect(listed()).toEqual([]);
+    expect(store.archived.map((s) => s.id)).toEqual(['old']);
+    store.setArchived('old', false);
+    expect(listed()).toEqual(['old']);
+    expect(store.archived).toEqual([]);
+    store.setArchived('busy', true);
+    expect(store.standing('busy')).toMatchObject({ archived: false, section: 'running' });
   });
 
   it('is remembered over a restart', async () => {
     const w = hosted({ a: {} });
-    const { store } = await start({ ...w, config: { ui: { sessions: { aside: { a: T0, b: 'x' } } } } });
-    expect(store.sections.idle.map((s) => s.id)).toEqual(['a']);
+    const { store } = await start({ ...w, config: { ui: { sessions: { archived: { a: T0, b: 'x' } } } } });
+    expect(store.sections.waiting).toEqual([]);
+    expect(store.archived.map((s) => s.id)).toEqual(['a']);
   });
 });
-
 describe('the approval guard', () => {
   /** All of them showing their terminals. */
   const terminals = (w: ReturnType<typeof hosted>) => {

@@ -10,7 +10,7 @@ import { relativeTime } from './format';
 import { claimWords, handoffAgeMs, handoffGoal, type ClaimantState } from './handoffs';
 import type { FolderLive } from './store.svelte';
 import { RECENT_WINDOW_MS, type ProjectNode, type ProjectTree } from './tree';
-import type { Handoff, PtyInfo } from './types';
+import type { Handoff, PtyInfo, SessionSummary } from './types';
 
 // ── ready to resume ──────────────────────────────────────────────────────────
 
@@ -103,6 +103,9 @@ export const FOLDERS_KEY = 'sec:folders';
 export const FOLDERS_SECTION = 'folders';
 export const OLDER_KEY = 'older';
 export const HISTORY_KEY = 'history';
+/** The fold of archived sessions, and its place in `collapsedSections` while it is open: it starts closed. */
+export const ARCHIVED_KEY = 'archived';
+export const ARCHIVED_OPEN = 'archived:open';
 
 export interface LiveSection {
   id: SectionId;
@@ -163,6 +166,7 @@ export function liveKeys(sections: readonly LiveSection[]): string[] {
 export type Block = { key: string; rows: number; top: number } & (
   | { kind: 'folder'; node: ProjectNode; open: boolean; /** It says that there are none. */ note: boolean }
   | { kind: 'older'; count: number; open: boolean }
+  | { kind: 'archived'; count: number; open: boolean; sessions: readonly SessionSummary[] }
   | { kind: 'history' }
 );
 
@@ -174,9 +178,11 @@ export interface BlockOptions {
   inUse: (projectKey: string) => boolean;
   /** There is something to look through in History. */
   history: boolean;
+  /** Archived sessions, newest first, and whether their fold is open. */
+  archived?: { sessions: readonly SessionSummary[]; open: boolean };
 }
 
-export function folderBlocks(tree: ProjectTree, { showOlder, folded, inUse, history }: BlockOptions): Block[] {
+export function folderBlocks(tree: ProjectTree, { showOlder, folded, inUse, history, archived }: BlockOptions): Block[] {
   const blocks: Block[] = [];
   let top = 0;
   const add = (block: Block) => {
@@ -194,6 +200,10 @@ export function folderBlocks(tree: ProjectTree, { showOlder, folded, inUse, hist
   const count = tree.olderCount + older.length;
   if (count > 0) add({ kind: 'older', key: OLDER_KEY, count, open: showOlder, rows: 1, top });
   older.forEach(addFolder);
+  if (archived && archived.sessions.length > 0) {
+    const { sessions, open } = archived;
+    add({ kind: 'archived', key: ARCHIVED_KEY, count: sessions.length, open, sessions, rows: 1 + (open ? sessions.length : 0), top });
+  }
   if (history) add({ kind: 'history', key: HISTORY_KEY, rows: 1, top });
   return blocks;
 }
@@ -204,6 +214,7 @@ export function totalRows(blocks: readonly Block[]): number {
 }
 
 function keysOf(b: Block): string[] {
+  if (b.kind === 'archived' && b.open) return [b.key, ...b.sessions.map((s) => `s:${s.id}`)];
   if (b.kind !== 'folder' || !b.open) return [b.key];
   return [b.key, ...b.node.sessions.map((s) => `s:${s.id}`), ...(b.node.moreCount > 0 ? [allKey(b.node.key)] : [])];
 }
@@ -220,9 +231,9 @@ export function blocksInView(blocks: readonly Block[], from: number, to: number,
 
 /** The row that Left goes to from one that is not open itself. */
 export function parentKey(keys: readonly string[], key: string): string | null {
-  if (key.startsWith('sec:') || key === OLDER_KEY || key === HISTORY_KEY) return null;
+  if (key.startsWith('sec:') || key === OLDER_KEY || key === HISTORY_KEY || key === ARCHIVED_KEY) return null;
   const isParent = (k: string) =>
-    key.startsWith('f:') ? k === OLDER_KEY || k === FOLDERS_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY;
+    key.startsWith('f:') ? k === OLDER_KEY || k === FOLDERS_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY || k === ARCHIVED_KEY;
   for (let at = keys.indexOf(key) - 1; at >= 0; at--) if (isParent(keys[at])) return keys[at];
   return null;
 }
@@ -240,7 +251,7 @@ export interface RowWords {
 
 export function rowWords(s: Standing, profile: string | null): RowWords {
   const state = stateWords({ ...s, elsewhere: false });
-  const own = s.section === 'idle' && (s.aside || s.ready) ? `${state.charAt(0).toLowerCase()}${state.slice(1)}` : '';
+  const own = s.section === 'idle' && s.ready ? `${state.charAt(0).toLowerCase()}${state.slice(1)}` : '';
   const said = s.section === 'waiting';
   const extra = said ? '' : [own, s.elsewhere ? 'in another window' : '', profile ?? ''].filter(Boolean).join(', ');
   return { state, said, extra };

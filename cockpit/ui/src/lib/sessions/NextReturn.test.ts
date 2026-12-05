@@ -79,10 +79,10 @@ describe('Next', () => {
     await click(rowButton('turn'));
     expect(screen.queryByTestId('next')).toBeNull();
     expect(screen.getByTestId('status-left').textContent!.trim()).toBe('');
-    workbench.store!.setAside('turn', true);
+    workbench.store!.setArchived('turn', true);
     await settle();
     expect(screen.queryByTestId('next')).toBeNull();
-    workbench.store!.setAside('turn', false);
+    workbench.store!.setArchived('turn', false);
     // Behind Settings, it is not where the operator is.
     workbench.show('settings');
     workbench.store!.setActive(false);

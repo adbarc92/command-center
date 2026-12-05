@@ -58,7 +58,7 @@ describe('why a session waits', () => {
       live: { status: 'waiting', statusSinceMs: T0 - 5000 },
       status: { status: 'waiting', reason: 'Needs your answer' },
       elsewhere: false,
-      asideAtMs: null,
+      archivedAtMs: null,
       nowMs: T0,
     };
     expect(waiterOf(standingOf(input), 'alpha')).toEqual({
@@ -84,7 +84,7 @@ describe('which waits are sure enough to tell of', () => {
       live: null,
       status: { status: 'waiting', reason: 'Your turn' },
       elsewhere: false,
-      asideAtMs: null,
+      archivedAtMs: null,
       nowMs,
       ...over,
     };
@@ -177,7 +177,7 @@ describe('alerts', () => {
   });
 
   it('say nothing of a wait that comes back to the list after leaving it', () => {
-    // Set aside, or missed by one poll, and then back: the same wait, which has been told of.
+    // Archived, or missed by one poll, and then back: the same wait, which has been told of.
     const told = lookThenFlush(watching(), [w('a', T0 + 500)]).state;
     const aside = observe(told, [], AWAY, EVERYWHERE, T0 + 5000);
     expect(lookThenFlush(aside, [w('a', T0 + 500)], looking(), EVERYWHERE, T0 + 6000).alert).toBeNull();

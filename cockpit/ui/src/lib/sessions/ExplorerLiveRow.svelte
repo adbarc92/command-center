@@ -2,7 +2,6 @@
   // A session that is running: its title; then what it wants and where it is; then the time its cache
   // has left, beside its line where it waits. It burns only once it has stopped with its cache warm.
   import Archive from '@lucide/svelte/icons/archive';
-  import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Snowflake from '@lucide/svelte/icons/snowflake';
@@ -47,11 +46,9 @@
 
   const actions = $derived.by((): RowAction[] => {
     const list: RowAction[] = [];
-    if (s.aside) {
-      list.push({ label: `Bring back ${title}`, title: 'Bring back to Waiting', icon: ArchiveRestore, onclick: () => store.setAside(s.id, false) });
-    } else if (waiting) {
-      const hint = 'Set aside: it is under Idle until it goes on';
-      list.push({ label: `Set aside ${title}`, title: hint, icon: Archive, onclick: () => store.setAside(s.id, true) });
+    if (waiting) {
+      const hint = 'Archive: it is listed under Archived until it goes on';
+      list.push({ label: `Archive ${title}`, title: hint, icon: Archive, onclick: () => store.setArchived(s.id, true) });
     }
     if (!selected) {
       list.push({

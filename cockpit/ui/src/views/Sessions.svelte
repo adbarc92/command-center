@@ -316,9 +316,9 @@
   /** Shows one of a session's two, and gives it the keyboard. */
   const showView = (key: string, view: SessionView, by: ByPointer) => void go(by, (s) => s.setView(key, view, by));
   const replyBox = () => conversationInFront()?.querySelector<HTMLElement>('[data-reply]') ?? null;
-  function canSetAside(): boolean {
+  function canArchive(): boolean {
     const tab = sessionInFront();
-    return !!tab && store!.standing(tab.sessionId).need !== null;
+    return !!tab && store!.standing(tab.sessionId).status !== 'working';
   }
   function openSwitcher(query: string, event?: KeyboardEvent) {
     const pane = (event?.target as Element | null | undefined)?.closest<HTMLElement>('[data-testid="terminal-pane"]');
@@ -351,10 +351,10 @@
     },
     resume: { can: canResume, run: () => void store?.resume(sessionInFront()!.sessionId) },
     setAside: {
-      can: canSetAside,
+      can: canArchive,
       run: () => {
         const { sessionId } = sessionInFront()!;
-        store!.setAside(sessionId, !store!.standing(sessionId).aside);
+        store!.setArchived(sessionId, !store!.standing(sessionId).archived);
       },
     },
     details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },

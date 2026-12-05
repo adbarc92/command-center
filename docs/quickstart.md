@@ -150,8 +150,13 @@ waiting on you, with the time its cache has left and its place, such as "1 of 3"
 (section 7) or click it to go there, and again for the next, until you have seen them all; then
 it starts over. "Return to" goes back, in one press, to where you were when you first pressed
 Next. Opening something else yourself, from the explorer, the switcher or a tab, ends the walk,
-and Return with it. "Set aside" in the context strip moves a waiting session to Idle until it
-goes on; "Bring back" undoes that.
+and Return with it.
+
+**Archive what you are done with.** "Archive" on a session's row (hover it, or its menu), or in the
+context strip of one that waits, takes it out of "Waiting on you", "Running", "Idle" and its folder.
+It is listed only under "Archived" at the end of the folders, folded until you open it; a filter
+looks there too. Nothing is deleted. "Unarchive" puts it back, and so does writing to it or resuming
+it, or its going on by itself. A session that is working cannot be archived.
 
 **Held keys.** When you go by keyboard into a session that runs here and whose agent reports
 that it is waiting for your answer, the app holds its keys: it counts what you type and drops it,
@@ -211,7 +216,7 @@ would have to write to the cache again ("At stake").
 | arrow out of a box | "in another window" | it runs outside this app, and can only be read here |
 | small dot | "Past session" | it is not running |
 
-A session you have set aside keeps its mark and is listed under "Idle". Hover a row for the
+An archived session keeps its mark and is listed under "Archived". Hover a row for the
 reason, for example "Running a tool".
 
 **Where the state comes from.** Claude Code keeps a small record for each of its running
@@ -281,7 +286,7 @@ These are the keys the app takes; the others go to the terminal that has the key
 | Back; Forward | Ctrl+Shift+[; Ctrl+Shift+] | Cmd+[; Cmd+] |
 | New session | Ctrl+Shift+N | Shift+Cmd+N |
 | Resume this session | Ctrl+Shift+R | Shift+Cmd+R |
-| Set aside, or bring back | Ctrl+Shift+S | Shift+Cmd+S |
+| Archive, or unarchive | Ctrl+Shift+S | Shift+Cmd+S |
 | Show or hide details | Ctrl+Shift+D | Shift+Cmd+D |
 | Show changes since the last commit | Ctrl+Shift+A | Shift+Cmd+A |
 | Search all history | Ctrl+Shift+Y | Shift+Cmd+Y |

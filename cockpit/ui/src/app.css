@@ -6,10 +6,11 @@
      1. One sheet on one ground. The sheet (--surface-0) is what is read or typed in; the ground
         (--surface-1) holds the top bar, the explorer and the status bar, without lines between them.
         A line or a box is drawn only where it separates or raises something.
-     2. One accent: the primary action, focus, what is working, and the time left as a line. Amber is
-        the mark that says it is the operator's turn, and nothing else. --urgent is the last stretch of
-        a cache. --cold goes with a dashed line or a flake. No state is said by colour alone: each has a
-        shape (StateGlyph) and words.
+     2. One accent: the primary action, focus, what is working, and the time left as a line. The
+        operator's turn is in plain colours, said by its mark's shape and words. --urgent is the last
+        stretch of a cache, the only amber: the palette's --d-wait or --l-wait, on its -wait-soft.
+        --cold goes with a dashed line or a flake. No state is said by colour alone: each has a shape
+        (StateGlyph) and words.
      3. One urgent fill on the whole screen, `.ui-solid`, on the session that goes cold next
         (`store.solid` says where). The seam over a session is the only prominent fuse.
      4. Quiet: facts are ordinary muted text, and only a title is heavier. What does not change while one
@@ -119,7 +120,7 @@
   --l-app: #f7f9f8; --l-side: #eff3f1; --l-card: #ffffff; --l-hover: #e4ebe8; --l-line: #dce4e0;
   --l-ink: #1c2623; --l-ink2: #52605b; --l-ink3: #64726d;
   --l-accent: #1c6f62; --l-on-accent: #ffffff; --l-select: #1c6f6230;
-  --l-wait: #955a08; --l-wait-soft: #fbeed6; --l-code: #f1f5f3;
+  --l-wait: #8a5306; --l-wait-soft: #fbeed6; --l-code: #f1f5f3;
 }
 
 /* What the colours are for. A terminal reads its own from here, so those are plain, not mixed. */
@@ -159,18 +160,18 @@
   --st-working: var(--accent);
   --st-ok: var(--accent);
   --st-idle: var(--fg-subtle);
-  --st-waiting: var(--d-wait); /* waiting on the operator: text */
+  --st-waiting: var(--fg); /* waiting on the operator: text. Plain: no colour says whose turn it is */
   --st-error: #ff9f9a;
   --st-working-wash: color-mix(in srgb, var(--accent) 14%, var(--surface-0));
   --st-ok-wash: var(--st-working-wash);
-  --st-waiting-wash: var(--d-wait-soft);
+  --st-waiting-wash: var(--surface-3);
   --st-error-wash: color-mix(in srgb, var(--st-error) 14%, var(--surface-0));
-  --wait-mark: var(--d-wait); /* the same, for shapes: glyphs and dots */
+  --wait-mark: var(--fg-muted); /* the same, for shapes: glyphs and dots */
   --bar: var(--accent); /* the time left, as a line */
   --bar-track: color-mix(in srgb, var(--fg) 15%, var(--surface-0));
-  --urgent: #ff8a64; /* the last stretch */
+  --urgent: var(--d-wait); /* the last stretch of a cache: amber, the only place it is used */
   --urgent-ink: #2a0f06; /* text on an urgent fill */
-  --urgent-wash: color-mix(in srgb, var(--urgent) 14%, var(--surface-0));
+  --urgent-wash: var(--d-wait-soft);
   --cold: #a9bfd6;
 
   /* The conversation. What is read is on the sheet (--read-bg), prose and headings in --fg.
@@ -403,12 +404,10 @@
     --accent-contrast: var(--l-on-accent);
     --terminal-selection: var(--l-select);
 
-    --st-waiting: var(--l-wait);
-    --st-waiting-wash: var(--l-wait-soft);
-    --wait-mark: #ad6500;
     --st-error: #9e1b32;
-    --urgent: #a82810;
+    --urgent: var(--l-wait);
     --urgent-ink: #ffffff;
+    --urgent-wash: var(--l-wait-soft);
     --cold: #3d556f;
     --code-bg: var(--l-code);
 
@@ -458,12 +457,10 @@
   --accent-contrast: var(--l-on-accent);
   --terminal-selection: var(--l-select);
 
-  --st-waiting: var(--l-wait);
-  --st-waiting-wash: var(--l-wait-soft);
-  --wait-mark: #ad6500;
   --st-error: #9e1b32;
-  --urgent: #a82810;
+  --urgent: var(--l-wait);
   --urgent-ink: #ffffff;
+  --urgent-wash: var(--l-wait-soft);
   --cold: #3d556f;
   --code-bg: var(--l-code);
 

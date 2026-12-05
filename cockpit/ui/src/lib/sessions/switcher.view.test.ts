@@ -91,8 +91,8 @@ describe('the switcher: what it offers', () => {
   it('finds commands among the rest, with their keys, and says when nothing matches', async () => {
     await mount();
     await openSwitcher();
-    await type('set aside');
-    expect(groups()).toEqual([['Commands', 'Set aside, or bring back']]);
+    await type('unarchive');
+    expect(groups()).toEqual([['Commands', 'Archive, or unarchive']]);
     expect(selected().querySelector('kbd')!.textContent).toBe('Ctrl+Shift+S');
     await type('no such thing');
     expect(dialog().textContent).toContain('Nothing matches');
