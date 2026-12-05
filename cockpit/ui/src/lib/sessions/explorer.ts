@@ -1,14 +1,91 @@
-// What the explorer lists and in what order, as plain data: the three sections of what is running,
-// the folder tree as blocks of equal rows, which of those are in view, and the words on a row. Pure.
+// What the explorer lists and in what order, as plain data: the briefs ready to resume, the three
+// sections of what is running, the folder tree as blocks of equal rows, which of those are in view, and
+// the words on a row. Pure.
 //
-// Everything the arrow keys walk has a key: a section or fold, a session or terminal (its tab key),
-// a folder, or one of the lines under the folders.
+// Everything the arrow keys walk has a key: a section or fold, a brief, a session or terminal (its tab
+// key), a folder, or one of the lines under the folders.
 
 import { isColdTurn, stateWords, type SectionId, type Sections, type Standing } from './attention';
 import { relativeTime } from './format';
+import { claimWords, handoffAgeMs, handoffGoal, type ClaimantState } from './handoffs';
 import type { FolderLive } from './store.svelte';
 import { RECENT_WINDOW_MS, type ProjectNode, type ProjectTree } from './tree';
-import type { PtyInfo } from './types';
+import type { Handoff, PtyInfo } from './types';
+
+// ── ready to resume ──────────────────────────────────────────────────────────
+
+/** In `collapsedSections` while Ready to resume is folded. */
+export const HANDOFFS_SECTION = 'handoffs';
+export const HANDOFFS_KEY = 'sec:handoffs';
+export const handoffKey = (id: string) => `h:${id}`;
+
+export interface ResumeRow {
+  key: string;
+  handoff: Handoff;
+  /** The folder's name. */
+  project: string;
+  goal: string;
+  /** "2 h ago". */
+  age: string;
+  /** Someone has picked it up. */
+  active: boolean;
+  /** How that session is doing, when it is active. */
+  claimant: ClaimantState | null;
+  /** What the row says about that, or ''. */
+  claim: string;
+  pickLabel: string;
+}
+
+export interface ResumeSection {
+  label: string;
+  open: boolean;
+  count: number;
+  rows: ResumeRow[];
+}
+
+export interface ResumeOptions {
+  matches: (h: Handoff) => boolean;
+  collapsed: ReadonlySet<string>;
+  project: (folder: string) => string;
+  /** How the session with this id is doing. */
+  claimant: (sessionId: string) => ClaimantState;
+  nowMs: number;
+}
+
+/**
+ * Briefs that are open, or were picked up by a session that has since stopped, newest first as given;
+ * null when there are none to show. One that a session here still works on is not ready to resume:
+ * that session is listed with the others.
+ */
+export function resumeSection(handoffs: readonly Handoff[], { matches, collapsed, project, claimant, nowMs }: ResumeOptions): ResumeSection | null {
+  const stateOf = (h: Handoff): ClaimantState | null => (h.status !== 'active' ? null : h.claimedBy ? claimant(h.claimedBy) : 'gone');
+  const ready = handoffs.filter((h) => {
+    const state = stateOf(h);
+    return state === null || state === 'gone';
+  });
+  const rows = ready.filter(matches).map((h): ResumeRow => {
+    const active = h.status === 'active';
+    const state = stateOf(h);
+    return {
+      key: handoffKey(h.id),
+      handoff: h,
+      project: project(h.folder),
+      goal: handoffGoal(h),
+      age: relativeTime(handoffAgeMs(h), nowMs),
+      active,
+      claimant: state,
+      claim: state ? claimWords(state) : '',
+      pickLabel: active ? 'Pick up anyway' : 'Pick up',
+    };
+  });
+  if (rows.length === 0) return null;
+  return { label: 'Ready to resume', open: !collapsed.has(HANDOFFS_SECTION), count: rows.length, rows };
+}
+
+export function resumeKeys(section: ResumeSection | null): string[] {
+  if (!section) return [];
+  return section.open ? [HANDOFFS_KEY, ...section.rows.map((r) => r.key)] : [HANDOFFS_KEY];
+}
 
 // ── what is running ──────────────────────────────────────────────────────────
 
@@ -21,6 +98,9 @@ export const COLD_KEY = 'cold';
 export const sectionKey = (id: SectionId) => `sec:${id}`;
 export const folderKey = (projectKey: string) => `f:${projectKey}`;
 export const allKey = (projectKey: string) => `all:${projectKey}`;
+/** The heading over the folders, and its place in `collapsedSections`. */
+export const FOLDERS_KEY = 'sec:folders';
+export const FOLDERS_SECTION = 'folders';
 export const OLDER_KEY = 'older';
 export const HISTORY_KEY = 'history';
 
@@ -142,7 +222,7 @@ export function blocksInView(blocks: readonly Block[], from: number, to: number,
 export function parentKey(keys: readonly string[], key: string): string | null {
   if (key.startsWith('sec:') || key === OLDER_KEY || key === HISTORY_KEY) return null;
   const isParent = (k: string) =>
-    key.startsWith('f:') ? k === OLDER_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY;
+    key.startsWith('f:') ? k === OLDER_KEY || k === FOLDERS_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY;
   for (let at = keys.indexOf(key) - 1; at >= 0; at--) if (isParent(keys[at])) return keys[at];
   return null;
 }

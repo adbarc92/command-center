@@ -21,6 +21,7 @@ Full list: [index](index.md). Carried-over facts: [state](state.md).
 - Where does the project stand: [STATUS.md](STATUS.md)
 - What to build next: [ROADMAP.md](ROADMAP.md)
 - Run the app for development: [README.md](../README.md), then [quickstart.md](quickstart.md)
+- Build and run the daily copy: [scripts/vantage-daily.md](../scripts/vantage-daily.md)
 - Sign or ship a release: [release/signing-and-updates.md](release/signing-and-updates.md)
 - Human-gated items today: [ROADMAP.md](ROADMAP.md); the 2026-06-25 cert runbook (its spikes are history): [handoff/2026-06-25-spikes-handoff.md](handoff/2026-06-25-spikes-handoff.md)
 - Cost rules for agents: [playbooks/budget-discipline.md](playbooks/budget-discipline.md)

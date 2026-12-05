@@ -1,6 +1,6 @@
-# Command Center — desktop app
+# Vantage — desktop app
 
-The Command Center desktop app (Tauri 2 + Svelte 5): a single-window organizer for
+The Vantage desktop app (Tauri 2 + Svelte 5): a single-window organizer for
 coding-agent sessions, Claude Code first. It lists the sessions on this machine grouped by
 project and runs each one in a terminal inside the window.
 

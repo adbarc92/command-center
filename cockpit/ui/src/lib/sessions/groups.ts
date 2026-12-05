@@ -35,7 +35,7 @@ export const MIN_COLUMNS_PAIR = 64;
 /** Columns each of three groups keeps; with fewer there are only two. */
 export const MIN_COLUMNS_TRIPLE = 80;
 /** A terminal's padding and scrollbar. */
-export const PANE_CHROME_PX = 30;
+export const PANE_CHROME_PX = 38;
 /** The smallest share a divider leaves either side. */
 export const MIN_SHARE = 0.2;
 export const MAX_GROUPS = 3;

@@ -1,4 +1,4 @@
-# Command Center — Day-1 Quickstart
+# Vantage — Day-1 Quickstart
 
 > For a developer who has just cloned the repository and wants to see it work. The
 > [README](../README.md) says what the product is and why, and
@@ -19,7 +19,7 @@
 
 ---
 
-Command Center is a single-window desktop app that keeps your coding-agent sessions from
+Vantage is a single-window desktop app that keeps your coding-agent sessions from
 every project folder in one place. A **session** is one conversation with a coding
 agent, together with its saved history (its *transcript*). The **operator** is the
 person using the app. [Claude Code](https://claude.com/claude-code) is the first agent
@@ -39,14 +39,10 @@ it supports.
 ```bash
 git clone https://github.com/adbarc92/command-center
 cd command-center
-git switch feat/session-organizer   # until the branch is merged
 cd cockpit/ui
 npm ci
 npm run desktop                     # starts the app in development mode
 ```
-
-Until the branch is merged, `main` holds an earlier and different application, which this
-guide does not describe.
 
 To look around without the desktop shell:
 
@@ -61,10 +57,10 @@ Nothing is read from your disk.
 
 ## 3. What you should see
 
-A window titled "Command Center", opened on the Sessions view:
+A window titled "Vantage", opened on the Sessions view:
 
-- **The top bar**: a button that shows or hides the explorer; the two views, Sessions and
-  Settings; Back and Forward; and the field "Go to a session, folder or command".
+- **The top bar**: a button that shows or hides the explorer; Back and Forward; and the field "Go to a
+  session, folder or command".
 - **The explorer**, the list on the left. Its upper part is what is running, in up to three
   sections: "Waiting on you" (most urgent first), "Running" and "Idle". A section with nothing in
   it is left out. Below, under "Folders", are your project folders with their past sessions. They
@@ -73,18 +69,18 @@ A window titled "Command Center", opened on the Sessions view:
   session listed in the upper part is not listed again under its folder. Each open folder shows
   its five most recent past sessions; "Show all" with a number lists the rest in History. Folders
   with no activity in the last 14 days are behind one row, such as "12 older folders". The last
-  row, "All history", opens every past session. The "Filter" box at the top looks at titles,
+  row, "All history", opens every past session. A click on the "Folders" heading minimizes the folders. The "Filter" box at the top looks at titles,
   folders, branches and models.
-- **The main area**, which says "No session open" until you open one. Each open session or
-  terminal gets a tab. Above its terminal or transcript is the *context strip*: one line with
-  its state, the time its cache has left, its folder, some facts such as the model, and its
-  buttons.
-- **The status bar** along the bottom: on the left Next and Return (section 4), then the number of
-  sessions waiting on you and working; on the right the folder of what is in front, and the
-  version.
+- **The main area**, which says "No session open" until you open one. When more than one
+  session or terminal is open, each has a tab. Above what is in front is the *context strip*: the
+  title, the folder and branch, the state, the time the cache has left, the context, the cost where
+  it is known, and the buttons, with a line that runs down with the cache. Point at one for more. Below it is the
+  session's conversation or its terminal.
+- **Settings**, the gear at the bottom left, also when the explorer is hidden.
+- **The status bar** along the bottom: Next and Return (section 4), when there is somewhere to go.
 
 If Claude Code has never been used on this machine, the explorer says "No sessions yet. Start
-one with New, or add a folder to keep it here."
+one with New session, or add a folder to keep it here."
 
 ## 4. First things to do
 
@@ -95,7 +91,7 @@ row shows "New session here" and "More actions"; that menu also has "Show all in
 folder to the top" or "Unpin folder", and "Hide folder". "Add folder" brings a hidden folder
 back.
 
-**Start a new session.** Press "New" at the top of the explorer. The "Folder" field already
+**Start a new session.** Press "New session" at the top of the explorer. The "Folder" field already
 holds the folder of what is in front; type to search, or press "Browse…". Choose what to start
 with, and press "Start". The "Start with" choices are your launch profiles. A **launch profile**
 is a saved command line for starting or resuming an agent. The default one, "Claude Code", runs
@@ -108,19 +104,46 @@ opens your default shell in the folder: PowerShell 7 on Windows if it is install
 otherwise Windows PowerShell; elsewhere `$SHELL`, falling back to `/bin/sh`. No session
 is recorded for a plain terminal, so it has no cache or status to show.
 
-**Resume a past session.** Click a session under its folder. Its tab shows the transcript, read
+**Resume a past session.** Click a session under its folder. Its conversation is shown, read
 only, and the context strip has a "Resume" button. The tab is a preview: the next past session
 you click takes its place, unless you double-click it to keep it open. Resume runs
 `claude --resume <session id>` in the folder the session ran in, and the tab becomes its
 terminal. If the session is running outside the app, leave it: resuming would run it twice.
 Where Claude Code's own record says so, the app asks first ("Already running in another window",
-with "Cancel" and "Resume anyway"). Where only the transcript suggests it, the transcript says
+with "Cancel" and "Resume anyway"). Where only the transcript suggests it, the conversation says
 "This session looks active in another window. Resuming it here would run it twice."
+
+**Read and answer a session.** A session whose agent has finished a turn has a conversation beside its
+terminal; "Show conversation" and "Show terminal" in the context strip switch between them, and the app
+remembers which you chose. The terminal keeps running, at its own size. Sessions open in their terminal,
+where you can type while the agent works, answer permission prompts and use slash commands; to have them
+open in their conversation instead, choose it under Settings, "Opening sessions" (a new session still starts in
+its terminal, and offers "Show conversation" once it has answered). In the conversation:
+
+- the *summary*, what the agent wrote when it ended its turn, is the largest; a question it ends with is
+  marked. Only a turn that the agent itself ended has one;
+- what the agent wrote in between is shown in full, and its commands are folded into one line, such as "Ran 2
+  commands, read 3 files", which opens;
+- the agents it started are listed at the side, or below in a narrow window, with their reports;
+- earlier turns are one line each, until you open them.
+
+Write a reply in the box below: Enter sends it, Shift+Enter starts a line, Escape leaves the box and keeps
+what you wrote. It sends only while the agent is idle. While the agent works you can write, and send when it
+has finished. When it waits for an answer, such as an approval, the box gives way to "Answer in terminal":
+an approval is only ever answered there. A reply that begins with `/` or `!` is not sent; type those in the
+terminal. Text that you have typed in the terminal's prompt and not sent joins the reply, so the box asks
+you to clear it first where it can tell.
 
 **See the facts of a session.** "Details" in the context strip opens a panel over the terminal:
 the cache, the model, the cost so far, the branch, the folder and the session id. It also shows
 the resume command, ready to copy, under "Resume from PowerShell" on Windows and "Resume from
 bash or zsh" elsewhere. The command is quoted for that shell, so paste it into that shell.
+
+**See what the agent changed.** "Changes" in the context strip (Ctrl+Shift+A) lists the files changed
+in the repository the session's folder is in since the last commit, staged or not, and new files git does
+not track yet, with lines added and removed. When the folder is below the top of its repository, the view
+is named after the repository and shows where its top is. Pick a file to see its diff. It is read when it opens and when you press
+Refresh. Nothing in it can be changed; "Open" beside a file's name opens it in your editor.
 
 **Go through what waits on you.** "Next:" in the status bar names the most urgent session that is
 waiting on you, with the time its cache has left and its place, such as "1 of 3". Press its key
@@ -166,11 +189,10 @@ and beside Next in the status bar.
 - `cold 22 min ago`, with a snowflake, means the cache has expired. A past session shows its
   cache time only while the cache is warm and for an hour after; otherwise its row shows when
   something last happened in it.
-- When a session has stopped with its cache still warm, the time is counted down in colour. A
-  line under its row in the explorer, and a broader one under the context strip, shorten as the
-  time runs out. Near the end (the last minute of a 5-minute cache, the last 5 minutes of a
-  1-hour one) they change colour, and the session that goes cold next gets the only solid
-  highlight in the window.
+- When a session has stopped with its cache still warm, a line in its row in the explorer, and a
+  broader one under the context strip, shorten as the time runs out. Near the end (the last minute of
+  a 5-minute cache, the last 5 minutes of a 1-hour one) they and the time change colour, and the
+  session that goes cold next gets the only solid highlight in the window.
 
 The cache lifetime is 5 minutes or 1 hour depending on the session, and the app reads which
 one applies from the transcript. The figure is an estimate: it is worked out from
@@ -207,11 +229,11 @@ running here" otherwise.
 While any terminal the app hosts is still running, closing the window does not end it.
 
 - **On Windows and macOS** the window is hidden and an icon appears in the system tray (the menu
-  bar on macOS). Click the icon to bring the window back. Its right-click menu has "Show Command
-  Center" and a Quit item that says how many live sessions quitting will end, such as "Quit (ends
+  bar on macOS). Click the icon to bring the window back. Its right-click menu has "Show Vantage"
+  and a Quit item that says how many live sessions quitting will end, such as "Quit (ends
   2 live sessions)". On macOS a click on the Dock icon also brings the window back.
-- **On Linux**, always, and elsewhere if no tray icon can be shown, the app asks: "Quit Command
-  Center?". "Keep running" leaves the window minimised with the sessions running; the other
+- **On Linux**, always, and elsewhere if no tray icon can be shown, the app asks: "Quit Vantage?".
+  "Keep running" leaves the window minimised with the sessions running; the other
   button quits and ends them.
 
 Starting the app while it is already running brings the first window back instead of opening a
@@ -223,8 +245,9 @@ hosts. Transcripts are kept, so those sessions can be resumed.
 
 ## 7. Settings and keys
 
-Settings is beside Sessions in the top bar. There is no Save button: "Changes are saved
-automatically." It has four sections.
+Settings is the gear at the bottom left. The arrow in the same place, Escape, or Back goes back to your
+sessions. There is no Save button: "Changes are saved automatically." It also says which version this is, and
+has four sections.
 
 - **Launch profiles.** Each profile has a name, a badge, a program, arguments for a new session,
   arguments to resume a session, and a session source. The *badge* is a mark of two characters on
@@ -234,7 +257,8 @@ automatically." It has four sections.
   starts with two profiles: "Claude Code" and "Terminal" (a blank program, meaning your default
   shell). The radio button picks the profile that new sessions start with. Another agent
   command-line tool can be added as a profile without a code change.
-- **Appearance.** The theme, also of the terminals: "Same as the system", "Dark" or "Light".
+- **Appearance.** The theme, also of the terminals: "Same as the system", "Dark" or "Light"; the colours,
+  seven to choose from, "Ink and iris" unless you choose another; and the density, "Comfortable" or "Compact".
 - **Holding keys.** Which keyboard jumps hold keys: "Into a session that needs your answer" (the
   default), "Into any terminal", or "Never".
 - **Keyboard.** The keys below, each with a switch, "Send to terminal instead", that gives it back
@@ -259,11 +283,14 @@ These are the keys the app takes; the others go to the terminal that has the key
 | Resume this session | Ctrl+Shift+R | Shift+Cmd+R |
 | Set aside, or bring back | Ctrl+Shift+S | Shift+Cmd+S |
 | Show or hide details | Ctrl+Shift+D | Shift+Cmd+D |
+| Show changes since the last commit | Ctrl+Shift+A | Shift+Cmd+A |
 | Search all history | Ctrl+Shift+Y | Shift+Cmd+Y |
 | Split, or join | Ctrl+Shift+\\ | Cmd+\\ |
 | Go to the next group | Ctrl+Shift+G | Shift+Cmd+G |
 | Next tab; Previous tab | Ctrl+Tab; Ctrl+Shift+Tab | Ctrl+Tab; Ctrl+Shift+Tab |
 | Close tab | Ctrl+Shift+W | Shift+Cmd+W |
+| Show the terminal, or the conversation | Ctrl+Shift+T | Shift+Cmd+T |
+| Write a reply | Ctrl+Shift+M | Shift+Cmd+M |
 | From a terminal to its tab | Ctrl+Shift+L | Ctrl+Shift+L |
 | Go to the explorer | Ctrl+Shift+E | Shift+Cmd+E |
 | Show or hide the explorer | Ctrl+Shift+B | Shift+Cmd+B |
@@ -317,13 +344,16 @@ The message under it says why. The usual causes are that the session's folder wa
 or deleted, or that no launch profile has resume arguments for it.
 
 **The window disappeared when I closed it.**
-A session was still running, so the window was hidden. Look for the Command Center icon in the
+A session was still running, so the window was hidden. Look for the Vantage icon in the
 system tray (section 6), or start the app again. If you chose "Keep running", look for the
 minimised window.
 
 **The state of a session looks wrong.**
 Without Claude Code's own record the state is an estimate (section 5). Hover the row for the
 reason it gives.
+
+**An older "Command Center" app is still installed.**
+Uninstall it; your settings carry over to Vantage because the app identifier is unchanged.
 
 ---
 

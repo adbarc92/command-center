@@ -9,39 +9,79 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
   import { Preferences } from './lib/preferences.svelte';
+  import { waiterOf } from './lib/sessions/alerts';
   import { errorText } from './lib/sessions/format';
+  import { defaultAlertPort } from './lib/shell/alert-port';
   import StatusBar from './lib/shell/StatusBarView.svelte';
+  import { density } from './lib/shell/density.svelte';
+  import { palette } from './lib/shell/palette.svelte';
   import { theme } from './lib/shell/theme.svelte';
-  import TopBar, { type NavEntry } from './lib/shell/TopBar.svelte';
-  import { workbench, type Destination } from './lib/shell/workbench.svelte';
+  import TopBar from './lib/shell/TopBar.svelte';
+  import { WaitingAlerts } from './lib/shell/waiting-alerts';
+  import { workbench } from './lib/shell/workbench.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
   const prefs = new Preferences(appConfig);
   workbench.show('sessions');
   const view = $derived(workbench.view);
+  /** Tells the operator, outside the window, that a session has started waiting for them. */
+  const alerts = new WaitingAlerts(defaultAlertPort(), { goTo });
 
-  const entries: NavEntry[] = $derived([
-    { id: 'sessions', label: 'Sessions' },
-    { id: 'settings', label: 'Settings', chord: prefs.chord('settings') },
-  ]);
+  /** Back from an alert: to the first of `ids` that still waits, or else maybe to the next. Not past a question. */
+  function goTo(ids: readonly string[], orNext: boolean) {
+    const store = workbench.store;
+    if (!store || workbench.blocked) return;
+    const id = ids.find((id) => store.sections.waiting.some((s) => s.id === id));
+    if (!id && !orNext) return;
+    workbench.cover?.close();
+    workbench.show('sessions');
+    if (id) store.openSession(id);
+    else workbench.run('next');
+  }
 
   onMount(() => {
     void appConfig.load();
     const unwatch = theme.watch();
-    const unregister = workbench.register({ settings: { run: () => workbench.show('settings') } });
+    const unregister = workbench.register({ settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) } });
+    const stopAlerts = alerts.start();
     return () => {
       unwatch();
       unregister();
+      stopAlerts();
     };
   });
-  // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
-  // is while they cannot be read, unless one is chosen meanwhile.
-  const chosen = $derived((appConfig.value.ui.workbench as { theme?: unknown } | undefined)?.theme !== undefined);
+  // Once the sessions are known: what waits now, and whether to say so.
   $effect(() => {
-    if (!appConfig.loaded || (appConfig.readFailed && !chosen)) return;
+    const store = workbench.store;
+    const settings = { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground };
+    const now =
+      store?.ready && appConfig.loaded
+        ? {
+            waiting: store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id)))),
+            isShown: (id: string) => store.isShown(id),
+          }
+        : null;
+    alerts.update(now, settings);
+  });
+  // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
+  // is while they cannot be read, unless one is chosen meanwhile. The colours and the density
+  // likewise.
+  const chosen = $derived((appConfig.value.ui.workbench ?? {}) as { theme?: unknown; palette?: unknown; density?: unknown });
+  $effect(() => {
+    if (!appConfig.loaded || (appConfig.readFailed && chosen.theme === undefined)) return;
     theme.apply(prefs.theme);
     if (!appConfig.readFailed) theme.remember(prefs.theme);
+  });
+  $effect(() => {
+    if (!appConfig.loaded || (appConfig.readFailed && chosen.palette === undefined)) return;
+    palette.apply(prefs.palette);
+    if (!appConfig.readFailed) palette.remember(prefs.palette);
+  });
+  $effect(() => {
+    if (!appConfig.loaded || (appConfig.readFailed && chosen.density === undefined)) return;
+    density.apply(prefs.density);
+    if (!appConfig.readFailed) density.remember(prefs.density);
   });
 
   let retrying = $state(false);
@@ -53,7 +93,7 @@
 </script>
 
 <div class="workbench">
-  <TopBar {entries} active={view} onselect={(id, by) => workbench.show(id as Destination, by)} />
+  <TopBar />
   {#if appConfig.error}
     <!-- Above every view: while it shows, what the operator changes is not being kept. -->
     <div class="config-error" role="alert" data-testid="config-error">
@@ -93,12 +133,7 @@
     {/if}
   </main>
 
-  <StatusBar
-    onactivate={(owner, by) => {
-      // A click on a session count opens that session; put its view in front too.
-      if (owner === 'sessions') workbench.show('sessions', by);
-    }}
-  />
+  <StatusBar />
 </div>
 
 <style>
@@ -109,7 +144,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--surface-0);
+    background: var(--surface-1);
   }
   .config-error {
     flex: none;

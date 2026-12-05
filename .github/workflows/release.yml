@@ -156,7 +156,7 @@ jobs:
           projectPath: cockpit/ui
           args: ${{ steps.macos-signing.outputs.args || steps.windows-signing.outputs.args }}
           tagName: ${{ github.ref_name }}
-          releaseName: "Command Center ${{ github.ref_name }}"
+          releaseName: "Vantage ${{ github.ref_name }}"
           releaseBody: "See the assets below to download and install this version."
           releaseDraft: true
           prerelease: false

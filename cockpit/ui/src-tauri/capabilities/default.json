@@ -1,14 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window's page may call besides the app's own commands: event subscriptions (terminal output and exits), the debug build's devtools shortcut, and the updater.",
+  "description": "What the main window's page may call besides the app's own commands: event subscriptions (terminal output and exits), the debug build's devtools shortcut, the updater, and getting the operator's attention when a session waits (notifications and a flashing taskbar button).",
   "windows": [
-    "main"
+    "main",
+    "main-*"
   ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:webview:allow-internal-toggle-devtools",
-    "updater:default"
+    "updater:default",
+    "notification:default",
+    "core:window:allow-request-user-attention"
   ]
 }

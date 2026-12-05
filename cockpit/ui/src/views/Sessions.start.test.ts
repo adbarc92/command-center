@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { cacheWords } from '../lib/sessions/attention';
 import { deferred, settle, summary } from '../lib/sessions/testkit';
-import { statusBar } from '../lib/shell/statusbar.svelte';
 import { workbench } from '../lib/shell/workbench.svelte';
 import { chord, focusedPane, mountView, row, rowButton, setupSessionsTests, tabs, typingTerminals, world } from './testing/sessions-world';
 
@@ -136,28 +135,13 @@ describe('Sessions view: starting', () => {
   });
 });
 
-describe('Sessions view: the status bar', () => {
-  it('is told how many sessions work and wait, and Next names the waiting one with its time left', async () => {
+describe('Sessions view: Next', () => {
+  it('names the session that waits, with its time left', async () => {
     await mountView();
-    const items = () => statusBar.items.filter((i) => i.key.startsWith('sessions:'));
-    await waitFor(() => expect(items()).toHaveLength(2));
-    expect(items().map((i) => [i.id, i.text, i.glyph])).toEqual([
-      ['waiting', '1 waiting on you', 'turn'],
-      ['working', '1 working', 'working'],
-    ]);
     const { next, sections, now } = workbench.store!;
     expect(next).toMatchObject({ key: 's:live', title: 'Add rate limiting', place: 1, total: 1 });
     expect(sections.waiting.map((s) => cacheWords(s, now))).toEqual(['42m left']);
-
-    // Clicking "waiting on you" opens the first such session.
-    items()[0].onclick?.();
-    await waitFor(() => expect(tabs().map((t) => t.dataset.tabKey)).toEqual(['s:live']));
+    await fireEvent.click(rowButton('live'), { detail: 1 });
     expect(workbench.store!.next).toBeNull(); // it is the one in front
-  });
-
-  it('leaves out what would be zero', async () => {
-    await mountView({ sessions: [summary({ id: 'idle' })], ptys: [] });
-    await settle();
-    expect(statusBar.items.filter((i) => i.key.startsWith('sessions:'))).toEqual([]);
   });
 });

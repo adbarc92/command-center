@@ -1,6 +1,6 @@
 # Bundle signing & auto-updates (Tauri)
 
-How the Command Center app is signed and how far its auto-updater is wired, plus
+How the Vantage app is signed and how far its auto-updater is wired, plus
 **the exact list of CI secrets** the release workflow consumes. **None of the signing
 paths has been run: no certificate exists.** Certificate and
 key *procurement* is a human/external task (Apple Developer Program, a Windows

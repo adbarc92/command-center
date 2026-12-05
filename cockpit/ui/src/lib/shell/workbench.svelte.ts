@@ -10,6 +10,16 @@ import type { SessionsStore } from '../sessions/store.svelte';
 
 export type Destination = 'sessions' | 'settings';
 
+/** The keys that go past a view over the sessions, which they close first: they go somewhere else. */
+const PAST_COVER: ReadonlySet<CommandId> = new Set(['next', 'return', 'switcher', 'commands']);
+
+/** A view over the sessions that keeps the keyboard, all but its own key and those in `PAST_COVER`. */
+export interface Cover {
+  /** The command that opened it, whose key closes it again. */
+  command: CommandId;
+  close: () => void;
+}
+
 export interface CommandContext {
   /** Run by mouse: going somewhere then is not a keyboard jump. */
   pointer?: boolean;
@@ -35,6 +45,8 @@ class Workbench {
   newSession = $state.raw<{ folder?: string } | null>(null);
   /** A question is on screen that a key must not go past. */
   asking = $state(false);
+  /** A view is open over the sessions. See `Cover`. */
+  cover = $state.raw<Cover | null>(null);
 
   /** What closes the menu that is open. */
   #closeMenu: (() => void) | null = null;
@@ -94,10 +106,17 @@ class Workbench {
     const id = commandFor(store.prefs.keys, event, inTerminal);
     if (!id) return false;
     if (!sessionsInFront && store.prefs.binding(id).command.scope !== 'app') return false;
+    const cover = this.cover;
+    if (cover && id !== cover.command && !PAST_COVER.has(id)) return false;
     event.preventDefault();
     event.stopPropagation();
     // Held down, it is still one press.
     if (event.repeat && !store.prefs.binding(id).command.repeats) return true;
+    if (cover) {
+      if (id !== cover.command && !this.can(id)) return true;
+      flushSync(cover.close);
+      if (id === cover.command) return true;
+    }
     if (this.#closeMenu) {
       // It goes first, and gives the keyboard back: what is run may take it elsewhere.
       flushSync(this.#closeMenu);
@@ -114,6 +133,7 @@ class Workbench {
     this.switcher = null;
     this.newSession = null;
     this.asking = false;
+    this.cover = null;
     this.#closeMenu = null;
     this.#handlers = new Map();
   }

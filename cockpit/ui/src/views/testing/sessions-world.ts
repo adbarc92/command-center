@@ -7,8 +7,8 @@ import Sessions from '../Sessions.svelte';
 import { renderMarkdown } from '../../lib/sessions/markdown';
 import { setMarkdownRenderer } from '../../lib/sessions/markdown-renderer';
 import { FakeClock, fakeApi, fakeTerminals, FakeTerminal, memoryConfig, ptyInfo, settle, summary, T0 } from '../../lib/sessions/testkit';
-import type { AppConfig, LiveSession, PtyInfo, SessionSummary } from '../../lib/sessions/types';
-import { statusBar } from '../../lib/shell/statusbar.svelte';
+import type { SessionView } from '../../lib/sessions/store.svelte';
+import type { AppConfig, Handoff, LiveSession, PtyInfo, SessionSummary } from '../../lib/sessions/types';
 import { workbench } from '../../lib/shell/workbench.svelte';
 
 /** Call once per test file. */
@@ -22,7 +22,6 @@ export function setupSessionsTests(): void {
   afterEach(() => {
     cleanup();
     setMarkdownRenderer(null);
-    statusBar.clear('sessions');
   });
 }
 
@@ -60,13 +59,26 @@ export async function mountView(
     snapshots?: Record<string, string>;
     live?: LiveSession[];
     terminals?: ReturnType<typeof fakeTerminals>;
+    /** What was chosen to be shown of each session. Without it, all show their terminals while they run here. */
+    views?: Record<string, SessionView>;
+    /** Handoff briefs ready to resume, and their text by file. */
+    handoffs?: Handoff[];
+    briefs?: Record<string, string>;
   } = world(),
 ) {
   const clock = new FakeClock();
   const api = fakeApi({ sessions: init.sessions, ptys: init.ptys, now: () => clock.now() });
   Object.assign(api.snapshots, init.snapshots);
   api.live = init.live ?? [];
-  const config = memoryConfig(init.config);
+  api.handoffs = init.handoffs ?? [];
+  Object.assign(api.briefs, init.briefs);
+  const running = (init.ptys ?? []).map((p) => p.sessionId);
+  // Only so many are kept, and those that run here are the ones it matters for.
+  const ids = [...(init.sessions ?? []).map((s) => s.id).filter((id) => !running.includes(id)), ...running];
+  const views = init.views ?? Object.fromEntries(ids.flatMap((id) => (id ? [[id, 'terminal']] : [])));
+  const ui = init.config?.ui ?? {};
+  const saved = (ui.sessions ?? {}) as { views?: object };
+  const config = memoryConfig({ ...init.config, ui: { ...ui, sessions: { ...saved, views: { ...views, ...saved.views } } } });
   const terminals = init.terminals ?? fakeTerminals();
   let n = 0;
   const view = render(Sessions, {

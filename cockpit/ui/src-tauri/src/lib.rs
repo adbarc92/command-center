@@ -26,17 +26,35 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 
 // SESSION ORGANIZER: the contract in `src/lib/sessions/types.ts`.
 //  - `sessions`: every coding-agent session on the machine, read from the agents' transcripts.
+//  - `agents`: the agents a session started, read from the files beside its transcript.
 //  - `pty`: the terminals those agents run in.
 //  - `config`: persisted app config (`config_get` / `config_set`) and the folder picker.
 //  - `tray`: closing the window hides it behind a tray icon while sessions are live.
+//  - `changes`: what git says has changed in a session's folder since the last commit.
+//  - `recovery`: bringing the main window's page back after the web view's processes have died.
+mod agent_host;
+mod agents;
+mod changes;
 mod config;
+// Opening a file named in a terminal or a conversation in the operator's editor.
+mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// Handoff briefs in the known folders that are ready to be picked up.
+mod handoffs;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 mod pty;
+// Whether reading a path could connect to another computer.
+mod reach;
+mod recovery;
 mod sessions;
 mod tray;
+
+/// CHAT VIEW: the agent helper, for `examples/job_probe.rs`, which starts it outside the app to
+/// check that a hard kill ends everything under it.
+#[doc(hidden)]
+pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperEvent, HelperProcess};
 
 /// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
 /// ending the app does not): end whatever is still running. After the teardown below has run,
@@ -44,6 +62,16 @@ mod tray;
 fn end_sessions_on_exit(host: &pty::PtyHost, event: &tauri::RunEvent) {
     if matches!(event, tauri::RunEvent::Exit) {
         host.kill_all();
+    }
+}
+
+/// CHAT VIEW: the same for the chats. There is no time left to wait for the helper; ending its
+/// job ends everything in it.
+fn end_chats_on_exit(app: &tauri::AppHandle, event: &tauri::RunEvent) {
+    if matches!(event, tauri::RunEvent::Exit) {
+        if let Some(chats) = app.try_state::<Arc<agent_host::Channels>>() {
+            chats.shutdown(std::time::Duration::ZERO);
+        }
     }
 }
 
@@ -95,21 +123,32 @@ pub fn run() {
     builder
         // SESSION ORGANIZER: the native folder picker behind `pick_folder`.
         .plugin(tauri_plugin_dialog::init())
+        // SESSION ORGANIZER: an OS notification when a session starts waiting for the operator.
+        .plugin(tauri_plugin_notification::init())
         // SESSION ORGANIZER: the session index (with its summary cache), the pty host, the
         // config writer lock and the tray's menu handle. `Arc` where a command hands the state
         // to the blocking pool.
         .manage(Arc::new(sessions::SessionIndex::default()))
         .manage(Arc::new(pty::PtyHost::default()))
+        .manage(Arc::new(handoffs::HandoffIndex::default()))
         .manage(config::ConfigStore::default())
         .manage(tray::TrayState::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                recovery::loaded(webview.app_handle(), webview.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // SESSION ORGANIZER (contract: src/lib/sessions/types.ts).
             sessions::sessions_scan,
             sessions::session_transcript,
+            sessions::session_agents,
             live::sessions_live,
+            handoffs::handoffs_scan,
+            handoffs::handoff_read,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,
@@ -121,6 +160,21 @@ pub fn run() {
             config::config_set,
             config::pick_folder,
             external::open_external,
+            changes::git_changes,
+            changes::git_diff,
+            tray::tray_set_waiting,
+            editor::open_in_editor,
+            // CHAT VIEW (contract: the chat view's wire contract; events on `chat://event`).
+            agent_host::commands::chat_open,
+            agent_host::commands::chat_send,
+            agent_host::commands::chat_interrupt,
+            agent_host::commands::chat_set_mode,
+            agent_host::commands::chat_set_model,
+            agent_host::commands::chat_answer,
+            agent_host::commands::chat_query,
+            agent_host::commands::chat_close,
+            agent_host::commands::chat_attach,
+            agent_host::commands::chats_list,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -132,6 +186,12 @@ pub fn run() {
             #[cfg(desktop)]
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
+
+            recovery::start(app.handle());
+
+            // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
+            // chat that opens.
+            app.manage(agent_host::commands::manage(app.handle()));
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -147,6 +207,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             end_sessions_on_exit(&app_handle.state::<Arc<pty::PtyHost>>(), &event);
+            end_chats_on_exit(app_handle, &event);
             // The Dock icon of an app whose window is hidden.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
@@ -161,9 +222,22 @@ pub fn run() {
                     return;
                 }
                 api.prevent_exit();
+                recovery::stop(app_handle);
+                // CHAT VIEW: the chat helper is told to close its chats and given up to
+                // `QUIT_GRACE` to exit, alongside the terminals' teardown rather than after it.
+                // Then its job ends whatever is left.
+                let chats = app_handle
+                    .try_state::<Arc<agent_host::Channels>>()
+                    .map(|chats| Arc::clone(chats.inner()));
+                let chats_ending = chats.map(|chats| {
+                    std::thread::spawn(move || chats.shutdown(agent_host::commands::QUIT_GRACE))
+                });
                 // End every live terminal's process tree, so no agent CLI outlives the app.
                 // Bounded: about a second.
                 app_handle.state::<Arc<pty::PtyHost>>().kill_all();
+                if let Some(ending) = chats_ending {
+                    let _ = ending.join();
+                }
                 app_handle.exit(0);
                 // LANE-P note — the cosmetic "failed to send message to the
                 // webview" line on clean exit is upstream/benign, not ours:

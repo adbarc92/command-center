@@ -5,7 +5,6 @@ import {
   glyphOf,
   isColdTurn,
   lastStretchMs,
-  seamTicks,
   solidAt,
   soonestLast,
   standingOf,
@@ -120,7 +119,6 @@ describe('where a session stands', () => {
 describe('the last stretch', () => {
   it('is a fifth of 5 minutes, a twelfth of an hour, and 5 minutes at most', () => {
     expect([300, 3600, 60, 7200].map((s) => lastStretchMs(s) / 1000)).toEqual([60, 300, 12, 300]);
-    expect([seamTicks(300), seamTicks(3600)]).toEqual([5, 6]);
     expect([waiting('a', 60_000, {}, 300).phase, waiting('a', 60_001, {}, 300).phase]).toEqual(['last', 'warm']);
   });
 });

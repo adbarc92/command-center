@@ -1,0 +1,25 @@
+[
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "plan"
+  },
+  {
+    "type": "permission",
+    "request": {
+      "requestId": "3aa9d296-10b6-4372-a6ff-e43efaf7ea23",
+      "kind": "permission",
+      "toolUseId": "toolu_01K1ifDX7WcsJzPmjTc6UnSF",
+      "toolName": "ExitPlanMode",
+      "input": {
+        "plan": "# Plan: add one line to README.md",
+        "planFilePath": "C:\\Users\\barclay\\.claude\\plans\\make-a-tiny-2-step-nifty-boole-of-bd3952fc-a9da-47b5-a794-124ecfa247e6.md"
+      }
+    }
+  },
+  {
+    "type": "status",
+    "status": "waiting",
+    "mode": "plan"
+  }
+]

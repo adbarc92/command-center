@@ -1,5 +1,5 @@
 // Where a link in a transcript really goes. Both its text and its address are untrusted, and the
-// webview has no status bar, so the app has to say it: see sanitize.ts and Transcript.svelte.
+// webview has no status bar, so the app has to say it: see sanitize.ts and Conversation.svelte.
 
 export const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
