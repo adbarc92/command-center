@@ -33,7 +33,8 @@ all jobs, including Tauri builds on Windows, macOS and Linux.
 - O11a, the graph parser and node-state rules: done on `feat/graph-parser` (2 commits, not pushed).
 - Project mode: an orchestrator working through the work graph. Draft design
   [`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md),
-  open questions with the owner; a pilot run is planned for today.
+  group A of its questions answered by the owner (agents push and merge after automated review, decision
+  0005); groups B and C open. A pilot run is planned for today.
 
 **Open PRs.** #106 (work-graph gap patches; graph file format decided).
 
@@ -44,9 +45,9 @@ and leaves out what it merged (rule K1). Code-signing certificates and the first
 repository clean-up (#52).
 
 **Next steps.**
-1. The owner answers group A of the project-mode design's open questions; run the pilot and log it.
-2. Merge the archive and yellow fixes and O11a.
-3. Refresh the work graph from `main`.
+1. Merge the archive and yellow fixes and O11a.
+2. Refresh the work graph from `main`.
+3. Run the pilot (O11b then O11c, a steering/fork probe in parallel) and log it.
 
 _The State summary before 2026-12-05 described the first build (#100) in detail; the session log and git
 history keep that record._

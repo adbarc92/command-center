@@ -106,7 +106,8 @@ Full sourced notes in the appendix. The findings that bear on the design:
    every branch carries its own copy of `docs/work-graph.json`, so node status cannot be written there by
    the agents without merge conflicts. Proposal: agents never edit the graph file; only the orchestrator
    records status, either on `main` or in a separate run log beside the graph (open question A4). This
-   departs from the brief's "read-only first" and needs an amendment to decision 0001 once the owner rules.
+   departs from the brief's "read-only first" and amends decision
+   [0001-graph-view-three-pane-layout](../../decisions/0001-graph-view-three-pane-layout.md) (approved with A4).
 6. **Measure merged work, not feel.** METR: developers expected AI to save ~20% of their time and were 19%
    slower. About half of SWE-bench Verified PRs that pass tests would not be merged by maintainers.
 7. **No surveyed tool ships the map.** T3 Code, Claude Code agent view and agent teams, Conductor, Copilot Mission
@@ -219,7 +220,7 @@ land through a merged PR), new dependencies, and paths outside the worktree. Wor
 A4. **One run log, outside the repository.** Status and measures in one file, kept out of git (gitignored
 or outside the repo) so no branch conflicts and nothing lands on `main` without the owner; it is committed
 with the morning packet. It is also the resume point if the orchestrator restarts. Amends the brief's
-"read-only first" (decision 0001 to be amended once ruled).
+"read-only first" (decision 0001-graph-view-three-pane-layout, amended 2026-12-05).
 A5. **Refresh the graph first?** The current graph predates #107. Proposal: refresh it from `main` now
 (it then includes the chat view and the probe node), before the pilot starts.
 
