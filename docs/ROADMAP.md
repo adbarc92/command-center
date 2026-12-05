@@ -331,6 +331,29 @@ it started. On macOS and Linux, Claude sessions keep the terminal until process-
 cross-platform tests are added. The owner: *"Expanding 7 should stay on the roadmap, but is lower
 priority."*
 
+### O20. A turn is the owner's only when every subagent has finished  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+
+The owner's words: "It should not register as my turn until all subagents have finished. Any relevant
+information from subagent runs should be included in the final output. The main agent should wait for all
+subagents to complete their tasks before proceeding to the next step. This ensures that the overall process
+is synchronized and that no data is lost or overlooked." So a session whose main agent has stopped while its
+background subagents still run shows as running, not "waiting on you", and the turn it hands back carries
+what those subagents reported.
+
+### O21. Queued work: "in utero" sessions from handoffs  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+
+The owner's words: "In session mode, when a handoff is triggered by me that will continue the conversation in
+another session, an 'in utero' session should be created and live in a 'queued work' section of the sidebar
+that can be started with the relevant context when I decide to do so." Relates to O19 (resume from handoffs),
+which already lists open briefs under Ready to resume.
+
+### O22. A standing strategy for overnight work  ·  💡 raised by the owner 2026-12-05, not designed  ·  lane: workflow
+
+The owner wants "a concrete and consistent strategy for how to organize work so that we are always working
+overnight as long as we manage our usage properly to allow for any questions to be resolved during the day
+time." Depends on project mode's pilot and its group B questions (design:
+[`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md)).
+
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 
 The only main objective now is that the owner can work in Vantage full time (O12). After that, in no set order:
@@ -355,8 +378,8 @@ Vantage becomes an orchestration harness as well as a session organizer. A proje
 dependencies, gates) lives as a file in that project's repository; Vantage shows it in a pane to the right
 of the conversation, and the left sidebar selects project and graph. First a read-only prototype against a
 sample graph of this repository's own roadmap. Brief: [design/graph-view-brief.md](design/graph-view-brief.md);
-decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md). Open: the graph file format
-(spec to follow), and how ready work is handed to agents.
+decision: [decisions/0001](decisions/0001-graph-view-three-pane-layout.md), which also records the graph file
+format: the existing `work-graph.json` schema (owner, 2026-12-05). Open: how ready work is handed to agents.
 
 ---
 
