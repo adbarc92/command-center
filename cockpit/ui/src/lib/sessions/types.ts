@@ -279,6 +279,13 @@ export interface OpenedFile {
   note: string | null;
 }
 
+/** A repository's work graph file as it is on disk now (`work_graph_read`). Parsed by lib/graph/parse.ts. */
+export interface WorkGraphFile {
+  /** Where it was read from: `docs/work-graph.json` in the repository's root. */
+  path: string;
+  text: string;
+}
+
 /** A handoff brief that is open or active (`handoffs_scan`). One per brief, however many worktrees hold it. */
 export interface Handoff {
   /** The same for every copy of the brief: its repo and file name. */

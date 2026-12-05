@@ -1,0 +1,220 @@
+<script lang="ts">
+  // The graph pane, right of the conversation (decision 0001): the work graph of the repository the
+  // session in front runs in, read-only, from docs/work-graph.json as it was last read. Open, it lists
+  // the nodes by layer (a node sits below everything it needs) with their states; folded, it is a thin
+  // strip of their marks. Selecting a node does nothing yet.
+  import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
+  import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
+  import type { GraphNode } from './parse';
+  import type { WorkGraphView } from './pane.svelte';
+
+  interface Props {
+    view: WorkGraphView;
+    open: boolean;
+    ontoggle: (open: boolean) => void;
+  }
+  let { view, open, ontoggle }: Props = $props();
+
+  const graph = $derived(view.graph);
+  const layers = $derived.by(() => {
+    const out: GraphNode[][] = [];
+    for (const n of graph?.nodes ?? []) (out[n.layer] ??= []).push(n);
+    return out.filter(Boolean);
+  });
+  const needs = $derived.by(() => {
+    const map = new Map<string, string[]>();
+    for (const e of graph?.edges ?? []) {
+      const list = map.get(e.to) ?? [];
+      list.push(e.kind === 'soft' ? `${e.from} (preferred)` : e.from);
+      map.set(e.to, list);
+    }
+    return map;
+  });
+  const mark = (n: GraphNode): Mark => markOf(view.states.get(n.id) ?? 'blocked', n.kind);
+  const tip = (n: GraphNode) => {
+    const lines = [`${n.id}: ${n.title}`, MARK_WORDS[mark(n)]];
+    const on = needs.get(n.id);
+    if (on?.length) lines.push(`Needs ${on.join(', ')}`);
+    if (n.doneWhen) lines.push(`Done when: ${n.doneWhen}`);
+    return lines.join('\n');
+  };
+  /** The marks in the legend: those the graph has. */
+  const shown = $derived.by(() => {
+    const seen = new Set(graph?.nodes.map(mark) ?? []);
+    return (Object.keys(MARK_WORDS) as Mark[]).filter((m) => seen.has(m));
+  });
+  const empty = $derived(
+    !view.folder
+      ? 'Open a session to see the work graph of its repository.'
+      : view.loading && !view.file
+        ? 'Reading the work graph…'
+        : 'This repository has no docs/work-graph.json.',
+  );
+</script>
+
+<aside class="graph ui-pane" class:open aria-label="Work graph" data-testid="graph-pane" data-open={open}>
+  {#if open}
+    <header class="ui-pane-header">
+      <span class="ui-truncate" title={view.file?.path}>Graph{#if graph?.repo}{' '}<span class="repo">{graph.repo}</span>{/if}</span>
+      <span class="ui-spacer"></span>
+      <button
+        type="button"
+        class="ui-icon-btn"
+        aria-label="Reload the work graph"
+        title="Read docs/work-graph.json again"
+        data-testid="graph-reload"
+        disabled={!view.folder}
+        onclick={() => void view.reload()}
+      >
+        <RefreshCw size={14} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="ui-icon-btn"
+        aria-label="Fold the work graph"
+        aria-expanded="true"
+        title="Fold to a strip"
+        data-testid="graph-toggle"
+        onclick={() => ontoggle(false)}
+      >
+        <PanelRightClose size={15} aria-hidden="true" />
+      </button>
+    </header>
+    <div class="body">
+      {#if view.error}
+        <p class="note error" role="alert" data-testid="graph-error">{view.error}</p>
+      {/if}
+      {#if graph}
+        {#each layers as layer, i (i)}
+          <ol class="layer" aria-label={`Layer ${i + 1}`}>
+            {#each layer as n (n.id)}
+              <li class="node" data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node" title={tip(n)}>
+                <NodeMark mark={mark(n)} />
+                <span class="id">{n.id}</span>
+                <span class="title ui-truncate">{n.title}</span>
+              </li>
+            {/each}
+          </ol>
+        {/each}
+      {:else if !view.error}
+        <p class="note ui-subtle" data-testid="graph-empty">{empty}</p>
+      {/if}
+    </div>
+    {#if shown.length}
+      <ul class="legend" aria-label="What the marks mean">
+        {#each shown as m (m)}
+          <li><span class="legend-mark" aria-hidden="true"><NodeMark mark={m} size={12} /></span>{MARK_WORDS[m]}</li>
+        {/each}
+      </ul>
+    {/if}
+  {:else}
+    <button
+      type="button"
+      class="ui-icon-btn"
+      aria-label="Open the work graph"
+      aria-expanded="false"
+      title="Open the work graph"
+      data-testid="graph-toggle"
+      onclick={() => ontoggle(true)}
+    >
+      <PanelRightOpen size={15} aria-hidden="true" />
+    </button>
+    {#if graph}
+      <ol class="strip" aria-label="Node states">
+        {#each graph.nodes as n (n.id)}
+          <li data-node-id={n.id} data-testid="graph-node"><NodeMark mark={mark(n)} size={12} label={tip(n)} /></li>
+        {/each}
+      </ol>
+    {/if}
+  {/if}
+</aside>
+
+<style>
+  .graph {
+    height: 100%;
+    font-size: var(--fs-sm);
+  }
+  .graph:not(.open) {
+    align-items: center;
+    gap: var(--sp-1);
+    padding-top: var(--sp-1);
+  }
+  .repo {
+    font-weight: 400;
+    color: var(--fg-subtle);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--sp-2) 0;
+  }
+  .note {
+    margin: var(--sp-2) var(--gutter);
+    overflow-wrap: anywhere;
+  }
+  .note.error {
+    color: var(--st-error);
+  }
+  ol,
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .layer {
+    padding: var(--sp-1) 0;
+  }
+  .layer + .layer {
+    border-top: 1px solid var(--border);
+  }
+  .node {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--lh-row);
+    padding: 2px var(--sp-2) 2px var(--gutter);
+    color: var(--fg-muted);
+  }
+  .node[data-state='dropped'] .title {
+    text-decoration: line-through;
+  }
+  .id {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    color: var(--fg-subtle);
+  }
+  .title {
+    flex: 1;
+  }
+  .legend {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    padding: var(--sp-2) var(--gutter);
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-xs);
+    color: var(--fg-subtle);
+  }
+  .legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .legend-mark {
+    display: inline-flex;
+  }
+  .strip {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+</style>

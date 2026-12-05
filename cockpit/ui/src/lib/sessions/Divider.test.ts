@@ -99,6 +99,12 @@ describe('Divider', () => {
     expect(resets()).toBe(1);
   });
 
+  it('reversed, for the size of the pane after it, the arrow keys still move the line', async () => {
+    const { bar, set } = mount({ reversed: true });
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) await fireEvent.keyDown(bar, { key });
+    expect(set).toEqual([53, 47, 20, 80]);
+  });
+
   it('between panes one above the other it takes the other two', async () => {
     const { bar, set } = mount({ upright: false });
     expect(bar.getAttribute('aria-orientation')).toBe('horizontal');

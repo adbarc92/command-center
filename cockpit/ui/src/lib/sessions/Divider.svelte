@@ -6,6 +6,8 @@
     label: string;
     /** It is between panes side by side; else between panes one above the other. */
     upright: boolean;
+    /** The value grows leftward or upward: the size of the pane after it. The arrow keys move the line, not the value. */
+    reversed?: boolean;
     value: number;
     min: number;
     max: number;
@@ -20,7 +22,7 @@
     /** A double click puts it where it was at first. */
     onreset: () => void;
   }
-  let { label, upright, value, min, max, step, text, valueAt, placeOf, onset, onreset }: Props = $props();
+  let { label, upright, reversed = false, value, min, max, step, text, valueAt, placeOf, onset, onreset }: Props = $props();
 
   let bar: HTMLDivElement;
   let ghost = $state.raw<{ value: number; at: number; from: number; length: number } | null>(null);
@@ -68,7 +70,7 @@
 
   function onkeydown(event: KeyboardEvent) {
     if (event.ctrlKey || event.altKey || event.metaKey) return;
-    const by = event.shiftKey ? step * 4 : step;
+    const by = (event.shiftKey ? step * 4 : step) * (reversed ? -1 : 1);
     let to: number;
     if (event.key === (upright ? 'ArrowLeft' : 'ArrowUp')) to = value - by;
     else if (event.key === (upright ? 'ArrowRight' : 'ArrowDown')) to = value + by;
