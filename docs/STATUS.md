@@ -16,23 +16,34 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
-- **Updated:** 2026-12-04
+- **Updated:** 2026-12-05
 - **Branch:** `docs/resume-and-chat-view-design`
-- **Focus:** Hand the owner a tested chat view: rebuild the daily copy once they quit it, then they take it for a spin
-- **Active handoff:** [`docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md`](docs/handoffs/a09d4220-f399-44a0-9be6-1b1ad243b537.md)
+- **Focus:** Run the project-mode pilot: orchestrate O11b, O11c and a steering/fork probe through the work graph with automated review and agent merges, logging the measures
+- **Active handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
 - **Next steps:**
-  - Asked the owner to quit 'Vantage (daily)' including tray and reply 'quit' (it was running, pid 6308). On that: pwsh scripts/vantage-daily.ps1 build -Source D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view, then ask them to take it for a spin. Fix only what real use turns up
-  - test invisibly on the hidden desktop before asking them to try anything
+  - 1) Read docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md (PR #108
+  - group A answered, Automated review section). 2) Merge PR #108 once CI passes. 3) Rebase feat/chat-view's 3 fix commits onto main, push, PR, automated review, merge
+  - same for feat/graph-parser (O11a). 4) Refresh docs/work-graph.json from main (A5) adding the probe node. 5) Run the pilot per A1/A3/A4: O11b then O11c stacked, probe in parallel, worktrees in E:/MajorProjects/INFRASTRUCTURE/vantage-wt/<node>, run log outside git, automated review tiers by undo, agents merge. 6) Report the headline number (changes merged per owner interruption). Rebuild the owner's daily copy only after they quit it.
 - **Open questions:**
-  - Known quirks unfixed: new chat header says Past session until first send
-  - status line context 'of 1M' vs /context 400000
-  - first test chat ran Opus despite settings model sonnet (cause unknown)
-  - edit diffs cut at 2000 chars
-  - 10 minors from final review. Push/PR, merge into daily-driver, uninstalling the installed Vantage: owner's word only. STATUS State summary stale
-  - origin/fix/forensic-remediation unchecked
-  - PRs 101-103 open.
+  - Group B (before first overnight run) and C in the design doc. From the fix agent: keep cache-risk colour as coral --urgent or switch to amber
+  - keep auto-unarchive when a session continues
+  - remove unused palette amber tokens
+  - 1000 archived-session cap. From O11a: failed source, soft deps and ready, dropped state, node-to-session field. Commit the claude-kit AGENTS.global.md change on its own branch?
 
 ## Session log
+
+### 2026-12-05 — Run the project-mode pilot: orchestrate O11b, O11c and a steering/fork probe through the work graph with automated review and agent merges, logging the measures
+- **Branch:** `docs/resume-and-chat-view-design`
+- #107 merged to main (75c2470): conversation view, rename, resume (now O19), notifications, chat view
+- #102 closed with it. O11a graph parser done on feat/graph-parser (7c77b15, 9e97e9a
+- worktree E:/MajorProjects/INFRASTRUCTURE/vantage-wt/graph-parser
+- not pushed). Archive-as-Copilot and yellow-only-for-cache-risk done on feat/chat-view (6371b3e, 256a70e, d891fee
+- worktree D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view
+- npm test 2269/2269
+- hidden-tested
+- not pushed). Design draft + decision 0005 + roadmap O20-O22 + STATUS in PR #108 (branch docs/project-mode-design). Global rule changed in C:/Users/barclay/repos/claude-kit/AGENTS.global.md (uncommitted
+- that repo is on feat/cross-provider-agent-kit with an unrelated dirty bin/repo-state.mjs).
+- **Handoff:** [`docs/handoffs/latest.md`](docs/handoffs/latest.md)
 
 ### 2026-12-04 — Hand the owner a tested chat view: rebuild the daily copy once they quit it, then they take it for a spin
 - **Branch:** `docs/resume-and-chat-view-design`
