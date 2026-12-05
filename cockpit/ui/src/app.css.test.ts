@@ -110,11 +110,11 @@ describe.each(CASES)('in %s, %s,', (id, mode) => {
     }
   });
 
-  it('has no yellow but the last stretch of a cache: the operator’s turn is in plain colours', () => {
+  it('has amber only for the last stretch of a cache: the operator’s turn is in plain colours', () => {
     const p = mode === 'dark' ? 'd' : 'l';
-    const yellow = new Set([t(`${p}-wait`), t(`${p}-wait-soft`), '#ad6500']);
+    const amber = new Set([t(`${p}-wait`), '#ad6500']);
     const names = Object.keys({ ...block(COLOURS), ...(mode === 'light' ? block(BY_CHOICE) : {}) }).filter((n) => !n.startsWith('--ansi-'));
-    expect(names.filter((n) => yellow.has(t(n)))).toEqual([]);
+    expect(names.filter((n) => amber.has(t(n)))).toEqual(['--urgent']);
     expect([t('wait-mark'), t('st-waiting'), t('st-waiting-wash'), t('ask-bg')]).toEqual([t('fg-muted'), t('fg'), t('surface-3'), t('surface-3')]);
   });
 

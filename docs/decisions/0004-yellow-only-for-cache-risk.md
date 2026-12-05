@@ -2,18 +2,15 @@
 
 ## Current state
 
-Status: implemented 2026-12-05 on `feat/chat-view`, commit 256a70e (not pushed, not merged).
+Status: implemented 2026-12-05 on `feat/chat-view` (commits 256a70e and the amber commit after d664cdb).
 
-**Decision:** the amber that marked the operator's turn is gone from every palette and both modes. The
-turn's mark (`--wait-mark`) is `--fg-muted`; its words (`--st-waiting`) are `--fg`; its wash
-(`--st-waiting-wash`, and `--ask-bg` through it) is `--surface-3`. The turn is told by its mark's shape,
-its words and its section. The last stretch of a cache keeps `--urgent`, the only warm colour.
+**Decision:** amber marks only the last stretch of a cache. `--urgent` (the countdown, the seam, the row's
+bar and the one solid fill) is the palette's `--d-wait` or `--l-wait`, and `--urgent-wash` its
+`--d-wait-soft` or `--l-wait-soft`. The operator's turn is in plain colours: its mark (`--wait-mark`) is
+`--fg-muted`, its words (`--st-waiting`) `--fg`, its wash (`--st-waiting-wash`, and `--ask-bg` through it)
+`--surface-3`; it is told by its mark's shape, its words and its section.
 
-**Open questions:**
-- The last stretch is shown in `--urgent` (coral in dark, red in light), not in amber. Should the cache
-  risk be shown in the amber instead? (raised 2026-12-05)
-- The palettes' `--d-wait`, `--d-wait-soft`, `--l-wait`, `--l-wait-soft` are now unused; remove them?
-  (raised 2026-12-05)
+**Open questions:** none.
 
 ## History
 
@@ -40,3 +37,11 @@ its words and its section. The last stretch of a cache keeps `--urgent`, the onl
 - What: the cache-expiry warning (today `--urgent`, coral or red) becomes amber, the one place amber is used;
   amber tokens left unused after that are removed. Not yet implemented.
 - Evidence: "Amber for cache warning ... remove unused amber".
+
+### 2026-12-05 — implemented: the cache warning in the palette's amber
+- Who: an agent implemented the owner's ruling above.
+- What: `--urgent` and `--urgent-wash` take the palette's `wait` and `wait-soft` colours, so every amber token
+  is used and none was removed. Teal's light `--l-wait` went from #955a08 to #8a5306: the old one fell
+  below 4.5:1 on `--surface-4`, where the countdown can sit. The test that no token is amber now checks
+  that only `--urgent` is.
+- Evidence: `cockpit/ui/src/app.css`, `cockpit/ui/src/app.css.test.ts`.
