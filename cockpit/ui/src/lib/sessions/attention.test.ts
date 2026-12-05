@@ -9,7 +9,7 @@ import {
   soonestLast,
   standingOf,
   stateWords,
-  staysAside,
+  staysArchived,
   type Standing,
   type StandingInput,
 } from './attention';
@@ -27,7 +27,7 @@ function input(over: Partial<StandingInput> = {}): StandingInput {
     live: { status: 'idle', statusSinceMs: T0 - 10 * MIN },
     status: { status: 'waiting', reason: 'Your turn' },
     elsewhere: false,
-    asideAtMs: null,
+    archivedAtMs: null,
     nowMs: T0,
     ...over,
   };
@@ -60,10 +60,17 @@ describe('where a session stands', () => {
     expect([glyphOf(there), stateWords(there)]).toEqual(['elsewhere', 'Working, in another window']);
   });
 
-  it('is idle while set aside, whatever it wants, and while nothing has been asked of it', () => {
-    const aside = standing({ ...approval, asideAtMs: T0 });
-    expect(aside).toMatchObject({ section: 'idle', aside: true, need: 'approval', burning: false });
-    expect(stateWords(aside)).toBe('Set aside: needs your answer');
+  it('is in no section while archived, whatever it wants, and keeps its mark', () => {
+    const archived = standing({ ...approval, archivedAtMs: T0, summary: summary({ cache: cache(2 * MIN) }) });
+    expect(archived).toMatchObject({ section: null, archived: true, need: 'approval', phase: 'last', burning: false });
+    expect([glyphOf(archived), stateWords(archived)]).toEqual(['approval', 'Archived: needs your answer']);
+    const past = standing({ pty: null, live: null, status: { status: 'idle', reason: 'Not running here' }, archivedAtMs: T0 });
+    expect([past.section, past.archived, glyphOf(past), stateWords(past)]).toEqual([null, true, 'past', 'Archived: past session']);
+    // Once it works it is not.
+    expect(standing({ archivedAtMs: T0, status: { status: 'working', reason: 'Busy' } })).toMatchObject({ section: 'running', archived: false });
+  });
+
+  it('is idle while nothing has been asked of it', () => {
     expect(standing({ summary: null })).toMatchObject({ section: 'idle', ready: true, phase: 'none' });
     expect(standing({ pty: ptyInfo({ startedAtMs: T0 }) })).toMatchObject({ section: 'idle', ready: true });
     // An approval is never "ready".
@@ -79,7 +86,7 @@ describe('where a session stands', () => {
   });
 
   it('burns in the last stretch also while idle, and never once cold', () => {
-    expect(standing({ asideAtMs: T0, summary: summary({ cache: cache(2 * MIN) }) })).toMatchObject({ section: 'idle', phase: 'last', burning: true });
+    expect(standing({ status: { status: 'idle', reason: 'Open, quiet' }, summary: summary({ cache: cache(2 * MIN) }) })).toMatchObject({ section: 'idle', phase: 'last', burning: true });
     expect(waiting('a', -MIN)).toMatchObject({ phase: 'cold', remainingMs: null, fraction: 0, coldAtMs: T0 - MIN, burning: false });
     expect(waiting('a', null)).toMatchObject({ phase: 'none', burning: false });
   });
@@ -188,15 +195,15 @@ describe('the one solid fill', () => {
   });
 });
 
-describe('setting aside', () => {
+describe('archiving', () => {
   const s = summary({ lastActivityMs: T0 - MIN });
   it('lasts until the session goes on, by its process or by its transcript', () => {
-    expect(staysAside(T0, 'waiting', s, null)).toBe(true);
-    expect(staysAside(T0, 'waiting', s, { statusSinceMs: T0 - 5 })).toBe(true);
-    expect(staysAside(T0, 'working', s, null)).toBe(false);
-    expect(staysAside(T0, 'waiting', summary({ lastActivityMs: T0 + 1 }), null)).toBe(false);
-    expect(staysAside(T0, 'waiting', s, { statusSinceMs: T0 + 1 })).toBe(false);
-    expect(staysAside(T0, 'waiting', null, null)).toBe(true);
+    expect(staysArchived(T0, 'waiting', s, null)).toBe(true);
+    expect(staysArchived(T0, 'waiting', s, { statusSinceMs: T0 - 5 })).toBe(true);
+    expect(staysArchived(T0, 'working', s, null)).toBe(false);
+    expect(staysArchived(T0, 'waiting', summary({ lastActivityMs: T0 + 1 }), null)).toBe(false);
+    expect(staysArchived(T0, 'waiting', s, { statusSinceMs: T0 + 1 })).toBe(false);
+    expect(staysArchived(T0, 'waiting', null, null)).toBe(true);
   });
 });
 

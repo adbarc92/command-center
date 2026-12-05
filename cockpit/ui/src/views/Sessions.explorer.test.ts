@@ -342,7 +342,7 @@ describe('the explorer: keys', () => {
     await fireEvent.click(rowButton('past'));
     expect(stops().map((el) => el.dataset.nav)).toEqual(['s:past']);
     expect(within(row('past')).getByRole('button', { name: 'Resume Fix the login bug' }).tabIndex).toBe(0);
-    expect(within(row('live')).getByRole('button', { name: 'Set aside Add rate limiting' }).tabIndex).toBe(-1);
+    expect(within(row('live')).getByRole('button', { name: 'Archive Add rate limiting' }).tabIndex).toBe(-1);
   });
 
   it('walks everything, from what runs into the folders, and opens and closes', async () => {
@@ -403,16 +403,25 @@ describe('the explorer: keys', () => {
     expect(document.activeElement).toBe(filterBox());
   });
 
-  it('a session set aside keeps the keyboard where it goes, and can be brought back', async () => {
+  it('an archived session is listed under Archived only, folded at first, and Unarchive brings it back', async () => {
     await mountView(hosted({ a: {}, b: {} }));
-    const button = within(row('a')).getByRole('button', { name: 'Set aside Session a' });
-    button.focus();
-    await fireEvent.click(button);
-    expect(rowsIn(section('idle'))).toEqual(['a']);
-    expect(rowButton('a').textContent).toContain('set aside: your turn');
-    await waitFor(() => expect(focusedNav()).toBe('s:a'));
-    await fireEvent.click(within(row('a')).getByRole('button', { name: 'Bring back Session a' }));
+    await fireEvent.click(within(row('a')).getByRole('button', { name: 'Archive Session a' }));
+    expect(rowsIn(section('waiting'))).toEqual(['b']);
+    expect(rowsIn(screen.getByTestId('explorer'))).toEqual(['b']);
+    expect(nav('archived').textContent).toContain('Archived, 1 session');
+    await fireEvent.click(nav('archived'));
+    expect(rowsIn(screen.getByTestId('archived'))).toEqual(['a']);
+    await fireEvent.click(within(row('a')).getByRole('button', { name: 'Unarchive Session a' }));
     expect(rowsIn(section('waiting'))).toEqual(['a', 'b']);
+    expect(screen.queryByTestId('archived')).toBeNull();
+  });
+
+  it('a past session can be archived from its row, and a filter finds it under Archived', async () => {
+    await mountView();
+    await fireEvent.click(within(row('past')).getByRole('button', { name: 'Archive Fix the login bug' }));
+    expect(screen.queryByTestId('archived')).toBeNull();
+    await filter('login');
+    await waitFor(() => expect(rowsIn(screen.getByTestId('archived'))).toEqual(['past']));
   });
 
   it('Alt+Enter and Alt+click open to the side; only the key is a keyboard jump', async () => {
@@ -436,7 +445,7 @@ describe('the explorer: keys', () => {
     rowButton('past').focus();
     expect(await key('F10', { shiftKey: true })).toBe(false);
     expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Actions for Fix the login bug');
-    expect(menuLabels()).toEqual(['Open', 'Open to the side', 'Resume', 'New session in this folder']);
+    expect(menuLabels()).toEqual(['Open', 'Open to the side', 'Archive', 'Resume', 'New session in this folder']);
     await key('End');
     expect(document.activeElement!.textContent).toContain('New session in this folder');
     await key('Escape');
@@ -446,10 +455,10 @@ describe('the explorer: keys', () => {
 });
 
 describe('the explorer: menus and buttons', () => {
-  it('a running session can be set aside and ended, after a question', async () => {
+  it('a running session can be archived and ended, after a question', async () => {
     await mountView();
     await fireEvent.click(screen.getByRole('button', { name: 'More actions for Add rate limiting' }));
-    expect(menuLabels()).toEqual(['Open', 'Open to the side', 'Set aside', 'New session in this folder', 'End session…']);
+    expect(menuLabels()).toEqual(['Open', 'Open to the side', 'Archive', 'New session in this folder', 'End session…']);
     await choose('End session…');
     expect(screen.getByRole('dialog', { name: 'End this session?' }).textContent).toContain('Add rate limiting');
   });

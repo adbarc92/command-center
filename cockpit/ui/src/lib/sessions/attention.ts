@@ -34,7 +34,7 @@ export interface Standing {
   /** Why, in a few words, from `deriveStatus`. */
   reason: string;
   section: SectionId | null;
-  /** Set while the status is `waiting`, also when the session has been set aside. */
+  /** Set while the status is `waiting`, also when the session has been archived. */
   need: Need | null;
   /** True when the agent itself says it is waiting; a guess from the transcript otherwise. */
   reported: boolean;
@@ -42,7 +42,8 @@ export interface Standing {
   here: boolean;
   /** Running outside this app: read only here. */
   elsewhere: boolean;
-  aside: boolean;
+  /** Archived: in no section, and under Archived in the explorer, until it goes on or is unarchived. */
+  archived: boolean;
   /** Open here and not asked anything yet. */
   ready: boolean;
   phase: CachePhase;
@@ -72,8 +73,8 @@ export interface StandingInput {
   question?: boolean;
   status: StatusInfo;
   elsewhere: boolean;
-  /** When the operator set it aside, if it still is. */
-  asideAtMs: number | null;
+  /** When the operator archived it, if it still is. */
+  archivedAtMs: number | null;
   nowMs: number;
 }
 
@@ -111,11 +112,12 @@ export function standingOf(input: StandingInput): Standing {
   const { summary, pty, live, status, elsewhere, nowMs } = input;
   const here = !!pty?.alive;
   const need = needOf(input);
-  const aside = need !== null && input.asideAtMs !== null;
+  const archived = input.archivedAtMs !== null && status.status !== 'working';
   const ready = here && need === 'turn' && (summary === null || summary.lastActivityMs < pty!.startedAtMs);
   let section: SectionId | null;
-  if (status.status === 'working') section = 'running';
-  else if (status.status === 'waiting') section = aside || ready ? 'idle' : 'waiting';
+  if (archived) section = null;
+  else if (status.status === 'working') section = 'running';
+  else if (status.status === 'waiting') section = ready ? 'idle' : 'waiting';
   else section = here || (elsewhere && live !== null) ? 'idle' : null;
 
   const cache = cacheOf(summary?.cache ?? null, status.status === 'working', section !== null, nowMs);
@@ -128,7 +130,7 @@ export function standingOf(input: StandingInput): Standing {
     reported: live?.status === 'waiting' || live?.status === 'idle',
     here,
     elsewhere,
-    aside,
+    archived,
     ready,
     ...cache,
     ttlSeconds: summary?.cache?.ttlSeconds ?? null,
@@ -142,18 +144,18 @@ export function standingOf(input: StandingInput): Standing {
 }
 
 /**
- * Whether a session set aside at `asideAtMs` still is: not once it has gone on since, by what its
+ * Whether a session archived at `archivedAtMs` still is: not once it has gone on since, by what its
  * process reports or by what is in its transcript.
  */
-export function staysAside(
-  asideAtMs: number,
+export function staysArchived(
+  archivedAtMs: number,
   status: StatusInfo['status'],
   summary: Pick<SessionSummary, 'lastActivityMs'> | null,
   live: Pick<LiveSession, 'statusSinceMs'> | null,
 ): boolean {
   if (status === 'working') return false;
-  if (live?.statusSinceMs != null && live.statusSinceMs > asideAtMs) return false;
-  return !summary || summary.lastActivityMs <= asideAtMs;
+  if (live?.statusSinceMs != null && live.statusSinceMs > archivedAtMs) return false;
+  return !summary || summary.lastActivityMs <= archivedAtMs;
 }
 
 /**
@@ -232,7 +234,7 @@ export function solidAt(
 // ── words ────────────────────────────────────────────────────────────────────
 
 export function glyphOf(s: Standing): Glyph {
-  if (s.section === 'waiting' || s.aside) return s.need === 'approval' || s.need === 'question' ? 'approval' : 'turn';
+  if (s.section === 'waiting' || (s.archived && s.need !== null)) return s.need === 'approval' || s.need === 'question' ? 'approval' : 'turn';
   if (s.elsewhere && s.section) return 'elsewhere';
   if (s.section === 'running') return 'working';
   return s.section === 'idle' ? 'idle' : 'past';
@@ -246,7 +248,7 @@ export function stateWords(s: Standing): string {
   else if (s.need === 'approval' || s.need === 'question') words = s.reported ? 'Needs your answer' : 'May need your approval';
   else if (s.need === 'turn') words = 'Your turn';
   else words = s.section === 'idle' ? 'Idle' : 'Past session';
-  if (s.aside) words = `Set aside: ${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+  if (s.archived) words = `Archived: ${words.charAt(0).toLowerCase()}${words.slice(1)}`;
   return s.elsewhere && s.section ? `${words}, in another window` : words;
 }
 

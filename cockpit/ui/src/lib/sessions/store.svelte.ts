@@ -43,7 +43,7 @@ import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import type { SessionsApi } from './api';
-import { buildSections, solidAt, standingOf, staysAside, type Sections, type SolidPlace, type Standing } from './attention';
+import { buildSections, solidAt, standingOf, staysArchived, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
 import { ChatChannel } from './chat.svelte';
 import type { ChatEnvelope } from './chat-types';
@@ -145,8 +145,8 @@ const EARLY_EXITS_MAX = 256;
 const DEFAULT_SIZE = { cols: 100, rows: 30 };
 /** The width of a terminal column until one has been measured. */
 const DEFAULT_COLUMN_PX = 7.8;
-/** Sessions remembered as set aside. */
-const ASIDE_MAX = 200;
+/** Sessions remembered as archived. Past that, the oldest archived come back. */
+const ARCHIVED_MAX = 1000;
 /** Sessions whose view is remembered as chosen by hand. */
 const VIEWS_MAX = 200;
 /** Where the sizes of running terminals outlive a reload of the window. */
@@ -199,8 +199,8 @@ interface SessionsUiState {
   /** Folders, by project key. */
   collapsed: string[];
   collapsedSections: string[];
-  /** When each session was set aside. */
-  aside: Record<string, number>;
+  /** When each session was archived. */
+  archived: Record<string, number>;
   /** What was chosen by hand to be shown of each session. */
   views: Record<string, SessionView>;
   layout: Layout;
@@ -397,7 +397,7 @@ const isTabKey = (key: string): boolean => /^[st]:./.test(key);
 
 function asTimes(value: unknown): [string, number][] {
   if (typeof value !== 'object' || value === null) return [];
-  return Object.entries(value).filter((e): e is [string, number] => Number.isFinite(e[1])).slice(-ASIDE_MAX);
+  return Object.entries(value).filter((e): e is [string, number] => Number.isFinite(e[1])).slice(-ARCHIVED_MAX);
 }
 
 function asViews(value: unknown): [string, SessionView][] {
@@ -541,8 +541,8 @@ export class SessionsStore {
   #walk = $state.raw<Walk<HistoryFilter> | null>(null);
   #trail = $state.raw<Trail>(emptyTrail);
   #recent = $state.raw<readonly string[]>([]);
-  /** When the operator set each session aside. Some may have gone on since. */
-  #aside = $state.raw<ReadonlyMap<string, number>>(new Map());
+  /** When the operator archived each session. Some may have gone on since. */
+  #archived = $state.raw<ReadonlyMap<string, number>>(new Map());
   /** What was chosen by hand for each session, the latest choice last. */
   #views = $state.raw<ReadonlyMap<string, SessionView>>(new Map());
   /** Terminals that show themselves until the operator chooses, whatever is kept for their session. */
@@ -769,7 +769,19 @@ export class SessionsStore {
       hostedIds: this.hostedIds,
       runningIds: this.runningIds,
       listedIds: this.listedIds,
+      archivedIds: this.archivedIds,
     }),
+  );
+
+  // As text first, as `#listed` is: it is worked out with the time, and changes far less often.
+  readonly #archivedText: string = $derived.by(() =>
+    [...this.#archived.keys()].filter((id) => this.standing(id).archived).sort().join('\n'),
+  );
+  /** Sessions archived and not gone on since: under Archived in the explorer, and nowhere else there. */
+  readonly archivedIds: ReadonlySet<string> = $derived.by(() => new Set(this.#archivedText.split('\n').filter(Boolean)));
+  /** Their rows, newest first: one started here and not yet scanned has its provisional row. */
+  readonly archived: SessionSummary[] = $derived.by(() =>
+    [...this.sessions, ...this.provisional].filter((s) => this.archivedIds.has(s.id)).sort((a, b) => b.lastActivityMs - a.lastActivityMs),
   );
 
   /** What is running in each folder, by project key. Folders with nothing running are not in it. */
@@ -838,7 +850,7 @@ export class SessionsStore {
     const live = this.#liveOf(sessionId, pty);
     const summary = this.byId.get(sessionId) ?? null;
     const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live);
-    const setAside = this.#aside.get(sessionId);
+    const archivedAt = this.#archived.get(sessionId);
     const chat = this.#chatOf(sessionId);
     return standingOf({
       id: sessionId,
@@ -849,7 +861,7 @@ export class SessionsStore {
       question: chat?.channel?.pending[0]?.kind === 'question',
       status,
       elsewhere: this.runningElsewhere(sessionId),
-      asideAtMs: setAside !== undefined && staysAside(setAside, status.status, summary, live) ? setAside : null,
+      archivedAtMs: archivedAt !== undefined && staysArchived(archivedAt, status.status, summary, live) ? archivedAt : null,
       nowMs: this.now,
     });
   }
@@ -1244,7 +1256,7 @@ export class SessionsStore {
       this.#settleTurns();
       if (!this.ready) this.#settleAttached();
       this.now = this.#clock.now();
-      this.#settleAside();
+      this.#settleArchived();
       this.#lookForHandoffs();
     }
   }
@@ -1875,7 +1887,7 @@ export class SessionsStore {
     }
     const now = this.#clock.now();
     this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
-    this.#keepAside(sessionId, null);
+    this.#keepArchived(sessionId, null);
     await channel.send(text);
   }
 
@@ -2194,7 +2206,7 @@ export class SessionsStore {
       });
       for (const old of ended) void this.forget(old.ptyId);
       this.#unhide(cwd);
-      this.#keepAside(sessionId, null);
+      this.#keepArchived(sessionId, null);
       this.#openStarted(key, at);
       const refused = this.#wantsChat(profile) ? this.#chatRefusal(profile, cwd) : null;
       if (refused !== null) fail(refused);
@@ -2533,29 +2545,29 @@ export class SessionsStore {
     this.#guardArrival(null, opts.pointer ?? false);
   }
 
-  // ── setting aside ──────────────────────────────────────────────────────────
+  // ── archiving ──────────────────────────────────────────────────────────────
 
-  /** A waiting session goes to Idle, until it goes on or is brought back. */
-  setAside(sessionId: string, aside: boolean): void {
-    if (aside && this.standing(sessionId).need === null) return;
-    this.#keepAside(sessionId, aside ? this.#clock.now() : null);
+  /**
+   * An archived session is listed under Archived only, until it goes on or is unarchived. Nothing of it
+   * is deleted. One that is working cannot be.
+   */
+  setArchived(sessionId: string, archived: boolean): void {
+    if (archived && this.standing(sessionId).status === 'working') return;
+    this.#keepArchived(sessionId, archived ? this.#clock.now() : null);
   }
 
-  #keepAside(sessionId: string, atMs: number | null): void {
-    if (atMs === null && !this.#aside.has(sessionId)) return;
-    const aside = new Map(this.#aside);
-    aside.delete(sessionId);
-    if (atMs !== null) aside.set(sessionId, atMs);
-    this.#aside = new Map([...aside].slice(-ASIDE_MAX));
+  #keepArchived(sessionId: string, atMs: number | null): void {
+    if (atMs === null && !this.#archived.has(sessionId)) return;
+    const archived = new Map(this.#archived);
+    archived.delete(sessionId);
+    if (atMs !== null) archived.set(sessionId, atMs);
+    this.#archived = new Map([...archived].slice(-ARCHIVED_MAX));
     this.#persist();
   }
 
-  /** Forgets that a session was set aside once it has gone on, or its next wait would be too. */
-  #settleAside(): void {
-    for (const id of [...this.#aside.keys()]) {
-      const { need, aside, here } = this.standing(id);
-      if (!aside && (need !== null || here)) this.#keepAside(id, null);
-    }
+  /** Forgets that a session was archived once it has gone on. */
+  #settleArchived(): void {
+    for (const id of [...this.#archived.keys()]) if (!this.standing(id).archived) this.#keepArchived(id, null);
   }
 
   // ── the approval guard ─────────────────────────────────────────────────────
@@ -2704,7 +2716,7 @@ export class SessionsStore {
     if (typeof saved.explorerOpen === 'boolean') this.explorerOpen = saved.explorerOpen;
     this.collapsed = new Set(asStringArray(saved.collapsed));
     this.collapsedSections = new Set(asStringArray(saved.collapsedSections));
-    this.#aside = new Map([...asTimes(saved.aside), ...this.#aside]);
+    this.#archived = new Map([...asTimes(saved.archived), ...this.#archived]);
     const views = new Map(asViews(saved.views).slice(-VIEWS_MAX));
     // Later choices are kept for longer.
     for (const [id, view] of [...(remembered?.views ?? []), ...this.#views]) {
@@ -2743,7 +2755,7 @@ export class SessionsStore {
       explorerOpen: this.explorerOpen,
       collapsed: [...this.collapsed],
       collapsedSections: [...this.collapsedSections],
-      aside: Object.fromEntries(this.#aside),
+      archived: Object.fromEntries(this.#archived),
       views: Object.fromEntries(this.#views),
       layout: this.layout,
       openTabs: this.tabs,

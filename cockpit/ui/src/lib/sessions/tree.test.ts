@@ -158,6 +158,16 @@ describe('buildTree: what is shown by default', () => {
     expect(a).toMatchObject({ total: 12, count: 10, moreCount: 5, query: '' });
   });
 
+  it('leaves out what is archived, and a folder of nothing else unless it was added', () => {
+    const data = [...sessionsIn('C:/w/a', 3), ...sessionsIn('C:/w/gone', 2), ...sessionsIn('C:/w/kept', 1)];
+    const archivedIds = new Set(['C:/w/a#1', 'C:/w/gone#0', 'C:/w/gone#1', 'C:/w/kept#0']);
+    const tree = projectTree(data, [], [ws('C:/w/kept')], { nowMs: T0, archivedIds });
+    expect(names(tree)).toEqual(['a', 'kept']);
+    expect(tree.projects[0]).toMatchObject({ total: 2, count: 2 });
+    expect(tree.projects[0].sessions.map((s) => s.id)).toEqual(['C:/w/a#0', 'C:/w/a#2']);
+    expect(projectTree(data, [], [], { nowMs: T0, archivedIds, filter: 'task' }).projects.flatMap((p) => p.sessions.map((s) => s.id))).toEqual(['C:/w/a#0', 'C:/w/a#2']);
+  });
+
   it('renders nothing inside a collapsed project but keeps its count', () => {
     const [a] = projectTree(sessionsIn('C:/w/a', 12), [ptyInfo({ cwd: 'C:/w/a' })], [], {
       nowMs: T0,

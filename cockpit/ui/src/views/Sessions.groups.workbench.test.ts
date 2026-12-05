@@ -84,7 +84,7 @@ describe('the context strip and the seam', () => {
     expect(count.className).toContain('quiet');
     expect(seam().dataset.kind).toBe('none');
     expect(seam().querySelector('i')).toBeNull();
-    expect(strip().queryByRole('button', { name: 'Set aside' })).toBeNull();
+    expect(strip().queryByRole('button', { name: 'Archive' })).toBeNull();
   });
 
   it('dash the seam of a cold one, and say what the next message re-sends in its tooltip', async () => {
@@ -110,22 +110,22 @@ describe('the context strip and the seam', () => {
     expect(seam().dataset.kind).toBe('none');
   });
 
-  it('set a session aside and bring it back, by button and by key', async () => {
+  it('archive a session and unarchive it, by button and by key', async () => {
     await mount();
     await open('turn');
-    await click(strip().getByRole('button', { name: 'Set aside' }));
-    expect(strip().getByTestId('strip-state').textContent).toBe('Set aside: your turn');
-    await click(strip().getByRole('button', { name: 'Bring back' }));
+    await click(strip().getByRole('button', { name: 'Archive' }));
+    expect(strip().getByTestId('strip-state').textContent).toBe('Archived: your turn');
+    await click(strip().getByRole('button', { name: 'Unarchive' }));
     expect(strip().getByTestId('strip-state').textContent).toBe('Your turn');
     await chord('S', 'KeyS');
-    expect(strip().getByRole('button', { name: 'Bring back' })).toBeTruthy();
+    expect(strip().getByRole('button', { name: 'Unarchive' })).toBeTruthy();
   });
 
   it('keep every action a button with a name and a tooltip, in words that end with what they do', async () => {
     await mount();
     await open('ask');
     const names = strip().getAllByRole('button').map((b) => [b.textContent!.replace(/\s+/g, ' ').trim(), b.title]);
-    expect(names.map(([n]) => n)).toEqual(['Show conversation', 'Set aside', 'Details', 'Changes', 'End session']);
+    expect(names.map(([n]) => n)).toEqual(['Show conversation', 'Archive', 'Details', 'Changes', 'End session']);
     for (const [, title] of names) expect(title).not.toBe('');
     expect(names[2][1]).toBe(`Details (${store().prefs.chord('details')})`);
     expect(names[3][1]).toBe(`See what changed since the last commit (${store().prefs.chord('changes')})`);

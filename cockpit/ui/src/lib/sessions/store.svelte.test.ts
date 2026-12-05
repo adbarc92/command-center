@@ -311,6 +311,19 @@ describe('starting sessions', () => {
     expect(store.selectedTab).toBe(sessionTab('id-1'));
   });
 
+  it('lists a provisional row that is archived under Archived, not nowhere', async () => {
+    const { store } = setup();
+    await store.start();
+    await store.startSession({ cwd: 'C:/work/alpha', profileId: 'claude' });
+    store.setArchived('id-1', true);
+
+    expect(store.sections.idle).toEqual([]);
+    expect(store.archived.map((s) => s.id)).toEqual(['id-1']);
+    store.setArchived('id-1', false);
+    expect(store.archived).toEqual([]);
+    expect(store.sections.idle.map((s) => s.id)).toEqual(['id-1']);
+  });
+
   it('shows a provisional row until the scan returns the real summary with the same id', async () => {
     const { store, api, clock } = setup();
     await store.start();
@@ -1194,7 +1207,7 @@ describe('remembered layout', () => {
         explorerOpen: false,
         collapsed: ['c:/work/alpha'],
         collapsedSections: ['idle'],
-        aside: {},
+        archived: {},
         views: {},
         layout: { groups: [{ id: 'g1', tabs: ['s:a', 's:b'], selected: 's:a', size: 1 }], focus: 0, preview: null, split: 'auto' },
         openTabs: ['s:a', 's:b'],

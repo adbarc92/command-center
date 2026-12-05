@@ -44,8 +44,8 @@ export function sessionMenu(store: SessionsStore, id: string, handlers: RowHandl
     { label: s.elsewhere ? 'Follow (read only)' : 'Open', onselect: (e) => store.openSession(id, { pointer: byPointer(e) }) },
     { label: 'Open to the side', onselect: (e) => store.openToSide(key, { pointer: byPointer(e) }) },
   ];
-  if (s.aside) items.push({ label: 'Bring back to Waiting', onselect: () => store.setAside(id, false) });
-  else if (s.section === 'waiting') items.push({ label: 'Set aside', onselect: () => store.setAside(id, true) });
+  if (s.archived) items.push({ label: 'Unarchive', onselect: () => store.setArchived(id, false) });
+  else if (s.status !== 'working') items.push({ label: 'Archive', onselect: () => store.setArchived(id, true) });
   if (canResume(store, id)) items.push({ label: 'Resume', onselect: () => handlers.onresume(id) });
   const folder = store.folderOf(id);
   if (folder) items.push({ label: 'New session in this folder', onselect: () => handlers.onnew(folder) });

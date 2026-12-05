@@ -9,6 +9,7 @@
   import { untrack } from 'svelte';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
   import {
+    ARCHIVED_OPEN,
     countOf,
     folderBlocks,
     folderKeys,
@@ -77,21 +78,27 @@
       nowMs: store.now,
     }),
   );
+  /** Archived sessions, under the folders; while filtering, those that match, in sight. */
+  const archived = $derived({
+    sessions: words.length ? store.archived.filter((s) => store.matches(s.id, words)) : store.archived,
+    open: words.length > 0 || store.collapsedSections.has(ARCHIVED_OPEN),
+  });
   const blocks = $derived(
     folderBlocks(tree, {
       showOlder: store.showOlder,
       folded,
       inUse: (key) => store.folderLive.has(key),
       history: store.sessions.length > 0,
+      archived,
     }),
   );
   const foldersOpen = $derived(tree.filtering ? !hiddenMatches : !store.collapsedSections.has(FOLDERS_SECTION));
   const keys: string[] = $derived([...liveKeys(live), ...resumeKeys(resume), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
   const folders = $derived(tree.projects.length + tree.olderCount);
   const found = $derived(
-    (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0),
+    (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0) + (words.length ? archived.sessions.length : 0),
   );
-  const nothing = $derived(live.length === 0 && tree.projects.length === 0);
+  const nothing = $derived(live.length === 0 && tree.projects.length === 0 && archived.sessions.length === 0);
 
   $effect(() => {
     void store.filter;
