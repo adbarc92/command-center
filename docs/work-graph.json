@@ -1,0 +1,1441 @@
+{
+  "repo": "vantage",
+  "roadmap": "docs/ROADMAP.md",
+  "built_from": "83d0a86",
+  "updated": "2026-12-04",
+  "constraints": [
+    {
+      "id": "K1",
+      "rule": "The graph follows docs/ROADMAP.md on origin/main (d7a3b68) plus item O11 (graph view) from origin/docs/graph-view-brief (PR #104); newer roadmaps on other unmerged branches are not followed.",
+      "learned_from": "owner ruling 2026-12-04"
+    },
+    {
+      "id": "K2",
+      "rule": "A new Tauri command edits cockpit/ui/src-tauri/src/lib.rs: include it in writes.",
+      "learned_from": "code"
+    },
+    {
+      "id": "K3",
+      "rule": "\"cargo test (workspace)\" is the only required check on main and keeps that exact job name.",
+      "learned_from": "docs/ROADMAP.md"
+    },
+    {
+      "id": "K4",
+      "rule": "The repository is public: graph files and content from private repositories are never copied into it, its tests or fixtures.",
+      "learned_from": "docs/design/graph-view-brief.md"
+    },
+    {
+      "id": "K5",
+      "rule": "Windows, macOS and Linux are hard requirements; nothing that can act with the operator's credentials is exposed as a raw forwarded port.",
+      "learned_from": "docs/ROADMAP.md, docs/command-center-vision.md"
+    },
+    {
+      "id": "K6",
+      "rule": "Push and merge only on the owner's word.",
+      "learned_from": "docs/handoffs (2026-12-04)"
+    }
+  ],
+  "omitted": [
+    {
+      "item": "Items that exist only in roadmaps on unmerged branches (resume from handoffs, chat view and later items; one of them reuses the ID O11)",
+      "why": "owner ruling 2026-12-04: the graph follows main plus the graph-view O11"
+    },
+    {
+      "item": "6D (checkpoint hook)",
+      "why": "optional: the roadmap marks the hook optional beside shipped rule D"
+    },
+    {
+      "item": "C4 (watch, type into and take over a running agent)",
+      "why": "the roadmap says it is largely answered by hosted sessions in O1, which O2 verifies"
+    },
+    {
+      "item": "Issue #56 (design overhaul)",
+      "why": "item D is done; closing the issue is housekeeping on the owner's word"
+    },
+    {
+      "item": "Issue #54 (retire spike branches)",
+      "why": "housekeeping about removed features"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "O1",
+      "title": "First build of the session organizer",
+      "kind": "task",
+      "source": "ROADMAP.md#O1",
+      "status": "done",
+      "deps": [],
+      "done_when": "Build merged to main (#100); its acceptance is the O2 watched run",
+      "verify": "PR #100 merged 2026-11-30",
+      "undo": "wide",
+      "size": "L",
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/"
+      ]
+    },
+    {
+      "id": "G-O7",
+      "title": "Owner's word to merge the conversation view (PR #102)",
+      "kind": "gate",
+      "source": "ROADMAP.md#O7",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner says to merge PR #102, or says it goes another way",
+      "open": [
+        "Merge PR #102 (still a draft) by itself, or land it as part of the later unmerged branches stacked on it?"
+      ]
+    },
+    {
+      "id": "O7",
+      "title": "Merge the turn / conversation view (PR #102)",
+      "kind": "task",
+      "source": "ROADMAP.md#O7",
+      "status": "doing",
+      "deps": [
+        {
+          "on": "G-O7",
+          "hard": true,
+          "why": "pushes and merges happen only on the owner's word (K6)"
+        }
+      ],
+      "branch": "feat/conversation-view",
+      "writes": [
+        "cockpit/ui/src/lib/sessions/",
+        "cockpit/ui/src/lib/shell/",
+        "cockpit/ui/src/lib/preferences*",
+        "cockpit/ui/src/views/",
+        "cockpit/ui/src/App*",
+        "cockpit/ui/src/app.css*",
+        "cockpit/ui/src/main.ts",
+        "cockpit/ui/src-tauri/",
+        "docs/quickstart.md",
+        "docs/STATUS.md",
+        "docs/ROADMAP.md",
+        "docs/superpowers/specs/2026-11-30-conversation-view-design.md",
+        "docs/superpowers/plans/2026-11-30-conversation-view.md"
+      ],
+      "done_when": "PR #102 is merged into main with required checks passing, and on a main build a session can be read and answered as a conversation: closing summary most prominent, commands folded, subagent reports visible beside it",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff (PR #102 reports an independent review and green checks at its head); owner smoke: open a session with a subagent on the merged build and reply from the conversation",
+      "undo": "wide",
+      "size": "S",
+      "open": [
+        "No person has used it; is the O2 watched run its acceptance? The main roadmap still says it needs a design before any code, while the branch has it built"
+      ]
+    },
+    {
+      "id": "C8",
+      "title": "Land OS notifications when a session needs the operator",
+      "kind": "task",
+      "source": "ROADMAP.md#O3",
+      "status": "doing",
+      "deps": [
+        {
+          "on": "O1",
+          "hard": true,
+          "why": "reads the session status O1 built"
+        },
+        {
+          "on": "O7",
+          "hard": false,
+          "why": "the branch is stacked on the conversation view commits; merging after it avoids porting the notification commits onto main"
+        }
+      ],
+      "branch": "feat/daily-driver",
+      "writes": [
+        "cockpit/ui/src/App.svelte",
+        "cockpit/ui/src/App.alerts.test.ts",
+        "cockpit/ui/src/lib/shell/",
+        "cockpit/ui/src/lib/sessions/store.svelte.ts",
+        "cockpit/ui/src/lib/preferences*",
+        "cockpit/ui/src/views/",
+        "cockpit/ui/src-tauri/src/lib.rs",
+        "cockpit/ui/src-tauri/Cargo.*",
+        "cockpit/ui/src-tauri/capabilities/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "On main, a session moving to \"waiting on you\" raises an OS notification from a built app, and Settings can turn it off or limit it to the background",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; owner smoke: let a session reach an approval with the window in the background",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "feat/daily-driver also carries other unmerged work and has no PR; how is the notification part split out?",
+        "The roadmap wants one notification event model shared with R; does the branch provide it?"
+      ]
+    },
+    {
+      "id": "P-rename",
+      "title": "Rename the app to Vantage in user-visible text",
+      "kind": "task",
+      "source": "proposed",
+      "status": "doing",
+      "deps": [
+        {
+          "on": "O7",
+          "hard": false,
+          "why": "the branch contains the conversation view commits; merging after it avoids porting the rename onto main"
+        },
+        {
+          "on": "C8",
+          "hard": false,
+          "why": "both are unmerged and touch Cargo files and docs; one order avoids repeat conflicts"
+        }
+      ],
+      "branch": "feat/vantage-rename",
+      "writes": [
+        ".github/workflows/release.yml",
+        "README.md",
+        "cockpit/ui/README.md",
+        "cockpit/ui/index.html",
+        "cockpit/ui/src/app.css",
+        "cockpit/ui/src-tauri/Cargo.toml",
+        "cockpit/ui/src-tauri/tauri.conf.json",
+        "cockpit/ui/src-tauri/src/tray.rs",
+        "cockpit/ui/src-tauri/src/pty/mod.rs",
+        "docs/quickstart.md",
+        "docs/index.md",
+        "docs/STATUS.md",
+        "docs/release/"
+      ],
+      "done_when": "On main the window title, tray, installer metadata, README files and quickstart say Vantage, and a search of those files for \"Command Center\" finds only listed exceptions",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
+      "undo": "wide",
+      "size": "S",
+      "open": [
+        "The main roadmap has no rename item (STATUS lists a new name as wanted); add one?"
+      ]
+    },
+    {
+      "id": "O2-build",
+      "title": "Choose the build the watched run exercises",
+      "kind": "decision",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner names the commit or branch the person will operate",
+      "open": [
+        "Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch",
+        "Guided run against written criteria, or free use first?"
+      ]
+    },
+    {
+      "id": "O2a",
+      "title": "Re-run automated checks and the scripted run; write pass criteria",
+      "kind": "task",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2-build",
+          "hard": true,
+          "why": "the checks run against, and the criteria describe, that build"
+        },
+        {
+          "on": "O1",
+          "hard": true,
+          "why": "needs the merged first build"
+        }
+      ],
+      "writes": [
+        "docs/testing/o2-watched-run.md"
+      ],
+      "done_when": "On the chosen commit the test suites and the scripted packaged-app run have recorded results, and each watched-run step has a pass criterion written before the run",
+      "verify": "cargo test (workspace) and UI tests pass on that commit; the criteria file is dated before the first watched result",
+      "undo": "cheap",
+      "size": "M"
+    },
+    {
+      "id": "O2b",
+      "title": "Watched smoke run on Windows (a person operates an installed build)",
+      "kind": "decision",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2a",
+          "hard": true,
+          "why": "each result is recorded against a criterion written beforehand"
+        }
+      ],
+      "done_when": "Every O1 requirement and every Windows-applicable gap listed in the Smoke row has a recorded pass or fail from a person on the packaged Windows build",
+      "writes": [
+        "docs/testing/o2-windows.md"
+      ],
+      "verify": "owner smoke: the watched-run steps on Windows",
+      "open": [
+        "Will you run it, and when? It covers a real new and resumed agent session, status and cache indicators, Next/Return/held keys, tray, folder picker, quit with live sessions, installed build"
+      ]
+    },
+    {
+      "id": "O2c",
+      "title": "Fix what the Windows watched run turns up",
+      "kind": "task",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": true,
+          "why": "the defects to fix are the run's findings"
+        },
+        {
+          "on": "P-rename",
+          "hard": false,
+          "why": "shares app files with the unmerged rename"
+        },
+        {
+          "on": "C8",
+          "hard": false,
+          "why": "shares app files with the notifications branch"
+        },
+        {
+          "on": "O11a",
+          "hard": false,
+          "why": "fixes may touch any app file; the new graph module lands first"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json",
+        "docs/testing/o2-windows.md"
+      ],
+      "done_when": "Every failed Windows criterion is fixed and re-run as a pass, or recorded as deferred by the owner",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; owner smoke: re-run the failed steps",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Scope is unknown until O2b; split into one node per fix then",
+        "Known already: sessions deleted from disk stay listed until restart",
+        "Known already: item D records one defect only partly fixed (folder names cut on some rows) and ten later problems, seven of them fixed"
+      ]
+    },
+    {
+      "id": "O2d",
+      "title": "Watched smoke run on macOS and Linux",
+      "kind": "decision",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2a",
+          "hard": true,
+          "why": "records against the same written criteria"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap order: Windows first"
+        }
+      ],
+      "done_when": "The packaged app has a recorded pass or fail per criterion from a person on macOS and on Linux",
+      "writes": [
+        "docs/testing/o2-macos-linux.md"
+      ],
+      "verify": "owner smoke: the watched-run steps on each OS",
+      "open": [
+        "Are macOS and Linux machines available, and when?"
+      ]
+    },
+    {
+      "id": "O2e",
+      "title": "Fix what the macOS and Linux runs turn up",
+      "kind": "task",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2d",
+          "hard": true,
+          "why": "the defects to fix are those runs' findings"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "shared code; Windows fixes land first"
+        },
+        {
+          "on": "O11c",
+          "hard": false,
+          "why": "shares app files with the graph pane"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json",
+        "docs/testing/o2-macos-linux.md"
+      ],
+      "done_when": "Every failed macOS or Linux criterion is fixed and re-run as a pass, or recorded as deferred by the owner",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; owner smoke: re-run the failed steps",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Scope is unknown until O2d"
+      ]
+    },
+    {
+      "id": "O2f",
+      "title": "README screenshot of the new interface",
+      "kind": "task",
+      "source": "ROADMAP.md#O2",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "the roadmap suggests taking it during the run"
+        },
+        {
+          "on": "P-rename",
+          "hard": false,
+          "why": "the picture should show the current name; both edit README.md"
+        }
+      ],
+      "issue": 59,
+      "writes": [
+        "README.md",
+        "docs/assets/"
+      ],
+      "done_when": "README shows a screenshot of the current interface with no private project names or paths in it",
+      "verify": "owner smoke: view the rendered README and inspect the image",
+      "undo": "cheap",
+      "size": "S"
+    },
+    {
+      "id": "O11a",
+      "title": "Graph view: sample graph file, parser and node-state rules",
+      "kind": "task",
+      "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
+      "status": "todo",
+      "deps": [],
+      "writes": [
+        "cockpit/ui/src/lib/graph/parse*",
+        "cockpit/ui/src/lib/graph/state*",
+        "docs/design/graph-sample*"
+      ],
+      "done_when": "A hand-written sample graph of this repository's roadmap is committed, and tests show the parser reading it and the rules deciding passed, running, ready, blocked, failed and waiting-on-a-person",
+      "verify": "UI tests (vitest) for the parser and state rules pass in CI",
+      "undo": "cheap",
+      "size": "M",
+      "open": [
+        "The graph format spec is being written separately; until it lands the brief says keep the sample minimal and isolate the parser",
+        "Is docs/work-graph.json (this graph) meant to be the sample, or is a separate file written in the coming format?"
+      ]
+    },
+    {
+      "id": "O11b",
+      "title": "Graph view: read-only right-hand pane from the file on disk",
+      "kind": "task",
+      "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O11a",
+          "hard": true,
+          "why": "renders the parsed graph and its node states"
+        },
+        {
+          "on": "O7",
+          "hard": false,
+          "why": "the pane sits beside the conversation, and PR #102 rewrites the same layout"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "STATUS: what the trial breaks is fixed before new features"
+        },
+        {
+          "on": "C8",
+          "hard": false,
+          "why": "both edit lib.rs and the shell"
+        },
+        {
+          "on": "P-rename",
+          "hard": false,
+          "why": "both edit app.css and Rust files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "The app shows the sample graph in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that reads a changed file and sees the change",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Does the sidebar project-to-graph selector belong in the prototype? The roadmap item names it; the brief's done-when does not",
+        "Which base branch: main or the conversation view?"
+      ]
+    },
+    {
+      "id": "O11c",
+      "title": "Graph view: selecting a node opens its session in the conversation",
+      "kind": "task",
+      "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O11b",
+          "hard": true,
+          "why": "selection happens in the pane O11b creates"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/graph/",
+        "cockpit/ui/src/views/Sessions.svelte",
+        "cockpit/ui/src/lib/sessions/store.svelte.ts"
+      ],
+      "done_when": "Clicking a sample node that names a session opens that session in the conversation area; a node without one opens nothing",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for both cases",
+      "undo": "wide",
+      "size": "S"
+    },
+    {
+      "id": "O11-trial",
+      "title": "Owner uses the graph prototype once and says what to change",
+      "kind": "decision",
+      "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O11c",
+          "hard": true,
+          "why": "the done-when needs a working prototype to use"
+        }
+      ],
+      "done_when": "The owner has used the prototype and recorded the changes wanted",
+      "verify": "owner smoke: open the sample graph beside a conversation, select a node, edit the file, reload",
+      "open": [
+        "What should change? How is ready work handed to agents, and where does a person's gate show?",
+        "Does graph orchestration stay in this app or become a separate tool?"
+      ]
+    },
+    {
+      "id": "C7a",
+      "title": "Plan-usage panel: find and specify the data source",
+      "kind": "task",
+      "source": "ROADMAP.md#O3",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 comes before everything later in the build order"
+        }
+      ],
+      "writes": [
+        "docs/superpowers/specs/plan-usage-design.md"
+      ],
+      "done_when": "A spec names where the 5-hour, daily and weekly figures and resets come from, what access it needs, and how the 80% warning is shown",
+      "verify": "owner smoke: read the spec and confirm it answers where the figures come from and what must be read",
+      "undo": "cheap",
+      "size": "M",
+      "open": [
+        "If the source needs a credential or token, add an owner gate before C7b"
+      ]
+    },
+    {
+      "id": "C7b",
+      "title": "Plan-usage panel: build it",
+      "kind": "task",
+      "source": "ROADMAP.md#O3",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "C7a",
+          "hard": true,
+          "why": "implements the data source the spec names"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "O2e",
+          "hard": false,
+          "why": "shares app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "The app shows the plan windows with reset times and burn, and warns at 80% in a test with fixture figures",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "O4a",
+      "title": "Session daemon: brainstorm and spec",
+      "kind": "task",
+      "source": "ROADMAP.md#O4",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "C8",
+          "hard": false,
+          "why": "build order: O3 before O4"
+        }
+      ],
+      "writes": [
+        "docs/superpowers/specs/session-daemon-design.md"
+      ],
+      "done_when": "A spec says which process owns the terminals, how the app reconnects, who may connect, and how it works on Windows, macOS and Linux",
+      "verify": "owner smoke: read the spec and confirm it answers ownership, reconnection, access control and all three OSes",
+      "undo": "cheap",
+      "size": "M"
+    },
+    {
+      "id": "G-O4",
+      "title": "Owner's go-ahead for the session daemon design",
+      "kind": "gate",
+      "source": "ROADMAP.md#O4",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O4a",
+          "hard": true,
+          "why": "the approval is of that spec"
+        }
+      ],
+      "done_when": "The owner approves the spec, including who may connect to a process that can type into sessions",
+      "open": [
+        "Approve the daemon design and its access control?"
+      ]
+    },
+    {
+      "id": "O4b",
+      "title": "Session daemon: build it",
+      "kind": "task",
+      "source": "ROADMAP.md#O4",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-O4",
+          "hard": true,
+          "why": "security-sensitive: a background process that holds live sessions"
+        },
+        {
+          "on": "O4a",
+          "hard": true,
+          "why": "implements the spec"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "C7b",
+          "hard": false,
+          "why": "build order; shares app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "Quitting and restarting the app leaves a hosted session running and reattached with its output, on all three OSes",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; an automated restart-and-reattach test; owner smoke: quit mid-session and reopen",
+      "undo": "wide",
+      "size": "L",
+      "open": [
+        "Split into PR-sized nodes once the spec exists"
+      ]
+    },
+    {
+      "id": "O5a",
+      "title": "External-source contract: brainstorm and spec",
+      "kind": "task",
+      "source": "ROADMAP.md#O5",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: can be specified once the session model has settled"
+        },
+        {
+          "on": "O4a",
+          "hard": false,
+          "why": "build order: O4 before O5"
+        }
+      ],
+      "writes": [
+        "docs/superpowers/specs/external-source-design.md"
+      ],
+      "done_when": "A spec answers what an external item carries, how a source is found and switched on or off, and whether the operator can act on an item",
+      "verify": "owner smoke: read the spec and confirm it answers all three open questions",
+      "undo": "cheap",
+      "size": "M",
+      "open": [
+        "Can the operator act on an external item, or only see it?",
+        "Does this contract relate to the graph file format of O11?"
+      ]
+    },
+    {
+      "id": "O5b",
+      "title": "External-source contract: implement and document",
+      "kind": "task",
+      "source": "ROADMAP.md#O5",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O5a",
+          "hard": true,
+          "why": "implements the contract the spec defines"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "O4b",
+          "hard": false,
+          "why": "build order; shares app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "docs/external-sources*.md",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "A fixture source outside the app appears in the sidebar through the documented contract and can be turned off",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test using the fixture source",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "If a source can act or run code, add an owner gate"
+      ]
+    },
+    {
+      "id": "O6a",
+      "title": "Antigravity: find what session history it keeps and whether it can be read",
+      "kind": "task",
+      "source": "ROADMAP.md#O6",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O5a",
+          "hard": false,
+          "why": "roadmap: O6 comes after O5"
+        }
+      ],
+      "writes": [
+        "docs/superpowers/specs/antigravity-sessions-design.md"
+      ],
+      "done_when": "A note states where Antigravity stores sessions, their format and whether they can be read, with no private content copied in",
+      "verify": "owner smoke: compare the note against one real Antigravity session on disk",
+      "undo": "cheap",
+      "size": "S"
+    },
+    {
+      "id": "O6b",
+      "title": "Antigravity session source and launch profile",
+      "kind": "task",
+      "source": "ROADMAP.md#O6",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O6a",
+          "hard": true,
+          "why": "the reader is written to the format the probe finds"
+        },
+        {
+          "on": "O2b",
+          "hard": true,
+          "why": "roadmap: a new session source waits until the source interface has been through O2"
+        },
+        {
+          "on": "O5b",
+          "hard": false,
+          "why": "build order; shares app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "Antigravity sessions from synthetic fixtures are listed beside Claude sessions with no context shared between them, and one can be launched from a profile",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; tests with synthetic fixtures",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Moot if O6a finds the history unreadable; the launch profile alone can be added at any time"
+      ]
+    },
+    {
+      "id": "R-spec",
+      "title": "Remote Control: brainstorm and spec",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O4a",
+          "hard": false,
+          "why": "R is expected to rest on the daemon; the R spec confirms or rejects that"
+        },
+        {
+          "on": "C8",
+          "hard": false,
+          "why": "phone push shares the notification event model"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "build order: R is last"
+        }
+      ],
+      "issue": 57,
+      "writes": [
+        "docs/superpowers/specs/remote-control-design.md"
+      ],
+      "done_when": "A spec fixes transport, UI shell, authentication, permitted remote actions and push, and says whether R depends on O4",
+      "verify": "owner smoke: read the spec and confirm it answers every open design question under R",
+      "undo": "cheap",
+      "size": "M",
+      "open": [
+        "Issue #57 still describes the removed engine; rewrite or close it?"
+      ]
+    },
+    {
+      "id": "G-R",
+      "title": "Owner's go-ahead for the Remote Control design",
+      "kind": "gate",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R-spec",
+          "hard": true,
+          "why": "the approval is of that spec"
+        }
+      ],
+      "done_when": "The owner approves the remote access and authentication design",
+      "open": [
+        "Approve remote access as specified?"
+      ]
+    },
+    {
+      "id": "R-build",
+      "title": "Remote Control: build it",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-R",
+          "hard": true,
+          "why": "security-sensitive: remote access to sessions"
+        },
+        {
+          "on": "R-spec",
+          "hard": true,
+          "why": "implements the spec"
+        },
+        {
+          "on": "O4b",
+          "hard": false,
+          "why": "expected dependency; the spec may reject it"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "build order: R is last; shares app files"
+        },
+        {
+          "on": "O10",
+          "hard": false,
+          "why": "build order: R is last; shares app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "outside:remote access endpoint",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "From a second device a paired user sees which sessions wait and can do only the permitted actions; an unpaired one is refused",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; automated tests that unauthenticated access is refused; owner smoke from a phone",
+      "undo": "wide",
+      "size": "L",
+      "open": [
+        "Split into PR-sized nodes once the spec exists"
+      ]
+    },
+    {
+      "id": "O8-q",
+      "title": "Metrics and benchmarks: settle the questions they answer",
+      "kind": "decision",
+      "source": "ROADMAP.md#O8",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner lists the questions the metrics and benchmarks must answer",
+      "open": [
+        "Which questions should it answer?"
+      ]
+    },
+    {
+      "id": "O8a",
+      "title": "Metrics view over saved transcripts",
+      "kind": "task",
+      "source": "ROADMAP.md#O8",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O8-q",
+          "hard": true,
+          "why": "which figures to compute is not settled"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "one order for shared app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "A view shows the chosen per-session and per-model figures, matching hand-computed values on fixture transcripts",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Needs a short design first if the questions are broad"
+      ]
+    },
+    {
+      "id": "O8b",
+      "title": "Benchmark runner that asks before spending",
+      "kind": "task",
+      "source": "ROADMAP.md#O8",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O8-q",
+          "hard": true,
+          "why": "what a benchmark measures is not settled"
+        },
+        {
+          "on": "O8a",
+          "hard": true,
+          "why": "reports results through the metrics view"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "A test shows a benchmark cannot start an agent until the operator confirms, and its results appear in the metrics view",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "O9a",
+      "title": "Model providers: design settings and key storage",
+      "kind": "task",
+      "source": "ROADMAP.md#O9",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O6a",
+          "hard": false,
+          "why": "relates to O6: knowing the other tool informs the matrix"
+        }
+      ],
+      "writes": [
+        "docs/superpowers/specs/model-providers-design.md"
+      ],
+      "done_when": "A spec says where keys are kept (not config.json), which agents work with which providers, local ones included, and how a launch profile applies them",
+      "verify": "owner smoke: read the spec and confirm it answers key storage and the agent/provider matrix",
+      "undo": "cheap",
+      "size": "M"
+    },
+    {
+      "id": "G-O9",
+      "title": "Owner's go-ahead for provider key handling",
+      "kind": "gate",
+      "source": "ROADMAP.md#O9",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O9a",
+          "hard": true,
+          "why": "the approval is of that design"
+        }
+      ],
+      "done_when": "The owner approves where and how keys are stored",
+      "open": [
+        "Approve the key storage design?"
+      ]
+    },
+    {
+      "id": "O9b",
+      "title": "Model providers: build the settings",
+      "kind": "task",
+      "source": "ROADMAP.md#O9",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-O9",
+          "hard": true,
+          "why": "security-sensitive: secrets"
+        },
+        {
+          "on": "O9a",
+          "hard": true,
+          "why": "implements the spec"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "one order for shared app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "A configured provider, hosted or local, takes effect on a launched agent, and no key appears in config.json or logs",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that scans written config and logs for the key",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "O10-q",
+      "title": "Session hooks: choose which to build in",
+      "kind": "decision",
+      "source": "ROADMAP.md#O10",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner names the hooks still wanted and says whether the app reports a failing hook",
+      "open": [
+        "Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?"
+      ]
+    },
+    {
+      "id": "O10",
+      "title": "Build the chosen session hooks into the system",
+      "kind": "task",
+      "source": "ROADMAP.md#O10",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O10-q",
+          "hard": true,
+          "why": "which hooks to build in is the ruling"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "O9b",
+          "hard": false,
+          "why": "one order for shared app files"
+        },
+        {
+          "on": "S3",
+          "hard": false,
+          "why": "both edit tools/context-offload/"
+        },
+        {
+          "on": "S6B",
+          "hard": false,
+          "why": "both change user settings"
+        },
+        {
+          "on": "HB-pub",
+          "hard": false,
+          "why": "both edit the session-state plugin"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "plugins/session-state/",
+        "tools/",
+        "~/.claude/settings.json",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "On a clean user profile the chosen hooks run without hand-edited settings, and a deliberately broken one is reported if that was chosen",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; plugin tests; owner smoke on one machine",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Needs a design first; split app and plugin parts then"
+      ]
+    },
+    {
+      "id": "S2",
+      "title": "Swarm Handoff: say what remains beyond the skill form",
+      "kind": "decision",
+      "source": "ROADMAP.md#2-swarm-handoff",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner closes item 2 or states its remaining done-when",
+      "open": [
+        "The skill form exists and the engine form moved away; is anything left to build here?"
+      ]
+    },
+    {
+      "id": "S3-conn",
+      "title": "claude.ai connector reliably available",
+      "kind": "external",
+      "source": "ROADMAP.md#3-dual-tier-context-offload",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner states a reliability test for the claude.ai connector from Claude Code and it passes",
+      "open": [
+        "What counts as reliable enough, and who checks?"
+      ]
+    },
+    {
+      "id": "G-S3",
+      "title": "Owner's go-ahead to sync repository documents through the claude.ai connector",
+      "kind": "gate",
+      "source": "ROADMAP.md#3-dual-tier-context-offload",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner approves which documents are sent and how the connector is authenticated",
+      "open": [
+        "Approve sending repository documents to a claude.ai project over the authenticated connector?"
+      ]
+    },
+    {
+      "id": "S3",
+      "title": "Context offload Tier 2: project knowledge synced from the repo",
+      "kind": "task",
+      "source": "ROADMAP.md#3-dual-tier-context-offload",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "S3-conn",
+          "hard": true,
+          "why": "the tier is bridged through that connector"
+        },
+        {
+          "on": "G-S3",
+          "hard": true,
+          "why": "security-sensitive: an authenticated connector sends documents outside"
+        }
+      ],
+      "writes": [
+        "tools/context-offload/",
+        "docs/playbooks/context-offload.md",
+        "outside:claude.ai project knowledge"
+      ],
+      "done_when": "Repo documents reach the claude.ai project one way from git and can be retrieved; with the connector absent a session falls back to Tier 1 without blocking",
+      "verify": "tests for the fallback; fresh-context review; owner smoke: retrieve one synced document",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Which documents are synced first?"
+      ]
+    },
+    {
+      "id": "S6E",
+      "title": "Budget rule 6E: confirm cache-window pacing is done",
+      "kind": "decision",
+      "source": "ROADMAP.md#6-proactive-budget-discipline",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner marks 6E done or states what remains",
+      "open": [
+        "tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?"
+      ]
+    },
+    {
+      "id": "S6B-ext",
+      "title": "ContextCurator ships its API",
+      "kind": "external",
+      "source": "ROADMAP.md#6-proactive-budget-discipline",
+      "status": "todo",
+      "deps": [],
+      "done_when": "A released ContextCurator API offering evict and pin exists"
+    },
+    {
+      "id": "S6B",
+      "title": "Budget rule 6B: integrate ContextCurator evict/pin",
+      "kind": "task",
+      "source": "ROADMAP.md#6-proactive-budget-discipline",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "S6B-ext",
+          "hard": true,
+          "why": "integrates that API"
+        },
+        {
+          "on": "S3",
+          "hard": false,
+          "why": "item 6B feeds item 3"
+        }
+      ],
+      "writes": [
+        "docs/playbooks/budget-discipline.md",
+        "~/.claude/settings.json"
+      ],
+      "done_when": "In a session, a large stale tool result is evicted and a pinned fact survives, and the rule is written in the playbook",
+      "verify": "a scripted session shows eviction and pin; fresh-context review of the playbook change",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "G-HB",
+      "title": "Owner's go-ahead to publish a session-state plugin release",
+      "kind": "gate",
+      "source": "ROADMAP.md#hardening-backlog",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner says to release, and names the version",
+      "open": [
+        "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?"
+      ]
+    },
+    {
+      "id": "HB-pub",
+      "title": "Publish a session-state plugin release containing H1-H4",
+      "kind": "task",
+      "source": "ROADMAP.md#hardening-backlog",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-HB",
+          "hard": true,
+          "why": "a published release cannot be reliably withdrawn"
+        }
+      ],
+      "writes": [
+        "plugins/session-state/.claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json"
+      ],
+      "done_when": "main carries a plugin version above 0.1.0 in both manifests, the released tree includes the H1-H4 fixes (PR #31 and #34), and it installs from the marketplace",
+      "verify": "plugin tests pass; both manifests show the same version",
+      "undo": "hard",
+      "size": "S"
+    },
+    {
+      "id": "HB-inst",
+      "title": "Reinstall the released plugin on the owner's machine",
+      "kind": "task",
+      "source": "ROADMAP.md#hardening-backlog",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "HB-pub",
+          "hard": true,
+          "why": "installs the released version"
+        }
+      ],
+      "writes": [
+        "outside:installed session-state plugin"
+      ],
+      "done_when": "The installed plugin reports the new version and a new session surfaces saved state",
+      "verify": "the plugin cache lists the new version; fresh-context check of one session start",
+      "undo": "wide",
+      "size": "S"
+    },
+    {
+      "id": "Certs",
+      "title": "Obtain code-signing certificates and set the signing secrets",
+      "kind": "decision",
+      "source": "ROADMAP.md#requires-your-attention",
+      "status": "todo",
+      "deps": [],
+      "issue": 58,
+      "done_when": "Apple Developer ID and Windows Authenticode credentials exist and are set under the secret names in docs/release/signing-and-updates.md",
+      "open": [
+        "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)"
+      ]
+    },
+    {
+      "id": "G-release",
+      "title": "Owner's go-ahead for the first public signed release",
+      "kind": "gate",
+      "source": "ROADMAP.md#requires-your-attention",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": true,
+          "why": "a first release means O1 and D verified by O2 on Windows"
+        },
+        {
+          "on": "O2d",
+          "hard": true,
+          "why": "and on macOS and Linux"
+        },
+        {
+          "on": "Certs",
+          "hard": true,
+          "why": "there is nothing signed to approve without them"
+        },
+        {
+          "on": "O2c",
+          "hard": true,
+          "why": "the release needs O1 and D verified by O2: each Windows failure fixed or deferred by the owner"
+        },
+        {
+          "on": "O2e",
+          "hard": true,
+          "why": "the same for the macOS and Linux failures"
+        }
+      ],
+      "issue": 58,
+      "done_when": "The owner says to tag the first release",
+      "open": [
+        "Release now, and at which version?"
+      ]
+    },
+    {
+      "id": "P-release",
+      "title": "Run the first signed cross-platform release",
+      "kind": "task",
+      "source": "proposed",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-release",
+          "hard": true,
+          "why": "publishing cannot be undone"
+        },
+        {
+          "on": "Certs",
+          "hard": true,
+          "why": "release.yml consumes the secrets"
+        },
+        {
+          "on": "P-rename",
+          "hard": false,
+          "why": "the first release should carry the final name"
+        },
+        {
+          "on": "History",
+          "hard": false,
+          "why": "rewriting before the first tag avoids moving published release tags"
+        }
+      ],
+      "issue": 58,
+      "writes": [
+        ".github/workflows/release.yml",
+        "outside:GitHub release"
+      ],
+      "done_when": "A tagged release holds signed Windows and notarized macOS installers plus Linux bundles, and the Windows and macOS ones install without a signing block",
+      "verify": "release workflow green; signature checks on the artifacts; owner smoke: install each",
+      "undo": "hard",
+      "size": "M",
+      "open": [
+        "The roadmap names this run in the Certs row but gives it no item; add one?",
+        "Is the auto-updater in or out of the first release? Config changes it needs would be a separate task"
+      ]
+    },
+    {
+      "id": "G-history",
+      "title": "Owner's explicit go-ahead for the one-time history rewrite",
+      "kind": "gate",
+      "source": "ROADMAP.md#requires-your-attention",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner explicitly says to rewrite, with no other branches open, and states what is to be removed and how to check that it is gone",
+      "open": [
+        "Run the rewrite at all, and after which branches close?"
+      ]
+    },
+    {
+      "id": "History",
+      "title": "One-time rewrite of the repository's git history",
+      "kind": "task",
+      "source": "ROADMAP.md#requires-your-attention",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-history",
+          "hard": true,
+          "why": "roadmap: only on the owner's explicit go-ahead; it force-pushes main"
+        },
+        {
+          "on": "O7",
+          "hard": true,
+          "why": "a rewrite invalidates open branches such as PR #102"
+        },
+        {
+          "on": "C8",
+          "hard": true,
+          "why": "a rewrite invalidates its open branch"
+        },
+        {
+          "on": "P-rename",
+          "hard": true,
+          "why": "a rewrite invalidates its open branch"
+        }
+      ],
+      "writes": [
+        "outside:git history"
+      ],
+      "done_when": "main is rewritten and force-pushed, the check stated at G-history finds nothing, a fresh clone builds, and branch protection is restored",
+      "verify": "a fresh clone passes cargo test (workspace) and UI tests; the check stated at G-history",
+      "undo": "hard",
+      "size": "M",
+      "open": [
+        "Other unmerged branches and PR #104 must also be closed or merged first"
+      ]
+    },
+    {
+      "id": "P-gc",
+      "title": "Ask GitHub Support to garbage-collect unreachable objects (#52)",
+      "kind": "decision",
+      "source": "proposed",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "History",
+          "hard": false,
+          "why": "a rewrite leaves more unreachable objects; one request could cover both"
+        }
+      ],
+      "issue": 52,
+      "done_when": "The support ticket is answered and the objects named in #52 are no longer served",
+      "open": [
+        "File the ticket now, or together with the history rewrite?"
+      ]
+    }
+  ]
+}

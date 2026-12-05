@@ -1,0 +1,37 @@
+# The graph view sits to the right of the conversation, with the project and graph selector in the left sidebar
+
+## Current state
+
+Status: decided 2026-12-04; not yet implemented. Brief: [`../design/graph-view-brief.md`](../design/graph-view-brief.md).
+
+**Decision:** Vantage shows a project's work graph in a third pane on the right. The conversation stays in the
+centre as the main surface, and the left sidebar selects the project and its graph. Selecting a node opens that
+node's agent session in the conversation. The first step is a prototype ("play around with this and see what
+happens"), worked on in this repository by a dedicated agent.
+
+**Open questions:**
+
+- The format and location of a repository's graph file (raised 2026-12-04).
+- Whether graph orchestration should later be a separate tool (raised 2026-12-04).
+
+## History
+
+### 2026-12-04 — raised: Vantage as an orchestration harness
+
+- Who: the owner decided the direction, in a planning session outside this repository.
+- What: managing a work graph and distributing its work belong in the orchestration layer, and Vantage is
+  that tool. The graph itself lives in each repository, because that is where its state can be tracked.
+- Evidence: the owner's words: "I think managing the graph and distributing work should be managed at the
+  harness (or orchestration layer). That's what this tool is really intended to be--a custom orchestration
+  harness. But the graph, itself, needs to be part of the repository." And: "I think we can have it do both:
+  a graph view off to the right, and the current agent conversation on the left, and the project/graph
+  selector on the left side bar."
+
+### 2026-12-04 — options: three layouts
+
+- Who: a Claude Code session proposed three layouts as mockups; the owner decided.
+- What: (1) three panes as the owner described, recommended; (2) the graph as the main canvas with the
+  conversation in a right-hand drawer; (3) Conversation and Graph as tabs. The owner picked (1).
+- Evidence: the owner's notes on the choice: "This is a good start. Let's play around with this and see what
+  happens. However, we're going to summarize this idea and save it to the Vantage repository so a dedicated
+  agent can work on it there."
