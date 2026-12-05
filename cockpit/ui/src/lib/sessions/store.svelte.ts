@@ -2131,6 +2131,11 @@ export class SessionsStore {
     this.changes = null;
   }
 
+  /** The work graph of the repository `folder` is in. Never asks: a network folder must have been agreed to. */
+  readWorkGraph(folder: string): ReturnType<SessionsApi['workGraphRead']> {
+    return this.#mayLookIn(folder) ? this.api.workGraphRead(folder) : Promise.reject(new Error(NOT_AGREED));
+  }
+
   /** What git says has changed in `folder`. Never asks: a network folder must have been agreed to. */
   readChanges(folder: string): Promise<GitChanges> {
     return this.#mayLookIn(folder) ? this.api.gitChanges(folder) : Promise.reject(new Error(NOT_AGREED));

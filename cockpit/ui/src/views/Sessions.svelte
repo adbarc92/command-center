@@ -137,7 +137,7 @@
   // ── the graph pane: the work graph of the repository the session in front runs in ──────────
   // svelte-ignore state_referenced_locally
   const graphLayout = new GraphPaneLayout(config ?? appConfig);
-  const graphView = new WorkGraphView((folder) => store?.api.workGraphRead(folder) ?? Promise.resolve(null));
+  const graphView = new WorkGraphView((folder) => store?.readWorkGraph(folder) ?? Promise.resolve(null));
   const graphFolder = $derived(store?.selectedTab ? normalizePath(store.folderOfTab(store.selectedTab)) : '');
   $effect(() => {
     const folder = graphFolder;
@@ -146,7 +146,7 @@
     });
   });
 
-  const asking = $derived(!!confirmEnd ||!!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
+  const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
   $effect(() => {
     workbench.asking = asking;
   });
