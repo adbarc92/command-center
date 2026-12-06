@@ -534,9 +534,7 @@
       if (!folds.has(key)) autoOpen.add(key);
       folds.add(key);
     }
-    const all = units();
-    shown = partsShown(all, shown, sizes, at.shown);
-    sizes = Object.fromEntries(all.map(({ key, size }) => [key, size]));
+    fitParts();
     await tick();
     if (gone || !scroller) return;
     if (broken.size > 0) {
@@ -563,6 +561,13 @@
       if (kept) scroller.scrollTop += now.get(kept.key)!.getBoundingClientRect().top - kept.top;
     }
     notePlace();
+  }
+
+  /** How many parts of each open turn and fold to show, now that they may have grown. */
+  function fitParts() {
+    const all = units();
+    shown = partsShown(all, shown, sizes, at.shown);
+    sizes = Object.fromEntries(all.map(({ key, size }) => [key, size]));
   }
 
   function open(key: string) {
@@ -757,6 +762,8 @@
     untrack(() => {
       if (!talk || showing) return;
       const from = following ? spotNow() : null;
+      // What it adds to a turn or a fold is shown with what was there, as a read's is.
+      fitParts();
       void tick().then(() => {
         if (gone) return;
         if (from !== null) land();
