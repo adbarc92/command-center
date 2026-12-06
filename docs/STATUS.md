@@ -17,21 +17,30 @@ are frozen history). The front-matter above was read by the Projects board, whic
 ## State summary
 
 - **Updated:** 2026-12-06
-- **Branch:** `docs/overnight-results`
-- **Focus:** The overnight run: 10 PRs merged by agents with 0 owner interruptions; the owner's decisions are next
+- **Branch:** `docs/fanout-2026-12-06`
+- **Focus:** The day's fan-out: the ready set (O2a, O9a) plus two specs pulled ahead (O4a, O5a); the watched run (O2b) is next
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main now (overnight):** #119 latest brief under Ready to resume; #120 O23 icon options; #121 O6a and C7a research; #124 O13b steering design; #126 O17a spawn-into-tabs design; #125 review advisories; #122 chat-view quirks; #123 graph-pane advisories; #132 chat-view follow-ups; #133 chat profiles kept, folds kept open, nothing started after stop (`33a0b80`). Also #128-#131 (graph statuses, probe recordings, branch history, C5 options). #127 (decisions 0006-0009).
-- **Daily copy:** still the build from `b7c54cc`; none of tonight's fixes are in it. Rebuild once the owner has quit it.
-- **Overnight result:** 10 merged, 0 owner interruptions. Neon caught 5 blockers, a Claude reviewer 1 more. Run log: [`runs/2026-12-06-overnight.md`](runs/2026-12-06-overnight.md).
+- **On main now:** #127 decisions 0006-0009 (`a3b82f8`); #135 O5a external-source spec; #136 O2a checks re-run on `a3b82f8` and the watched run's pass criteria ([`testing/o2-watched-run.md`](testing/o2-watched-run.md)). Overnight before that: #119-#126, #128-#134.
+- **Open, waiting for the owner to merge (security designs, decision 0008):** #137 O9a model providers and key storage; #138 O4a session daemon. Each has had a fresh-context review with no blockers and its advisories applied. Approving the design is the gate (G-O9, G-O4), not the merge.
+- **Checks on `a3b82f8`:** UI vitest 2360/2360, agent-host 30/30, `cargo test` 348 passed (4 ignored on purpose), `npm run check` and `cargo fmt --check` clean; the scripted run's 15 phases passed on the hidden desktop.
+- **Daily copy:** still the build from `b7c54cc`. Rebuild from `main` once the owner has quit it; O2a's step P1 rebuilds it for the watched run.
 - **Rulings 2026-12-05:** history rewrite then a GitHub Support request (0006), certificates after the watched smoke run and plugin 0.2.0 (0007), and the owner's approval of each security spec (0008) are decided; eight low-stakes questions took the recommended option, proposed-applied (0009). Ready for the owner's go: the history rewrite and force-push, the Support request, the certificate purchases, the first release tag (version not named), the plugin 0.2.0 release.
-- **Known gaps:** code signing and the first signed release (#58); repository clean-up (#52); on #123, dragging one divider also saves the other pane's squeezed width (owner question); no graph node has a `session` field yet, so selecting a node opens nothing until C5 is ruled and one is added.
+- **Known gaps:** code signing and the first signed release (#58); repository clean-up (#52); on #123, dragging one divider also saves the other pane's squeezed width (owner question); no graph node has a `session` field yet, so selecting a node opens nothing until C5 is ruled and one is added; "Error removing system tray icon" printed three times on a hidden-desktop run (O2a); `config_set` saves whatever launch profiles the page sends, programs included (noted by O5a); request types that carry env derive `Debug` (noted by O9a).
 - **Next steps:**
-  1. The owner rules on the waiting decisions, in the handoff's order: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55.
-  2. Rebuild the daily copy from a worktree of main once the owner has quit it.
-  3. O11-trial: the owner uses the graph view once.
-- **Open questions:** the decisions in step 1; groups B and C of the project-mode design.
+  1. O2b: the owner runs the watched run against [`testing/o2-watched-run.md`](testing/o2-watched-run.md) (answer its 6 questions first).
+  2. The owner rules on the waiting decisions: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55; then O5a's 8 questions, and G-O9 (#137) and G-O4 (#138).
+  3. Rebuild the daily copy from a worktree of main once the owner has quit it; O11-trial.
+- **Open questions:** the decisions in step 2; groups B and C of the project-mode design.
 
 ## Session log
+
+### 2026-12-06 — Fan-out by the work graph
+- **Branch:** `docs/fanout-2026-12-06`
+- Owner: "Today, we are fanning out agents according to the work graph."
+- #127 landed first (main merged in, a reviewer found no blockers, 3 advisories fixed). The ready set was then O2a and O9a; O4a and O5a (cheap specs whose dependencies are only soft) were pulled ahead, as O6a and C7a were overnight.
+- Four lanes, each a worktree from `a3b82f8`; workers opened PRs and never merged. Every PR had a fresh-context Claude review: 0 blockers in 4. Advisories went back to the workers on #136, #137 and #138 and to the orchestrator on #135.
+- Merged by agents: #135 (O5a), #136 (O2a). Left for the owner to merge: #137 (O9a) and #138 (O4a), security designs; an attempt to merge #137 was refused by the session's permission check, in line with the global rule.
+- Housekeeping: 13 merged worktrees removed, 15 stale D: worktree entries pruned, 43 contained local branches deleted.
 
 ### 2026-12-06 — The overnight run
 - **Branch:** `docs/overnight-results`
