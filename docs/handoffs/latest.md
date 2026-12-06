@@ -14,7 +14,7 @@ graph view (O11-trial). Then plan the next run (groups B and C of the design) fr
   Headline: 9 merged for 3 owner interruptions; the pilot nodes needed none.
 - **Working tree:** clean. Worktrees to prune (all merged): `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/`
   `graph-parser`, `graph-gaps`, `project-mode-design`, `handoff`, `graph-refresh`, `o13a`, `o11b`, `o11c`,
-  `o11c-fix`; `C:/Users/barclay/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
+  `o11c-fix`; `~/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
   the session) the old `command-center-wt/*`.
 
 ## Successor autonomy
@@ -31,7 +31,7 @@ autonomous for merges under decision 0005; C5 needs the owner's word.
 **How the pilot ran (reuse it):** workers in `vantage-wt/<node>` worktrees from `origin/main`, opening PRs
 and never merging; reviews by tier (cheap: one fresh Claude reviewer; wide: spec and correctness Claude
 reviewers plus Gemini 4 Neon); revert tested on a detached scratch worktree; hidden-desktop GUI test with
-the tooling in `C:/Users/barclay/AppData/Local/Temp/claude/s/264997064851/scratchpad/hidden-smoke/`.
+the hidden-smoke tooling (launch, stop, a CDP driver) kept in a session scratchpad on the owner's machine; it is temporary, so rebuild it if it is gone (its design is in the 2026-12-04 hidden-smoke report).
 Neon: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 900s` from the worktree;
 the prompt must say to use only file-reading tools (headless mode refuses shell tools), and give it the diff
 as a file. Merge by merging `main` in, never force-push; strict up-to-date checks are off.

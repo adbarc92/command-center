@@ -1,6 +1,6 @@
 # Project-mode pilot: run log (2026-12-05)
 
-Kept outside git (design A4); committed with the morning packet. Design:
+Kept outside git during the run (design A4); committed here afterwards, as the morning packet. Design:
 `docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md` (on main since #108, 87404af).
 
 Headline: changes merged per owner interruption.
@@ -15,15 +15,17 @@ Headline: changes merged per owner interruption.
 
 ## Before the pilot: landing what was done
 
-Review tier by undo (design, Automated review §4). Reviewer: fresh-context Claude subagent (same family; no
-cross-family reviewer available in this run).
+Review tier by undo (design, Automated review §4). Reviewer: fresh-context Claude subagent (before the pilot nodes, no cross-family reviewer was set up; the
+pilot nodes used Gemini 4 Neon).
 
 | Change | PR | Undo | Rounds | Blocking found → fixed | CI | Merged | Owner asked? |
 |---|---|---|---|---|---|---|---|
 | Project-mode design, decision 0005, O20-O22 | #108 | cheap | 2 | STATUS said group A unanswered; A4 not on decision 0001 → ca4ed0c | pass | 87404af | no |
 | Archive as in Copilot; amber only for cache warning | #110 | cheap | 2 | archived provisional session shown nowhere → 547abf3 | pass | 0d68d94 | no |
-| O11a graph parser and node states | #109 | cheap | 2 | layers depended on file order in mixed cycles → bab2cfc | | | no |
+| O11a graph parser and node states | #109 | cheap | 2 | layers depended on file order in mixed cycles → bab2cfc | pass | d0b6615 | no |
 | Work-graph gap patches; format ruling | #106 | cheap | 2 | ROADMAP O11 still listed the format as open → 9e80f2d | pass | f6181b6 | no |
+| STATUS and handoff | #111 | cheap | 2 | STATUS links pointed at docs/docs/ → 70c320f | pass | 1731b2f | no |
+| Work-graph refresh (A5), probe node O13a | #112 | cheap | 2 | K10 contradicted A1; O11b not ready (soft edge on O2c) → 99e02c9 | pass | fad7a80 | no |
 
 Notes:
 - Force-pushing a rebased branch was refused by the session's permission classifier; branches already on
@@ -32,11 +34,9 @@ Notes:
   costs another CI run (~10 min). Merging in order, refreshing the rest once each.
 - `~/.claude/skills/work-graph/workgraph.mjs` is reached through a symlink; its main-guard compares the
   resolved path, so calling it by the symlinked path prints nothing and exits 0 (a silent "pass"). Call
-  `C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs`. Skill bug, not fixed here.
+  `~/repos/claude-kit/skills/work-graph/workgraph.mjs`. Skill bug, not fixed here.
 - Hidden-desktop test of #110's colours: build com.vantage.chattest, all 7 palettes in dark and light.
 
-| STATUS and handoff | #111 | cheap | 2 | STATUS links pointed at docs/docs/ → 70c320f | pass | 1731b2f | no |
-| Work-graph refresh (A5), probe node O13a | #112 | cheap | 2 | K10 contradicted A1; O11b not ready (soft edge on O2c) → 99e02c9 | pass | fad7a80 | no |
 
 ## Pilot nodes
 
