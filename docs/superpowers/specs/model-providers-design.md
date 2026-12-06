@@ -87,8 +87,8 @@ found and nothing was tried; **"no"** means the agent has no such setting as far
 | Provider | Claude Code, terminal | Claude Code, chat view | Codex CLI | Antigravity (`agy`) |
 |---|---|---|---|---|
 | Anthropic, subscription login | yes, its own `/login` [a] | yes, same login | no | no |
-| Anthropic API key | yes, `ANTHROPIC_API_KEY` [a][b] | yes [a] | no built-in provider [d] | unverified |
-| Gateway or proxy | yes, `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` [a][b] | yes, env only | yes, `model_providers.<id>` with `base_url` and `env_key`, Responses API only [d] | yes, "enterprise model gateway" (admin setting; personal use unverified) [e] |
+| Anthropic API key | yes, `ANTHROPIC_API_KEY` [a][b] | yes [a] | unverified: no built-in provider per [d] | unverified |
+| Gateway or proxy | yes, `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` [a][b] | yes, env only | unverified: `model_providers.<id>` with `base_url` and `env_key`, Responses API only, per [d] | yes, "enterprise model gateway" (admin setting; personal use unverified) [e] |
 | Amazon Bedrock | yes, `CLAUDE_CODE_USE_BEDROCK` [a][b] | yes, env only | unverified | no |
 | Google Vertex AI | yes, `CLAUDE_CODE_USE_VERTEX` [a][b] | yes, env only | unverified | yes for Gemini models, `AGY_ADC_AUTH` (Application Default Credentials) [e] |
 | Microsoft Foundry | yes, `CLAUDE_CODE_USE_FOUNDRY` [a][b] | yes, env only | unverified | no |
@@ -96,13 +96,16 @@ found and nothing was tried; **"no"** means the agent has no such setting as far
 | Gemini API | no | no | no | yes, `GEMINI_API_KEY`; Google sign-in is the default [e] |
 | Ollama, this computer | yes [f] | expected (same CLI under the SDK), not tried | yes, `--oss --local-provider ollama` [c] | unverified |
 | LM Studio, this computer | yes [g] | expected, not tried | yes, `--oss --local-provider lmstudio` [c] | unverified |
-| Server on the local network | expected: the same variables with the server's address; not tried [f] | expected, not tried | yes for a custom provider's `base_url` [d]; `--oss` against another computer unverified | unverified |
+| Server on the local network | expected: the same variables with the server's address; not tried [f] | expected, not tried | unverified: a custom provider's `base_url` per [d]; `--oss` against another computer unverified | unverified |
 
 Notes:
 
 - [a] Claude Code docs, *Authentication* (code.claude.com/docs/en/authentication): the precedence order is
   cloud provider (`CLAUDE_CODE_USE_*`), then `ANTHROPIC_AUTH_TOKEN`, then `ANTHROPIC_API_KEY`, then
   `apiKeyHelper`, then `CLAUDE_CODE_OAUTH_TOKEN`, then Anthropic profiles, then the `/login` subscription.
+  (*Anthropic profiles* are named credential files written by Anthropic's `ant` command-line tool or set
+  up for Workload Identity Federation, kept in `%APPDATA%\Anthropic` on Windows and chosen with
+  `ANTHROPIC_PROFILE`; Vantage neither reads nor writes them.)
   These variables "apply to the CLI and the surfaces that wrap it, including … the Agent SDK", which is
   what the chat view runs. In interactive mode Claude Code **asks once** before using `ANTHROPIC_API_KEY`.
   Its own login is kept in `%USERPROFILE%\.claude\.credentials.json` on Windows and in the Keychain on macOS.
@@ -119,7 +122,10 @@ Notes:
   Studio or Ollama server is running", `--local-provider <lmstudio|ollama>`, `-m/--model`, `-p/--profile`,
   `-c key=value`. `codex login --help`: `--with-api-key` reads the key from stdin. Whether Codex also reads
   `OPENAI_API_KEY` straight from the environment was not checked.
-- [d] Codex docs, *Configuration reference* (learn.chatgpt.com/docs/config-file/config-reference):
+- [d] **Source not confirmed as official, so everything cited to [d] is unverified.** Fetched from
+  developers.openai.com/codex/config-reference, which answered with a permanent redirect (HTTP 308) to
+  learn.chatgpt.com/docs/config-file/config-reference; that the target is OpenAI's own documentation was
+  not confirmed. It describes:
   `model_providers.<id>` with `name`, `base_url`, `env_key` ("the environment variable that supplies the API
   key"), `wire_api` (only `responses`), `auth` (a command that prints a token); built-in ids `openai`,
   `ollama`, `lmstudio`; `cli_auth_credentials_store` = `file | keyring | auto | ephemeral`. Provider
@@ -172,7 +178,8 @@ Not proposed: **a helper command** that prints the key (Claude Code's `apiKeyHel
 in their own settings, where it runs under the agent's own rules. Open question 4.
 
 What A does **not** protect against: on Windows, any program the user runs can read the user's generic
-credentials, and any process can read the environment of the agent it started. A keeps keys out of
+credentials, and any process running as the same user can read the environment of any other process of
+that user, the agents Vantage starts included. A keeps keys out of
 `config.json`, backups and copies of it, screenshots of Settings and logs; it is not a defence against
 malware running as the user. This is the same footing as the agents' own stores.
 
@@ -240,7 +247,11 @@ tools (point 5).
      last;
    - **removes inherited variables that would send the key elsewhere or outrank it** [a]: any inherited
      `CLAUDE_CODE_USE_*`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` the profile does not set itself,
-     and any inherited `ANTHROPIC_BASE_URL` the profile does not set itself. Names are compared without case
+     and any inherited endpoint override the profile does not set itself, since each could send the key to
+     another address: `ANTHROPIC_BASE_URL`, `ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_VERTEX_BASE_URL`,
+     `ANTHROPIC_FOUNDRY_BASE_URL`, and the others the env-vars page lists [b]
+     (`ANTHROPIC_BEDROCK_MANTLE_BASE_URL`, `ANTHROPIC_AWS_BASE_URL`, `ANTHROPIC_GOOGLE_CLOUD_BASE_URL`).
+     Names are compared without case
      on Windows, as the existing lookup does (`pty/mod.rs:748-753`).
 3. **Chat.** `plan_open` (`commands.rs:33-78`) already builds from the saved profile and checks the
    session id. `HostCommand::Open` (`protocol.rs:40-50`) gains a list of names to remove, since the helper
@@ -268,6 +279,14 @@ tools (point 5).
 
 A running terminal keeps the environment it was started with: replacing a key changes the next start,
 not a process that is already running.
+
+**Spawned sessions (O17).** In the spawn-into-tabs design a child chat takes its folder, profile and model
+from its parent ([`2026-12-06-spawn-sessions-into-tabs-design.md`](2026-12-06-spawn-sessions-into-tabs-design.md),
+Mechanism, point 3), so the agent in a keyed chat can start more keyed chats. Each one still goes through
+`plan_open` and the saved profile, so the key goes to the same place and nowhere else, and each needs the
+owner to press **Start** on its card (that design, line 26), within its limits (3 children per parent, 6 in
+the app, proposed there). What it adds is use, not exposure: more sessions billed to the key, and the
+**Start** card is in the window, which this design does not trust with keys. Open question 10.
 
 ### Who may change a keyed profile
 
@@ -324,7 +343,9 @@ then only the fields that preset needs.
 | Gemini API key (not in O9b: keys only on Claude Code profiles) | Antigravity | none | `GEMINI_API_KEY` |
 
 - The key field is a password field that shows **Saved in Windows Credential Manager** (or the platform's
-  name), **Replace** and **Remove**, never the value.
+  name), **Replace** and **Remove**, never the value. **Nothing can be copied out of it:** no "show" toggle,
+  copy, cut and drag are blocked on the field, and the typed value is cleared from the form's state as soon
+  as it is sent to Rust. Pasting in is allowed.
 - A plain variables list for anything else, showing names and values. **A variable whose name looks secret**
   (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `AWS_SECRET_ACCESS_KEY`), with a value other than the known
   placeholders (`ollama`, `lmstudio`, empty), cannot be saved there: on a Claude Code profile the form
@@ -342,12 +363,29 @@ Rules for O9b, each with a test below:
 2. Env maps that may hold a resolved key (`HostCommand::Open.env`, the secrets passed to `start`) use a
    wrapper type whose `Debug` prints names and `<redacted>`, so no `{:?}`, panic message or failed assert
    can print a value. `OpenRequest` and `Channel` hold references, not values (At start, point 3).
+   The same holds for the `value` argument of `provider_key_set` and `provider_key_replace`: it is
+   received straight into a redacting type, never printed with `Debug`, logged or echoed in an error.
 3. Error messages name the variable and the key id, never the value.
 4. The helper never logs an `open` command. Two paths reach `agent-host.log` or the webview without
    passing through Vantage's own code: the Claude Code child's stderr, copied to the helper's
    (`channel.ts:71`), and the SDK's error text, sent to the chat as an error (`channel.ts:53-54`). Neither
    is known to print a key; the canary test covers both, including with a key the provider rejects.
 5. No key in arguments, in `PtyInfo`, in Tauri events or in anything returned to the webview.
+6. **Keys in memory are short-lived on the Rust side.** A resolved key is held in a zeroizing type (for
+   example `secrecy::SecretString`, built on the `zeroize` crate, which overwrites the memory when the value
+   is dropped) and dropped as soon as the process is started or the open command is written to the helper.
+
+**What stays in memory, and crash dumps.** Zeroizing covers Vantage's Rust code only. A key also lives:
+in the environment block of every agent process started with it, for that process's life; in the **Node
+helper**, which holds every open chat's key (in the env it passes to the SDK) for as long as the chat is
+open, as JavaScript strings it cannot reliably wipe; and briefly in the libraries that copy it on the way
+(the pipe to the helper, the process-start calls). So a memory dump of Vantage, of the helper or of an
+agent can contain keys, and that includes **Windows Error Reporting crash reports and minidumps**, which
+Windows may collect when one of them crashes and, depending on the machine's settings, send to Microsoft.
+What mitigates it: zeroizing and short lifetimes in Rust; the helper is told only the keys of chats that
+are open; Vantage writes no dumps of its own. Beyond that it is an **accepted risk**, the same one every
+program that uses a key in memory carries (the agents' own logins included); the owner accepts or rejects
+it under question 1.
 
 What cannot be promised: once a key is in an agent's environment, **the agent itself** can read it. If it
 prints it, the text is in its transcript (which Vantage reads and shows) and in the terminal's output. The
@@ -373,20 +411,22 @@ scrub (At start, point 5) keeps it from the agent's tools on Claude Code; Codex 
 
 - **Rust** (`cargo test`): `secretEnv` round-trips through `config.json` with no value written; a keyed
   start ignores the request's program, arguments and env and refuses a bad session id; `config_set` keeps a keyed profile's saved fields and drops an incoming `secretEnv`;
-  a recreated profile under a deleted id has no key; inherited higher-ranking credentials, an inherited
-  `ANTHROPIC_BASE_URL` are removed (any case on Windows), in terminals and through the open command's
+  a recreated profile under a deleted id has no key; inherited higher-ranking credentials and inherited
+  endpoint overrides (every `*_BASE_URL` in the strip list) are removed (any case on Windows), in terminals and through the open command's
   remove list; `resume` picks `resumeArgs`; a prompt starting with `-` gets its leading space; a key cannot
   be attached to a profile that is not Claude Code; the confirmation text shows the full program path,
   arguments and base URL; replacing a key asks; a missing reference stops `pty_spawn` and `plan_open`
   with the named error; an unreadable config refuses agent starts; a chat reopened after its key is replaced uses the new one;
-  the redacting `Debug` prints no value; every keyed start has the scrub variable; credential-store calls
+  the redacting `Debug` prints no value, for resolved keys and for the `value` of `provider_key_set` and
+  `provider_key_replace`; every keyed start has the scrub variable; credential-store calls
   go through a trait, with a fake store in tests (no real Credential Manager writes in CI). The dialogs go
   through a trait too, answered by the test.
 - **Canary test:** a fixed fake key saved through the fake store, one terminal start and one chat start;
   then search `config.json`, `agent-host.log`, the debug log, every `PtyInfo` and every Tauri event payload
   for it. None may contain it.
 - **UI** (`npx vitest run`): each preset writes its `env`; a secret-looking name cannot be saved as a plain
-  variable; the key field never receives a value back; the config is flushed before a keyed start.
+  variable; the key field never receives a value back, blocks copy and cut, and is cleared after saving;
+  the config is flushed before a keyed start.
 - **Hidden-desktop run** of the test build (its own identifier): save a key, start a Claude Code terminal on
   the Ollama preset and on a gateway preset pointed at a local stub, check the stub saw the token and the
   files above did not.
@@ -409,7 +449,8 @@ impossible. That trade-off is part of question 1.
 
 1. **Approve this key storage design (decision 0008, gate G-O9)?** Options: approve as written; approve with
    changes; hold. *Recommend approve:* keys in the OS credential store, references in `config.json`,
-   resolved in Rust only, accepting that an agent holding a key can be talked into showing it.
+   resolved in Rust only, accepting that an agent holding a key can be talked into showing it and that
+   memory and crash dumps can hold keys (see *What stays in memory*).
 2. **A secret-looking plain variable in a hand-edited `config.json`:** check for it (and refuse, or flag),
    or leave it to the form, which already stops new ones. *Recommend leave it out of O9b:* placeholders like
    `ANTHROPIC_AUTH_TOKEN=ollama` look secret, and the check can come later if it is missed.
@@ -433,6 +474,11 @@ impossible. That trade-off is part of question 1.
    Accept it, or find a way to make older builds refuse. Bumping `version` would not do it: today's build
    reads the number and never compares it (`config.rs:32`, `config.rs:119-127`). *Recommend accept:* no key
    leaks, and an older build is only run by mistake after an update.
+10. **Spawned chats from a keyed chat** (O17). Let a child inherit the parent's keyed profile as O17
+    proposes, or start children of a keyed chat on the agent's own login, or ask in a native dialog (not
+    the window's card) before a child uses the key. *Recommend inherit, and say on the Start card that the
+    child uses the parent's key:* the key cannot go anywhere new, and the limits cap the cost. Needs a
+    ruling before O17b and O9b both land, not for G-O9.
 
 ## Design Critique Log
 
