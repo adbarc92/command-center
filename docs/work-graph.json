@@ -520,7 +520,7 @@
       "title": "Graph view: read-only right-hand pane from the file on disk",
       "kind": "task",
       "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O11a",
@@ -549,7 +549,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "The app shows this repository's docs/work-graph.json (the sample, decision 0001) in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that reads a changed file and sees the change",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that reads a changed file and sees the change. Done: PR #114 merged 2026-12-06 (2154b17)",
       "undo": "wide",
       "size": "M",
       "open": [
@@ -561,7 +561,7 @@
       "title": "Graph view: selecting a node opens its session in the conversation",
       "kind": "task",
       "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O11b",
@@ -575,7 +575,7 @@
         "cockpit/ui/src/lib/sessions/store.svelte.ts"
       ],
       "done_when": "Clicking a node of this repository's docs/work-graph.json that names a session opens that session in the conversation area; a node without one opens nothing",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for both cases",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for both cases. Done: PR #115 merged 2026-12-06 (b7c54cc)",
       "undo": "wide",
       "size": "S"
     },
@@ -604,14 +604,14 @@
       "title": "Steering and fork probe on the pinned Agent SDK",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "writes": [
         "cockpit/ui/agent-host/src/probe/",
         "docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md"
       ],
       "done_when": "The probe confirms or refutes SDKUserMessage.priority ('next', 'later', 'now'), forkSession and shouldQuery:false on the pinned SDK 0.3.336, and each answer is recorded in the project-mode design (research finding 1)",
-      "verify": "probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes",
+      "verify": "probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes. Done: PR #113 merged 2026-12-05 (4963f7d)",
       "undo": "cheap",
       "size": "M",
       "open": [
