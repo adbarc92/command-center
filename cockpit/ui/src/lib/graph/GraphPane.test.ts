@@ -35,11 +35,11 @@ function disk(text: string | null) {
   return d;
 }
 
-function mount(view: WorkGraphView, open = true) {
+function mount(view: WorkGraphView, open = true, canOpen?: (id: string) => boolean) {
   const toggles: boolean[] = [];
   const opened: [string, boolean][] = [];
   render(GraphPane, {
-    props: { view, open, ontoggle: (o: boolean) => void toggles.push(o), onopen: (id: string, pointer: boolean) => void opened.push([id, pointer]) },
+    props: { view, open, ontoggle: (o: boolean) => void toggles.push(o), onopen: (id: string, pointer: boolean) => void opened.push([id, pointer]), canOpen },
   });
   return { toggles, opened };
 }
@@ -160,6 +160,18 @@ describe('GraphPane', () => {
       ['sess-b', true],
       ['sess-b', false],
     ]);
+  });
+
+  it('opens nothing for a node naming a session the app cannot open, and does not offer to', async () => {
+    const withSession = A_TODO.replace('"title":"Show the pane"', '"title":"Show the pane","session":"nobody"');
+    const view = new WorkGraphView(disk(withSession).read);
+    await view.load('C:/work/alpha');
+    const { opened } = mount(view, true, () => false);
+    const b = screen.getByRole('button', { name: /B Show the pane/ });
+    expect(b.getAttribute('aria-disabled')).toBe('true');
+    expect(b.title).toBe('B: Show the pane\nReady\nNeeds A');
+    await fireEvent.click(b, { detail: 1 });
+    expect(opened).toEqual([]);
   });
 
   it('says what is missing', async () => {

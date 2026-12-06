@@ -8,6 +8,7 @@
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import { displayText } from '../sessions/format';
   import { byPointer } from '../sessions/guard';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
   import type { GraphNode } from './parse';
@@ -19,8 +20,11 @@
     ontoggle: (open: boolean) => void;
     /** A node naming a session was selected; `pointer` when by mouse. */
     onopen?: (sessionId: string, pointer: boolean) => void;
+    /** Whether a session can be opened now: one the app knows, once its sessions are read. */
+    canOpen?: (sessionId: string) => boolean;
   }
-  let { view, open, ontoggle, onopen }: Props = $props();
+  let { view, open, ontoggle, onopen, canOpen = () => true }: Props = $props();
+  const opens = (n: GraphNode) => !!n.session && canOpen(n.session);
 
   const graph = $derived(view.graph);
   const layers = $derived.by(() => {
@@ -43,7 +47,7 @@
     const on = needs.get(n.id);
     if (on?.length) lines.push(`Needs ${on.join(', ')}`);
     if (n.doneWhen) lines.push(`Done when: ${n.doneWhen}`);
-    if (n.session) lines.push(`Opens session ${n.session}`);
+    if (opens(n)) lines.push(`Opens session ${displayText(n.session!)}`);
     return lines.join('\n');
   };
   /** The marks in the legend: those the graph has. */
@@ -101,9 +105,9 @@
                   type="button"
                   class="node"
                   title={tip(n)}
-                  aria-disabled={n.session ? undefined : 'true'}
+                  aria-disabled={opens(n) ? undefined : 'true'}
                   onclick={(e) => {
-                    if (n.session) onopen?.(n.session, byPointer(e));
+                    if (opens(n)) onopen?.(n.session!, byPointer(e));
                   }}
                 >
                   <NodeMark mark={mark(n)} />
@@ -194,6 +198,7 @@
     min-height: var(--lh-row);
     padding: 2px var(--sp-2) 2px var(--gutter);
     border: 0;
+    border-radius: var(--radius-row);
     background: transparent;
     font: inherit;
     text-align: left;
