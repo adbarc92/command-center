@@ -3,27 +3,42 @@ import { closing } from '../src/probe/lib.js';
 import { laterVerdict } from '../src/probe/cases/p12-priority.js';
 
 describe('closing', () => {
+  // As a real session's: the pump ends only once close() has ended the input.
   const session = () => {
-    const s = { closed: 0, pumped: false, close: () => void s.closed++, pump: Promise.resolve().then(() => void (s.pumped = true)) };
+    let end!: () => void;
+    const s = {
+      closed: 0,
+      close: () => {
+        s.closed++;
+        setTimeout(end, 10);
+      },
+      pump: new Promise<void>((r) => (end = r)),
+    };
     return s;
+  };
+  const settledYet = async (p: Promise<unknown>) => {
+    let settled = false;
+    p.then(() => (settled = true), () => (settled = true));
+    await new Promise((r) => setTimeout(r, 0));
+    return settled;
   };
 
   it('closes the session and waits for its pump after the steps', async () => {
     const s = session();
-    expect(await closing(s, async () => 7)).toBe(7);
+    const done = closing(s, async () => 7);
+    expect(await settledYet(done)).toBe(false);
     expect(s.closed).toBe(1);
-    expect(s.pumped).toBe(true);
+    expect(await done).toBe(7);
   });
 
   it('closes the session and waits for its pump when a step throws, then rethrows', async () => {
     const s = session();
-    await expect(
-      closing(s, async () => {
-        throw new Error('waitFor timeout');
-      }),
-    ).rejects.toThrow('waitFor timeout');
+    const done = closing(s, async () => {
+      throw new Error('waitFor timeout');
+    });
+    expect(await settledYet(done)).toBe(false);
     expect(s.closed).toBe(1);
-    expect(s.pumped).toBe(true);
+    await expect(done).rejects.toThrow('waitFor timeout');
   });
 });
 

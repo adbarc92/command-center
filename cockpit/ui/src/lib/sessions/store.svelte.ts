@@ -775,9 +775,9 @@ export class SessionsStore {
 
   // As text first, as `#listed` is: it is worked out with the time, and changes far less often.
   // It runs each tick, so it works out few standings of its own: a scanned session not in `standings`
-  // has no terminal, chat or process here and has written nothing for a while, so it is not working,
-  // and it has gone on since it was archived only if its transcript says so. That is what
-  // `standing(id)` says of it.
+  // has no terminal or chat here, no process reporting on it anywhere, and has written nothing for a
+  // while, so it is not working, and it has gone on since it was archived only if its transcript
+  // says so. That is what `standing(id)` says of it.
   readonly #archivedText: string = $derived.by(() => {
     const { standings, byId } = this;
     return [...this.#archived]

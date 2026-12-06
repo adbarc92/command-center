@@ -327,7 +327,9 @@ describe('starting sessions', () => {
   it('lists under Archived exactly the archived sessions whose standing says so, as time passes', async () => {
     const HOUR = 3_600_000;
     const at = T0 - HOUR / 2;
-    const ids = ['old', 'went-on', 'ghost', 'hosted', 'there', 'busy'];
+    const saved = ['old', 'went-on', 'ghost', 'hosted', 'there', 'busy'];
+    // Archived between polls, each after it went on: one quiet by then, one with a process reporting.
+    const ids = [...saved, 'later', 'there-later'];
     const { store, api, clock } = setup({
       sessions: [
         summary({ id: 'old', lastActivityMs: T0 - HOUR }),
@@ -335,13 +337,16 @@ describe('starting sessions', () => {
         summary({ id: 'hosted', lastActivityMs: T0 - HOUR }),
         summary({ id: 'there', lastActivityMs: T0 - HOUR }),
         summary({ id: 'busy', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'later', lastActivityMs: T0 + HOUR / 6 }),
+        summary({ id: 'there-later', lastActivityMs: T0 - HOUR }),
       ],
       ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'hosted' })],
-      config: { ui: { sessions: { archived: Object.fromEntries(ids.map((id) => [id, at])) } } } as Partial<AppConfig>,
+      config: { ui: { sessions: { archived: Object.fromEntries(saved.map((id) => [id, at])) } } } as Partial<AppConfig>,
     });
     api.live = [
       liveSession({ sessionId: 'there', status: 'waiting', statusSinceMs: T0 - HOUR, entrypoint: 'claude-vscode' }),
       liveSession({ sessionId: 'busy', status: 'busy', statusSinceMs: T0 - HOUR }),
+      liveSession({ sessionId: 'there-later', status: 'waiting', statusSinceMs: T0 + HOUR / 6, entrypoint: 'claude-vscode' }),
     ];
     const bystanding = () => ids.filter((id) => store.standing(id).archived).sort();
     await store.start();
@@ -350,6 +355,11 @@ describe('starting sessions', () => {
     expect([...store.archivedIds].sort()).toEqual(bystanding());
 
     store.now = clock.now() + 2 * HOUR;
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+    // Archived at the clock's time, before they went on: neither is listed, and no poll has run.
+    store.setArchived('later', true);
+    store.setArchived('there-later', true);
+    expect([...store.archivedIds].sort()).toEqual(['ghost', 'hosted', 'old', 'there']);
     expect([...store.archivedIds].sort()).toEqual(bystanding());
     clock.advance(POLL_MS);
     await settle();

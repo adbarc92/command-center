@@ -29,7 +29,7 @@ interface PartOut {
  * message run, as a turn of its own (a second result).
  */
 export function laterVerdict(markerBeforeFirstResult: boolean, firstReply: string, resultCount: number): string {
-  const replied = /done/i.test(firstReply);
+  const replied = /\bdone\b/i.test(firstReply);
   return !markerBeforeFirstResult && replied && resultCount >= 2
     ? 'CONFIRMED: waited for the end of the turn, then ran as its own turn'
     : `NOT as documented (same turn ${markerBeforeFirstResult}, first reply "${firstReply.slice(0, 20)}", results ${resultCount})`;
@@ -49,7 +49,6 @@ async function part(rec: Recorder, mode: string, pingSeconds: number, extra: Par
   const u = randomUUID();
   const stamps = new Map<unknown, number>();
   const stampAll = () => s.messages.forEach((m) => stamps.has(m) || stamps.set(m, rec.now()));
-  let ticker: ReturnType<typeof setInterval> | undefined;
   const { bashId, sentAt, nSend } = await closing(s, async () => {
     s.send(`Run \`ping -n ${pingSeconds} 127.0.0.1\` with the Bash tool in the foreground (do not run it in the background), then reply with the single word done.`);
     const bashUse = await s.waitFor((m) => s.messages.indexOf(m) >= n0 && m.type === 'assistant' && m.message?.content?.some((b: any) => b.type === 'tool_use' && b.name === 'Bash'));
@@ -57,23 +56,26 @@ async function part(rec: Recorder, mode: string, pingSeconds: number, extra: Par
     await sleep(2500);
     const sentAt = rec.now();
     const nSend = s.messages.length;
-    ticker = setInterval(stampAll, 50);
-    s.send(`Reply with the single word ${marker} and nothing else.`, u, extra);
+    const ticker = setInterval(stampAll, 50);
     try {
-      await s.waitFor((m) => s.messages.indexOf(m) >= nSend && isResult(m), 120_000);
-    } catch {}
-    stampAll();
-    // Let later turns (a 'later' message, a background-task notification) run.
-    const deadline = Date.now() + settleMs;
-    while (Date.now() < deadline) {
-      await sleep(500);
+      s.send(`Reply with the single word ${marker} and nothing else.`, u, extra);
+      try {
+        await s.waitFor((m) => s.messages.indexOf(m) >= nSend && isResult(m), 120_000);
+      } catch {}
       stampAll();
-      if (mode === 'later' && s.messages.slice(nSend).filter(isResult).length >= 2) break;
+      // Let later turns (a 'later' message, a background-task notification) run.
+      const deadline = Date.now() + settleMs;
+      while (Date.now() < deadline) {
+        await sleep(500);
+        stampAll();
+        if (mode === 'later' && s.messages.slice(nSend).filter(isResult).length >= 2) break;
+      }
+    } finally {
+      clearInterval(ticker);
     }
-    clearInterval(ticker);
     stampAll();
     return { bashId, sentAt, nSend };
-  }).finally(() => clearInterval(ticker));
+  });
   const init = s.messages.find((m: any) => m.type === 'system' && m.subtype === 'init') as any;
   const after = s.messages.slice(n0);
   const tOf = (m: unknown) => stamps.get(m) ?? -1;
