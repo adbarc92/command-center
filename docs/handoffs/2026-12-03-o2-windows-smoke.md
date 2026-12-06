@@ -38,7 +38,7 @@ the NEXUS doc-router overhaul and the context-budget audit (NEXUS). The roadmap'
   history search, close to tray) — no person watching.
 - **Docs are stale about the merge:** `docs/STATUS.md` (below its 2026-12-02 update paragraph),
   `docs/ROADMAP.md` (header, O1, D) and `docs/ROUTER.md` (line 5) still say "not merged / draft PR".
-- Scripted-run assets (outside the repo): `C:\Users\barclay\.claude\handoffs\command-center-assets\`
+- Scripted-run assets (outside the repo): `%USERPROFILE%\.claude\handoffs\command-center-assets\`
   — `smoke6-run.ps1`, `smoke6-drive.mjs`, `hidden-desktop.ps1`, `wb-contract.md`.
 - Checks: in `cockpit/ui`, `npm run check`, `npm test` (vitest), `npm run build`; Rust in
   `cockpit/ui/src-tauri` (`cargo test`); packaged build via `npm run tauri build`.

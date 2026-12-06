@@ -7,7 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClaude } from '../claude-path.js';
 export const SCRATCH_ROOT = path.join(os.tmpdir(), 'vantage-chat-probe');
-export const SCRATCH_ROOT = 'C:/Users/barclay/AppData/Local/Temp/claude/s/338252137522/scratchpad/chat-probe';
 export const SAMPLES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../samples');
 export const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 
