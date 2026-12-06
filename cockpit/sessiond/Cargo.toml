@@ -1,0 +1,42 @@
+[package]
+name = "sessiond"
+version = "0.1.0"
+description = "Vantage's session daemon: owns the terminals so they outlive the app"
+license = ""
+edition = "2021"
+rust-version = "1.77.2"
+
+# The library holds the terminal host, the daemon and its client, with no Tauri in it. The app
+# (`cockpit/ui/src-tauri`) uses it for hosting in-process and for talking to the daemon, and builds
+# the daemon's executable, `vantage-sessiond`, as its second binary.
+[lib]
+name = "sessiond"
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+portable-pty = "0.9"
+base64 = "0.22"
+# The build id: a hash of the daemon's executable.
+sha2 = "0.10"
+# The token a client must present.
+getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+] }

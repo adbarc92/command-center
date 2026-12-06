@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent_host::Channels;
-use crate::pty::PtyHost;
+use crate::pty::Terminals;
 use crate::sessions;
 
 /// They are under a kilobyte.
@@ -360,7 +360,7 @@ fn scan(dir: &Path, hosted: &[(u32, Host)]) -> Vec<LiveSession> {
 /// is never an error; only a read that did not finish is.
 #[tauri::command]
 pub async fn sessions_live(
-    host: tauri::State<'_, Arc<PtyHost>>,
+    host: tauri::State<'_, Arc<Terminals>>,
     chats: tauri::State<'_, Arc<Channels>>,
 ) -> Result<Vec<LiveSession>, String> {
     let host = Arc::clone(host.inner());
@@ -568,7 +568,7 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pty::{PtyEvents, PtySpawnRequest};
+    use crate::pty::{PtyEvents, PtyHost, PtySpawnRequest};
     use serde_json::json;
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicU32, Ordering};
