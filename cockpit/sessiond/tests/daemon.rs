@@ -470,8 +470,15 @@ fn the_pipe_denies_the_network_admits_only_this_user_and_keeps_lower_levels_out(
     stream.shutdown();
     // Protected, the network denied first, then this user alone.
     assert!(sddl.contains("D:P(D;;FA;;;NU)"), "{sddl}");
-    assert!(sddl.contains(&format!("(A;;FA;;;{})", me.user)), "{sddl}");
     assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
+    // The one allowed is this user, however the system writes it (`LA` for the Administrator).
+    let allowed = &sddl[sddl.find("(A;;FA;;;").expect("an allow ACE") + 9..];
+    let allowed = &allowed[..allowed.find(')').unwrap()];
+    assert_eq!(
+        test_support::resolve_sid(allowed).unwrap(),
+        me.user,
+        "{sddl}"
+    );
     assert_eq!(sddl.matches("(D;").count(), 1, "{sddl}");
     // Lower integrity levels may neither write nor read.
     assert!(sddl.contains("(ML;;NWNR;;;"), "{sddl}");

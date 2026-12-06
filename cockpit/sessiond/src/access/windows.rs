@@ -757,6 +757,20 @@ pub mod test_support {
         Listener::bind_named(name, sddl)
     }
 
+    /// A SID in SDDL, which may be an alias such as `LA`, as `S-1-…`.
+    pub fn resolve_sid(text: &str) -> io::Result<String> {
+        let mut sid: PSID = std::ptr::null_mut();
+        let wide_text = wide(text);
+        // SAFETY: freed below.
+        if unsafe { ConvertStringSidToSidW(wide_text.as_ptr(), &mut sid) } == 0 {
+            return Err(last_error());
+        }
+        let result = sid_string(sid);
+        // SAFETY: allocated by ConvertStringSidToSidW.
+        unsafe { LocalFree(sid) };
+        result
+    }
+
     pub fn pipe_sddl_for_me() -> io::Result<String> {
         Ok(pipe_sddl(&current_identity()?))
     }
