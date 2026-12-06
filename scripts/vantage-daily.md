@@ -11,8 +11,9 @@ pwsh scripts/vantage-daily.ps1 run -Previous             # the build before it
 
 - `build` makes a debug build, checks that its `agent-host` loads, then moves `current` to `previous`
   and the new build to `current`. A failed build leaves both alone. Quit the daily copy first.
-- The first `build` adds **Vantage (daily)** to the Start menu. It points at the copy of the script
-  that made it; if that worktree goes away, delete the shortcut and build again from another.
+- Each `build` writes **Vantage (daily)** in the Start menu. It runs a copy of this script that the build
+  keeps in `%LOCALAPPDATA%\Vantage-daily`, so it keeps working when the worktree or drive it was built
+  from goes away.
 - The running daily copy uses its own `agent-host` folder beside `Vantage.exe`, not the source tree's.
 - The build needs `node`, `npm` and the Rust toolchain. `npm ci` runs in the source worktree.
 - It uses the real app identifier, so it shares settings and data with an installed Vantage.
