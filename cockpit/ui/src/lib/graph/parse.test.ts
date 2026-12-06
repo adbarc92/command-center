@@ -87,6 +87,12 @@ describe('parseGraph', () => {
     expect(g.roadmap).toBe('');
     expect(node(g, 'a')).toMatchObject({ title: '', open: [], writes: [], doneWhen: '', layer: 0 });
     expect(node(g, 'a').issue).toBeUndefined();
+    expect(node(g, 'a').session).toBeUndefined();
+  });
+
+  it('reads the session a node names, and a blank one as none', () => {
+    const g = parseGraph(graphOf([task('a', { session: ' 0f3c-77 ' }), task('b', { session: '  ' }), task('c', { session: null })]));
+    expect(g.nodes.map((n) => n.session)).toEqual(['0f3c-77', undefined, undefined]);
   });
 
   it('tolerates a cycle made only of soft deps', () => {
@@ -120,6 +126,7 @@ describe('parseGraph', () => {
       ['a dep on an unknown node', graphOf([task('a', { deps: [{ on: 'zz' }] })]), /node "a" depends on unknown node "zz"/],
       ['a non-string title', graphOf([task('a', { title: 3 })]), /node "a".*"title" must be a string/],
       ['a non-list "open"', graphOf([task('a', { open: 'x' })]), /node "a".*"open" must be an array of strings/],
+      ['a non-string session', graphOf([task('a', { session: 7 })]), /node "a".*"session" must be a string/],
     ])('%s', (_label, text, message) => {
       expect(parseError(text).message).toMatch(message);
     });

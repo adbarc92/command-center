@@ -35,10 +35,13 @@ function disk(text: string | null) {
   return d;
 }
 
-function mount(view: WorkGraphView, open = true) {
+function mount(view: WorkGraphView, open = true, canOpen?: (id: string) => boolean) {
   const toggles: boolean[] = [];
-  render(GraphPane, { props: { view, open, ontoggle: (o: boolean) => void toggles.push(o) } });
-  return { toggles };
+  const opened: [string, boolean][] = [];
+  render(GraphPane, {
+    props: { view, open, ontoggle: (o: boolean) => void toggles.push(o), onopen: (id: string, pointer: boolean) => void opened.push([id, pointer]), canOpen },
+  });
+  return { toggles, opened };
 }
 
 const states = () =>
@@ -99,7 +102,7 @@ describe('GraphPane', () => {
     expect(screen.getByRole('complementary', { name: 'Work graph' }).textContent).toContain('Graph alpha');
     expect(screen.getAllByRole('list').filter((l) => l.getAttribute('aria-label')?.startsWith('Layer')).length).toBe(3);
     expect(states()).toEqual({ A: 'passed', B: 'ready', G: 'blocked' });
-    expect(screen.getAllByTestId('graph-node')[1].title).toBe('B: Show the pane\nReady\nNeeds A');
+    expect(screen.getAllByTestId('graph-node')[1].querySelector('button')!.title).toBe('B: Show the pane\nReady\nNeeds A');
     const legend = screen.getByRole('list', { name: 'What the marks mean' });
     expect([...legend.querySelectorAll('li')].map((li) => [li.querySelector<HTMLElement>('[data-mark]')!.dataset.mark, li.lastChild?.textContent])).toEqual([
       ['passed', 'Passed'],
@@ -134,6 +137,41 @@ describe('GraphPane', () => {
     expect(screen.queryByRole('button', { name: 'Reload the work graph' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Open the work graph' }));
     expect(folded.toggles).toEqual([true]);
+  });
+
+  it('opens the session a node names, by mouse or keyboard, and nothing for a node without one', async () => {
+    const withSession = A_TODO.replace('"title":"Show the pane"', '"title":"Show the pane","session":"sess-b"');
+    const view = new WorkGraphView(disk(withSession).read);
+    await view.load('C:/work/alpha');
+    const { opened } = mount(view);
+    const a = screen.getByRole('button', { name: /A Build the parser/ });
+    const b = screen.getByRole('button', { name: /B Show the pane/ });
+    expect(b.title).toBe('B: Show the pane\nReady\nNeeds A\nOpens session sess-b');
+    expect([a.getAttribute('aria-disabled'), b.getAttribute('aria-disabled')]).toEqual(['true', null]);
+
+    await fireEvent.click(a, { detail: 1 });
+    expect(opened).toEqual([]);
+    await fireEvent.click(b, { detail: 1 });
+    // A focused button is pressed with Enter or Space: a click without a pointer.
+    b.focus();
+    expect(document.activeElement).toBe(b);
+    await fireEvent.click(b, { detail: 0 });
+    expect(opened).toEqual([
+      ['sess-b', true],
+      ['sess-b', false],
+    ]);
+  });
+
+  it('opens nothing for a node naming a session the app cannot open, and does not offer to', async () => {
+    const withSession = A_TODO.replace('"title":"Show the pane"', '"title":"Show the pane","session":"nobody"');
+    const view = new WorkGraphView(disk(withSession).read);
+    await view.load('C:/work/alpha');
+    const { opened } = mount(view, true, () => false);
+    const b = screen.getByRole('button', { name: /B Show the pane/ });
+    expect(b.getAttribute('aria-disabled')).toBe('true');
+    expect(b.title).toBe('B: Show the pane\nReady\nNeeds A');
+    await fireEvent.click(b, { detail: 1 });
+    expect(opened).toEqual([]);
   });
 
   it('says what is missing', async () => {
