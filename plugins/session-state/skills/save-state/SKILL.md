@@ -32,4 +32,3 @@ captured by hooks; this records the *meaning*).
 ## Notes
 - This is invoked by you (the model) via this skill's description — it is not auto-called by
   `end-session`. Run it at the end of a session or a phase boundary.
-- The next session's SessionStart hook surfaces this automatically.
