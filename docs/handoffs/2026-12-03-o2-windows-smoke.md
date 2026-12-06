@@ -1,13 +1,13 @@
 ---
 type: handoff
 status: closed
-superseded_by: latest.md
+superseded_by: 2026-12-05-pilot-start.md
 repo: adbarc92/command-center
 branch: docs/resume-and-chat-view-design
 session: 7ddcb474-e456-40e1-a960-c521dd964cf0
 goal: "Finish the session organizer's first build: run O2, the watched smoke run on Windows, and fix what it finds."
 project: command-center
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 
 # Handoff — finish the first build: O2, the watched smoke run on Windows
