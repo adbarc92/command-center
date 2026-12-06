@@ -49,7 +49,8 @@ export function sessionMenu(store: SessionsStore, id: string, handlers: RowHandl
   if (canResume(store, id)) items.push({ label: 'Resume', onselect: () => handlers.onresume(id) });
   const folder = store.folderOf(id);
   if (folder) items.push({ label: 'New session in this folder', onselect: () => handlers.onnew(folder) });
-  if (s.here) items.push(endItem('End session…', store, key, handlers));
+  // Only a terminal here can be ended from it; a chat, sent to or not, has no terminal.
+  if (s.here && store.hostBySession.get(id)?.alive) items.push(endItem('End session…', store, key, handlers));
   return { title: store.titleOf(id), items };
 }
 

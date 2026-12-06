@@ -88,7 +88,7 @@ describe('the chat view', () => {
     await mount([operator('Change it'), entry]);
     await fireEvent.click(within(screen.getByTestId('fold')).getAllByRole('button')[0]);
     expect(screen.getByTestId('diff').textContent).toContain('+ two');
-    expect(screen.getByTestId('diff-cut').textContent!.trim()).toBe('Only the beginning of this change is shown. Open shows the whole file.');
+    expect(screen.getByTestId('diff-cut').textContent!.trim()).toBe('Only the beginning of this change is shown. Open shows the file as it is now.');
   });
 
   it('a long edit is drawn whole up to its bound of lines, and says when it goes past it', async () => {
@@ -194,9 +194,16 @@ describe('the chat view', () => {
 
   it('status line shows model and context from a usage event, and the model opens its panel', async () => {
     const { api, play } = await mount([operator('Hi')]);
+    let window: ((value: unknown) => void) | null = null;
+    api.queryImpl = () => (api.callsTo('chatQuery').at(-1)![1] === 'getContextUsage' ? new Promise((resolve) => (window = resolve)) : Promise.resolve([]));
     await play({ type: 'usage', model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 1000000 });
     const line = screen.getByTestId('status-line');
-    expect(line.textContent).toMatch(/42\.9k of 1M context/);
+    // Not the model's own window, which the session never works in; the session's, once it says.
+    expect(line.textContent).toMatch(/42\.9k context used/);
+    expect(line.textContent).not.toMatch(/ of /);
+    window!({ maxTokens: 400000, rawMaxTokens: 400000 });
+    await flush();
+    expect(line.textContent).toMatch(/42\.9k of 400k context used/);
     await fireEvent.click(within(line).getByRole('button', { name: 'claude-opus-5-5' }));
     await flush();
     expect(api.callsTo('chatQuery').some((c) => c[1] === 'supportedModels')).toBe(true);

@@ -1888,6 +1888,8 @@ export class SessionsStore {
       await channel.attach();
     } catch (err) {
       void this.api.chatClose(channelId).catch(() => undefined);
+      // A new one would stand as ready with nothing to run it: it goes on in a terminal instead.
+      if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
     }
     const now = this.#clock.now();
