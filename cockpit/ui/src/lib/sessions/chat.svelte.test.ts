@@ -221,6 +221,27 @@ describe('ChatChannel', () => {
     expect(chat.usage?.contextMax).toBe(200000);
   });
 
+  it('an answer about the window that a model change overtook is not kept', async () => {
+    const { api, chat, play } = await attached();
+    const answers: ((value: unknown) => void)[] = [];
+    api.queryImpl = () => new Promise((resolve) => answers.push(resolve));
+    const opus = (contextUsed: number): ChatEvent => ({ type: 'usage', model: 'claude-opus-5-5', contextUsed, contextMax: 1000000 });
+    play([opus(100), opus(200)]);
+    // One ask at a time for a model.
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    void chat.setModel('claude-haiku-5-5');
+    answers[0]({ maxTokens: 200000 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chat.usage?.contextMax).toBe(1000000);
+    // A switch with no window of its own does not borrow the last model's.
+    play([{ type: 'usage', model: 'claude-haiku-5-5', contextUsed: 300, contextMax: null }]);
+    expect(chat.usage).toMatchObject({ model: 'claude-haiku-5-5', contextMax: null });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]({ maxTokens: 200000 });
+    await vi.waitFor(() => expect(chat.usage?.contextMax).toBe(200000));
+  });
+
   it('withdrawn helperRestarted sets failure to the stopped-while-waiting text', async () => {
     const { chat, play } = await attached();
     play(P02);

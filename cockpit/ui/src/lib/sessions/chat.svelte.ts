@@ -56,6 +56,9 @@ export class ChatChannel {
   #lastText: string | null = null;
   /** The context window the session reports for a model. */
   #window: { model: string; max: number } | null = null;
+  /** The model whose window is being asked, and how many asks have been made, the model's changes included. */
+  #asking: string | null = null;
+  #asks = 0;
   #unlisten: (() => void) | null = null;
   /** Events at or below this number are in the snapshot already. */
   #floor = 0;
@@ -148,6 +151,10 @@ export class ChatChannel {
   }
 
   setModel(model: string): Promise<void> {
+    // What the session says of its window from now on may be the next model's.
+    this.#window = null;
+    this.#asking = null;
+    this.#asks++;
     return this.#api.chatSetModel(this.channelId, model);
   }
 
@@ -224,7 +231,7 @@ export class ChatChannel {
           model,
           contextUsed: used,
           // The model's own window until the session says what it uses.
-          contextMax: window ?? event.contextMax ?? this.usage?.contextMax ?? null,
+          contextMax: window ?? event.contextMax ?? (model === this.usage?.model ? this.usage.contextMax : null),
         };
         if (window === null && model !== null) void this.#askWindow(model);
         break;
@@ -263,16 +270,22 @@ export class ChatChannel {
    * the per-category token counts; where it is not answered, the model's own stays.
    */
   async #askWindow(model: string): Promise<void> {
-    let answer: unknown;
+    if (this.#asking === model) return;
+    this.#asking = model;
+    const asked = ++this.#asks;
+    let answer: unknown = null;
     try {
       answer = await this.query('getContextUsage', { detail: 'summary' });
     } catch {
-      return;
+      // The model's own window stays; the next turn asks again.
     }
+    // Another model was asked for, or chosen, since: this answer may be of either.
+    if (asked !== this.#asks) return;
+    this.#asking = null;
     const max = (answer as { maxTokens?: unknown } | null)?.maxTokens;
-    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0) return;
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0 || this.usage?.model !== model) return;
     this.#window = { model, max };
-    if (this.usage?.model === model) this.usage = { ...this.usage, contextMax: max };
+    this.usage = { ...this.usage, contextMax: max };
   }
 
   #show(entry: KeyedEntry): void {

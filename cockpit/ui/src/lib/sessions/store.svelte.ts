@@ -878,7 +878,8 @@ export class SessionsStore {
 
   titleOf(sessionId: string): string {
     const summary = this.byId.get(sessionId);
-    return sessionTitle(summary ?? { title: this.hostBySession.get(sessionId)?.title ?? null, lastPrompt: null });
+    const title = this.hostBySession.get(sessionId)?.title ?? (this.#chatHosts.has(sessionId) ? 'New session' : null);
+    return sessionTitle(summary ?? { title, lastPrompt: null });
   }
 
   /** The folder a session runs in; '' when that is not recorded. */

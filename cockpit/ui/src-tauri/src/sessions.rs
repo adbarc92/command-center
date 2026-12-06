@@ -65,7 +65,7 @@ const SHALLOW_MAX_VALUES: usize = 20_000;
 
 const TITLE_MAX_CHARS: usize = 120;
 const PREVIEW_MAX_CHARS: usize = 2000;
-/// The input of an edit, which its change is drawn from: as much as a text block may hold.
+/// The input of an `Edit`, which its change is drawn from: as much as a text block may hold.
 const EDIT_INPUT_MAX_CHARS: usize = TEXT_MAX_CHARS;
 /// One text or thinking block, marker included.
 pub(crate) const TEXT_MAX_CHARS: usize = 64 * 1024;
@@ -2066,8 +2066,9 @@ fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
                                     .get("input")
                                     .map(|input| input.to_string())
                                     .unwrap_or_default(),
-                                match tool {
-                                    ToolKind::Edit => EDIT_INPUT_MAX_CHARS,
+                                // Only an `Edit` is drawn as a change; the others' inputs are text.
+                                match name {
+                                    "Edit" => EDIT_INPUT_MAX_CHARS,
                                     _ => PREVIEW_MAX_CHARS,
                                 },
                             ),
@@ -3959,9 +3960,11 @@ mod tests {
         let cut = preview("Edit", huge);
         assert_eq!(cut.chars().count(), EDIT_INPUT_MAX_CHARS);
         assert!(cut.ends_with('…'));
-        // Other tools keep the short preview.
+        // Other tools keep the short preview, other edits too: only an Edit is drawn as a change.
         let command = preview("Bash", serde_json::json!({"command": "y".repeat(10_000)}));
         assert_eq!(command.chars().count(), PREVIEW_MAX_CHARS);
+        let write = preview("Write", serde_json::json!({"content": "w".repeat(10_000)}));
+        assert_eq!(write.chars().count(), PREVIEW_MAX_CHARS);
     }
 
     #[test]

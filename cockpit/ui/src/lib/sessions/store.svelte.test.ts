@@ -2225,6 +2225,7 @@ describe('chats', () => {
     expect(standing).toMatchObject({ section: 'idle', here: true, ready: true, elsewhere: false });
     expect(stateWords(standing)).toBe('Ready, nothing asked yet');
     expect(store.sections.idle.map((s) => s.id)).toContain('id-1');
+    expect(store.titleOf('id-1')).toBe('New session');
     // Closed unsent, it was never a session: it is in no section.
     store.closeTab('s:id-1');
     expect(store.sections.idle.map((s) => s.id)).not.toContain('id-1');
