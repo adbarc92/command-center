@@ -1848,7 +1848,7 @@ mod tests {
         replay(&chats, &fake, &part(P12, "next"), "a");
         let steer = "513eb5df-fd78-463d-9b2a-2ad26553286f";
         let events = fake.events("a");
-        let at = |want: &dyn Fn(&ChatEvent) -> bool| events.iter().position(|e| want(e)).unwrap();
+        let at = |want: &dyn Fn(&ChatEvent) -> bool| events.iter().position(want).unwrap();
         let delivery = |state: DeliveryState| move |e: &ChatEvent| matches!(e, ChatEvent::Delivery { uuid, state: s } if uuid == steer && *s == state);
         let queued = at(&delivery(DeliveryState::Queued));
         let started = at(&delivery(DeliveryState::Started));
