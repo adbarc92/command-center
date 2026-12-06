@@ -76,7 +76,7 @@ sessions the one window already runs, and starting or resuming other sessions st
   idle, 12 hours at most. Allowing a command, approving a plan, revoking another device, and any text sent to
   a chat in `auto` or `acceptEdits` mode each need a re-check bound to that one action.
 - **Remote actions:** see what waits and read chats; answer questions; deny; allow once and approve a plan
-  (with a re-check); reply, steer or queue (plain text: no slash commands, no `@` file mentions); stop; lower a
+  (with a re-check); reply, steer or queue (plain text: no slash commands, no `@` file mentions, no leading `!` or `#`); stop; lower a
   chat's mode; end a session. Rust builds every answer from the card it holds; the phone never supplies the
   SDK's answer object. Desk only: anything in Settings, raising a mode, starting sessions, **Start** on the agent's spawn
   cards, allowing cards marked "no single key may approve", typing into terminals. Keyed sessions get nothing
@@ -98,8 +98,8 @@ sessions the one window already runs, and starting or resuming other sessions st
   `chat_answer` (`:305`), `chat_close` (`:333`); `pty_write` (`src-tauri/src/pty/mod.rs:1409`). `chat_answer`
   passes the SDK's `PermissionResult` through unchanged (`chat-types.ts:20-22`). The page builds it per card
   kind (`src/lib/sessions/chat/answers.ts`): allow once sends the card's own input back (`:7-9`); "always
-  allow" and "allow for this session" add `updatedPermissions` (`:11-20`); a deny carries the operator's note to the agent word for word
-  (`:22-24`); a question's answers go in `updatedInput` (`:26-28`); approving a plan sends a `setMode` with it,
+  allow" and "allow for this session" add `updatedPermissions` (`:11-20`); a deny carries the operator's note
+  to the agent word for word (`:22-24`); a question's answers go in `updatedInput` (`:26-28`); approving a plan sends a `setMode` with it,
   `auto` or `default` (`:30-33`). A remote path must never let the phone supply that object.
 - **Cards are first-answer-wins.** `Channels` keeps the pending cards, and only the first answer counts
   (`src-tauri/src/agent_host/channels.rs:10`); a late answer comes back `stale` and the card shows "answered
@@ -170,7 +170,7 @@ to reveal the key").
 |---|---|---|
 | **Stolen or lost phone, locked** | Signing in and every re-check need the phone's own unlock (passkey user verification). No conversation is stored on the phone (memory only; the service worker caches static files only). | A thief who can unlock the phone is the owner, as far as Vantage can tell. |
 | **Stolen phone, unlocked, signed in** | The sign-in ends after 15 minutes idle and 12 hours at most. Allowing a command, approving a plan and any text to an `auto` or `acceptEdits` chat need a re-check, so the phone's own unlock again. Phone replies are plain text: no slash commands (custom commands can run shell inline and grant tools, `sdk.d.ts:8371`, `:5299`) and no `@` file mentions. Revoke from the desk, from another paired device, or by removing the phone from the private network (Tailscale's admin console works from any browser). | While the thief keeps it in use, up to 12 hours of reading, of plain-text replies to `default` and `plan` chats, where a tool still needs a card unless the operator's own allow rules (user and project settings, which chats load, `agent-host/src/channel.ts:32`) already allow it, and of denying, unless revoked sooner. |
-| **The phone maker's account** (a synced passkey works on every device signed in to that Apple or Google account, and can be shared) | Pairing records whether the passkey is synced; the device list calls such an entry "synced: works on every device of that account". Reaching the endpoint also needs the private network. | Someone holding that account and a device on the tailnet can sign in. Refusing synced passkeys would refuse most iPhones (question 6). |
+| **The phone maker's account** (a synced passkey works on every device signed in to that Apple or Google account, and can be shared) | Pairing records whether the passkey is synced, from the authenticator data's flags BE (backup eligible) and BS (backup state) (WebAuthn Level 3, "Authenticator Data"); the device list calls such an entry "synced: works on every device of that account". Reaching the endpoint also needs the private network. | Someone holding that account and a device on the tailnet can sign in. Refusing synced passkeys would refuse most iPhones (question 6). |
 | **Someone on the network path** (café Wi-Fi, an ISP) | WireGuard encrypts; TLS inside it as well; the endpoint listens only on the private network's address. | Nothing beyond traffic timing. |
 | **The private network's control service compromised, or a shared tailnet** (Tailscale's coordination server adds a device; a work or family tailnet has other people's devices) | Network reach is not permission: every request needs a signed-in passkey Vantage paired itself. Tailnet access rules (ACLs) limiting the port to the owner's devices are recommended in Settings' help. | Reach to the sign-in; attempts are logged and rate-limited per source address. |
 | **The endpoint exposed to the internet by mistake** (Tailscale Funnel or `serve`, a router port forward) | It refuses connections whose source is not in the configured private range, and those from the desk's own addresses, which is where a local proxy's connections come from (how Funnel's connections appear is unverified; a probe). | A port forward to a private address still reaches it; it would still need a passkey. |
@@ -332,7 +332,8 @@ a keyed chat could otherwise be driven from claude.ai with none of this design's
 opened with `settings: { disableRemoteControl: true }` (the SDK's `settings` option, `sdk.d.ts:2439`;
 `disableRemoteControl`, `:8345`), and every keyed terminal gets the same through `--settings`. Whether that
 setting wins over the operator's own settings is a probe; if it does not, keyed profiles are refused while
-`remoteControlAtStartup` is set, with a message saying why.
+`remoteControlAtStartup` is set, with a message saying why. This is work in O9b's code path (whichever of O9b
+and R-build comes first builds it), so, as with the O4a change, it should be noted when G-O9 is approved.
 
 ## Authentication: pairing, signing in, re-checks
 
@@ -352,7 +353,7 @@ device.
    phone the owner looks at fails here. A second post of a code already in use cancels that pairing at once and
    tells the desk, so a quicker onlooker cannot win the race unnoticed.
 3. The phone registers a passkey for the endpoint's name, with user verification required. Rust keeps the
-   public key, the name, the date and whether the passkey is synced (the authenticator says so); the device
+   public key, the name, the date and whether the passkey is synced (the BE and BS flags, threat table); the device
    list shows that.
 
 **Signing in.** The phone answers a passkey challenge (single use, 60 s) with user verification. Rust issues a
@@ -406,7 +407,7 @@ offered** (in the first build).
 | Approve a plan (the `ExitPlanMode` card) | Phone + re-check | Always into `default`, never `auto` (the desk offers both, `answers.ts:30-33`). |
 | Allow a card marked `defaultToNo` | Desk only | Deny is Phone. (`requires_user_interaction` cannot be seen through `canUseTool`; see "What exists today".) |
 | "Always allow", "allow for this session", or editing the command before allowing | Not offered | Each adds rules (`updatedPermissions`, `answers.ts:11-20`) or changes what runs without a card. |
-| Reply to a chat in `default` or `plan` mode (steer or queue, steering's Mechanism 1) | Phone | Plain text only: Rust refuses text whose first character (after spaces) is `/`, which the CLI would run as a slash command, or that has an `@` followed by a non-space, which it would expand as a file mention (both, `sdk.d.ts:7321`); the phone says "at your desk". Stamped human origin, as typed text is. Reopens an idle-closed chat as a send does today (`channels.rs:16`). "Send now" not offered. |
+| Reply to a chat in `default` or `plan` mode (steer or queue, steering's Mechanism 1) | Phone | Plain text only: Rust refuses text whose first character (after spaces) is `/`, which the CLI would run as a slash command, or that has an `@` followed by a non-space, which it would expand as a file mention (both, `sdk.d.ts:7321`); the phone says "at your desk". Whether the terminal's other input prefixes (`!` for a shell command, `#` for memory) are acted on when text arrives through the Agent SDK is **unverified**: the SDK types document only `/` and `@` for that path. Until a probe settles it, text starting with `!` or `#` is refused too. Stamped human origin, as typed text is. Reopens an idle-closed chat as a send does today (`channels.rs:16`). "Send now" not offered. |
 | Reply to a chat in `acceptEdits` or `auto` mode | Phone + re-check | Plain text, as above. There, a reply can change files or run commands with no card. The phone shows the mode over its composer. |
 | Cancel one unread message | Phone | |
 | Stop a running turn (as Esc) | Phone | |
@@ -435,8 +436,9 @@ stored questions and answers checked against the offered options (free text only
 
 **Keyed sessions (O9a).** For a session whose profile holds a provider key: see, stop, end, deny with
 Vantage's fixed text ("Denied from a phone") and no note, lower the mode, cancel an unread message, and decline
-a spawn card. Replying, allowing, notes, question cards and plan cards are desk only, because every text that reaches a keyed agent is a way to ask it for its key, and a stolen,
-unlocked phone would make that a remote exfiltration (question 8).
+a spawn card. Replying, allowing, notes, question cards and plan cards are desk only, because every text that
+reaches a keyed agent is a way to ask it for its key, and a stolen, unlocked phone would make that a remote
+exfiltration (question 8).
 
 **`auto` mode.** A reply to an `auto` chat can make the agent do whatever its classifier allows, with no card,
 which is why every text to it needs a re-check (question 7). The modes checked are those `Channels` reports
@@ -447,7 +449,7 @@ at the moment of the action.
 inline and grant itself tools. The SDK has a per-message flag, `client_composed`, that turns off slash
 dispatch and `@` expansion (`sdk.d.ts:7321`), but it also drops the context the CLI attaches to a turn (nested
 `CLAUDE.md`, reminders); so Rust refuses such text instead, and `client_composed` is kept as a later option if
-the refusal proves too blunt. The setting `disableSkillShellExecution` (`sdk.d.ts:8369-8371`) is a further
+the refusal proves too blunt. The setting `disableSkillShellExecution` (`sdk.d.ts:8371-8373`) is a further
 later mitigation.
 
 ## Push
@@ -479,33 +481,12 @@ needs a sign-in.
 **Not chosen:** no push at all (the phone checks only when opened), and a self-hosted push server such as ntfy
 (another service to run; not checked here).
 
-## Constraints from the provider-key design (O9a, PR #137) a remote client must not break
+## Constraints from the provider-key design (O9a, PR #137)
 
-1. **No key command.** The remote API has no command that reads, sets, replaces or deletes a key
-   (`provider_key_*`), or saves a profile (`config_set`, `profile_keyed_set`). (A key an agent prints is point 5.)
-2. **No program, argument, environment or profile comes from the phone.** The remote API has no such fields;
-   every session it touches is one Vantage already hosts, started from the saved profile.
-3. **Native confirmations stay native.** Nothing remote can press, answer or trigger O9a's confirmation dialogs.
-4. **Keyed sessions get nothing that reaches the agent as text** (the list under Remote actions): replies, deny
-   notes and question answers all do, and typing to a keyed agent can extract its key (O9a, At start, point 5).
-5. **What an agent prints can contain a key**, and the phone shows conversations. The phone keeps nothing on
-   disk, and pushes and the remote log carry no agent text, so a printed key reaches only the open page.
-6. **Spawned children of a keyed chat** need **Start** on their card (O9a, open question 10); that card is desk
-   only here, so no keyed session is multiplied remotely.
-7. **No keyed session runs Claude's own Remote Control** (`disableRemoteControl`, under UI shell), so that path
-   cannot bypass points 4 to 6. This is work for O9b or R-build, whichever comes first.
-
-## What the owner sees
-
-- **At the desk:** Settings → Remote Control: off by default; when on, the address, the certificate's name and
-  expiry, Paired devices (name, synced or not, last used, Revoke), and the log. The status bar shows "Remote:
-  *device*" while a phone is signed in. Remote actions are marked in the conversation.
-- **On the phone:** a sign-in with the phone's unlock; Waiting on you; a chat with its cards, where allowing asks
-  for the unlock again; "answer at your desk" on desk-only cards; a push when something has waited 2 minutes
-  while the desk is idle or locked.
-- **When the desk cannot be reached** (asleep, Vantage closed, network down): the page says "Vantage is not
-  reachable" and when it last saw it. Keeping the desk awake is the owner's setting, as Claude's own Remote
-  Control asks too.
+The rules for keyed sessions are under Remote actions ("Keyed sessions (O9a)") and UI shell ("Keyed sessions
+never get Claude's own Remote Control"). Beyond those, the remote API has no command for keys, profiles or
+config and no field for a program, argument or environment, and nothing remote can trigger O9a's native
+confirmations.
 
 ## Edge cases
 
@@ -520,12 +501,14 @@ needs a sign-in.
 | The test build and the daily copy on one machine | Separate `<data>` folders, credential entries and ports; the test build refuses the daily copy's address. |
 | A session started outside Vantage (another terminal) | Listed with its status, as on the desk; no actions, since Vantage does not host it. |
 | A chat in a mode the phone cannot raise | The mode menu offers only lower modes. |
+| The desk cannot be reached (asleep, Vantage closed, network down) | The phone page says "Vantage is not reachable" and when it last saw it. Keeping the desk awake is the owner's setting, as Claude's own Remote Control asks too. |
 
 ## Tests
 
 **Probes first:** the webview keeps its timers running while the window is hidden in the tray (WebView2, WebKit,
 WebKitGTK); whether `settings: {disableRemoteControl: true}` passed by the host beats an operator's
-`remoteControlAtStartup`; reading the desk's idle time and screen lock on each OS; a passkey registered
+`remoteControlAtStartup`; whether text starting with `!` or `#`, sent through the Agent SDK, is run or saved
+rather than read as plain text (if not, the refusal can be lifted); reading the desk's idle time and screen lock on each OS; a passkey registered
 against a tailnet name with `tailscale cert`; how Tailscale Funnel's and `serve`'s connections appear to the
 listener; Web Push to an iPhone PWA and an Android browser; for question 2, a Vantage terminal profile with
 `--remote-control`, and whether an SDK-hosted chat can turn it on, and who answers a card when both can.
@@ -543,7 +526,7 @@ listener; Web Push to an iPhone PWA and an Android browser; for question 2, a Va
   a chat out of `plan` by a mode change, a reply to an `auto` chat without a re-check is refused,
   `defaultToNo` cards refuse an allow, "allow once" on a plan card is refused (classified by `toolName`), the
   only spawn answer accepted from the phone is `ok: false`, free text and notes to an `auto` chat need a
-  re-check, a reply starting with `/` or holding an `@` mention is refused, a mode rise recorded by `Channels`,
+  re-check, a reply starting with `/`, `!` or `#` or holding an `@` mention is refused, a mode rise recorded by `Channels`,
   from `set_mode` or from the SDK's status, returns unread phone texts, a keyed chat is opened with
   `disableRemoteControl`, a re-check signed by one device is refused
   for another, a second connection with a token ends the first, a second post of a pairing code cancels the
@@ -599,10 +582,10 @@ listener; Web Push to an iPhone PWA and an Android browser; for question 2, a Va
    is revoked by itself; any signed-in phone can turn Remote Control off with no re-check; 50 failed sign-ins
    in an hour from all sources turn it off, and only the desk turns it back on (so someone else on a shared
    tailnet could switch it off while you are away, though not get in). *Recommend as proposed.* Refusing
-   synced passkeys would refuse most iPhones; accepting them makes that account part of what guards your
-   sessions.
+   synced passkeys (those whose authenticator data sets the WebAuthn BE flag, backup eligible) would refuse most
+   iPhones; accepting them makes that account part of what guards your sessions.
 7. **The action table** as listed under Remote actions, including a re-check for every text to an `auto` or
-   `acceptEdits` chat, and plain-text replies only (no slash commands, no `@` mentions). *Recommend approving
+   `acceptEdits` chat, and plain-text replies only (no slash commands, no `@` mentions, no leading `!` or `#`). *Recommend approving
    it as proposed.*
 8. **Keyed sessions** remotely: see, stop, end, lower the mode, cancel, decline a spawn, and deny with fixed
    text; nothing that reaches the agent as text; and never Claude's own Remote Control. *Recommend yes.*
@@ -620,90 +603,36 @@ listener; Web Push to an iPhone PWA and an Android browser; for question 2, a Va
 
 ## Design Critique Log
 
-### Author's hostile re-read
+An author's hostile re-read and three independent reviews, each checked against the code, the O4a and O9a
+specs, the installed SDK types and `claude remote-control --help`; 13 blocking findings in all, every one
+addressed; the full reviews are in this file's git history. The changes that mattered:
 
-Read against the code and the three input specs, looking for claims stated as fact and powers the phone gets
-by accident. Found and fixed: `chat_answer` takes the SDK's result object whole, so a phone could have sent
-"always allow" → Rust builds the answer, and the table forbids both fields. Remote Control's switch and devices
-first sat in Settings, which `config_set` writes → kept by Rust outside `config.json`. The waiting list was to
-be recomputed in Rust → it stays in the webview, with every action checked against Rust's state, so the logic
-lives in one place without the list becoming an authority. Tailscale certificates, iPhone Web Push and the
-behaviour of Claude's Remote Control with SDK chats were stated as fact → marked as from documentation or
-unverified, each with a probe. "R depends on O4" was the roadmap's expectation; the tray already keeps the
-process alive while sessions run → no dependency, with the order after O4b stated as soft. The daemon's token
-was a tempting base for pairing → rejected, with the reason. Push text could have carried a session title an
-agent set → counts only, project names behind a setting. A phone's spawn **Start** would let a misled agent
-multiply keyed sessions → desk only.
+- **Rust builds every answer** from the card it holds, classified by `toolName`; the phone never supplies
+  `updatedInput` or `updatedPermissions`, plan approvals go into `default`, and spawn cards take only
+  `spawned { ok: false }`.
+- **Text is a command line:** phone replies are plain text (no `/`, `@`, leading `!` or `#`), any text to an
+  `auto` or `acceptEdits` chat needs a re-check, and keyed sessions get no text at all and never Claude's own
+  Remote Control.
+- **The app must stay up:** with Remote Control on, closing the window hides it to the tray, which is what lets
+  R stand without O4.
+- **One definition of a wait for push:** Rust's own list of waiting chats (a pending card, or a running-to-idle
+  change it saw), apart from the desktop notifications and the webview's timers; the webview's list is for the
+  phone's display only.
+- **Synced passkeys and shared tailnets** are in the threat model, with per-source limits and the tailnet as
+  the away-from-desk kill switch.
 
 ### Critique Round 1
 
-An independent reviewer checked every citation against the code, both input specs, the SDK types and the CLI's
-help; 6 blocking and 14 advisory findings, all addressed. Blocking: (1) keyed sessions could still be typed to
-through a deny note, a free-text question answer or a "keep planning" note, each passed to the agent
-(`answers.ts:22-28`) → keyed sessions get only a fixed-text deny; question and plan cards are desk only there.
-(2) The table said an allow never carries `updatedInput`, but allow once sends the card's input back and a
-question's answers are `updatedInput`; a plan approval with no mode left the CLI to choose one, possibly
-raising it → Rust builds every answer per card kind from the stored card, checks the kind, and a plan approval
-sets `default`. (3) The stolen-phone row counted only the 15-minute idle limit, not the 12-hour one, while a
-reply to an `auto` chat runs commands with no card → replies to `auto` and `acceptEdits` chats need a re-check,
-and the row states 12 hours. (4) "While a session is alive the app runs" was false: a chat that finished its
-turn is not busy, so closing the window quits (`tray.rs:98-103`, `channels.rs:773-779`) → with Remote Control on,
-closing always hides to the tray; the O4 answer now rests on that. (5) Push hung off C8's alerts, which never
-fire for a focused window or with notifications off → push is decided in Rust from the desk's idle time or
-screen lock, apart from desktop notifications, with Rust's own list as the fallback. (6) Synced passkeys bring
-the phone maker's account into the trust base → a threat row, the device list says what "synced" means, and
-removing the phone from the tailnet is named as the away-from-desk kill switch. Advisory, taken: push addresses
-only on known push hosts; `requires_user_interaction` is invisible to `canUseTool`, so the table relies on
-`defaultToNo`; the phone renders plain text, not the desktop's Markdown; modes ordered so `plan` cannot be left
-by a mode change; O4a's "network kept out" is stated as changed for the app and flagged for G-O4; source-range
-and desk-address checks against Funnel, per-source rate limits instead of one global switch-off, connection
-and message caps, tailnet ACLs; Claude's Remote Control facts corrected (32 concurrent sessions, claude.ai
-projects can start work, auto mode for those) and question 2 says the action table does not apply to it;
-Herdr's model quoted correctly, several desks left out of the first build; the keyed flag recorded by Rust at
-start; how the conversation reaches the remote module; a fallback list if the webview is throttled; the
-device name capped and the comparison code in the native dialog; a certificate expiry warning; the limit of
-what a re-check binds; `config_set` is called from `config.svelte.ts:43`, not `SessionsApi`.
+6 blocking (keyed sessions reachable through notes; answers built from phone input; the stolen-phone window;
+the app quitting with idle chats; push silent for a focused window; synced passkeys) and 14 advisory.
 
 ### Critique Round 2
 
-A fresh reviewer, looking for contradictions the revisions introduced and remaining accidental powers; 3
-blocking and 8 advisory findings, all addressed. Blocking: (1) a reply is a command line, not just text: chats
-load user and project settings (`channel.ts:32`), a leading `/` runs a custom command that can run shell and
-grant tools, and `@path` is expanded, so "any tool still needs a card" was false → Rust refuses phone text
-starting with `/` or holding an `@` mention, the threat row is corrected, and `client_composed` is named as the
-later alternative with its cost. (2) The `auto`/`acceptEdits` re-check could be bypassed by a deny note, a
-free-text answer or a keep-planning note → every text to such a chat needs a re-check; offered options and a
-note-less deny stay Phone. (3) The keyed flag was recorded only at start, but a reopen rebuilds from the saved
-profile, and a phone reply can trigger that reopen → recorded at every open and reopen, checked against the
-saved profile before each action, unknown treated as keyed. Advisory, taken: cards classified by `toolName`
-(plan and spawn cards are permission cards by `kind`); the published list carries the `Waiter` fields push
-needs, the fallback defines a wait from a card or a running-to-idle change, and pushes are per session across
-both lists; the close-to-tray change names `on_close`'s new input, Linux minimises instead of asking, and a
-first-time notice; re-checks bind text by hash, the mode, a revoke's target and the signed-in credential, with
-the WebAuthn checks listed, and raising a mode returns unread phone texts; a second post of a pairing code
-cancels the pairing; the message counter, which added nothing inside TLS, is replaced by one connection per
-token; the O4 assumption is restated as a requirement on O4b (a mirror in the app); no slash menu on the phone;
-"In short" made consistent on `defaultToNo` and revoke; the membership test's "resume" addressed.
+3 blocking (slash commands and `@` mentions in replies; the `auto` re-check bypassed through card text; a stale
+keyed flag after a reopen) and 8 advisory.
 
 ### Critique Round 3
 
-A fresh reviewer, looking for contradictions two rounds of patching had introduced, scope creep and
-readability; 4 blocking and 7 advisory findings, all addressed. Blocking: (1) the desktop cards import
-`answers.ts` and render plans as Markdown (`PermissionCard.svelte:5`, `PlanCard.svelte:4-5`), so they could not
-be reused under the doc's own rules → the phone gets small cards of its own that only report a choice, plans
-as plain text, and the desktop code is not changed. (2) Claude's own Remote Control could bypass the
-keyed-session rules, since chats load user settings and `remoteControlAtStartup` is a setting → keyed chats and
-terminals are opened with `disableRemoteControl`, as O9a constraint 7, with a probe and a test. (3) Returning
-queued phone texts was tied to a desk mode change, but `Channels` also takes a mode from the SDK's status
-(`channels.rs:424-429`) → any recorded rise triggers it. (4) Spawn cards are not `canUseTool` cards: the tool is
-in `allowedTools` and answered by `spawned` → described as their own kind, and the phone can send only
-`spawned { ok: false }`. Advisory, taken: push now comes from Rust's own chat state alone, which removes the
-two-list dedupe and the dependence on the webview's timers; the webview republishes its display list every 30
-s; leftovers removed (the message counter in Tests, "spawn cards" in "In short", O9a constraint 1 reworded
-against constraint 5) and the keyed list made complete; "allow for this session" named beside "always
-allow"; decisions moved out of the body into the questions (close-to-tray as its own question 5; auto-revoke,
-the global switch-off and phone turn-off in question 6); citations fixed (four files import `@tauri-apps`;
-slash dispatch cited from `sdk.d.ts:7321`; `disableSkillShellExecution` named as a later mitigation); the
-idle sign-in described honestly for phones that discard background pages; T1 to T3, the modes, CSP, nonce,
-relying party, ACL and the roadmap item names defined under "Words used here"; the membership sentence
-rewritten. The reviewer judged the doc ready for the owner once the blocking items were fixed.
+4 blocking (desktop cards not reusable on the phone; Claude's Remote Control bypassing keyed rules; mode rises
+from the SDK's status; spawn cards misdescribed) and 7 advisory. The reviewer judged the doc ready for the owner
+once those were fixed.
