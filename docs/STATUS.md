@@ -21,7 +21,7 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - **Focus:** The project-mode pilot ran: O13a, O11b and O11c merged by agents after automated review
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
 - **On main today:** #108 project-mode design and decision 0005; #106 graph file format; #110 archive as in Copilot and amber cache warning; #109 O11a graph parser; #111 STATUS and handoff; #112 work-graph refresh; #113 O13a steering/fork probe; #114 O11b graph pane; #115 O11c select a node to open its session; #116 pilot results. Open: this PR.
-- **Daily copy:** rebuilt from `b7c54cc` (everything above but the docs PRs) into `%LOCALAPPDATA%\Vantage-daily\builds\current`; the previous build is kept. Built from a worktree on E: because D: was unavailable.
+- **Daily copy:** rebuilt from `b7c54cc` (everything above but #116) into `%LOCALAPPDATA%\Vantage-daily\builds\current`; the previous build is kept. Built from a worktree on E: because D: was unavailable.
 - **Pilot result:** 9 PRs merged by agents for 3 owner interruptions (3 per interruption); the 3 pilot nodes needed none. Run log: [`runs/2026-12-05-project-mode-pilot.md`](runs/2026-12-05-project-mode-pilot.md).
 - **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52); review advisories on #114/#115 (no floor on the conversation's width; old graph shown while a new one loads; a non-repo folder searches up to the drive root; focus lost on fold/open).
 - **Next steps:**
