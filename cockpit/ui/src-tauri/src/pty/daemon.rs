@@ -403,12 +403,12 @@ mod tests {
     fn the_request_s_variables_win_over_the_app_s() {
         let app = [
             ("Path".to_owned(), "app-path".to_owned()),
-            ("HOME".to_owned(), "/home/app".to_owned()),
+            ("HOME".to_owned(), "/srv/app".to_owned()),
         ];
         let request = HashMap::from([("PATH".to_owned(), "request-path".to_owned())]);
         let env = merged_environment(app.into_iter(), Some(request));
         assert_eq!(env.get("PATH").map(String::as_str), Some("request-path"));
-        assert_eq!(env.get("HOME").map(String::as_str), Some("/home/app"));
+        assert_eq!(env.get("HOME").map(String::as_str), Some("/srv/app"));
         if cfg!(windows) {
             // One PATH, whichever case it was written in.
             assert!(!env.contains_key("Path"));
