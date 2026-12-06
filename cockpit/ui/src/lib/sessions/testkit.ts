@@ -20,7 +20,7 @@ import type {
   PtyInfo,
   PtySnapshot,
   PtySpawnRequest,
-  SessionAgent, SessionSummary,
+  SessionAgent, SessionMetrics, SessionSummary,
   TranscriptEntry,
   WorkGraphFile,
 } from './types';
@@ -159,6 +159,10 @@ export interface FakeApi extends SessionsApi {
   live: LiveSession[];
   transcripts: Record<string, TranscriptEntry[]>;
   agents: Record<string, SessionAgent[]>;
+  /** What session_metrics finds, by session id; one not here has no usage. */
+  metrics: Record<string, SessionMetrics>;
+  /** Replace to control session_metrics. */
+  metricsImpl: (storeKey: string, id: string) => Promise<SessionMetrics>;
   snapshots: Record<string, string>;
   /** What `handoffs_scan` finds, whatever folders it is given. */
   handoffs: Handoff[];
@@ -214,6 +218,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     live: [],
     transcripts: {},
     agents: {},
+    metrics: {},
+    metricsImpl: async (_storeKey, id) => structuredClone(api.metrics[id] ?? { models: [], agentFiles: 0 }),
     snapshots: {},
     handoffs: [],
     briefs: {},
@@ -285,6 +291,11 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
       if (!storeKey) throw `invalid store key: ""`;
       return api.agents[id] ?? [];
+    },
+    async sessionMetrics(storeKey, id) {
+      api.calls.push({ name: 'sessionMetrics', args: [storeKey, id] });
+      if (!storeKey) throw `invalid store key: ""`;
+      return api.metricsImpl(storeKey, id);
     },
     ptySpawn(req) {
       api.calls.push({ name: 'ptySpawn', args: [req] });

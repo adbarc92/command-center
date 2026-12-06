@@ -46,6 +46,8 @@ mod graph;
 mod handoffs;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
+// What a session used, in tokens per model, read from its saved transcripts (the metrics view).
+mod metrics;
 mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
@@ -148,6 +150,7 @@ pub fn run() {
             sessions::sessions_scan,
             sessions::session_transcript,
             sessions::session_agents,
+            sessions::session_metrics,
             live::sessions_live,
             handoffs::handoffs_scan,
             handoffs::handoff_read,

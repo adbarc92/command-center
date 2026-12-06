@@ -10,6 +10,7 @@
 //   session_transcript { storeKey: string, id: string, maxEntries?: number } -> TranscriptEntry[]
 //                      (without maxEntries: back to the last operator line, up to the hard limits)
 //   session_agents     { storeKey: string, id: string } -> SessionAgent[]
+//   session_metrics    { storeKey: string, id: string } -> SessionMetrics (reads whole files: on request only)
 //   pty_spawn          { req: PtySpawnRequest }                     -> PtyInfo
 //   pty_write          { ptyId: string, data: string }              -> void   (data is UTF-8 text)
 //   pty_resize         { ptyId: string, cols: number, rows: number } -> void
@@ -167,6 +168,34 @@ export interface SessionAgent {
   report: string | null;
   /** The report is longer than what is here. */
   reportCut: boolean;
+}
+
+/**
+ * One model's share of what a session used, added up from the `usage` of every request in its
+ * saved transcripts (its own and its agents'), each request once.
+ */
+export interface ModelUsage {
+  /** As the transcript names it; '' when a reply names none. */
+  model: string;
+  /** Requests that ran in fast mode, which is priced differently, are counted apart. */
+  fast: boolean;
+  requests: number;
+  /** Input neither read from the cache nor written to it. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  /** Everything written to the cache, of either lifetime. */
+  cacheWriteTokens: number;
+  /** Of `cacheWriteTokens`, what the usage says was written for five minutes, and for an hour. */
+  cacheWrite5mTokens: number;
+  cacheWrite1hTokens: number;
+}
+
+export interface SessionMetrics {
+  /** Most tokens first. */
+  models: ModelUsage[];
+  /** How many transcripts of agents the session started were read as well. */
+  agentFiles: number;
 }
 
 export interface PtySpawnRequest {
