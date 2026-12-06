@@ -212,6 +212,7 @@ Two carried-over items, moved up from the competitive-gap list. They are indepen
 - **C7. Plan-usage panel**  ·  lane: product. Show the operator's subscription plan windows (5-hour /
   daily / weekly), resets and burn, with a warning at 80%, as Orca and Omarchy both do. Where the
   figures come from is not designed yet.
+  Source research (C7a, proposed): [`research/2026-12-06-c7a-plan-usage-source.md`](research/2026-12-06-c7a-plan-usage-source.md).
 
 ### O4. Session daemon  ·  💡 not designed
 
@@ -238,6 +239,7 @@ sessions beside Claude's **without sharing context between them**. A launch prof
 and can be added at any time. A session source is code, and the first task for any new tool is to find
 out what session history it keeps on disk and whether it can be read. This is the organizer's route to
 agent breadth.
+Antigravity's history (O6a, proposed): [`research/2026-12-06-o6a-antigravity-session-history.md`](research/2026-12-06-o6a-antigravity-session-history.md).
 
 ### O7. Turn view  ·  🛠️ built 2026-11-30 on `feat/conversation-view`, not merged, not used by a person  ·  lane: product
 
