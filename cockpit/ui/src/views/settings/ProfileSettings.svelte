@@ -71,7 +71,20 @@
     if (problem) return;
     // A profile that holds a key runs only what is saved in it: its program, arguments,
     // variables and source change through the backend, after a native confirmation.
-    const current = appConfig.value.profiles.find((p) => p.id === id);
+    let current = appConfig.value.profiles.find((p) => p.id === id);
+    if (current && isKeyed(current)) {
+      // Keys the chosen provider does not use go first: they would still be given to the agent.
+      const keep = presetOf(next.provider).keyVar;
+      const stale = Object.keys(current.secretEnv ?? {}).filter((v) => v !== keep);
+      try {
+        if (stale.length > 0) await appConfig.settled();
+        for (const variable of stale) appConfig.adopt(await providerKeys.remove(id, variable));
+      } catch (err) {
+        problem = err instanceof Error ? err.message : String(err);
+        return;
+      }
+      current = appConfig.value.profiles.find((p) => p.id === id);
+    }
     if (current && isKeyed(current)) {
       const changed = structuredClone(current);
       applyDraft(changed, next);

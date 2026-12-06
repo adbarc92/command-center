@@ -363,7 +363,10 @@ impl Confirm for DialogConfirm {
                 "Save".to_owned(),
                 "Cancel".to_owned(),
             ));
-        if let Some(window) = self.app.get_webview_window("main") {
+        if let Some(window) = self
+            .app
+            .get_webview_window(&crate::recovery::main_window(&self.app))
+        {
             dialog = dialog.parent(&window);
         }
         dialog.blocking_show()
@@ -524,6 +527,13 @@ pub fn keyed_terminal(
     } else {
         &profile.new_args
     };
+    // A folder is substituted into arguments: never one that reads as an option.
+    if ask.cwd.starts_with('-') {
+        return Err(format!(
+            "{:?} is not a folder a session can start in.",
+            ask.cwd
+        ));
+    }
     let session_id = ask.session_id.unwrap_or("");
     if template.iter().any(|a| a.contains("{sessionId}"))
         && !crate::sessions::is_session_id(session_id)
