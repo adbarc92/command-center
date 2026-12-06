@@ -52,7 +52,9 @@
   });
 
   async function send(value: string, delivery?: Delivery) {
-    if (onsend) await onsend(value);
+    // A queued message goes to the running channel itself: only one that is not running needs `onsend`.
+    if (delivery && channel && !channel.closed) await channel.send(value, delivery);
+    else if (onsend) await onsend(value);
     else if (channel) await channel.send(value, delivery);
     else throw new Error('There is no chat to send it to.');
   }

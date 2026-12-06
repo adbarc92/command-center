@@ -193,6 +193,17 @@ describe('the chat view', () => {
     expect(screen.getByText('steer this')).toBeTruthy();
   });
 
+  it('a message queued from the composer goes to the running channel with its delivery, even with onsend', async () => {
+    const { api, rerender } = await mount([operator('Hi')], { status: 'running' });
+    const sent: string[] = [];
+    await rerender({ onsend: async (text: string) => void sent.push(text) });
+    await fireEvent.input(screen.getByRole('textbox'), { target: { value: 'after this turn' } });
+    await fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(api.callsTo('chatSend').at(-1)?.slice(2)).toEqual(['after this turn', 'queue']);
+  });
+
   it('failure band shows text and Retry calls channel.retry', async () => {
     const { api, channel, play } = await mount([operator('Hi')]);
     expect(screen.queryByTestId('failure')).toBeNull();
