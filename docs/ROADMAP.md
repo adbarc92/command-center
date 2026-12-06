@@ -91,8 +91,8 @@ spend, a product decision, or out-of-repo procurement.
 |---|---|---|---|
 | ~~**P5**~~ | ✅ **RESOLVED 2026-11-29 — environment.** The question was "engine or environment?". The Command Center is the operator's environment, in a narrower form than the question imagined: a session board. The engine is no longer in this repository. | — | Done. |
 | **Smoke** | **Watched smoke run of the session organizer's first build** (O2). A person operates the built app on Windows, then macOS and Linux, and each result is recorded against a criterion written beforehand. **Still to do (2026-11-30); it is the next step.** An automated run of the earlier layout exists: a script drove the packaged app on Windows 11 on 2026-11-29 with no person watching (recorded in [`STATUS.md`](STATUS.md)). The watched run must add what it did not cover: a person seeing and operating the window; an interactive Claude Code session started in the app and a real one resumed, with the status and cache indicators changing while the agent works; Next, Return and held keys with a session that is waiting; the tray icon and its menu; the folder picker returning a chosen path; quitting with live sessions; an installed build; and macOS and Linux, where the app has not been opened. | A watched/visual session on three operating systems. | Any claim that the first build works; every later step in the build order. |
-| **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
-| **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
+| **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. **Decided 2026-12-05 ([decision 0006](decisions/0006-rewrite-history-then-ask-support.md)): rewrite, then ask GitHub Support to purge the old objects (#52) in one request; both wait for the owner's go.** | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
+| **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). **Decided 2026-12-05 ([decision 0007](decisions/0007-certificates-after-the-smoke-run-then-release.md)): buy after the watched smoke run passes; the owner names the release version.** | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
 
 **Status of the rest (2026-11-30):** the session organizer's first build (O1) and its design (D) are
 merged (#100, 2026-11-30). The record of the machine checks is in [`STATUS.md`](STATUS.md). No person
@@ -201,6 +201,7 @@ first, then macOS and Linux.**
   defects of one shape: the dev path was exercised and the path that ships was not (`GAP-132` in
   [`testing/PLAN.md`](testing/PLAN.md)).
 - A README screenshot of the new interface (#59) can be taken during this run.
+- **Build (2026-12-05, [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md), proposed-applied):** `main`, as a guided run against criteria written first.
 
 ### O3. Attention and plan usage  ·  💡 after O2
 
@@ -219,7 +220,7 @@ Two carried-over items, moved up from the competitive-gap list. They are indepen
 In the first build the hosted sessions belong to the app's own process, so they end when the app exits
 or updates. Move ownership of the terminals into a small background process that outlives the app, and
 have the app reconnect to it on start. It must work on Windows, macOS and Linux. Needs its own
-brainstorm→spec. Reference designs from the 2026-09-27 research pass: Herdr (a server owns the
+brainstorm→spec, which the owner approves before building ([decision 0008](decisions/0008-owner-approves-each-security-design.md)). Reference designs from the 2026-09-27 research pass: Herdr (a server owns the
 terminals) and Orca's `orca serve` (a headless server owns the agents; other programs are clients).
 
 ### O5. External-source contract  ·  💡 not designed
@@ -260,8 +261,8 @@ cost and context, and project information.
 
 ### O8. Metrics and benchmarks  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
 
-Performance figures for sessions and models, in a convenient place, and a way to benchmark. Which
-questions it should answer is not settled. Measuring what already ran needs only the saved transcripts;
+Performance figures for sessions and models, in a convenient place, and a way to benchmark. First view (2026-12-05, [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md),
+proposed-applied): cost and cache per session. Measuring what already ran needs only the saved transcripts;
 a benchmark starts agents and can cost money, so it must ask first.
 
 ### O9. Model providers, hosted and local  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
@@ -269,7 +270,7 @@ a benchmark starts agents and can cost money, so it must ask first.
 Settings for connecting agents to different model providers, including models that run on this computer or
 the local network. A launch profile already carries environment variables, which is the natural place for
 a provider to take effect. Open: where keys are kept (not in `config.json`), and which agents work with
-which providers. Relates to O6.
+which providers. The owner approves the key storage design when its spec lands ([decision 0008](decisions/0008-owner-approves-each-security-design.md)). Relates to O6.
 
 ### O10. The session hooks, built in  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: workflow
 
@@ -277,8 +278,9 @@ The hooks that live in `tools/` (cache countdown, budget checkpoint, context off
 copies, with settings edited by hand. On 2026-11-30 four such entries on the owner's machine were found not
 to run: each had its whole command line in `command` and an empty `args` list, which makes Claude Code look
 for a program with that full name. `plugins/session-state` ships as a plugin with its hooks in the right
-form, and runs. The owner wants these built into the system rather than installed apart. Open: which are
-still wanted now that the app shows the cache time, and whether the app should say when a hook fails.
+form, and runs. The owner wants these built into the system rather than installed apart. Decided 2026-12-05
+([decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md), proposed-applied): the app reports a failing hook;
+no new hooks are built yet.
 
 ### O19. Resume from handoffs  ·  🛠️ built 2026-12-03 on `feat/resume-handoffs`, awaiting a watched run  ·  lane: product
 
@@ -418,7 +420,7 @@ has to be re-read at full cost.
 - **Serves:** low cost. **Pairs with:** 5 (retry within the cache window), 6E (cache-aware pacing).
 - **Why it's the trigger that matters:** "task awaiting user approval" == the `Stop` hook fires.
 
-## 2. Swarm Handoff — master-agent capability  ·  🛠️ partial (skill form; the engine form moved with the engine)  ·  lane: workflow
+## 2. Swarm Handoff — master-agent capability  ·  ✅ closed 2026-12-05 (skill form; the engine form moved with the engine; [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md))  ·  lane: workflow
 
 > **2026-11-29:** the swarm layer of `fleetd` that shipped under this item moved with the engine. The
 > skill form is a workflow matter and is unaffected.
@@ -456,6 +458,9 @@ managed automatically by the agent. **Two complementary tiers (no conflict — d
      agent-derived facts (no doc duplication) — eliminates drift.
   2. **Graceful headless degradation:** the claude.ai connector is interactively-authenticated and
      can be absent in cron/CI; "behind the scenes" must fall back to Tier 1 + repo, never block.
+- **Tier 2 rulings (2026-12-05, [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md), proposed-applied):**
+  syncing this public repository's documents is approved; the connector counts as reliable after one
+  week with no failures, logged by an agent (not yet run).
 - **Serves:** context hygiene + low cost. **Overlaps:** the existing memory system + ContextCurator.
 
 ## 4. Central Project Manager — project-tracking dashboard  ·  removed 2026-11-29  ·  lane: product
@@ -475,7 +480,7 @@ requests" (429s) — at the **harness/agent level**.
   TTL where possible so a 429 doesn't force a cold, full-cost re-read.
 - **Serves:** low cost + seamless autonomy (don't stall on transient limits).
 
-## 6. Proactive budget discipline  ·  🛠️ partial (rules A/C/D/F/G shipped; 6B 🔗 ContextCurator, 6D hook optional)  ·  lane: workflow
+## 6. Proactive budget discipline  ·  🛠️ partial (rules A/C/D/E/F/G shipped; 6B 🔗 ContextCurator, 6D hook optional)  ·  lane: workflow
 
 Umbrella item: make existing capabilities into **automatic** budget discipline rather than manual
 practice. Concrete mechanisms:
@@ -492,7 +497,8 @@ practice. Concrete mechanisms:
 - **D. Proactive checkpoint at boundaries.** Auto-trigger `handoff`/`end-session` at phase/spike
   boundaries so the next session starts compact (as done at this project's spike gate). Pairs with 3.
 - **E. Cache-window-aware pacing.** Coordinate work cadence + `ScheduleWakeup` with the ~5-min TTL;
-  keep cache warm mid-task, let it cool when idle; retry within-window. Pairs with 1 and 5.
+  keep cache warm mid-task, let it cool when idle; retry within-window. Pairs with 1 and 5. ✅ Done: `tools/cache-countdown/PACING.md`
+  is the rule (2026-12-05, [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md), proposed-applied).
 - **F. Workflow token-budget directives** as standard practice — explicit per-phase budgets, fan-out
   scaled to budget, `log()` what's dropped.
 - **G. Digest-first reading.** Maintain codebase digests (the `codebase-digest` skill, used for
@@ -509,7 +515,7 @@ machine running the app.
 > **2026-11-29:** R was written as "drive the fleet from away-from-desk" and waited on an
 > authentication change in `fleetd`. The engine is gone from this repository and so is that
 > prerequisite. R is now about sessions, it stays last, and its design starts again from the questions
-> below.
+> below. The owner approves its spec before building (2026-12-05, [decision 0008](decisions/0008-owner-approves-each-security-design.md)).
 
 - **What it will probably rest on:** the session daemon (O4). Something has to keep sessions alive and
   reachable when the app's window is not in front of the operator, and it has to authenticate
@@ -583,8 +589,8 @@ torn-token steal), and H3 (`keying.mjs` malformed-meta collision) landed via **P
 release gate (H1) and the whole hardening backlog are cleared.
 
 - **Follow-up (not a code item):** the *installed* session-state plugin on this machine is still
-  v0.1.0 (pre-H1–H4); the fixes are on `main` but not re-released/reinstalled. Cut a `0.10.x` plugin
-  release when convenient (now safe — H1 gate cleared).
+  v0.1.0 (pre-H1–H4); the fixes are on `main` but not re-released/reinstalled. Release it as **0.2.0**
+  (decided 2026-12-05, [decision 0007](decisions/0007-certificates-after-the-smoke-run-then-release.md); waits for the owner's go).
 - **Serves:** context hygiene (item 3 Tier 1 reliability).
 
 ---
@@ -610,8 +616,8 @@ release gate (H1) and the whole hardening backlog are cleared.
   - **Recurring theme:** 1, 5, and 6D/E all orbit the prompt-cache window — treat them as one coherent
     "cache-economics" cluster when scheduling. They were written for the 5-minute lifetime; a session
     can also use a 1-hour lifetime.
-- **Release gate:** cleared — the entire hardening backlog (H1–H4) is merged (PR #31 + #34); a
-  `0.10.x` session-state plugin release is safe whenever convenient.
+- **Release gate:** cleared — the entire hardening backlog (H1–H4) is merged (PR #31 + #34); the
+  session-state plugin release is 0.2.0 ([decision 0007](decisions/0007-certificates-after-the-smoke-run-then-release.md)).
 
 ## Nice to have
 
