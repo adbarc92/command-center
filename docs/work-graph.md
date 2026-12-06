@@ -14,8 +14,8 @@
 - **O19-watch** (decision) A person picks up a real handoff brief and watches the successor claim it — Run it on its own, or as a step of the O2 watched run?
 - **O11-trial** (decision) Owner uses the graph prototype once and says what to change — What should change? How is ready work handed to agents, and where does a person's gate show?; Does graph orchestration stay in this app or become a separate tool?
 - **O14-q** (decision) Project mode: answer the design's group B questions — Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)
-- **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for Alex's go: publish session-state plugin 0.2.0.
-- **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for Alex's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
+- **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
+- **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -885,7 +885,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 - **Kind / status:** gate · ready
 - **Source:** ROADMAP.md#hardening-backlog
-- **Open:** Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for Alex's go: publish session-state plugin 0.2.0.
+- **Open:** Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
 
 ### HB-pub — Publish a session-state plugin release containing H1-H4
 
@@ -916,7 +916,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Depends on:**
   - O2b (hard): owner ruling 2026-12-05 (decision 0007): buy the certificates after the watched smoke run passes
   - O2d (hard): the same ruling: the smoke run covers macOS and Linux too
-- **Open:** Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task); Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).; Ready for Alex's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass.
+- **Open:** Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task); Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).; Ready for the owner's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass.
 
 ### G-release — Owner's go-ahead for the first public signed release
 
@@ -928,7 +928,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - Certs (hard): there is nothing signed to approve without them
   - O2c (hard): the release needs O1 and D verified by O2: each Windows failure fixed or deferred by the owner
   - O2e (hard): the same for the macOS and Linux failures
-- **Open:** Release now, and at which version?; Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, Alex names it.; Ready for Alex's go: tag the first public signed release, at the version Alex names.
+- **Open:** Release now, and at which version?; Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, the owner names it.; Ready for the owner's go: tag the first public signed release, at the version the owner names.
 
 ### P-release — Run the first signed cross-platform release
 
@@ -949,7 +949,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 - **Kind / status:** gate · ready
 - **Source:** ROADMAP.md#requires-your-attention
-- **Open:** Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for Alex's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
+- **Open:** Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
 
 ### History — One-time rewrite of the repository's git history
 
@@ -972,7 +972,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** proposed
 - **Depends on:**
   - History (hard): owner ruling 2026-12-05 (decision 0006): ask Support after the rewrite, in one request covering both
-- **Open:** File the ticket now, or together with the history rewrite?; Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; Alex sends it.; Ready for Alex's go: send the GitHub Support request (draft it after the rewrite).
+- **Open:** File the ticket now, or together with the history rewrite?; Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.; Ready for the owner's go: send the GitHub Support request (draft it after the rewrite).
 
 ## Learned constraints
 

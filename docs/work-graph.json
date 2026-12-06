@@ -1672,7 +1672,7 @@
       "open": [
         "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?",
         "Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).",
-        "Ready for Alex's go: publish session-state plugin 0.2.0."
+        "Ready for the owner's go: publish session-state plugin 0.2.0."
       ]
     },
     {
@@ -1741,7 +1741,7 @@
       "open": [
         "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)",
         "Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).",
-        "Ready for Alex's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass."
+        "Ready for the owner's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass."
       ]
     },
     {
@@ -1781,8 +1781,8 @@
       "done_when": "The owner says to tag the first release",
       "open": [
         "Release now, and at which version?",
-        "Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, Alex names it.",
-        "Ready for Alex's go: tag the first public signed release, at the version Alex names."
+        "Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, the owner names it.",
+        "Ready for the owner's go: tag the first public signed release, at the version the owner names."
       ]
     },
     {
@@ -1838,7 +1838,7 @@
       "open": [
         "Run the rewrite at all, and after which branches close?",
         "Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.",
-        "Ready for Alex's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open)."
+        "Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open)."
       ]
     },
     {
@@ -1897,8 +1897,8 @@
       "done_when": "The support ticket is answered and the objects named in #52 are no longer served",
       "open": [
         "File the ticket now, or together with the history rewrite?",
-        "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; Alex sends it.",
-        "Ready for Alex's go: send the GitHub Support request (draft it after the rewrite)."
+        "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.",
+        "Ready for the owner's go: send the GitHub Support request (draft it after the rewrite)."
       ]
     }
   ]

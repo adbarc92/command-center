@@ -27,7 +27,7 @@ G-O7, O7, C8 and P-rename done (PR #102 merged as `4980f78`, landed with #107 on
 
 ## History
 
-### 2026-12-05 — decided: the delegation rule, and the recommended option on each item
+### 2026-12-05 — applied (proposed): the delegation rule, and the recommended option on each item
 
 - Who: the owner gave the instruction quoted below; an agent applied each recommended option (proposed by
   agents on the owner's rulings sheet, outside this repository).

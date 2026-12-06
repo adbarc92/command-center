@@ -41,7 +41,7 @@ sent.
   this question is the session's reading of a blanket instruction: the owner did not see this question on
   its own in that session (it was on the rulings sheet). The decision approves the two actions; it does
   not carry them out. Under the standing rule that hard-to-undo or security-sensitive changes wait for the
-  owner (decision 0005), the force-push and the message to GitHub each wait for the owner's go.
+  owner (decision 0005), the force-push and the message to GitHub each wait for the owner's go. The force-push of `main` is an owner-gated exception to 0005's "no force-push" and "changes reach `main` only through a merged PR"; it happens only on the owner's explicit go.
 - Evidence: the owner's words, 2026-12-05: "Go with your recommendations. I'm stepping away for the
   evening. Work to completion". Recorded by an agent on 2026-12-05; no rewrite, push or Support request
   was made.
