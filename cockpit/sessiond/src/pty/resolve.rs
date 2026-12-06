@@ -266,7 +266,7 @@ pub fn is_plain_terminal(launch: &Launch) -> bool {
 ///   command line in that variable. Passing it on `cmd.exe`'s own command line is not possible:
 ///   the pty layer quotes each argument for `CommandLineToArgvW`, and `cmd /c` does not parse
 ///   that way — a quoted script path followed by a quoted argument loses its quotes and fails
-///   with "'C:\Users\Some' is not recognized". `cmd.exe` expands the variable *after* it has
+///   with "'C:\Users\<name>' is not recognized". `cmd.exe` expands the variable *after* it has
 ///   decided how to treat quotes, and never re-scans the expansion for `%VAR%`.
 ///   In a UNC working directory, which `cmd.exe` cannot have, it is an error.
 /// - `x.ps1` → `pwsh -NoLogo -File x.ps1 …`. The user's execution policy is left alone.
