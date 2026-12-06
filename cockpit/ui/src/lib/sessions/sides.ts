@@ -1,0 +1,24 @@
+// The side panes beside the sheet (the session list and the graph pane) yield to the sheet's floor
+// (`--main-min-w`): when both are wide, each is shown narrower than its saved width. Their dividers
+// read and drag from the width shown, and go no wider than the sheet has room to give up.
+
+/** What a side pane's divider shows and how far it goes. */
+export interface SideFit {
+  /** The width shown; the saved one before anything is measured. */
+  width: number;
+  /** As wide as it may be dragged: its own most, or what the sheet can give up; never under its least. */
+  max: number;
+}
+
+/**
+ * `shown` is the pane's measured width and `slack` how far the sheet is above its floor; 0 for
+ * `shown` when nothing is laid out (the saved width stands).
+ */
+export function fitSide(saved: number, min: number, max: number, shown: number, slack: number): SideFit {
+  if (!(shown > 0)) return { width: saved, max };
+  const width = Math.round(shown);
+  return { width, max: Math.max(min, Math.min(max, Math.floor(width + Math.max(0, slack)))) };
+}
+
+/** The pane is shown narrower than it is saved: the sheet's floor squeezes it. */
+export const squeezed = (saved: number, shown: number): boolean => shown > 0 && Math.round(shown) < saved;

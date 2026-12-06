@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { settle } from '../lib/sessions/testkit';
 import { workbench } from '../lib/shell/workbench.svelte';
@@ -69,6 +69,56 @@ describe('the graph pane', () => {
     await waitFor(() => expect(document.activeElement).toBe(within(pane()).getByRole('button', { name: 'Open the work graph' })));
     await fireEvent.click(document.activeElement!, { detail: 0 });
     await waitFor(() => expect(document.activeElement).toBe(within(pane()).getByRole('button', { name: 'Fold the work graph' })));
+  });
+
+  it('reads and drags each divider from the width shown while the panes yield, and saves what is seen', async () => {
+    // jsdom lays nothing out: the widths the panes are shown at are given here.
+    const shown: Record<string, number> = { 'sidebar-col': 484, main: 360, 'graph-col': 596 };
+    const fire: (() => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        #cb: () => void;
+        constructor(cb: () => void) {
+          this.#cb = cb;
+        }
+        observe(el: Element) {
+          if (el.classList.contains('main')) fire.push(() => this.#cb());
+        }
+        disconnect() {}
+      },
+    );
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const width = Object.entries(shown).find(([cls]) => this.classList.contains(cls))?.[1] ?? 0;
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, width, height: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    try {
+      const { config } = await mountView();
+      const savedGraph = () => (config.saved().ui.graph as { width: number }).width;
+      workbench.store!.setSidebarWidth(520);
+      const list = () => screen.getByRole('separator', { name: 'Resize the session list' });
+      const graph = () => screen.getByRole('separator', { name: 'Resize the work graph' });
+      await fireEvent.keyDown(graph(), { key: 'End' });
+      await settle();
+      expect(savedGraph()).toBe(640);
+
+      document.querySelector<HTMLElement>('section.main')!.style.minWidth = '360px';
+      for (const f of fire) f();
+      await settle();
+      const read = (bar: HTMLElement) => [bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuemax')];
+      expect(read(list())).toEqual(['484', '484']);
+      expect(read(graph())).toEqual(['596', '596']);
+      // Shown squeezed is not saved squeezed.
+      expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([520, 640]);
+
+      // A drag from where the line is: the list takes it, and the graph keeps the width it is seen at.
+      await fireEvent.keyDown(list(), { key: 'ArrowLeft' });
+      await settle();
+      expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([474, 596]);
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('never squeezes the conversation to nothing: the side panes yield to its floor', () => {

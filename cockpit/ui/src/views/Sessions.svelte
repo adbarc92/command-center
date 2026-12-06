@@ -43,6 +43,7 @@
     type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
+  import { fitSide, squeezed } from '../lib/sessions/sides';
   import { goTo } from '../lib/sessions/switcher-go';
   import Switcher from '../lib/sessions/Switcher.svelte';
   import SwitcherPlace from '../lib/sessions/SwitcherPlace.svelte';
@@ -153,6 +154,40 @@
   /** Before the first scan the store takes any id for a session; so nothing opens until then. */
   function canOpenNodeSession(sessionId: string): boolean {
     return !!store?.ready && !!store.viewOf(sessionTab(sessionId));
+  }
+
+  // ── the side panes: shown narrower than saved while the sheet is at its floor (sides.ts) ─────
+  let sidebarCol = $state<HTMLElement>();
+  let mainCol = $state<HTMLElement>();
+  let graphCol = $state<HTMLElement>();
+  /** The widths shown, and how far the sheet is above its floor; 0 before anything is laid out. */
+  let measured = $state.raw({ sidebar: 0, graph: 0, slack: 0 });
+  $effect(() => {
+    const cols = [sidebarCol, mainCol, graphCol];
+    const main = mainCol;
+    if (!main || typeof ResizeObserver === 'undefined') return;
+    const width = (el: HTMLElement | undefined) => el?.getBoundingClientRect().width ?? 0;
+    const observer = new ResizeObserver(() => {
+      measured = {
+        sidebar: width(sidebarCol),
+        graph: graphLayout.open ? width(graphCol) : 0,
+        slack: width(main) - (parseFloat(getComputedStyle(main).minWidth) || 0),
+      };
+    });
+    for (const col of cols) if (col) observer.observe(col);
+    return () => observer.disconnect();
+  });
+  const sidebarFit = $derived(fitSide(store?.sidebarWidth ?? SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX, measured.sidebar, measured.slack));
+  const graphFit = $derived(fitSide(graphLayout.width, GRAPH_MIN, GRAPH_MAX, measured.graph, measured.slack));
+  /** A divider let go: its pane takes the width, and the other, if squeezed, keeps the width it is shown at. */
+  function setSide(side: 'sidebar' | 'graph', width: number) {
+    if (side === 'sidebar') {
+      store?.setSidebarWidth(width);
+      if (graphLayout.open && squeezed(graphLayout.width, measured.graph)) graphLayout.setWidth(measured.graph);
+    } else {
+      graphLayout.setWidth(width);
+      if (store?.explorerOpen && squeezed(store.sidebarWidth, measured.sidebar)) store.setSidebarWidth(measured.sidebar);
+    }
   }
 
   const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
@@ -562,7 +597,7 @@
 <div class="sessions" data-testid="sessions-view" data-active={active} bind:this={root}>
   {#if store}
     {#if store.explorerOpen}
-      <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
+      <div class="sidebar-col" style:width={`${store.sidebarWidth}px`} bind:this={sidebarCol}>
         <Sidebar
           {store}
           onnew={(folder) => (workbench.newSession = { folder })}
@@ -577,19 +612,19 @@
         <Divider
           label="Resize the session list"
           upright
-          value={store.sidebarWidth}
+          value={sidebarFit.width}
           min={SIDEBAR_MIN}
-          max={SIDEBAR_MAX}
+          max={sidebarFit.max}
           step={10}
           valueAt={(px) => px - root.getBoundingClientRect().left}
           placeOf={(width) => root.getBoundingClientRect().left + width}
-          onset={(width) => store?.setSidebarWidth(width)}
+          onset={(width) => setSide('sidebar', width)}
           onreset={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
         />
       </div>
     {/if}
 
-    <section class="main" aria-label="Open sessions">
+    <section class="main" aria-label="Open sessions" bind:this={mainCol}>
       <div class="ui-sr" aria-live="polite" data-testid="guard-said">
         {#if held}
           Keys are held in “{held.title}”, so that this jump cannot answer anything. Pause, then press Enter to type there.
@@ -753,18 +788,18 @@
           label="Resize the work graph"
           upright
           reversed
-          value={graphLayout.width}
+          value={graphFit.width}
           min={GRAPH_MIN}
-          max={GRAPH_MAX}
+          max={graphFit.max}
           step={10}
           valueAt={(px) => root.getBoundingClientRect().right - px}
           placeOf={(width) => root.getBoundingClientRect().right - width}
-          onset={(width) => graphLayout.setWidth(width)}
+          onset={(width) => setSide('graph', width)}
           onreset={() => graphLayout.setWidth(GRAPH_DEFAULT)}
         />
       </div>
     {/if}
-    <div class="graph-col" class:open={graphLayout.open} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
+    <div class="graph-col" class:open={graphLayout.open} bind:this={graphCol} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
       <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} />
     </div>
 
