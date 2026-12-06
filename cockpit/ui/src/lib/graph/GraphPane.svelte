@@ -8,6 +8,7 @@
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import { tick } from 'svelte';
   import { displayText } from '../sessions/format';
   import { byPointer } from '../sessions/guard';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
@@ -57,17 +58,12 @@
   });
   // Folding or opening the pane swaps its toggle for the other one: the keyboard moves with it.
   let toggle = $state<HTMLButtonElement>();
-  let refocus = false;
-  function flip(next: boolean) {
-    refocus = true;
+  async function flip(next: boolean) {
+    const before = toggle;
     ontoggle(next);
+    await tick();
+    if (toggle && toggle !== before) toggle.focus();
   }
-  $effect(() => {
-    if (toggle && refocus) {
-      refocus = false;
-      toggle.focus();
-    }
-  });
   const empty = $derived(
     !view.folder
       ? 'Open a session to see the work graph of its repository.'

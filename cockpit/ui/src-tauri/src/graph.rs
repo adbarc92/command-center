@@ -211,6 +211,17 @@ mod tests {
     }
 
     #[test]
+    fn a_dot_git_on_another_computer_is_not_looked_at() {
+        let root = tmp();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        write_graph(&root, ONE);
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let far = root.join(".git");
+        assert_eq!(read_with(&sub, &|p| p != far.as_path()).unwrap(), None);
+    }
+
+    #[test]
     fn none_without_a_graph_or_a_folder() {
         let root = tmp();
         fs::create_dir_all(root.join(".git")).unwrap();
