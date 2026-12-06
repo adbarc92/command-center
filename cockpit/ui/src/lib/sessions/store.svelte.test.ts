@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { whyWaiting } from './alerts';
 import { cacheWords, stateWords } from './attention';
-import type { ChatListing, ChatOpenRequest } from './chat-types';
+import type { ChatListing, ChatOpenRequest, ChatSnapshot } from './chat-types';
 import { sessionMenu } from './explorer-menu';
 import { pickUpPrompt } from './handoffs';
 import { CHAT_CLOSE_WAIT_MS, POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
@@ -2426,6 +2426,22 @@ describe('chats', () => {
     expect(api.callsTo('ptySpawn')).toEqual([]);
     expect(api.callsTo('chatAttach')).toEqual([]);
     expect(api.callsTo('chatSend')).toEqual([]);
+  });
+
+  it('a chat whose channel is still being attached when the app stops is not written to once it is', async () => {
+    const { store, api } = await chatWorld();
+    const attached = deferred<ChatSnapshot>();
+    api.attachImpl = () => attached.promise;
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const sent = store.sendFromChat('id-1', 'go');
+    await settle();
+    expect(api.callsTo('chatAttach')).toHaveLength(1);
+    store.stop();
+    attached.resolve({ seq: 0, sessionId: 'id-1', status: 'idle', mode: 'auto', pending: [] });
+    await expect(sent).rejects.toThrow(/Not sent: the app is closing/);
+    expect(api.callsTo('chatSend')).toEqual([]);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.chatFor('id-1')).toBeNull();
   });
 
   it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {

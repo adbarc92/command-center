@@ -1917,6 +1917,7 @@ export class SessionsStore {
       if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
     }
+    if (this.#stopped) throw new Error(CLOSING);
     const now = this.#clock.now();
     this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
     this.#keepArchived(sessionId, null);
