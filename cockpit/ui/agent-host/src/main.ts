@@ -92,7 +92,13 @@ export async function main(deps: MainDeps = {}): Promise<void> {
       return;
     }
     const ch = channels.get(cmd.channelId);
-    if (!ch) { emit({ type: 'error', channelId: cmd.channelId, message: `no such channel for ${cmd.type}` }); return; }
+    if (!ch) {
+      const message = `no such channel for ${cmd.type}`;
+      // A query is answered as one: its caller waits for it, and it may have been asked by the app itself.
+      if (cmd.type === 'query') emit({ type: 'queryResult', channelId: cmd.channelId, callId: cmd.callId, ok: false, error: message });
+      else emit({ type: 'error', channelId: cmd.channelId, message });
+      return;
+    }
     switch (cmd.type) {
       case 'send': ch.send(cmd.uuid, cmd.text); break;
       case 'interrupt': await ch.interrupt(); break;

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ChatChannel } from '../chat.svelte';
 import type { ChatEvent, ChatSnapshot, KeyedEntry, PendingRequest } from '../chat-types';
 import { SessionsStore } from '../store.svelte';
+import { DIFF_MAX_LINES } from '../talk';
 import { agentSays, calls, operator } from '../talk-testkit';
 import { FakeClock, fakeApi, memoryConfig, settle, summary } from '../testkit';
 import p10 from '../testing/chat-events/p10-failure-usage.json';
@@ -87,7 +88,28 @@ describe('the chat view', () => {
     await mount([operator('Change it'), entry]);
     await fireEvent.click(within(screen.getByTestId('fold')).getAllByRole('button')[0]);
     expect(screen.getByTestId('diff').textContent).toContain('+ two');
-    expect(screen.getByText('Only the beginning is shown.')).toBeTruthy();
+    expect(screen.getByTestId('diff-cut').textContent!.trim()).toBe('Only the beginning of this change is shown. Open shows the file as it is now.');
+  });
+
+  it('a long edit is drawn whole up to its bound of lines, and says when it goes past it', async () => {
+    const entry = edit();
+    const block = entry.blocks[0] as { inputPreview: string };
+    // Far past the 2000 characters it used to be cut at, and within the lines drawn.
+    const lines = (n: number, text: string) => Array.from({ length: n }, (_, i) => `${text} ${i};`).join('\n');
+    block.inputPreview = JSON.stringify({ file_path: 'C:/work/a/x.ts', old_string: lines(300, 'const a ='), new_string: lines(300, 'const b =') });
+    await mount([operator('Change it'), entry]);
+    await fireEvent.click(within(screen.getByTestId('fold')).getAllByRole('button')[0]);
+    const signs = () => [...screen.getByTestId('diff').querySelectorAll('[data-sign]')];
+    expect(signs()).toHaveLength(600);
+    expect(signs().at(-1)!.textContent).toBe('+ const b = 299;');
+    expect(screen.queryByTestId('diff-cut')).toBeNull();
+    cleanup();
+
+    block.inputPreview = JSON.stringify({ file_path: 'C:/work/a/x.ts', old_string: '', new_string: lines(DIFF_MAX_LINES + 500, 'line') });
+    await mount([operator('Change it'), entry]);
+    await fireEvent.click(within(screen.getByTestId('fold')).getAllByRole('button')[0]);
+    expect(signs()).toHaveLength(DIFF_MAX_LINES);
+    expect(screen.getByTestId('diff-cut')).toBeTruthy();
   });
 
   it('live entries and arriving text are drawn after the transcript, and no reply box or read-only foot', async () => {
@@ -172,9 +194,16 @@ describe('the chat view', () => {
 
   it('status line shows model and context from a usage event, and the model opens its panel', async () => {
     const { api, play } = await mount([operator('Hi')]);
+    let window: ((value: unknown) => void) | null = null;
+    api.queryImpl = () => (api.callsTo('chatQuery').at(-1)![1] === 'getContextUsage' ? new Promise((resolve) => (window = resolve)) : Promise.resolve([]));
     await play({ type: 'usage', model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 1000000 });
     const line = screen.getByTestId('status-line');
-    expect(line.textContent).toMatch(/42\.9k of 1M context/);
+    // Not the model's own window, which the session never works in; the session's, once it says.
+    expect(line.textContent).toMatch(/42\.9k context used/);
+    expect(line.textContent).not.toMatch(/ of /);
+    window!({ maxTokens: 400000, rawMaxTokens: 400000 });
+    await flush();
+    expect(line.textContent).toMatch(/42\.9k of 400k context used/);
     await fireEvent.click(within(line).getByRole('button', { name: 'claude-opus-5-5' }));
     await flush();
     expect(api.callsTo('chatQuery').some((c) => c[1] === 'supportedModels')).toBe(true);

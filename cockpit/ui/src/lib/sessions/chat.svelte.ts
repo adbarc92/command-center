@@ -22,6 +22,8 @@ export const STOPPED_WAITING_TEXT = 'The turn stopped while waiting for your ans
 export const STALE_SHOWN_MS = 3000;
 /** What the converter ends a text with that it cut short (sessions.rs). */
 const CUT_MARKER = '\n[… truncated]';
+/** How often the session is asked about a model's window before it is left unsaid. */
+export const WINDOW_ASKS = 2;
 
 export interface ChatFailure {
   text: string;
@@ -54,6 +56,13 @@ export class ChatChannel {
   /** The texts sent from here, by uuid. */
   readonly #sent = new Map<string, string>();
   #lastText: string | null = null;
+  /** The context window the session reports for a model. */
+  #window: { model: string; max: number } | null = null;
+  /** The model whose window is being asked, and how many asks have been made, the model's changes included. */
+  #asking: string | null = null;
+  #asks = 0;
+  /** Asks about a model's window that got no window back. */
+  readonly #unanswered = new Map<string, number>();
   #unlisten: (() => void) | null = null;
   /** Events at or below this number are in the snapshot already. */
   #floor = 0;
@@ -146,6 +155,10 @@ export class ChatChannel {
   }
 
   setModel(model: string): Promise<void> {
+    // What the session says of its window from now on may be the next model's.
+    this.#window = null;
+    this.#asking = null;
+    this.#asks++;
     return this.#api.chatSetModel(this.channelId, model);
   }
 
@@ -216,11 +229,12 @@ export class ChatChannel {
         // A turn that asked no model, such as /clear or /compact, reports nothing used: how full the
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
-        this.usage = {
-          model: event.model ?? this.usage?.model ?? null,
-          contextUsed: used,
-          contextMax: event.contextMax ?? this.usage?.contextMax ?? null,
-        };
+        const model = event.model ?? this.usage?.model ?? null;
+        const window = this.#window?.model === model ? this.#window.max : null;
+        // Only the window the session says it works in. The model's own (`event.contextMax`) can be
+        // larger, and the session never fills it: until the session says, the window goes unsaid.
+        this.usage = { model, contextUsed: used, contextMax: window };
+        if (window === null && model !== null) void this.#askWindow(model);
         break;
       }
       case 'turnFailed':
@@ -249,6 +263,35 @@ export class ChatChannel {
         this.closed = true;
         break;
     }
+  }
+
+  /**
+   * The window the session works in, as `/context` says it (`maxTokens`): less than the model's own
+   * where the auto-compact window is lower, as it is by default for some models. Asked without the
+   * per-category token counts, once per model, and once more after a turn if that got no window.
+   * It is asked by the app, not the operator: a failure says nothing.
+   */
+  async #askWindow(model: string): Promise<void> {
+    if (this.#asking === model || (this.#unanswered.get(model) ?? 0) >= WINDOW_ASKS) return;
+    this.#asking = model;
+    const asked = ++this.#asks;
+    let answer: unknown = null;
+    try {
+      answer = await this.query('getContextUsage', { detail: 'summary' });
+    } catch {
+      // Counted below as an ask with no window.
+    }
+    // Another model was asked for, or chosen, since: this answer may be of either.
+    if (asked !== this.#asks) return;
+    this.#asking = null;
+    const max = (answer as { maxTokens?: unknown } | null)?.maxTokens;
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0) {
+      this.#unanswered.set(model, (this.#unanswered.get(model) ?? 0) + 1);
+      return;
+    }
+    if (this.usage?.model !== model) return;
+    this.#window = { model, max };
+    this.usage = { ...this.usage, contextMax: max };
   }
 
   #show(entry: KeyedEntry): void {

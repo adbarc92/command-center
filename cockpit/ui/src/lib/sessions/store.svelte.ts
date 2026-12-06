@@ -892,7 +892,8 @@ export class SessionsStore {
 
   titleOf(sessionId: string): string {
     const summary = this.byId.get(sessionId);
-    return sessionTitle(summary ?? { title: this.hostBySession.get(sessionId)?.title ?? null, lastPrompt: null });
+    const title = this.hostBySession.get(sessionId)?.title ?? (this.#chatHosts.has(sessionId) ? 'New session' : null);
+    return sessionTitle(summary ?? { title, lastPrompt: null });
   }
 
   /** The folder a session runs in; '' when that is not recorded. */
@@ -1082,10 +1083,14 @@ export class SessionsStore {
     return pty ? { kind: 'pty', id: pty.ptyId, alive: false } : null;
   }
 
-  /** The chat that runs a session here; none while a terminal here does, or once its process has gone. */
+  /**
+   * The chat that runs a session here; none while a terminal here does, or once its process has gone.
+   * A new one is open here from the start, though its process starts with its first message.
+   */
   #chatOf(sessionId: string): ChatHost | null {
     const chat = this.#chatHosts.get(sessionId);
-    return chat?.channel && !chat.channel.closed && !this.hostBySession.get(sessionId)?.alive ? chat : null;
+    if (!chat || this.hostBySession.get(sessionId)?.alive) return null;
+    return (chat.channel ? !chat.channel.closed : chat.fresh) ? chat : null;
   }
 
   /** A session's chat channel, once its first message has opened one. */
@@ -1897,6 +1902,8 @@ export class SessionsStore {
       await channel.attach();
     } catch (err) {
       void this.api.chatClose(channelId).catch(() => undefined);
+      // A new one would stand as ready with nothing to run it: it goes on in a terminal instead.
+      if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
     }
     const now = this.#clock.now();

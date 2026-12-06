@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { whyWaiting } from './alerts';
-import { cacheWords } from './attention';
+import { cacheWords, stateWords } from './attention';
 import type { ChatOpenRequest } from './chat-types';
+import { sessionMenu } from './explorer-menu';
 import { pickUpPrompt } from './handoffs';
 import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
 import { AppConfigStore, defaultConfig } from '../config.svelte';
@@ -2257,6 +2258,43 @@ describe('chats', () => {
     expect(api.callsTo('chatOpen')[1]).toEqual([
       { channelId: 'id-3', sessionId: 'id-2', resume: false, cwd: 'C:/work/beta', profileId: 'claude', permissionMode: 'plan' },
     ]);
+  });
+
+  it('a new chat stands as one open here before its first message, not as a past session', async () => {
+    const { store, api } = await chatWorld();
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    expect(started(api)).toEqual([]);
+    const standing = store.standing('id-1');
+    expect(standing).toMatchObject({ section: 'idle', here: true, ready: true, elsewhere: false });
+    expect(stateWords(standing)).toBe('Ready, nothing asked yet');
+    expect(store.sections.idle.map((s) => s.id)).toContain('id-1');
+    expect(store.titleOf('id-1')).toBe('New session');
+    // It has no terminal to end: its menu does not offer to.
+    const labels = sessionMenu(store, 'id-1', { onend: () => {}, onresume: () => {}, onnew: () => {} }).items.map((i) => i.label);
+    expect(labels).toContain('Open');
+    expect(labels).not.toContain('End session…');
+    // Closed unsent, it was never a session: it is in no section.
+    store.closeTab('s:id-1');
+    expect(store.sections.idle.map((s) => s.id)).not.toContain('id-1');
+    // An existing session opened as a chat has no process until it is written in.
+    store.openSession('a');
+    expect(stateWords(store.standing('a'))).toBe('Past session');
+  });
+
+  it('a new chat whose channel cannot be attached is not left standing as ready: it goes on in a terminal', async () => {
+    const { store, api } = await chatWorld();
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    await store.sendFromChat('id-1', 'go');
+    expect(api.callsTo('chatClose')).toEqual([['id-2']]);
+    expect(store.chatFor('id-1')).toBeNull();
+    expect(store.showsChat('s:id-1')).toBe(false);
+    expect(store.tabErrors['s:id-1']).toMatch(/helper has stopped/);
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect(req.args).toEqual(['--session-id', 'id-1', 'go']);
+    expect(store.hostBySession.get('id-1')?.alive).toBe(true);
   });
 
   it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {

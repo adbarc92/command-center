@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentState, boundEntries, endingWords, isWhole, MAX_KEPT, mergeEntries, ownWords, partsShown, reportPreview, shortTime, splitSummary } from './talk';
+import { agentState, boundEntries, DIFF_MAX_LINES, editDiff, endingWords, isWhole, MAX_KEPT, mergeEntries, ownWords, partsShown, reportPreview, shortTime, splitSummary } from './talk';
 import { agentSays, entry } from './talk-testkit';
 import { T0 } from './testkit';
 import { GAP } from './turns';
@@ -301,5 +301,23 @@ describe('whether a read had all there is', () => {
     expect(isWhole(list(60, 4, 'x'.repeat(60_000)), 400, 1000)).toBe(false); // bytes
     expect(isWhole(list(10), 400, 65 * 1024 * 1024)).toBe(false); // the part of the file that is looked at
     expect(isWhole([null, 5] as never, 400, NaN)).toBe(false);
+  });
+});
+
+describe('the change an edit makes', () => {
+  const input = (before: string, after: string) => JSON.stringify({ file_path: 'x', old_string: before, new_string: after });
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n');
+
+  it('is drawn whole up to its bound of lines, and cut past it', () => {
+    const whole = editDiff(input('', lines(DIFF_MAX_LINES)))!;
+    expect([whole.lines.length, whole.cut]).toEqual([DIFF_MAX_LINES, false]);
+    const over = editDiff(input('', lines(DIFF_MAX_LINES + 1)))!;
+    expect([over.lines.length, over.cut, over.lines.at(-1)!.text]).toEqual([DIFF_MAX_LINES, true, `l${DIFF_MAX_LINES - 1}`]);
+  });
+
+  it('says it is cut when its input was, however few its lines', () => {
+    const cut = editDiff('{"file_path":"x","old_string":"a","new_string":"b\\nc…')!;
+    expect(cut).toEqual({ lines: [{ sign: '-', text: 'a' }, { sign: '+', text: 'b' }, { sign: '+', text: 'c' }], cut: true });
+    expect(editDiff(JSON.stringify({ file_path: 'x', content: 'whole file' }))).toBeNull();
   });
 });
