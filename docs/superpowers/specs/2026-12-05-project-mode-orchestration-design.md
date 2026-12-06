@@ -282,6 +282,9 @@ C3. **Zooming into a node** reuses the session chat inside project mode: agreed?
 C5. **Graph parser details** (from O11a; to be settled with O11b): where "failed" comes from; whether soft
 dependencies block "ready"; outside-event nodes sharing "waiting" with gates; "dropped" as a seventh state;
 a hard dependency on a dropped node counting as met; a field linking a node to its session.
+   *Proposed (agent, 2026-12-05, built in O11c, #115; not the owner's word yet):* the link is an optional
+   `session` field on a node holding a session id; a node without one opens nothing. `workgraph.mjs` ignores
+   the field. No node in `docs/work-graph.json` has one yet.
 C6. **Which Hyperagent** the owner meant.
 
 ### Answered
