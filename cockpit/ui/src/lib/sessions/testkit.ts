@@ -22,6 +22,7 @@ import type {
   PtySpawnRequest,
   SessionAgent, SessionSummary,
   TranscriptEntry,
+  WorkGraphFile,
 } from './types';
 
 /** A fixed "now" for tests: 2026-11-29T12:00:00Z. */
@@ -163,6 +164,8 @@ export interface FakeApi extends SessionsApi {
   handoffs: Handoff[];
   /** Each brief's text, by its file. */
   briefs: Record<string, string>;
+  /** What `work_graph_read` finds, by folder; a folder not here has none. */
+  graphs: Record<string, WorkGraphFile>;
   /** What `git_changes` finds, by folder; a folder not here is not a repository. */
   changes: Record<string, GitChanges>;
   /** What `git_diff` returns, by path, whatever the folder. */
@@ -213,6 +216,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     snapshots: {},
     handoffs: [],
     briefs: {},
+    graphs: {},
     changes: {},
     diffs: {},
     calls: [],
@@ -323,6 +327,11 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       const text = api.briefs[file];
       if (text === undefined) throw new Error(`no such brief: ${file}`);
       return text;
+    },
+    async workGraphRead(folder) {
+      api.calls.push({ name: 'workGraphRead', args: [folder] });
+      const file = api.graphs[folder];
+      return file ? structuredClone(file) : null;
     },
     gitChanges(folder) {
       api.calls.push({ name: 'gitChanges', args: [folder] });

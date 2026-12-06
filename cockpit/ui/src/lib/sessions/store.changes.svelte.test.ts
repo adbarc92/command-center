@@ -41,6 +41,14 @@ describe('changes', () => {
     expect(store.changes).toBeNull();
   });
 
+  it('nor is the work graph read in a folder on another computer unasked', async () => {
+    const { store, api } = await start();
+    await expect(store.readWorkGraph(REMOTE)).rejects.toThrow('another computer');
+    expect(api.callsTo('workGraphRead')).toEqual([]);
+    await store.readWorkGraph('C:/work/alpha');
+    expect(api.callsTo('workGraphRead')).toEqual([['C:/work/alpha']]);
+  });
+
   it('in a folder on another computer, are looked at only once the operator agrees', async () => {
     const { store, api } = await start();
     await expect(store.readChanges(REMOTE)).rejects.toThrow('another computer');

@@ -11,6 +11,7 @@
 // on `/clear`. Typing `claude` in a plain terminal starts a fake agent in it, until `exit`. Two
 // handoff briefs are ready to resume, one of them picked up by a session that is running. Every
 // folder has the same few changes since its last commit, but for `scratch`, which is not a repository.
+// Every folder but `scratch` has the same work graph: the graph tests' fixture.
 
 import type { SessionsApi } from './api';
 import type { ChatEnvelope, ChatSnapshot } from './chat-types';
@@ -662,6 +663,12 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       const h = handoffs.find((x) => x.folder === folder && x.file === file);
       if (!h) throw `No such brief: ${file}`;
       return briefText(h);
+    },
+
+    async workGraphRead(folder) {
+      if (folder.endsWith('/scratch')) return null;
+      const { default: text } = await import('../graph/fixture.work-graph.json?raw');
+      return { path: `${folder}/docs/work-graph.json`, text };
     },
 
     async gitChanges(folder) {

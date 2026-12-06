@@ -12,13 +12,16 @@
   // conversation, so that it is never resized by which of them is shown.
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
+  import { appConfig } from '../lib/config.svelte';
+  import GraphPane from '../lib/graph/GraphPane.svelte';
+  import { GRAPH_DEFAULT, GRAPH_MAX, GRAPH_MIN, GraphPaneLayout, WorkGraphView } from '../lib/graph/pane.svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import ChatView from '../lib/sessions/chat/ChatView.svelte';
   import Conversation from '../lib/sessions/Conversation.svelte';
   import ChangesView from '../lib/sessions/ChangesView.svelte';
   import CycleList from '../lib/sessions/CycleList.svelte';
   import Divider from '../lib/sessions/Divider.svelte';
-  import { displayHost, displayText, errorText } from '../lib/sessions/format';
+  import { displayHost, displayText, errorText, normalizePath } from '../lib/sessions/format';
   import GroupFrame from '../lib/sessions/GroupFrame.svelte';
   import { listenForFileDrops } from '../lib/sessions/file-drop';
   import { byPointer } from '../lib/sessions/guard';
@@ -129,6 +132,18 @@
       measure();
     });
     return () => observer.disconnect();
+  });
+
+  // ── the graph pane: the work graph of the repository the session in front runs in ──────────
+  // svelte-ignore state_referenced_locally
+  const graphLayout = new GraphPaneLayout(config ?? appConfig);
+  const graphView = new WorkGraphView((folder) => store?.readWorkGraph(folder) ?? Promise.resolve(null));
+  const graphFolder = $derived(store?.selectedTab ? normalizePath(store.folderOfTab(store.selectedTab)) : '');
+  $effect(() => {
+    const folder = graphFolder;
+    untrack(() => {
+      if (folder !== graphView.folder) void graphView.load(folder);
+    });
   });
 
   const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
@@ -723,6 +738,27 @@
       </div>
     </section>
 
+    {#if graphLayout.open}
+      <div class="resizer">
+        <Divider
+          label="Resize the work graph"
+          upright
+          reversed
+          value={graphLayout.width}
+          min={GRAPH_MIN}
+          max={GRAPH_MAX}
+          step={10}
+          valueAt={(px) => root.getBoundingClientRect().right - px}
+          placeOf={(width) => root.getBoundingClientRect().right - width}
+          onset={(width) => graphLayout.setWidth(width)}
+          onreset={() => graphLayout.setWidth(GRAPH_DEFAULT)}
+        />
+      </div>
+    {/if}
+    <div class="graph-col" class:open={graphLayout.open} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
+      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} />
+    </div>
+
     {#if store.cycling}
       <CycleList {store} />
     {/if}
@@ -863,11 +899,17 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    border: solid var(--border);
-    border-width: 1px 0 1px 1px;
-    border-radius: var(--radius-sheet) 0 0 var(--radius-sheet);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sheet);
     background: var(--surface-0);
     overflow: clip; /* nothing scrolls it, focus included */
+  }
+  /* The graph pane, on the ground beside the sheet: open at its width, else a strip. */
+  .graph-col {
+    flex: none;
+    width: var(--graph-strip-w);
+    min-width: 0;
+    max-width: 60%;
   }
   .stage {
     position: relative;

@@ -29,6 +29,7 @@ import type {
   SessionAgent,
   SessionSummary,
   TranscriptEntry,
+  WorkGraphFile,
 } from './types';
 
 export interface SessionsApi {
@@ -49,6 +50,8 @@ export interface SessionsApi {
   handoffsScan(folders: string[]): Promise<Handoff[]>;
   /** A brief's text. `file` is `docs/handoffs/<name>.md` under `folder`. */
   handoffRead(folder: string, file: string): Promise<string>;
+  /** The `docs/work-graph.json` of the repository `folder` is in, read now; null when it has none. Never writes it. */
+  workGraphRead(folder: string): Promise<WorkGraphFile | null>;
   /** What has changed in the repository `folder` is in, since its last commit. */
   gitChanges(folder: string): Promise<GitChanges>;
   /** One file's diff; `path` as `gitChanges` lists it. */
@@ -109,6 +112,7 @@ export function createTauriApi(): SessionsApi {
     pickFolder: (startDir) => invoke<string | null>('pick_folder', startDir ? { startDir } : {}),
     handoffsScan: (folders) => invoke<Handoff[]>('handoffs_scan', { folders }),
     handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
+    workGraphRead: (folder) => invoke<WorkGraphFile | null>('work_graph_read', { folder }),
     gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
     gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),
     openInEditor: (path, line, col, cwd) => invoke<OpenedFile>('open_in_editor', { path, line, col, cwd }),

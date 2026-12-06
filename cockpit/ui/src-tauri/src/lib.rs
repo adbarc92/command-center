@@ -40,6 +40,8 @@ mod config;
 mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// A repository's work graph, docs/work-graph.json, read for the graph pane.
+mod graph;
 // Handoff briefs in the known folders that are ready to be picked up.
 mod handoffs;
 // Which sessions are running right now, read from the agents' own per-process records.
@@ -149,6 +151,7 @@ pub fn run() {
             live::sessions_live,
             handoffs::handoffs_scan,
             handoffs::handoff_read,
+            graph::work_graph_read,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

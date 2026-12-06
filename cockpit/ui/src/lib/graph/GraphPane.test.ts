@@ -1,0 +1,161 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it } from 'vitest';
+import { memoryConfig, settle } from '../sessions/testkit';
+import type { WorkGraphFile } from '../sessions/types';
+import GraphPane from './GraphPane.svelte';
+import { GRAPH_DEFAULT, GRAPH_MAX, GraphPaneLayout, WorkGraphView } from './pane.svelte';
+
+afterEach(cleanup);
+
+const fixture = readFileSync(resolve(process.cwd(), 'src/lib/graph/fixture.work-graph.json'), 'utf8');
+const PATH = 'C:/work/alpha/docs/work-graph.json';
+
+const graph = (nodes: object[]) => JSON.stringify({ repo: 'alpha', nodes });
+const A_TODO = graph([
+  { id: 'A', title: 'Build the parser', kind: 'task', status: 'done' },
+  { id: 'B', title: 'Show the pane', kind: 'task', status: 'todo', deps: [{ on: 'A' }] },
+  { id: 'G', title: 'Owner signs off', kind: 'gate', status: 'todo', deps: [{ on: 'B' }] },
+]);
+const B_DOING = A_TODO.replace('"status":"todo","deps":[{"on":"A"}]', '"status":"doing","deps":[{"on":"A"}]');
+
+/** A disk with one file on it, which the test edits; it records every read and never writes. */
+function disk(text: string | null) {
+  const d = {
+    text,
+    reads: [] as string[],
+    read: async (folder: string): Promise<WorkGraphFile | null> => {
+      d.reads.push(folder);
+      if (folder !== 'C:/work/alpha') return null;
+      if (d.text === null) throw new Error('access denied');
+      return { path: PATH, text: d.text };
+    },
+  };
+  return d;
+}
+
+function mount(view: WorkGraphView, open = true) {
+  const toggles: boolean[] = [];
+  render(GraphPane, { props: { view, open, ontoggle: (o: boolean) => void toggles.push(o) } });
+  return { toggles };
+}
+
+const states = () =>
+  Object.fromEntries(screen.getAllByTestId('graph-node').map((li) => [li.dataset.nodeId, li.querySelector<HTMLElement>('[data-mark]')!.dataset.mark]));
+
+describe('WorkGraphView', () => {
+  it('reads a changed file and sees the change', async () => {
+    const d = disk(A_TODO);
+    const view = new WorkGraphView(d.read);
+    await view.load('C:/work/alpha');
+    expect(view.states.get('B')).toBe('ready');
+    d.text = B_DOING;
+    await view.reload();
+    expect(view.states.get('B')).toBe('running');
+    expect(view.file?.path).toBe(PATH);
+    expect(d.reads).toEqual(['C:/work/alpha', 'C:/work/alpha']);
+  });
+
+  it('reads the sample graph, decision 0001', async () => {
+    const view = new WorkGraphView(async () => ({ path: PATH, text: fixture }));
+    await view.load('C:/work/alpha');
+    expect(view.error).toBeNull();
+    expect(view.graph?.repo).toBe('vantage');
+    expect(view.states.size).toBe(view.graph?.nodes.length);
+  });
+
+  it('says why a file cannot be read or understood, and has nothing for a folder without one', async () => {
+    const d = disk(null);
+    const view = new WorkGraphView(d.read);
+    await view.load('C:/work/alpha');
+    expect(view.error).toBe('Could not read the work graph: access denied');
+    d.text = '{"nodes": [{"id": "A"}]}';
+    await view.reload();
+    expect(view.error).toMatch(/^The work graph could not be read: node "A": kind/);
+    expect(view.graph).toBeNull();
+    await view.load('C:/work/beta');
+    expect([view.error, view.graph, view.file]).toEqual([null, null, null]);
+  });
+
+  it('drops a read that a later one overtakes', async () => {
+    let release: (f: WorkGraphFile) => void = () => {};
+    const view = new WorkGraphView((folder) =>
+      folder === 'slow' ? new Promise((r) => (release = r)) : Promise.resolve({ path: PATH, text: A_TODO }),
+    );
+    const slow = view.load('slow');
+    await view.load('fast');
+    release({ path: 'slow', text: B_DOING });
+    await slow;
+    expect([view.folder, view.file?.path, view.states.get('B')]).toEqual(['fast', PATH, 'ready']);
+  });
+});
+
+describe('GraphPane', () => {
+  it('shows the nodes by layer with their states, and what the marks mean', async () => {
+    const view = new WorkGraphView(disk(A_TODO).read);
+    await view.load('C:/work/alpha');
+    mount(view);
+    expect(screen.getByRole('complementary', { name: 'Work graph' }).textContent).toContain('Graph alpha');
+    expect(screen.getAllByRole('list').filter((l) => l.getAttribute('aria-label')?.startsWith('Layer')).length).toBe(3);
+    expect(states()).toEqual({ A: 'passed', B: 'ready', G: 'blocked' });
+    expect(screen.getAllByTestId('graph-node')[1].title).toBe('B: Show the pane\nReady\nNeeds A');
+    const legend = screen.getByRole('list', { name: 'What the marks mean' });
+    expect([...legend.querySelectorAll('li')].map((li) => [li.querySelector<HTMLElement>('[data-mark]')!.dataset.mark, li.lastChild?.textContent])).toEqual([
+      ['passed', 'Passed'],
+      ['ready', 'Ready'],
+      ['blocked', 'Blocked'],
+    ]);
+  });
+
+  it('shows an edit to the file after a reload', async () => {
+    const d = disk(A_TODO);
+    const view = new WorkGraphView(d.read);
+    await view.load('C:/work/alpha');
+    mount(view);
+    d.text = B_DOING;
+    await settle();
+    expect(states().B).toBe('ready'); // not until it is read again
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload the work graph' }));
+    await waitFor(() => expect(states().B).toBe('running'));
+    expect(states().G).toBe('blocked');
+  });
+
+  it('folds to a strip of node states, and opens again', async () => {
+    const view = new WorkGraphView(disk(A_TODO).read);
+    await view.load('C:/work/alpha');
+    const open = mount(view);
+    await fireEvent.click(screen.getByRole('button', { name: 'Fold the work graph' }));
+    expect(open.toggles).toEqual([false]);
+    cleanup();
+    const folded = mount(view, false);
+    expect(screen.getByRole('list', { name: 'Node states' })).toBeTruthy();
+    expect(states()).toEqual({ A: 'passed', B: 'ready', G: 'blocked' });
+    expect(screen.queryByRole('button', { name: 'Reload the work graph' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open the work graph' }));
+    expect(folded.toggles).toEqual([true]);
+  });
+
+  it('says what is missing', async () => {
+    const view = new WorkGraphView(disk(A_TODO).read);
+    mount(view);
+    expect(screen.getByTestId('graph-empty').textContent).toBe('Open a session to see the work graph of its repository.');
+    await view.load('C:/work/beta');
+    await settle();
+    expect(screen.getByTestId('graph-empty').textContent).toBe('This repository has no docs/work-graph.json.');
+  });
+});
+
+describe('GraphPaneLayout', () => {
+  it('is open at its default width at first, and keeps what is chosen in the config', async () => {
+    const config = memoryConfig({ ui: { other: { keep: true } } });
+    await config.store.load();
+    const layout = new GraphPaneLayout(config.store);
+    expect([layout.open, layout.width]).toEqual([true, GRAPH_DEFAULT]);
+    layout.setWidth(5000);
+    layout.setOpen(false);
+    expect([layout.open, layout.width]).toEqual([false, GRAPH_MAX]);
+    await settle();
+    expect(config.saved().ui).toEqual({ other: { keep: true }, graph: { open: false, width: GRAPH_MAX } });
+  });
+});
