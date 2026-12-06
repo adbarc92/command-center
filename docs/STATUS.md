@@ -17,19 +17,26 @@ are frozen history). The front-matter above was read by the Projects board, whic
 ## State summary
 
 - **Updated:** 2026-12-05
-- **Branch:** `docs/pilot-results`
+- **Branch:** `docs/app-icon-handoff`
 - **Focus:** The project-mode pilot ran: O13a, O11b and O11c merged by agents after automated review
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main today:** #108 project-mode design and decision 0005; #106 graph file format; #110 archive as in Copilot and amber cache warning; #109 O11a graph parser; #111 STATUS and handoff; #112 work-graph refresh; #113 O13a steering/fork probe; #114 O11b graph pane; #115 O11c select a node to open its session. Open: this PR.
+- **On main today:** #108 project-mode design and decision 0005; #106 graph file format; #110 archive as in Copilot and amber cache warning; #109 O11a graph parser; #111 STATUS and handoff; #112 work-graph refresh; #113 O13a steering/fork probe; #114 O11b graph pane; #115 O11c select a node to open its session; #116 pilot results. Open: this PR.
+- **Daily copy:** rebuilt from `b7c54cc` (everything above but the docs PRs) into `%LOCALAPPDATA%\Vantage-daily\builds\current`; the previous build is kept. Built from a worktree on E: because D: was unavailable.
 - **Pilot result:** 9 PRs merged by agents for 3 owner interruptions (3 per interruption); the 3 pilot nodes needed none. Run log: [`runs/2026-12-05-project-mode-pilot.md`](runs/2026-12-05-project-mode-pilot.md).
 - **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52); review advisories on #114/#115 (no floor on the conversation's width; old graph shown while a new one loads; a non-repo folder searches up to the drive root; focus lost on fold/open).
 - **Next steps:**
   1. The owner decides design C5: how a graph node names its session (proposed: an optional `session` field).
   2. O11-trial: the owner uses the graph view once. For selecting a node to open anything, a node needs a `session` field.
-  3. Rebuild the owner's daily copy once they quit it (D: was unavailable at the end of this session).
-- **Open questions:** C5 above; groups B and C of the design; claudekit#54 waits for the owner.
+  3. O23: a new app icon (owner, 2026-12-05). Put design options to the owner first.
+- **Open questions:** C5 above; groups B and C of the design; claudekit#54 waits for the owner; what the new app icon should look like.
 
 ## Session log
+
+### 2026-12-05 — Daily copy rebuilt; a new app icon requested
+- **Branch:** `docs/app-icon-handoff`
+- Daily copy rebuilt from `b7c54cc` so the owner can try the graph view and today's chat-view fixes.
+- Owner asked for a new app icon; recorded as O23 in the roadmap, not designed.
+- **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
 
 ### 2026-12-05 — The project-mode pilot ran
 - **Branch:** `docs/pilot-results`

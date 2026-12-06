@@ -1,6 +1,6 @@
 # Handoff — After the project-mode pilot: the owner's C5 ruling, then the graph-view trial
 
-**Written:** 2026-12-05  ·  **Branch:** `docs/pilot-results`  ·  **Session:** `n/a`
+**Written:** 2026-12-05  ·  **Branch:** `docs/app-icon-handoff`  ·  **Session:** `n/a`
 
 ## Goal
 Use what the pilot built. The owner rules on how a graph node names its session (design C5) and tries the
@@ -14,7 +14,8 @@ graph view (O11-trial). Then plan the next run (groups B and C of the design) fr
   Headline: 9 merged for 3 owner interruptions; the pilot nodes needed none.
 - **Working tree:** clean. Worktrees to prune (all merged): `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/`
   `graph-parser`, `graph-gaps`, `project-mode-design`, `handoff`, `graph-refresh`, `o13a`, `o11b`, `o11c`,
-  `o11c-fix`; `~/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
+  `o11c-fix`, `pilot-results`, `app-icon-handoff`; `daily` (keep until the owner is done with this build);
+  `~/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
   the session) the old `command-center-wt/*`.
 
 ## Successor autonomy
@@ -26,7 +27,10 @@ autonomous for merges under decision 0005; C5 needs the owner's word.
    0001-graph-view-three-pane-layout with `tracking-decision-history`.
 2. For O11-trial, tell the owner that a node needs a `session` field before selecting it opens anything
    (agents never edit `docs/work-graph.json`, K8).
-3. Rebuild the owner's daily copy (`scripts/vantage-daily.ps1`) only after they quit it; check D: is back first.
+3. The daily copy is already rebuilt from `b7c54cc` (`scripts/vantage-daily.ps1 build -Source <worktree>`;
+   its default source is on D:, which was unavailable). Fix what the owner's use of it turns up.
+4. O23, a new app icon (owner: "We need a new app icon."): put design options to the owner, then regenerate
+   every size in `cockpit/ui/src-tauri/icons/` from one source image (`npx tauri icon <png>`).
 
 **How the pilot ran (reuse it):** workers in `vantage-wt/<node>` worktrees from `origin/main`, opening PRs
 and never merging; reviews by tier (cheap: one fresh Claude reviewer; wide: spec and correctness Claude
@@ -45,6 +49,7 @@ as a file. Merge by merging `main` in, never force-push; strict up-to-date check
 - C5: the node-to-session link (proposed: optional `session` field).
 - Groups B (before the first overnight run) and C of the design.
 - claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
+- O23: what the new app icon should look like.
 - Review advisories not fixed: on #114, no floor on the conversation's width with both side panes wide, the
   old graph stays on screen while a new one loads, a folder outside a repo searches up to the drive root, and
   focus is lost on fold/open; on #113, the probe's `later` verdict does not check the first reply and there is
