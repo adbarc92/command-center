@@ -8,11 +8,13 @@ import type {
   ChatEvent,
   ChatStatus,
   ChatUsage,
+  Delivery,
   KeyedEntry,
   PendingRequest,
   PermissionMode,
   PermissionResult,
   QueryMethod,
+  UnreadMessage,
 } from './chat-types';
 import { GAP } from './turns';
 import type { TranscriptEntry } from './types';
@@ -47,6 +49,11 @@ export class ChatChannel {
   tasks = $state<unknown[]>([]);
   /** Texts of sent messages that will not run, for the composer to take back. */
   requeued = $state<string[]>([]);
+  /**
+   * Sent from here while the agent worked, and not read yet, in send order. They are kept out of
+   * the conversation, below it, until the agent reads them.
+   */
+  unread = $state<UnreadMessage[]>([]);
   sessionId = $state('');
   /** Its process has gone (idle, ended, crashed) since the last send; the next one resumes it. */
   closed = $state(false);
@@ -91,6 +98,10 @@ export class ChatChannel {
       this.status = snapshot.status;
       this.mode = snapshot.mode;
       this.pending = snapshot.pending;
+      for (const message of snapshot.unread ?? []) {
+        this.#sent.set(message.uuid, message.text);
+        if (!this.unread.some(({ uuid }) => uuid === message.uuid)) this.unread.push(message);
+      }
     } catch (error) {
       this.#stopListening();
       throw error;
@@ -100,24 +111,20 @@ export class ChatChannel {
     for (const envelope of buffered) this.#take(envelope);
   }
 
-  /** Send a message, showing it at once. Rejects, and takes it back, if it could not be sent. */
-  async send(text: string): Promise<void> {
+  /**
+   * Send a message, showing it at once: in the conversation while the agent is idle, else among
+   * the unread until the agent reads it. `delivery` says when it does: after its current step
+   * (`steer`) or after the turn (`queue`). Rejects, and takes it back, if it could not be sent.
+   */
+  async send(text: string, delivery: Delivery = 'steer'): Promise<void> {
     const uuid = crypto.randomUUID();
     this.#sent.set(uuid, text);
     this.#lastText = text;
     this.failure = null;
-    this.live.push({
-      uuid,
-      key: uuid,
-      pending: true,
-      timestampMs: Date.now(),
-      role: 'user',
-      userKind: this.status === 'idle' ? 'operator' : 'queued',
-      model: null,
-      blocks: [{ kind: 'text', text }],
-    });
+    if (this.status === 'idle') this.live.push(sentEntry(uuid, text, 'operator'));
+    else this.unread.push({ uuid, text, delivery });
     try {
-      await this.#api.chatSend(this.channelId, uuid, text);
+      await this.#api.chatSend(this.channelId, uuid, text, delivery);
       this.closed = false;
     } catch (error) {
       this.#sent.delete(uuid);
@@ -245,14 +252,24 @@ export class ChatChannel {
         this.failure = { text: event.text, subtype: event.subtype };
         break;
       case 'requeue':
-        for (const uuid of event.uuids) {
-          const text = this.#sent.get(uuid);
-          if (text === undefined) continue;
+        event.uuids.forEach((uuid, at) => {
+          const text = this.#sent.get(uuid) ?? event.texts?.[at];
+          if (text === undefined) return;
           this.#sent.delete(uuid);
           this.requeued.push(text);
-        }
+        });
         this.#unshow(event.uuids);
         break;
+      case 'delivery': {
+        // Read: it takes its place in the conversation, inside the turn that read it, or as a
+        // turn of its own when it waited for the end of one.
+        if (event.state !== 'started' && event.state !== 'completed') break;
+        const message = this.unread.find(({ uuid }) => uuid === event.uuid);
+        if (!message) break;
+        this.unread = this.unread.filter(({ uuid }) => uuid !== event.uuid);
+        this.live.push(sentEntry(message.uuid, message.text, message.delivery === 'queue' ? 'operator' : 'queued'));
+        break;
+      }
       case 'task':
         this.tasks.push(event.task);
         break;
@@ -317,11 +334,42 @@ export class ChatChannel {
   /** Remove messages sent from here. */
   #unshow(uuids: string[]): void {
     this.live = this.live.filter((entry) => !(entry.pending && uuids.includes(entry.key)));
+    this.unread = this.unread.filter(({ uuid }) => !uuids.includes(uuid));
   }
 
   #dropRequest(requestId: string): void {
     this.pending = this.pending.filter((request) => request.requestId !== requestId);
   }
+}
+
+/** A line of the operator's, sent from here and drawn before the transcript has it. */
+function sentEntry(uuid: string, text: string, userKind: 'operator' | 'queued'): KeyedEntry {
+  return {
+    uuid,
+    key: uuid,
+    pending: true,
+    timestampMs: Date.now(),
+    role: 'user',
+    userKind,
+    model: null,
+    blocks: [{ kind: 'text', text }],
+  };
+}
+
+/** The tool call the main agent is running, by name: the newest call of `live` with no result yet. */
+export function runningTool(live: readonly TranscriptEntry[]): string | null {
+  const answered = new Set<string>();
+  for (let at = live.length - 1; at >= 0; at--) {
+    const blocks = live[at].blocks;
+    for (let b = blocks.length - 1; b >= 0; b--) {
+      const block = blocks[b];
+      if (block.kind === 'tool_result' && block.toolUseId) answered.add(block.toolUseId);
+      if (block.kind === 'tool_use' && live[at].role === 'assistant') {
+        if (!block.id || !answered.has(block.id)) return block.name;
+      }
+    }
+  }
+  return null;
 }
 
 /** The transcript, then those of `live` that it does not hold and has not left behind. */

@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { Channel } from '../src/channel.js';
 import { makeFake, openCmd, sampleMessages } from './fake.js';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 const tick = () => new Promise((r) => setTimeout(r, 10));
 
 function setup(replay: any[] = [], cmd = openCmd()) {
@@ -104,6 +108,29 @@ describe('Channel', () => {
     expect(q.received).toHaveLength(1);
     expect(q.received[0]).toMatchObject({ type: 'user', uuid: 'u1', parent_tool_use_id: null,
       message: { role: 'user', content: 'hello' } });
+  });
+
+  it('send sets the priority from the delivery and always the human origin', async () => {
+    const { ch, q } = setup();
+    ch.send('u1', 'steer', 'steer');
+    ch.send('u2', 'queue', 'queue');
+    ch.send('u3', 'none');
+    await tick();
+    expect(q.received.map((m: any) => [m.uuid, m.priority, m.origin])).toEqual([
+      ['u1', 'next', { kind: 'human' }],
+      ['u2', 'later', { kind: 'human' }],
+      ['u3', 'next', { kind: 'human' }],
+    ]);
+  });
+
+  it('a queued send carries the priority the p12 probe sent for "later"', async () => {
+    const sent = readFileSync(path.join(here, '..', 'samples', 'p12-priority.ndjson'), 'utf8')
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      .find((l) => l.dir === 'in' && l.msg.priority === 'later').msg;
+    const { ch, q } = setup();
+    ch.send(sent.uuid, sent.message.content, 'queue');
+    await tick();
+    expect(q.received[0]).toMatchObject({ uuid: sent.uuid, priority: sent.priority, message: sent.message });
   });
 
   it('interrupt reports stillQueued with the cancelled uuids and passes cancelQueued', async () => {

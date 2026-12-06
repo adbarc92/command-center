@@ -75,6 +75,11 @@ export class Preferences {
   readonly keys: readonly Binding[] = $derived.by(() => keyMap(this.keyPrefs, this.platform));
   /** Tell the operator, outside the window, when a session starts waiting for them. */
   readonly notifications: boolean = $derived.by(() => flag(this.#saved.notifications, true));
+  /**
+   * While a chat's agent works: Ctrl+Enter (Cmd+Enter on macOS) and a Queue button hold a message for
+   * the end of the turn, and the hint names the keys. Off: Enter only, read after the current step.
+   */
+  readonly steering: boolean = $derived.by(() => flag(this.#saved.steering, true));
   /** Only while the window does not have the focus; otherwise also for a session out of sight. */
   readonly notifyOnlyInBackground: boolean = $derived.by(() => flag(this.#saved.notifyOnlyInBackground, true));
   /** The terminals' font size in pixels, as zoomed to; null for the look's own. */
@@ -119,6 +124,10 @@ export class Preferences {
 
   setNotifications(notifications: boolean): void {
     this.#set({ notifications });
+  }
+
+  setSteering(steering: boolean): void {
+    this.#set({ steering });
   }
 
   setNotifyOnlyInBackground(notifyOnlyInBackground: boolean): void {

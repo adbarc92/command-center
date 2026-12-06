@@ -2,8 +2,8 @@
   // A session as a chat: its conversation, with what the channel has heard that the transcript does
   // not hold yet; under it what failed, the cards that wait, the composer and the status line. It
   // opens no channel: `onsend` does, where there is none.
-  import type { ChatChannel } from '../chat.svelte';
-  import type { PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
+  import { runningTool, type ChatChannel } from '../chat.svelte';
+  import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
   import Conversation from '../Conversation.svelte';
   import type { SessionsStore } from '../store.svelte';
   import { reason, taskAgents } from '../talk';
@@ -51,9 +51,9 @@
     };
   });
 
-  async function send(value: string) {
+  async function send(value: string, delivery?: Delivery) {
     if (onsend) await onsend(value);
-    else if (channel) await channel.send(value);
+    else if (channel) await channel.send(value, delivery);
     else throw new Error('There is no chat to send it to.');
   }
 
@@ -102,8 +102,33 @@
         </div>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#if from.unread.length > 0}
+        {@const tool = runningTool(from.live)}
+        <ul class="unread" aria-label="Sent, not read yet">
+          {#each from.unread as message (message.uuid)}
+            <li data-testid="unread" data-delivery={message.delivery}>
+              <span class="ui-truncate">{message.text}</span>
+              <span class="tag">
+                {message.delivery === 'queue'
+                  ? 'Queued · runs after this turn'
+                  : tool
+                    ? `Steer · waiting for ${tool} to finish`
+                    : "Steer · waiting for Claude's next step"}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     {/if}
-    <Composer bind:this={composer} bind:text {channel} cwd={summary.projectDir ?? ''} onsend={send} {startMode} />
+    <Composer
+      bind:this={composer}
+      bind:text
+      {channel}
+      cwd={summary.projectDir ?? ''}
+      onsend={send}
+      {startMode}
+      steering={store.prefs.steering}
+    />
     {#if channel}
       <StatusLine usage={channel.usage} onmodel={() => composer?.openPanel('/model')} />
     {/if}
@@ -126,6 +151,31 @@
     gap: var(--sp-2);
     max-height: 60vh;
     overflow: auto;
+  }
+  .unread {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0 auto;
+    padding: 0 var(--gutter);
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--talk-w);
+    list-style: none;
+    font-size: var(--fs-sm);
+  }
+  .unread li {
+    display: flex;
+    gap: var(--sp-2);
+    justify-content: space-between;
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius);
+  }
+  .tag {
+    flex: none;
+    color: var(--fg-muted);
   }
   .problem {
     margin: 0;

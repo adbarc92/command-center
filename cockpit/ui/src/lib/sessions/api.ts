@@ -11,6 +11,7 @@ import type {
   ChatListing,
   ChatOpenRequest,
   ChatSnapshot,
+  Delivery,
   PermissionMode,
   PermissionResult,
   QueryMethod,
@@ -66,7 +67,8 @@ export interface SessionsApi {
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
   onPtyExit(handler: (event: PtyExitEvent) => void): () => void;
   chatOpen(req: ChatOpenRequest): Promise<void>;
-  chatSend(channelId: string, uuid: string, text: string): Promise<void>;
+  /** With no delivery, `steer`. */
+  chatSend(channelId: string, uuid: string, text: string, delivery?: Delivery): Promise<void>;
   chatInterrupt(channelId: string): Promise<void>;
   chatSetMode(channelId: string, mode: PermissionMode): Promise<void>;
   chatSetModel(channelId: string, model: string): Promise<void>;
@@ -123,7 +125,7 @@ export function createTauriApi(): SessionsApi {
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
     chatOpen: (req) => invoke<void>('chat_open', { ...req }),
-    chatSend: (channelId, uuid, text) => invoke<void>('chat_send', { channelId, uuid, text }),
+    chatSend: (channelId, uuid, text, delivery) => invoke<void>('chat_send', { channelId, uuid, text, delivery }),
     chatInterrupt: (channelId) => invoke<void>('chat_interrupt', { channelId }),
     chatSetMode: (channelId, mode) => invoke<void>('chat_set_mode', { channelId, mode }),
     chatSetModel: (channelId, model) => invoke<void>('chat_set_model', { channelId, model }),

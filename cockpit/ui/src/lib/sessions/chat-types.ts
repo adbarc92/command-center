@@ -6,6 +6,17 @@ import type { TranscriptEntry } from './types';
 
 export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
 export type ChatStatus = 'running' | 'idle' | 'waiting';
+/** How a message sent while the agent works reaches it: after the current step, or after the turn. */
+export type Delivery = 'steer' | 'queue';
+/** Where a sent message is, as the CLI says. `started`: the agent has read it. */
+export type DeliveryState = 'queued' | 'started' | 'completed' | 'cancelled';
+
+/** Sent from here and not read yet. */
+export interface UnreadMessage {
+  uuid: string;
+  text: string;
+  delivery: Delivery;
+}
 
 export type QueryMethod =
   | 'supportedCommands'
@@ -61,7 +72,8 @@ export type ChatEvent =
   | { type: 'status'; status: ChatStatus; mode: PermissionMode; sdk?: string }
   | ({ type: 'usage' } & ChatUsage)
   | { type: 'turnFailed'; text: string; subtype: string }
-  | { type: 'requeue'; uuids: string[] }
+  | { type: 'requeue'; uuids: string[]; texts?: string[] }
+  | { type: 'delivery'; uuid: string; state: DeliveryState }
   | { type: 'task'; task: unknown }
   | { type: 'sessionChanged'; sessionId: string }
   | { type: 'closed'; reason: 'idle' | 'ended' | 'error' | 'requested' }
@@ -81,6 +93,8 @@ export interface ChatSnapshot {
   status: ChatStatus;
   mode: PermissionMode;
   pending: PendingRequest[];
+  /** Sent from here and not read yet, in send order. */
+  unread?: UnreadMessage[];
 }
 
 /** One of `chats_list`. */

@@ -28,6 +28,16 @@ pub enum QueryMethod {
     ToggleMcpServer,
 }
 
+/// How a message sent while the agent works reaches it: `steer` is read after the current step,
+/// in the same turn (`priority: 'next'`); `queue` waits for the end of the turn (`'later'`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    #[default]
+    Steer,
+    Queue,
+}
+
 /// Rust to helper. The first line written is always [`HostCommand::Go`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -52,6 +62,8 @@ pub enum HostCommand {
         channel_id: String,
         uuid: String,
         text: String,
+        #[serde(default)]
+        delivery: Delivery,
     },
     Interrupt {
         channel_id: String,
@@ -199,6 +211,16 @@ mod tests {
             serde_json::to_value(open).unwrap(),
             json!({"type": "open", "channelId": "c1", "sessionId": "s1", "resume": false,
                    "cwd": "C:/w", "permissionMode": "auto", "claudePath": "C:/claude.exe", "env": {}})
+        );
+        let send = HostCommand::Send {
+            channel_id: "c1".into(),
+            uuid: "u1".into(),
+            text: "t".into(),
+            delivery: Delivery::Queue,
+        };
+        assert_eq!(
+            serde_json::to_value(send).unwrap(),
+            json!({"type": "send", "channelId": "c1", "uuid": "u1", "text": "t", "delivery": "queue"})
         );
         let query = HostCommand::Query {
             channel_id: "c1".into(),

@@ -176,6 +176,23 @@ describe('the chat view', () => {
     expect(api.calls.map((c) => c.name).filter((n) => n === 'chatAnswer' || n === 'chatSetMode')).toEqual(['chatAnswer', 'chatSetMode']);
   });
 
+  it('unread messages wait below the conversation with their tag, and move into it once read', async () => {
+    const { channel, play } = await mount([operator('Hi')], { status: 'running' });
+    await play(message(calls({ id: 'tu-1' })));
+    await channel.send('steer this');
+    await channel.send('queue this', 'queue');
+    await flush();
+    const lines = screen.getAllByTestId('unread');
+    expect(lines.map((li) => li.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'steer this Steer · waiting for Bash to finish',
+      'queue this Queued · runs after this turn',
+    ]);
+    const steer = channel.unread[0].uuid;
+    await play({ type: 'delivery', uuid: steer, state: 'started' });
+    expect(screen.getAllByTestId('unread')).toHaveLength(1);
+    expect(screen.getByText('steer this')).toBeTruthy();
+  });
+
   it('failure band shows text and Retry calls channel.retry', async () => {
     const { api, channel, play } = await mount([operator('Hi')]);
     expect(screen.queryByTestId('failure')).toBeNull();
