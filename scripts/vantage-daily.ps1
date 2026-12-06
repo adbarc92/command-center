@@ -75,13 +75,15 @@ if (Test-Path $current) {
 Rename-Item $next 'current'
 Write-Host "Built $Source into $current"
 
+# The shortcut runs a copy of this script kept beside the builds, so it outlives the worktree (or drive)
+# the build came from.
+$runner = Join-Path $base 'vantage-daily.ps1'
+if ($PSCommandPath -ne $runner) { Copy-Item $PSCommandPath $runner -Force }
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Vantage (daily).lnk'
-if (-not (Test-Path $shortcut)) {
-    New-Item -ItemType Directory -Force (Split-Path $shortcut) | Out-Null
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-    $link.TargetPath = (Get-Command pwsh).Source
-    $link.Arguments = "-NoProfile -WindowStyle Hidden -File `"$PSCommandPath`" run"
-    $link.IconLocation = "$(Join-Path $current 'Vantage.exe'),0"
-    $link.Save()
-    Write-Host "Created $shortcut"
-}
+New-Item -ItemType Directory -Force (Split-Path $shortcut) | Out-Null
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link.TargetPath = (Get-Command pwsh).Source
+$link.Arguments = "-NoProfile -WindowStyle Hidden -File `"$runner`" run"
+$link.IconLocation = "$(Join-Path $current 'Vantage.exe'),0"
+$link.Save()
+Write-Host "Start menu: $shortcut runs $runner"
