@@ -4,7 +4,7 @@ import { cacheWords, stateWords } from './attention';
 import type { ChatOpenRequest } from './chat-types';
 import { sessionMenu } from './explorer-menu';
 import { pickUpPrompt } from './handoffs';
-import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
+import { CHAT_CLOSE_WAIT_MS, POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import { deferred, FakeClock, fakeApi, handoff, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
 import type { AppConfig, Handoff, PtySnapshot, PtySpawnRequest, SessionSummary } from './types';
@@ -2295,6 +2295,80 @@ describe('chats', () => {
     const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
     expect(req.args).toEqual(['--session-id', 'id-1', 'go']);
     expect(store.hostBySession.get('id-1')?.alive).toBe(true);
+  });
+
+  it('a new chat whose channel cannot be attached goes on in a terminal once that channel has closed, or has had its time to', async () => {
+    const { store, api, clock } = await chatWorld();
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    const closing: { id: string; done: () => void }[] = [];
+    api.chatClose = (channelId) => new Promise<void>((resolve) => closing.push({ id: channelId, done: resolve }));
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const sent = store.sendFromChat('id-1', 'go');
+    await settle();
+    expect(closing.map((c) => c.id)).toEqual(['id-2']);
+    // Two processes on one session would both write its transcript.
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    closing[0].done();
+    await sent;
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+
+    // A close that never ends does not keep the session from going on.
+    await store.startSession({ cwd: 'C:/work/gamma', profileId: 'claude' });
+    const fresh = store.selectedTab!.slice(2);
+    const stuck = store.sendFromChat(fresh, 'go');
+    await settle();
+    expect(closing).toHaveLength(2);
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+    clock.advance(CHAT_CLOSE_WAIT_MS);
+    await stuck;
+    const [req] = api.callsTo('ptySpawn')[1] as [PtySpawnRequest];
+    expect(req.args).toEqual(['--session-id', fresh, 'go']);
+
+    // A store stopped while it waits starts nothing.
+    await store.startSession({ cwd: 'C:/work/delta', profileId: 'claude' });
+    const late = store.sendFromChat(store.selectedTab!.slice(2), 'go');
+    await settle();
+    store.stop();
+    closing[2].done();
+    await expect(late).rejects.toThrow(/Not sent/);
+    expect(api.callsTo('ptySpawn')).toHaveLength(2);
+  });
+
+  it('a new chat closed while its first send waits for its failed channel to close starts no terminal and stays closed', async () => {
+    const { store, api, clock } = await chatWorld();
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    api.chatClose = () => new Promise<void>(() => {});
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const tab = store.selectedTab!;
+    const sent = store.sendFromChat(tab.slice(2), 'go');
+    await settle();
+    store.closeTab(tab);
+    clock.advance(CHAT_CLOSE_WAIT_MS);
+    await expect(sent).rejects.toThrow(/Not sent: the chat was closed/);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.tabs).not.toContain(tab);
+    expect(store.tabErrors[tab]).toBeUndefined();
+  });
+
+  it("a new chat wears the badge of the profile it was started with, before its first message and after", async () => {
+    const config = defaultConfig();
+    config.profiles.push({ ...config.profiles[0], id: 'work', label: 'Work', badge: { text: 'W', shape: 'filled' } });
+    const { store, api, poll } = await chatWorld({ config });
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'work' });
+    expect(store.showsChat('s:id-1')).toBe(true);
+    expect(store.profileOf('id-1')?.id).toBe('work');
+    expect(store.badgeOf('id-1')).toEqual({ text: 'W', shape: 'filled' });
+    await store.sendFromChat('id-1', 'go');
+    expect((api.callsTo('chatOpen')[0][0] as ChatOpenRequest).profileId).toBe('work');
+    // Once its transcript is read, the chat still runs with its own profile, not the one a resume would pick.
+    api.sessions = [...api.sessions, summary({ id: 'id-1', projectDir: 'C:/work/beta' })];
+    await poll();
+    expect(store.byId.has('id-1')).toBe(true);
+    expect(store.badgeOf('id-1')).toEqual({ text: 'W', shape: 'filled' });
   });
 
   it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {

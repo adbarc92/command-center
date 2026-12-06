@@ -160,6 +160,8 @@ const UNREAD_RETRIES = 10;
 const LIVE_MISSES = 2;
 /** A call that has not answered for this long has failed. */
 const LIVE_TIMEOUT_MS = 10_000;
+/** How long a chat that could not be attached is given to close before its session goes on in a terminal. */
+export const CHAT_CLOSE_WAIT_MS = 3000;
 
 export interface Clock {
   now(): number;
@@ -927,7 +929,10 @@ export class SessionsStore {
   /** The launch profile a session runs with, or would be resumed with. */
   profileOf(sessionId: string): LaunchProfile | null {
     const summary = this.byId.get(sessionId);
-    return this.profile(this.hostBySession.get(sessionId)?.profileId) ?? (summary ? this.resumeProfile(summary) : null);
+    const pty = this.hostBySession.get(sessionId);
+    // A chat here runs with the profile it was started or opened with, as long as no terminal here runs it.
+    const chat = pty?.alive ? undefined : this.#chatHosts.get(sessionId);
+    return this.profile(chat?.profileId) ?? this.profile(pty?.profileId) ?? (summary ? this.resumeProfile(summary) : null);
   }
 
   /** The profile's mark on a session; null for the default profile. */
@@ -1901,7 +1906,9 @@ export class SessionsStore {
     try {
       await channel.attach();
     } catch (err) {
-      void this.api.chatClose(channelId).catch(() => undefined);
+      // Its process is ended before another is started on the session, unless that takes too long.
+      await this.#within(this.api.chatClose(channelId), CHAT_CLOSE_WAIT_MS);
+      if (this.#stopped) throw new Error('Not sent: the app is closing.');
       // A new one would stand as ready with nothing to run it: it goes on in a terminal instead.
       if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
@@ -1912,12 +1919,26 @@ export class SessionsStore {
     await channel.send(text);
   }
 
+  /** Resolves when `promise` settles, or after `ms` by the store's clock, whichever is first. */
+  #within(promise: Promise<unknown>, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.#clock.clearInterval(timer);
+        resolve();
+      };
+      const timer = this.#clock.setInterval(done, ms);
+      promise.then(done, done);
+    });
+  }
+
   /** No chat could be opened: the session is a terminal. A new one starts in one, told what was written. */
   async #refuseChat(
     sessionId: string,
     reason: string,
     { profile, cwd, fresh, text, at }: { profile: LaunchProfile; cwd: string; fresh: boolean; text: string; at: Mark },
   ): Promise<void> {
+    // A new one closed while its first message was under way was never a session: nothing starts.
+    if (fresh && !this.#chatHosts.get(sessionId)?.fresh) throw new Error('Not sent: the chat was closed.');
     this.#noChat = new Map([...this.#noChat, [sessionId, reason]]);
     this.#dropChat(sessionId);
     this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };

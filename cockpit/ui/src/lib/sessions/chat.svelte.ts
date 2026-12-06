@@ -61,7 +61,7 @@ export class ChatChannel {
   /** The model whose window is being asked, and how many asks have been made, the model's changes included. */
   #asking: string | null = null;
   #asks = 0;
-  /** Asks about a model's window that got no window back. */
+  /** Asks about a model's window that got no window back, since the model or the process last changed. */
   readonly #unanswered = new Map<string, number>();
   #unlisten: (() => void) | null = null;
   /** Events at or below this number are in the snapshot already. */
@@ -157,8 +157,7 @@ export class ChatChannel {
   setModel(model: string): Promise<void> {
     // What the session says of its window from now on may be the next model's.
     this.#window = null;
-    this.#asking = null;
-    this.#asks++;
+    this.#askAnew();
     return this.#api.chatSetModel(this.channelId, model);
   }
 
@@ -230,6 +229,11 @@ export class ChatChannel {
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
         const model = event.model ?? this.usage?.model ?? null;
+        // An ask about another model is overtaken, even with none made in its place: its answer may be of either.
+        if (this.#asking !== null && this.#asking !== model) {
+          this.#asking = null;
+          this.#asks++;
+        }
         const window = this.#window?.model === model ? this.#window.max : null;
         // Only the window the session says it works in. The model's own (`event.contextMax`) can be
         // larger, and the session never fills it: until the session says, the window goes unsaid.
@@ -261,6 +265,8 @@ export class ChatChannel {
       case 'closed':
         // The cards, the status and any unread messages have events of their own.
         this.closed = true;
+        // The next send starts another process: what this one did not say, that one is asked.
+        this.#askAnew();
         break;
     }
   }
@@ -281,17 +287,25 @@ export class ChatChannel {
     } catch {
       // Counted below as an ask with no window.
     }
-    // Another model was asked for, or chosen, since: this answer may be of either.
+    // Another model was asked for, or chosen, since, or the process went: this answer may be of either.
     if (asked !== this.#asks) return;
     this.#asking = null;
+    // The session has said since that it runs another model: the answer, or its lack, may be of that one.
+    if (this.usage?.model !== model) return;
     const max = (answer as { maxTokens?: unknown } | null)?.maxTokens;
     if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0) {
       this.#unanswered.set(model, (this.#unanswered.get(model) ?? 0) + 1);
       return;
     }
-    if (this.usage?.model !== model) return;
     this.#window = { model, max };
     this.usage = { ...this.usage, contextMax: max };
+  }
+
+  /** Asks under way are dropped, and every model may be asked about again, `WINDOW_ASKS` times. */
+  #askAnew(): void {
+    this.#asking = null;
+    this.#asks++;
+    this.#unanswered.clear();
   }
 
   #show(entry: KeyedEntry): void {

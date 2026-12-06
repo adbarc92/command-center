@@ -380,8 +380,26 @@ export interface Diff {
 /** Lines of a change that are drawn: each is an element, and a change can be as long as a file. */
 export const DIFF_MAX_LINES = 2000;
 
-/** What an edit changes, from its input. Null for an input that does not say. */
+/** How many inputs' diffs are kept, so that a fold drawn again does not work its diff out again. */
+const DIFFS_KEPT = 32;
+const diffs = new Map<string, Diff | null>();
+
+/**
+ * What an edit changes, from its input. Null for an input that does not say. The same input gives
+ * the same diff, worked out once while it is among the last `DIFFS_KEPT` asked for.
+ */
 export function editDiff(input: string): Diff | null {
+  let diff = diffs.get(input);
+  if (diff !== undefined) diffs.delete(input);
+  else {
+    diff = diffOf(input);
+    if (diffs.size >= DIFFS_KEPT) diffs.delete(diffs.keys().next().value!);
+  }
+  diffs.set(input, diff);
+  return diff;
+}
+
+function diffOf(input: string): Diff | null {
   let cut = false;
   let value = parsed(input);
   if (value === undefined && input.endsWith('…')) {
