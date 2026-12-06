@@ -1,8 +1,8 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "1731b2f",
-  "updated": "2026-12-05",
+  "built_from": "a09e10d",
+  "updated": "2026-12-06",
   "constraints": [
     {
       "id": "K1",
@@ -291,7 +291,7 @@
       "title": "Re-run automated checks and the scripted run; write pass criteria",
       "kind": "task",
       "source": "ROADMAP.md#O2",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2-build",
@@ -1006,7 +1006,7 @@
       "title": "Session daemon: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#O4",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O2b",
@@ -1025,7 +1025,9 @@
       "done_when": "A spec says which process owns the terminals, how the app reconnects, who may connect, and how it works on Windows, macOS and Linux",
       "verify": "owner smoke: read the spec and confirm it answers ownership, reconnection, access control and all three OSes",
       "undo": "cheap",
-      "size": "M"
+      "size": "M",
+      "branch": "docs/o4a-session-daemon-design",
+      "issue": 138
     },
     {
       "id": "G-O4",
@@ -1072,19 +1074,29 @@
           "on": "C7b",
           "hard": false,
           "why": "build order; shares app files"
+        },
+        {
+          "on": "P-release",
+          "hard": false,
+          "why": "both edit .github/workflows/; the first signed release goes first"
         }
       ],
       "writes": [
         "cockpit/ui/src/",
         "cockpit/ui/src-tauri/",
-        "cockpit/ui/package*.json"
+        "cockpit/ui/package*.json",
+        "cockpit/sessiond/",
+        ".github/workflows/",
+        "cockpit/ui/agent-host/"
       ],
       "done_when": "Quitting and restarting the app leaves a hosted session running and reattached with its output, on all three OSes",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; an automated restart-and-reattach test; owner smoke: quit mid-session and reopen",
       "undo": "wide",
       "size": "L",
       "open": [
-        "Split into PR-sized nodes once the spec exists"
+        "Split into PR-sized nodes once the spec exists",
+        "Where the daemon crate lives (cockpit/sessiond/ or a second binary in src-tauri/) follows the approved O4a spec; agent-host only if the helper is told its folder.",
+        "Held items (requeued steering texts, reports back) are O4b work, built on O13c Mechanisms 3 and 6 as written; see the section on them in session-daemon-design.md."
       ]
     },
     {
@@ -1092,7 +1104,7 @@
       "title": "External-source contract: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#O5",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -1399,7 +1411,7 @@
       "title": "Model providers: design settings and key storage",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O6a",
@@ -1413,7 +1425,9 @@
       "done_when": "A spec says where keys are kept (not config.json), which agents work with which providers, local ones included, and how a launch profile applies them",
       "verify": "owner smoke: read the spec and confirm it answers key storage and the agent/provider matrix",
       "undo": "cheap",
-      "size": "M"
+      "size": "M",
+      "branch": "docs/o9a-model-providers-design",
+      "issue": 137
     },
     {
       "id": "G-O9",
