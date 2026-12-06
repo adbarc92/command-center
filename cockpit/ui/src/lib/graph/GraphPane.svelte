@@ -9,6 +9,8 @@
   import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { tick } from 'svelte';
+  import ItemMark, { statusWords } from '../external/ItemMark.svelte';
+  import type { NodeMarks } from '../external/logic';
   import { displayText } from '../sessions/format';
   import { byPointer } from '../sessions/guard';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
@@ -23,9 +25,16 @@
     onopen?: (sessionId: string, pointer: boolean) => void;
     /** Whether a session can be opened now: one the app knows, once its sessions are read. */
     canOpen?: (sessionId: string) => boolean;
+    /** The external sources' marks on a node (O5), shown beside its own state. */
+    external?: (nodeId: string) => NodeMarks | undefined;
   }
-  let { view, open, ontoggle, onopen, canOpen = () => true }: Props = $props();
-  const opens = (n: GraphNode) => !!n.session && canOpen(n.session);
+  let { view, open, ontoggle, onopen, canOpen = () => true, external = () => undefined }: Props = $props();
+  /** The node's own `session` wins; else the newest session an external item links it to. */
+  const sessionOf = (n: GraphNode): string | undefined => n.session || external(n.id)?.session?.id;
+  const opens = (n: GraphNode) => {
+    const id = sessionOf(n);
+    return !!id && canOpen(id);
+  };
 
   const graph = $derived(view.graph);
   const layers = $derived.by(() => {
@@ -48,7 +57,9 @@
     const on = needs.get(n.id);
     if (on?.length) lines.push(`Needs ${on.join(', ')}`);
     if (n.doneWhen) lines.push(`Done when: ${n.doneWhen}`);
-    if (opens(n)) lines.push(`Opens session ${displayText(n.session!)}`);
+    const outside = external(n.id);
+    if (outside) lines.push(displayText(outside.tip));
+    if (opens(n)) lines.push(`Opens session ${displayText(sessionOf(n)!)}`);
     return lines.join('\n');
   };
   /** The marks in the legend: those the graph has. */
@@ -117,12 +128,18 @@
                   title={tip(n)}
                   aria-disabled={opens(n) ? undefined : 'true'}
                   onclick={(e) => {
-                    if (opens(n)) onopen?.(n.session!, byPointer(e));
+                    if (opens(n)) onopen?.(sessionOf(n)!, byPointer(e));
                   }}
                 >
                   <NodeMark mark={mark(n)} />
                   <span class="id">{n.id}</span>
                   <span class="title ui-truncate">{n.title}</span>
+                  {#each external(n.id)?.marks ?? [] as m (m.sourceKey)}
+                    <span class="outside" data-testid="graph-external-mark" data-status={m.status}>
+                      <ItemMark status={m.status} size={12} />
+                      <span class="ui-truncate">{displayText(statusWords(m.status))}</span>
+                    </span>
+                  {/each}
                 </button>
               </li>
             {/each}
@@ -171,6 +188,15 @@
     align-items: center;
     gap: var(--sp-1);
     padding-top: var(--sp-1);
+  }
+  .outside {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 40%;
+    font-size: var(--fs-row-sm);
+    color: var(--fg-subtle);
   }
   .repo {
     font-weight: 400;

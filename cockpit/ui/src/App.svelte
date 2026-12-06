@@ -8,6 +8,8 @@
   import { onMount } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
+  import { linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
+  import { externalSources } from './lib/external/store.svelte';
   import { Preferences } from './lib/preferences.svelte';
   import { waiterOf } from './lib/sessions/alerts';
   import { errorText } from './lib/sessions/format';
@@ -60,9 +62,16 @@
         ? {
             waiting: store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id)))),
             isShown: (id: string) => store.isShown(id),
+            // The external sources' waiting items add at most 1 each to the tray's count.
+            extra: trayExtra(waitingRows(externalSources.feeds, linkWaiting(store.byId, store.sections.waiting), Date.now())),
           }
         : null;
     alerts.update(now, settings);
+  });
+  // External sources (O5) are read while their setting is on, and forgotten at once when it goes off.
+  $effect(() => {
+    if (appConfig.loaded && prefs.externalSources) externalSources.start();
+    else externalSources.stop();
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
   // is while they cannot be read, unless one is chosen meanwhile. The colours and the density

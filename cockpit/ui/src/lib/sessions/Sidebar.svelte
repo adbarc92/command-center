@@ -7,6 +7,19 @@
   import Plus from '@lucide/svelte/icons/plus';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
+  import ExternalDetails from '../external/ExternalDetails.svelte';
+  import ExternalItemRow from '../external/ExternalItemRow.svelte';
+  import ExternalSections from '../external/ExternalSections.svelte';
+  import {
+    isWorkspace,
+    linkWaiting,
+    sectionKeys,
+    sourceSections,
+    waitingRows,
+    type ItemRow,
+  } from '../external/logic';
+  import { externalSources, type ExternalSources } from '../external/store.svelte';
+  import { openExternal } from './api';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
   import {
     ARCHIVED_OPEN,
@@ -44,8 +57,10 @@
     onhandoff: (h: Handoff) => void;
     /** Start a session that carries on from a brief. */
     onpickup: (h: Handoff) => void;
+    /** The external sources (O5); the app's own by default. */
+    external?: ExternalSources;
   }
-  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup }: Props = $props();
+  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup, external = externalSources }: Props = $props();
 
   let body = $state<HTMLElement | null>(null);
   let filterInput: HTMLInputElement;
@@ -59,14 +74,58 @@
   const words = $derived(queryWords(store.filter));
   const nav: ExplorerNav = new ExplorerNav({ keys: () => keys, front: () => store.inFront, root: () => body });
 
-  const live = $derived(
-    liveSections(store.sections, {
+  // ── external sources (O5): their own sections, and their waiting items under Waiting on you ──
+  const extOn = $derived(store.prefs.externalSources);
+  const extNow = $derived(store.now || Date.now());
+  const extFeeds = $derived(extOn ? external.feeds : []);
+  const extSections = $derived(sourceSections(extFeeds, { nowMs: extNow, collapsed: store.collapsedSections, words }));
+  const extWaiting = $derived(
+    words.length ? [] : waitingRows(extFeeds, linkWaiting(store.byId, store.sections.waiting), extNow),
+  );
+  let extDetails = $state.raw<ItemRow | null>(null);
+  /** A linked session's status, when the app's own scan lists it; null when it does not. */
+  function extSessionStatus(row: ItemRow): string | null {
+    const link = row.item.session;
+    if (!link || store.byId.get(link.id)?.source !== link.source) return null;
+    for (const id of ['waiting', 'running'] as const) if (store.sections[id].some((s) => s.id === link.id)) return id;
+    return 'idle';
+  }
+  /** The scan's id, never the feed's, is what is opened. */
+  function extOpenSession(row: ItemRow) {
+    const link = row.item.session;
+    const found = link && store.byId.get(link.id);
+    if (found && found.source === link.source) store.openSession(found.id);
+  }
+  /** Closes the details, then acts on the item they showed. */
+  function extFromDetails(act: (row: ItemRow) => void) {
+    const row = extDetails;
+    extDetails = null;
+    if (row) act(row);
+  }
+  function extOpenLink(row: ItemRow) {
+    if (row.item.link) void openExternal(row.item.link);
+  }
+
+  const live = $derived.by(() => {
+    const list = liveSections(store.sections, {
       matches: (id) => store.matches(id, words),
       filtering: words.length > 0,
       collapsed: store.collapsedSections,
       keep: new Set([store.inFront, nav.at]),
-    }),
-  );
+    });
+    const n = extWaiting.length;
+    if (n === 0) return list;
+    if (list[0]?.id === 'waiting') return [{ ...list[0], count: list[0].count + n }, ...list.slice(1)];
+    const open = !store.collapsedSections.has('waiting');
+    return [{ id: 'waiting' as const, label: 'Waiting on you', open, count: n, sessions: [], cold: null, terminals: [] }, ...list];
+  });
+  /** The keys of the live sections, with the external waiting rows after the waiting sessions'. */
+  const liveRowKeys = $derived.by(() => {
+    if (live[0]?.id !== 'waiting' || !live[0].open || extWaiting.length === 0) return liveKeys(live);
+    const first = liveKeys([{ ...live[0], cold: null }]);
+    const cold = liveKeys([live[0]]).slice(first.length);
+    return [...first, ...extWaiting.map((r) => r.key), ...cold, ...liveKeys(live.slice(1))];
+  });
   const resume = $derived(
     resumeSection(store.resumable, {
       matches: (h) =>
@@ -93,12 +152,12 @@
     }),
   );
   const foldersOpen = $derived(tree.filtering ? !hiddenMatches : !store.collapsedSections.has(FOLDERS_SECTION));
-  const keys: string[] = $derived([...liveKeys(live), ...resumeKeys(resume), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
+  const keys: string[] = $derived([...liveRowKeys, ...resumeKeys(resume), ...sectionKeys(extSections), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
   const folders = $derived(tree.projects.length + tree.olderCount);
   const found = $derived(
     (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0) + (words.length ? archived.sessions.length : 0),
   );
-  const nothing = $derived(live.length === 0 && tree.projects.length === 0 && archived.sessions.length === 0);
+  const nothing = $derived(live.length === 0 && extSections.length === 0 && tree.projects.length === 0 && archived.sessions.length === 0);
 
   $effect(() => {
     void store.filter;
@@ -243,13 +302,39 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
     <div class="live" class:alone={!foldersOpen} data-testid="live">
-      {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0}
+      {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0 && extWaiting.length === 0}
         <p class="note">Nothing is waiting on you.</p>
       {/if}
-      <LiveSections {store} {nav} sections={live} onmenu={menuUnder} />
+      <LiveSections {store} {nav} sections={live} onmenu={menuUnder}>
+        {#snippet waitingExtra()}
+          {#each extWaiting as row (row.key)}
+            <ExternalItemRow
+              {row}
+              {nav}
+              nowMs={extNow}
+              marked
+              sessionStatus={extSessionStatus(row)}
+              onopen={(r) => (extDetails = r)}
+              onsession={extOpenSession}
+              onlink={extOpenLink}
+            />
+          {/each}
+        {/snippet}
+      </LiveSections>
       {#if resume}
         <ResumeSection {store} {nav} section={resume} onopen={onhandoff} {onpickup} />
       {/if}
+      <ExternalSections
+        sections={extSections}
+        {nav}
+        nowMs={extNow}
+        toggle={(id) => store.toggleSection(id)}
+        nameOf={(folder) => store.nameOfFolder(folder)}
+        sessionStatus={extSessionStatus}
+        onopen={(r) => (extDetails = r)}
+        onsession={extOpenSession}
+        onlink={extOpenLink}
+      />
     </div>
 
     <ExplorerFolders {store} {nav} {blocks} open={foldersOpen} onopen={toggleFolders} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
@@ -275,6 +360,21 @@
 
   <span class="ui-sr" aria-live="polite">{tree.filtering && !nothing ? countOf(found, 'match', 'matches') : ''}</span>
 </aside>
+
+{#if extDetails}
+  {@const row = extDetails}
+  <ExternalDetails
+    {row}
+    feed={extFeeds.find((f) => f.key === row.sourceKey)}
+    nowMs={extNow}
+    sessionStatus={extSessionStatus(row)}
+    canStartHere={isWorkspace(row.item.project, store.workspaces)}
+    onsession={() => extFromDetails(extOpenSession)}
+    onnew={() => extFromDetails((r) => onnew(r.item.project))}
+    onlink={() => extOpenLink(row)}
+    onclose={() => (extDetails = null)}
+  />
+{/if}
 
 {#if menu}
   {#key menu}
