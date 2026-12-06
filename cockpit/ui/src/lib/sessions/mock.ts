@@ -581,7 +581,9 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
         cacheWrite5mTokens: Math.round(context * 0.4 * scale),
         cacheWrite1hTokens: 0,
       });
-      return { models: [usage(s.model ?? '', 24, 1), usage('claude-haiku-4-5', 6, 0.2)], agentFiles: 2 };
+      const own = s.model ?? '';
+      const agents = own === 'claude-haiku-4-5' ? 'claude-sonnet-4-6' : 'claude-haiku-4-5';
+      return { models: [usage(own, 24, 1), usage(agents, 6, 0.2)], agentFiles: 2 };
     },
 
     async ptySpawn(req: PtySpawnRequest) {

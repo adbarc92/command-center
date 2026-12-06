@@ -94,11 +94,55 @@ describe('Usage in Details', () => {
     expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(true);
     reply.reject('No transcript was found for this session.');
     await settle();
-    expect(screen.getByTestId('usage').textContent).toContain('No transcript was found for this session.');
+    expect(screen.getByTestId('usage-error').textContent).toBe('No transcript was found for this session.');
+    expect(screen.getByTestId('usage').textContent).not.toContain('Reading the saved transcripts');
     api.metricsImpl = async () => ({ models: [], agentFiles: 0 });
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await settle();
     expect(screen.getByTestId('usage').textContent).toContain('The transcripts record no usage yet.');
+  });
+
+  it('keeps the figures it has when a Refresh fails, and says why', async () => {
+    const { api } = mount();
+    await settle();
+    api.metricsImpl = () => Promise.reject('cannot read the transcript: denied');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await settle();
+    expect(screen.getByTestId('usage-cost').textContent).toContain('$0.05');
+    expect(screen.getByTestId('usage-error').textContent).toBe('cannot read the transcript: denied');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('shows no cost, not $0.00, when no model has a price', async () => {
+    const { api } = mount('local');
+    api.metricsImpl = async () => ({ models: [{ ...FIXTURE.models[1] }], agentFiles: 0 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await settle();
+    const cost = screen.getByTestId('usage-cost').textContent!;
+    expect(cost).toContain('—');
+    expect(cost).not.toContain('$');
+  });
+
+  it('uses only the answer to the last read, whatever order they come back in', async () => {
+    const replies: ReturnType<typeof deferred<SessionMetrics>>[] = [];
+    const { props, rerender } = mount('one', () => {
+      const reply = deferred<SessionMetrics>();
+      replies.push(reply);
+      return reply.promise;
+    });
+    const two = summary({ id: 'two' });
+    await rerender({ ...props, tab: { ...props.tab, key: 's:two', sessionId: 'two', summary: two } });
+    await rerender(props);
+    expect(replies).toHaveLength(3);
+    // The second read of 'one' comes back first, then the first, which is stale.
+    replies[2].resolve({ models: [], agentFiles: 0 });
+    await settle();
+    replies[0].resolve(FIXTURE);
+    replies[1].resolve(FIXTURE);
+    await settle();
+    expect(screen.queryByTestId('usage-cost')).toBeNull();
+    expect(screen.getByTestId('usage').textContent).toContain('no usage yet');
+    expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('never shows one session’s figures for another', async () => {

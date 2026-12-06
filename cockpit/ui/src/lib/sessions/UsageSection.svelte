@@ -31,26 +31,34 @@
   let shown = $state.raw<{ key: string; metrics: SessionMetrics; atMs: number } | null>(null);
   let reading = $state<string | null>(null);
   let failed = $state<{ key: string; message: string } | null>(null);
+  /** The last read asked for. Only its answer is used: an earlier one may come back after it. */
+  let ticket = 0;
 
   async function read(which: string, store_key: string, id: string) {
+    const mine = ++ticket;
     reading = which;
     failed = null;
     try {
       const metrics = await store.api.sessionMetrics(store_key, id);
+      if (mine !== ticket) return;
       const atMs = store.now;
       known.set(which, { metrics, atMs });
-      if (which === key) shown = { key: which, metrics, atMs };
+      shown = { key: which, metrics, atMs };
     } catch (e) {
-      if (which === key) failed = { key: which, message: typeof e === 'string' ? e : 'The transcripts could not be read.' };
+      if (mine === ticket) failed = { key: which, message: typeof e === 'string' ? e : 'The transcripts could not be read.' };
     } finally {
-      if (reading === which) reading = null;
+      if (mine === ticket) reading = null;
     }
   }
 
   $effect(() => {
     const which = key;
     const had = known.get(which);
+    failed = null;
     if (had) {
+      // Whatever was being read for another session is not wanted now.
+      ticket++;
+      reading = null;
       shown = { key: which, ...had };
       return;
     }
@@ -75,7 +83,7 @@
     <dl class="ui-kv">
       <dt>Est. cost</dt>
       <dd data-testid="usage-cost">
-        <span class="ui-num">{formatUsd(totals.costUsd)}</span>
+        <span class="ui-num">{totals.costUsd === null ? '—' : formatUsd(totals.costUsd)}</span>
         {#if totals.unpriced.length > 0}
           <span class="ui-muted">not counting {totals.unpriced.map(displayText).join(', ')}: no price here</span>
         {/if}
@@ -116,10 +124,11 @@
     </ul>
   {:else if current}
     <p class="none">The transcripts record no usage yet.</p>
-  {:else if failed && failed.key === key}
-    <p class="none">{displayText(failed.message)}</p>
-  {:else}
+  {:else if !(failed && failed.key === key)}
     <p class="none">Reading the saved transcripts…</p>
+  {/if}
+  {#if failed && failed.key === key}
+    <p class="none" role="alert" data-testid="usage-error">{displayText(failed.message)}</p>
   {/if}
   <div class="foot">
     <span class="ui-subtle">

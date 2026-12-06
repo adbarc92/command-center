@@ -84,6 +84,11 @@ describe('a model with no price here', () => {
     expect(totals.inputTokens).toBe(2_030);
   });
 
+  it('leaves the cost unknown, not nothing, when no model has a price', () => {
+    expect(totalsOf([usage({ model: 'local-coder', inputTokens: 5 })]).costUsd).toBeNull();
+    expect(totalsOf([]).costUsd).toBeNull();
+  });
+
   it('is not found by a prefix of another name', () => {
     expect(priceOf('claude-opus-5')).toBe(PRICES['claude-opus-5']);
     expect(priceOf('claude-opus-5-9')).toBeNull();

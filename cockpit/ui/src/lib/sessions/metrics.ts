@@ -76,8 +76,8 @@ export interface SessionTotals {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  /** Of the models that have a price. */
-  costUsd: number;
+  /** Of the models that have a price; null when none has. */
+  costUsd: number | null;
   /** The models whose tokens are not in `costUsd`, as the transcripts name them. */
   unpriced: string[];
 }
@@ -89,7 +89,7 @@ export function totalsOf(models: ModelUsage[]): SessionTotals {
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
-    costUsd: 0,
+    costUsd: null,
     unpriced: [],
   };
   for (const m of models) {
@@ -100,7 +100,7 @@ export function totalsOf(models: ModelUsage[]): SessionTotals {
     totals.cacheWriteTokens += m.cacheWriteTokens;
     const cost = costOf(m);
     if (cost === null) totals.unpriced.push(modelLabel(m));
-    else totals.costUsd += cost;
+    else totals.costUsd = (totals.costUsd ?? 0) + cost;
   }
   return totals;
 }
