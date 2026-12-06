@@ -9,12 +9,12 @@ graph view (O11-trial). Then plan the next run (groups B and C of the design) fr
 ## State
 - **Done (all on `main`, merged by agents after CI and automated review):** #112 graph refresh (`fad7a80`),
   #113 O13a steering/fork probe (`4963f7d`), #114 O11b graph pane (`2154b17`), #115 O11c select a node to open
-  its session (`b7c54cc`); earlier the same day #108, #106, #110, #109, #111.
+  its session (`b7c54cc`); #116 pilot results (`1fdd1d3`); earlier the same day #108, #106, #110, #109, #111.
 - **Run log:** [`docs/runs/2026-12-05-project-mode-pilot.md`](../runs/2026-12-05-project-mode-pilot.md).
   Headline: 9 merged for 3 owner interruptions; the pilot nodes needed none.
 - **Working tree:** clean. Worktrees to prune (all merged): `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/`
   `graph-parser`, `graph-gaps`, `project-mode-design`, `handoff`, `graph-refresh`, `o13a`, `o11b`, `o11c`,
-  `o11c-fix`, `pilot-results`, `app-icon-handoff`; `daily` (keep until the owner is done with this build);
+  `o11c-fix`, `pilot-results`, and `app-icon-handoff` once #117 merges; `daily` (keep until the owner is done with this build);
   `~/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
   the session) the old `command-center-wt/*`.
 
