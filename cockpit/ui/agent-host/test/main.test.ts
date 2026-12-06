@@ -83,6 +83,17 @@ describe('main', () => {
     await h.done;
   });
 
+  it('a query on a channel that is gone fails as a query, with no error for the chat', async () => {
+    const h = harness();
+    h.send({ type: 'go' });
+    h.send({ type: 'query', channelId: 'gone', callId: 'q1', method: 'getContextUsage', args: [{ detail: 'summary' }] });
+    await tick();
+    expect(h.lines.filter((l) => l.type === 'error')).toEqual([]);
+    expect(h.lines).toContainEqual({ type: 'queryResult', channelId: 'gone', callId: 'q1', ok: false, error: 'no such channel for query' });
+    h.stdin.end();
+    await h.done;
+  });
+
   it('main survives non-object JSON lines', async () => {
     const h = harness();
     h.stdin.write('null\n42\n"x"\n{"noType":1}\n');

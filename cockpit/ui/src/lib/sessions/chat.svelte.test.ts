@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ChatChannel, STALE_SHOWN_MS } from './chat.svelte';
+import { ChatChannel, STALE_SHOWN_MS, WINDOW_ASKS } from './chat.svelte';
 import type { ChatEvent, ChatSnapshot, KeyedEntry } from './chat-types';
 import { GAP } from './turns';
 import { fakeApi, type FakeApi } from './testkit';
@@ -185,15 +185,140 @@ describe('ChatChannel', () => {
     play([{ type: 'withdrawn', requestId: chat.pending[0].requestId, why: 'aborted' }]);
     expect([chat.pending, chat.failure]).toEqual([[], null]);
     play(P08);
-    expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 1000000 });
+    // The model's own window (1M in modelUsage) is not the one the session works in: unsaid until the session says.
+    expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: 42932, contextMax: null });
     expect(chat.status).toBe('idle');
     // A turn that asked no model, such as /clear or /compact, does not say the context is empty.
     play([{ type: 'usage', model: 'claude-opus-5-5', contextUsed: 0, contextMax: null }]);
-    expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: null, contextMax: 1000000 });
+    expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: null, contextMax: null });
     play([{ type: 'sessionChanged', sessionId: 'sess-9' }]);
     expect(chat.sessionId).toBe('sess-9');
   });
 
+  it('the context window is the one the session works in, as /context says, once it says so', async () => {
+    const { api, chat, play } = await attached();
+    // As the p10 probe recorded it, where modelUsage said contextWindow 1000000.
+    let answer: unknown = { totalTokens: 36054, maxTokens: 400000, rawMaxTokens: 400000 };
+    api.queryImpl = async () => answer;
+    // No window until the session answers; never the model's own.
+    play([{ type: 'usage', model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 1000000 }]);
+    expect(chat.usage?.contextMax).toBeNull();
+    await vi.waitFor(() => expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 400000 }));
+    expect(api.callsTo('chatQuery')).toEqual([[CH, 'getContextUsage', [{ detail: 'summary' }]]]);
+    // Asked once for a model: the next turn keeps it, with no 1M in between.
+    play([{ type: 'usage', model: 'claude-opus-5-5', contextUsed: 50000, contextMax: 1000000 }]);
+    expect(chat.usage?.contextMax).toBe(400000);
+    expect(api.callsTo('chatQuery')).toHaveLength(1);
+  });
+
+  it('a session that does not say its window is asked once more, then left alone, and nothing is shown as failed', async () => {
+    const { api, chat, play } = await attached();
+    const haiku = (contextUsed: number): ChatEvent => ({ type: 'usage', model: 'claude-haiku-5-5', contextUsed, contextMax: 200000 });
+    api.queryImpl = async () => null;
+    play([haiku(9000)]);
+    await vi.waitFor(() => expect(api.callsTo('chatQuery')).toHaveLength(1));
+    api.queryImpl = async () => {
+      throw new Error('no such channel for query');
+    };
+    play([haiku(9500)]);
+    await vi.waitFor(() => expect(api.callsTo('chatQuery')).toHaveLength(WINDOW_ASKS));
+    for (let turn = 0; turn < 3; turn++) play([haiku(10000 + turn)]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.callsTo('chatQuery')).toHaveLength(WINDOW_ASKS);
+    expect([chat.usage?.contextMax, chat.failure]).toEqual([null, null]);
+  });
+
+  it('an ask that the session moved on from does not count against its model, which is asked again', async () => {
+    const { api, play } = await attached();
+    const answers: ((value: unknown) => void)[] = [];
+    api.queryImpl = () => new Promise((resolve) => answers.push(resolve));
+    const usage = (model: string, contextUsed: number): ChatEvent => ({ type: 'usage', model, contextUsed, contextMax: null });
+    // Haiku gives no window: it is not asked about again.
+    for (let n = 0; n < WINDOW_ASKS; n++) {
+      play([usage('claude-haiku-5-5', 100 + n)]);
+      await vi.waitFor(() => expect(answers).toHaveLength(n + 1));
+      answers[n](null);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // Each time Opus is asked about, the session says it runs Haiku before it answers: no answer about Opus.
+    for (let n = 0; n < WINDOW_ASKS; n++) {
+      play([usage('claude-opus-5-5', 200 + n)]);
+      await vi.waitFor(() => expect(answers).toHaveLength(WINDOW_ASKS + n + 1));
+      play([usage('claude-haiku-5-5', 300 + n)]);
+      answers.at(-1)!(null);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    play([usage('claude-opus-5-5', 400)]);
+    await vi.waitFor(() => expect(answers).toHaveLength(2 * WINDOW_ASKS + 1));
+  });
+
+  it('an ask overtaken by another model, though none was asked about in its place, is asked again', async () => {
+    const { api, chat, play } = await attached();
+    const answers: ((value: unknown) => void)[] = [];
+    api.queryImpl = () => new Promise((resolve) => answers.push(resolve));
+    const usage = (model: string, contextUsed: number): ChatEvent => ({ type: 'usage', model, contextUsed, contextMax: null });
+    for (let n = 0; n < WINDOW_ASKS; n++) {
+      play([usage('claude-haiku-5-5', 100 + n)]);
+      await vi.waitFor(() => expect(answers).toHaveLength(n + 1));
+      answers[n](null);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    play([usage('claude-opus-5-5', 200)]);
+    await vi.waitFor(() => expect(answers).toHaveLength(WINDOW_ASKS + 1));
+    // Haiku is not asked about again, and Opus is back before the answer: it may be Haiku's.
+    play([usage('claude-haiku-5-5', 300), usage('claude-opus-5-5', 400)]);
+    await vi.waitFor(() => expect(answers).toHaveLength(WINDOW_ASKS + 2));
+    answers[WINDOW_ASKS]({ maxTokens: 200000 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(chat.usage?.contextMax).toBeNull();
+    answers[WINDOW_ASKS + 1]({ maxTokens: 400000 });
+    await vi.waitFor(() => expect(chat.usage?.contextMax).toBe(400000));
+  });
+
+  it('a model left unsaid is asked about again after a model change, or once its process has gone', async () => {
+    const { api, chat, play } = await attached();
+    let asked = 0;
+    api.queryImpl = async () => {
+      asked++;
+      return null;
+    };
+    const opus = (contextUsed: number): ChatEvent => ({ type: 'usage', model: 'claude-opus-5-5', contextUsed, contextMax: null });
+    const exhaust = async (from: number) => {
+      for (let n = 0; n < WINDOW_ASKS + 2; n++) {
+        play([opus(from + n)]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    await exhaust(100);
+    expect(asked).toBe(WINDOW_ASKS);
+    // Two passing failures do not leave the window unsaid for the rest of the chat.
+    await chat.setModel('claude-opus-5-5');
+    await exhaust(200);
+    expect(asked).toBe(2 * WINDOW_ASKS);
+    play([{ type: 'closed', reason: 'idle' }]);
+    await exhaust(300);
+    expect(asked).toBe(3 * WINDOW_ASKS);
+  });
+
+  it('an answer about the window that a model change overtook is not kept', async () => {
+    const { api, chat, play } = await attached();
+    const answers: ((value: unknown) => void)[] = [];
+    api.queryImpl = () => new Promise((resolve) => answers.push(resolve));
+    const opus = (contextUsed: number): ChatEvent => ({ type: 'usage', model: 'claude-opus-5-5', contextUsed, contextMax: 1000000 });
+    play([opus(100), opus(200)]);
+    // One ask at a time for a model.
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    void chat.setModel('claude-haiku-5-5');
+    answers[0]({ maxTokens: 200000 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(chat.usage?.contextMax).toBeNull();
+    play([{ type: 'usage', model: 'claude-haiku-5-5', contextUsed: 300, contextMax: null }]);
+    expect(chat.usage).toMatchObject({ model: 'claude-haiku-5-5', contextMax: null });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]({ maxTokens: 200000 });
+    await vi.waitFor(() => expect(chat.usage?.contextMax).toBe(200000));
+  });
   it('withdrawn helperRestarted sets failure to the stopped-while-waiting text', async () => {
     const { chat, play } = await attached();
     play(P02);

@@ -7,13 +7,12 @@
 | Node | Title | Done when | Undo | Writes |
 |---|---|---|---|---|
 | **O2a** | Re-run automated checks and the scripted run; write pass criteria | On the chosen commit the test suites and the scripted packaged-app run have recorded results, and each watched-run step has a pass criterion written before the run | cheap | docs/testing/o2-watched-run.md |
-| **O11b** | Graph view: read-only right-hand pane from the file on disk | The app shows this repository's docs/work-graph.json (the sample, decision 0001) in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload | wide | cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json |
-| **O13a** | Steering and fork probe on the pinned Agent SDK | The probe confirms or refutes SDKUserMessage.priority ('next', 'later', 'now'), forkSession and shouldQuery:false on the pinned SDK 0.3.336, and each answer is recorded in the project-mode design (research finding 1) | cheap | cockpit/ui/agent-host/src/probe/, docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md |
-| **O17a** | Spawn sessions into new tabs: design | A spec says who can start a separate session (the operator, the agent or both), what the new session is told, and how its tab opens without leaving the current one | cheap | docs/superpowers/specs/spawn-sessions-design.md |
+| **O9a** | Model providers: design settings and key storage | A spec says where keys are kept (not config.json), which agents work with which providers, local ones included, and how a launch profile applies them | cheap | docs/superpowers/specs/model-providers-design.md |
 
 ## Owner queue
 
 - **O19-watch** (decision) A person picks up a real handoff brief and watches the successor claim it — Run it on its own, or as a step of the O2 watched run?
+- **O11-trial** (decision) Owner uses the graph prototype once and says what to change — What should change? How is ready work handed to agents, and where does a person's gate show?; Does graph orchestration stay in this app or become a separate tool?
 - **O14-q** (decision) Project mode: answer the design's group B questions — Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)
 - **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for Alex's go: publish session-state plugin 0.2.0.
 - **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for Alex's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
@@ -26,9 +25,9 @@
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2a, O2f, O11b, O13a, O14-q, O14a, O17a, O18, O20, O21, N1, C7a, O4a, O5a, O6a, R-spec, O8a, O9a, O10, S3-conn, S6B-ext, G-HB, G-history
-- Wave 2: O2b, O2d, O11c, O13b, O17b, O22, C7b, G-O4, O5b, G-R, O8b, G-O9, S3, S6B, HB-pub, History
-- Wave 3: O2c, O2e, O11-trial, O13c, O14b, O4b, O6b, R-build, O9b, HB-inst, Certs, P-gc
+- Wave 1: O19-watch, O2a, O2f, O11-trial, O13c, O14-q, O17b, O18, O20, O21, N1, C7b, O4a, O5a, R-spec, O8a, O9a, O10, S3-conn, S6B-ext, G-HB, G-history
+- Wave 2: O2b, O2d, O14b, O22, G-O4, O5b, G-R, O8b, G-O9, S3, S6B, HB-pub, History
+- Wave 3: O2c, O2e, O4b, O6b, R-build, O9b, HB-inst, Certs, P-gc
 - Wave 4: G-release
 - Wave 5: P-release
 
@@ -51,37 +50,29 @@ flowchart LR
   O2d{{"O2d: Watched smoke run on macOS and Linux"}}:::blocked
   O2e["O2e: Fix what the macOS and Linux runs turn up"]:::blocked
   O2f["O2f: README screenshot of the new interface"]:::blocked
-  O11b["O11b: Graph view: read-only right-hand pane from the file on disk"]:::ready
-  O11c["O11c: Graph view: selecting a node opens its session in the conversation"]:::blocked
-  O11_trial{{"O11-trial: Owner uses the graph prototype once and says what to change"}}:::blocked
-  O13a["O13a: Steering and fork probe on the pinned Agent SDK"]:::ready
-  O13b["O13b: Steering: design how a message sent mid-turn reaches the agent"]:::blocked
+  O11_trial{{"O11-trial: Owner uses the graph prototype once and says what to change"}}:::ready
   O13c["O13c: Steering: build it in the chat view"]:::blocked
   O14_q{{"O14-q: Project mode: answer the design's group B questions"}}:::ready
-  O14a["O14a: Project mode pilot: run log and morning packet"]:::blocked
   O14b["O14b: Project mode in Vantage: an orchestrator working through the graph"]:::blocked
-  O17a["O17a: Spawn sessions into new tabs: design"]:::ready
   O17b["O17b: Spawn sessions into new tabs: build it"]:::blocked
   O18["O18: Chat view on macOS and Linux"]:::blocked
   O20["O20: A turn is the owner's only when every subagent has finished"]:::blocked
   O21["O21: Queued work: 'in utero' sessions from handoffs"]:::blocked
   O22["O22: A standing strategy for overnight work"]:::blocked
   N1["N1: New session finds folders it has never seen"]:::blocked
-  C7a["C7a: Plan-usage panel: find and specify the data source"]:::blocked
   C7b["C7b: Plan-usage panel: build it"]:::blocked
   O4a["O4a: Session daemon: brainstorm and spec"]:::blocked
   G_O4{{"G-O4: Owner's go-ahead for the session daemon design"}}:::blocked
   O4b["O4b: Session daemon: build it"]:::blocked
   O5a["O5a: External-source contract: brainstorm and spec"]:::blocked
   O5b["O5b: External-source contract: implement and document"]:::blocked
-  O6a["O6a: Antigravity: find what session history it keeps and whether it can be read"]:::blocked
   O6b["O6b: Antigravity session source and launch profile"]:::blocked
   R_spec["R-spec: Remote Control: brainstorm and spec"]:::blocked
   G_R{{"G-R: Owner's go-ahead for the Remote Control design"}}:::blocked
   R_build["R-build: Remote Control: build it"]:::blocked
   O8a["O8a: Metrics view over saved transcripts"]:::blocked
   O8b["O8b: Benchmark runner that asks before spending"]:::blocked
-  O9a["O9a: Model providers: design settings and key storage"]:::blocked
+  O9a["O9a: Model providers: design settings and key storage"]:::ready
   G_O9{{"G-O9: Owner's go-ahead for provider key handling"}}:::blocked
   O9b["O9b: Model providers: build the settings"]:::blocked
   O10["O10: Build the chosen session hooks into the system"]:::blocked
@@ -104,11 +95,17 @@ flowchart LR
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
   C8["C8: Land OS notifications when a session needs the operator"]:::done
   O11a["O11a: Graph view: parser and node-state rules for docs/work-graph.json"]:::done
-  O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
+  O11c["O11c: Graph view: selecting a node opens its session in the conversation"]:::done
+  O13b["O13b: Steering: design how a message sent mid-turn reaches the agent"]:::done
+  O14a["O14a: Project mode pilot: run log and morning packet"]:::done
+  O17a["O17a: Spawn sessions into new tabs: design"]:::done
   O12["O12: Chat view through adapters (Windows)"]:::done
+  C7a["C7a: Plan-usage panel: find and specify the data source"]:::done
+  O6a["O6a: Antigravity: find what session history it keeps and whether it can be read"]:::done
   O8_q{{"O8-q: Metrics and benchmarks: settle the questions they answer"}}:::done
   O10_q{{"O10-q: Session hooks: choose which to build in"}}:::done
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
+  O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
   O19 --> O19_watch
   O2_build --> O2a
   O1 --> O2a
@@ -126,17 +123,9 @@ flowchart LR
   N1 -.-> O2e
   O2b -.-> O2f
   P_rename -.-> O2f
-  O11a --> O11b
-  O7 -.-> O11b
-  C8 -.-> O11b
-  P_rename -.-> O11b
-  O11b --> O11c
   O11c --> O11_trial
-  O13a --> O13b
   O13b --> O13c
   O21 -.-> O13c
-  O11c -.-> O14a
-  O13a -.-> O14a
   O14_q --> O14b
   O11c --> O14b
   O14a -.-> O14b
@@ -153,7 +142,6 @@ flowchart LR
   O14_q --> O22
   O14a --> O22
   O18 -.-> N1
-  O2b -.-> C7a
   C7a --> C7b
   O2b -.-> C7b
   O2e -.-> C7b
@@ -169,7 +157,6 @@ flowchart LR
   O5a --> O5b
   O2b -.-> O5b
   O4b -.-> O5b
-  O5a -.-> O6a
   O6a --> O6b
   O2b --> O6b
   O5b -.-> O6b
@@ -226,6 +213,9 @@ flowchart LR
   C8 -.-> P_rename
   O1 --> C8
   O7 -.-> C8
+  O11c -.-> O14a
+  O2b -.-> C7a
+  O5a -.-> O6a
   classDef done fill:#d9f2d9,stroke:#3a7d3a
   classDef ready fill:#dbe9ff,stroke:#2f5fb3
   classDef doing fill:#fff1c2,stroke:#a07800
@@ -413,7 +403,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O11b — Graph view: read-only right-hand pane from the file on disk
 
-- **Kind / status:** task · ready · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)
 - **Depends on:**
   - O11a (hard): renders the parsed graph and its node states
@@ -422,24 +412,24 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - P-rename (soft): both edit app.css and Rust files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
 - **Done when:** The app shows this repository's docs/work-graph.json (the sample, decision 0001) in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload
-- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a test that reads a changed file and sees the change`
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a test that reads a changed file and sees the change. Done: PR #114 merged 2026-12-06 (2154b17)`
 - **Undo:** wide
 - **Open:** Does the sidebar project-to-graph selector belong in the prototype? The roadmap item names it; the brief's done-when does not
 
 ### O11c — Graph view: selecting a node opens its session in the conversation
 
-- **Kind / status:** task · blocked · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)
 - **Depends on:**
   - O11b (hard): selection happens in the pane O11b creates
 - **Writes:** cockpit/ui/src/lib/graph/, cockpit/ui/src/views/Sessions.svelte, cockpit/ui/src/lib/sessions/store.svelte.ts
 - **Done when:** Clicking a node of this repository's docs/work-graph.json that names a session opens that session in the conversation area; a node without one opens nothing
-- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a view test for both cases`
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a view test for both cases. Done: PR #115 merged 2026-12-06 (b7c54cc)`
 - **Undo:** wide
 
 ### O11-trial — Owner uses the graph prototype once and says what to change
 
-- **Kind / status:** decision · blocked
+- **Kind / status:** decision · ready
 - **Source:** ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)
 - **Depends on:**
   - O11c (hard): the done-when needs a working prototype to use
@@ -447,23 +437,23 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O13a — Steering and fork probe on the pinned Agent SDK
 
-- **Kind / status:** task · ready · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O13
 - **Writes:** cockpit/ui/agent-host/src/probe/, docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md
 - **Done when:** The probe confirms or refutes SDKUserMessage.priority ('next', 'later', 'now'), forkSession and shouldQuery:false on the pinned SDK 0.3.336, and each answer is recorded in the project-mode design (research finding 1)
-- **Verify:** `probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes`
+- **Verify:** `probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes. Done: PR #113 merged 2026-12-05 (4963f7d)`
 - **Undo:** cheap
 - **Open:** 'now' backgrounds running work only for a message with a human origin: can the probe send one through the SDK, or does it record 'now' as an interrupt?
 
 ### O13b — Steering: design how a message sent mid-turn reaches the agent
 
-- **Kind / status:** task · blocked · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#O13
 - **Depends on:**
   - O13a (hard): the probe's answers decide whether SDK priority replaces O13's premise that Claude Code only queues
-- **Writes:** docs/superpowers/specs/steering-design.md
+- **Writes:** docs/superpowers/specs/2026-12-06-steering-mid-turn-design.md
 - **Done when:** A spec says how the chat view sends a steer (read after the current step) and a queued message (read at the end of the turn), what the composer shows for each, and what replaces any primitive the probe refuted
-- **Verify:** `owner smoke: read the spec and confirm it covers steer, queue and the refuted cases`
+- **Verify:** `owner smoke: read the spec and confirm it covers steer, queue and the refuted cases. Done: PR #124 merged 2026-12-06 (7e65855)`
 - **Undo:** cheap
 
 ### O13c — Steering: build it in the chat view
@@ -486,14 +476,14 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O14a — Project mode pilot: run log and morning packet
 
-- **Kind / status:** task · blocked · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#O14
 - **Depends on:**
   - O11c (soft): the log records the pilot nodes O11b and O11c (design A1)
   - O13a (soft): the log records the probe node, the pilot's third (design A1)
 - **Writes:** outside:project-mode run log
 - **Done when:** The run log outside git records, for each pilot node, the measures in the design (done-when passed first try, rework, owner interruptions and steers, gate wait, usage, merged or not) and the headline changes merged per owner interruption, and a morning packet lists every auto-merge
-- **Verify:** `owner smoke: read the morning packet against the run log`
+- **Verify:** `owner smoke: read the morning packet against the run log. Done: pilot run log and packet in PR #116 merged 2026-12-06 (1fdd1d3); overnight packet docs/runs/2026-12-06-overnight.md`
 - **Undo:** cheap
 
 ### O14b — Project mode in Vantage: an orchestrator working through the graph
@@ -513,11 +503,11 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O17a — Spawn sessions into new tabs: design
 
-- **Kind / status:** task · ready · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#O17
-- **Writes:** docs/superpowers/specs/spawn-sessions-design.md
+- **Writes:** docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md
 - **Done when:** A spec says who can start a separate session (the operator, the agent or both), what the new session is told, and how its tab opens without leaving the current one
-- **Verify:** `owner smoke: read the spec and confirm it answers who triggers it and what the new session is told`
+- **Verify:** `owner smoke: read the spec and confirm it answers who triggers it and what the new session is told. Done: PR #126 merged 2026-12-06 (a36e311)`
 - **Undo:** cheap
 - **Open:** Who triggers it (the operator, the agent, or both), and what is the new session told? The spec proposes, the owner confirms
 
@@ -599,13 +589,13 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### C7a — Plan-usage panel: find and specify the data source
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O3
 - **Depends on:**
   - O2b (soft): roadmap: O2 comes before everything later in the build order
-- **Writes:** docs/superpowers/specs/plan-usage-design.md
+- **Writes:** docs/research/2026-12-06-c7a-plan-usage-source.md
 - **Done when:** A spec names where the 5-hour, daily and weekly figures and resets come from, what access it needs, and how the 80% warning is shown
-- **Verify:** `owner smoke: read the spec and confirm it answers where the figures come from and what must be read`
+- **Verify:** `owner smoke: read the spec and confirm it answers where the figures come from and what must be read. Done: PR #121 merged 2026-12-06 (ca94b0d)`
 - **Undo:** cheap
 - **Open:** If the source needs a credential or token, add an owner gate before C7b
 
@@ -686,13 +676,13 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O6a — Antigravity: find what session history it keeps and whether it can be read
 
-- **Kind / status:** task · blocked · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#O6
 - **Depends on:**
   - O5a (soft): roadmap: O6 comes after O5
-- **Writes:** docs/superpowers/specs/antigravity-sessions-design.md
+- **Writes:** docs/research/2026-12-06-o6a-antigravity-session-history.md
 - **Done when:** A note states where Antigravity stores sessions, their format and whether they can be read, with no private content copied in
-- **Verify:** `owner smoke: compare the note against one real Antigravity session on disk`
+- **Verify:** `owner smoke: compare the note against one real Antigravity session on disk. Done: PR #121 merged 2026-12-06 (ca94b0d)`
 - **Undo:** cheap
 
 ### O6b — Antigravity session source and launch profile
@@ -782,7 +772,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O9a — Model providers: design settings and key storage
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · ready · size M
 - **Source:** ROADMAP.md#O9
 - **Depends on:**
   - O6a (soft): relates to O6: knowing the other tool informs the matrix

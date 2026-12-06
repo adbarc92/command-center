@@ -92,6 +92,26 @@ describe('WorkGraphView', () => {
     await slow;
     expect([view.folder, view.file?.path, view.states.get('B')]).toEqual(['fast', PATH, 'ready']);
   });
+
+  it("shows no other folder's graph while one is read, but keeps the graph it reloads", async () => {
+    let release: (f: WorkGraphFile | null) => void = () => {};
+    const view = new WorkGraphView((folder) =>
+      folder === 'C:/work/beta' ? new Promise((r) => (release = r)) : Promise.resolve({ path: PATH, text: A_TODO }),
+    );
+    await view.load('C:/work/alpha');
+    mount(view);
+    const reload = view.reload();
+    expect(view.graph?.repo).toBe('alpha');
+    await reload;
+
+    const beta = view.load('C:/work/beta');
+    expect([view.graph, view.file, view.states.size, view.loading]).toEqual([null, null, 0, true]);
+    await settle();
+    expect(screen.queryAllByTestId('graph-node')).toEqual([]);
+    expect(screen.getByTestId('graph-empty').textContent).toBe('Reading the work graph…');
+    release(null);
+    await beta;
+  });
 });
 
 describe('GraphPane', () => {

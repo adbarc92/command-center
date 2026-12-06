@@ -110,7 +110,11 @@
               {/if}
               {#if diff}
                 <pre class="diff" aria-label="Change" data-testid="diff">{#each diff.lines as line, n (n)}<span data-sign={line.sign}>{line.sign} {line.text}</span>{/each}</pre>
-                {#if diff.cut}<p class="cut">Only the beginning is shown.</p>{/if}
+                {#if diff.cut}
+                  <p class="cut" data-testid="diff-cut">
+                    Only the beginning of this change is shown.{#if call.target}{' '}Open shows the file as it is now.{/if}
+                  </p>
+                {/if}
               {:else if saysMore(call)}{@render text(call.input, 'Input')}{/if}
               {#if call.result}{@render text(call.result, 'Output')}{/if}
             </div>

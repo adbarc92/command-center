@@ -1,4 +1,4 @@
-import { openSession, scratchFolder, isResult, readTranscript, sleep, type CaseFn, type Recorder } from '../lib.js';
+import { openSession, closing, scratchFolder, isResult, readTranscript, sleep, type CaseFn, type Recorder } from '../lib.js';
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { randomUUID } from 'node:crypto';
 
@@ -25,6 +25,17 @@ interface PartOut {
 }
 
 /**
+ * 'later' as documented: the running turn still wrote its own reply ("done"), and only then did the
+ * message run, as a turn of its own (a second result).
+ */
+export function laterVerdict(markerBeforeFirstResult: boolean, firstReply: string, resultCount: number): string {
+  const replied = /\bdone\b/i.test(firstReply);
+  return !markerBeforeFirstResult && replied && resultCount >= 2
+    ? 'CONFIRMED: waited for the end of the turn, then ran as its own turn'
+    : `NOT as documented (same turn ${markerBeforeFirstResult}, first reply "${firstReply.slice(0, 20)}", results ${resultCount})`;
+}
+
+/**
  * One SDKUserMessage sent with `extra` while a foreground Bash `ping` runs, in a fresh session.
  * Reports when the marker word first appeared in assistant text, what happened to the Bash call,
  * and how many turns (results) the session ran.
@@ -34,34 +45,38 @@ async function part(rec: Recorder, mode: string, pingSeconds: number, extra: Par
   const s = await openSession({ cwd, rec, permissionMode: 'default', canUseTool: allow, extra: { model: MODEL } });
   rec.rec('out', { __part: mode });
   const n0 = s.messages.length;
-  s.send(`Run \`ping -n ${pingSeconds} 127.0.0.1\` with the Bash tool in the foreground (do not run it in the background), then reply with the single word done.`);
-  const bashUse = await s.waitFor((m) => s.messages.indexOf(m) >= n0 && m.type === 'assistant' && m.message?.content?.some((b: any) => b.type === 'tool_use' && b.name === 'Bash'));
-  const bashId = bashUse.message.content.find((b: any) => b.type === 'tool_use' && b.name === 'Bash').id;
-  await sleep(2500);
   const marker = `MARK${mode.replace(/[^A-Z]/gi, '').toUpperCase()}`;
   const u = randomUUID();
-  const sentAt = rec.now();
-  const nSend = s.messages.length;
   const stamps = new Map<unknown, number>();
   const stampAll = () => s.messages.forEach((m) => stamps.has(m) || stamps.set(m, rec.now()));
-  const ticker = setInterval(stampAll, 50);
-  s.send(`Reply with the single word ${marker} and nothing else.`, u, extra);
-  try {
-    await s.waitFor((m) => s.messages.indexOf(m) >= nSend && isResult(m), 120_000);
-  } catch {}
-  stampAll();
-  // Let later turns (a 'later' message, a background-task notification) run.
-  const deadline = Date.now() + settleMs;
-  while (Date.now() < deadline) {
-    await sleep(500);
+  const { bashId, sentAt, nSend } = await closing(s, async () => {
+    s.send(`Run \`ping -n ${pingSeconds} 127.0.0.1\` with the Bash tool in the foreground (do not run it in the background), then reply with the single word done.`);
+    const bashUse = await s.waitFor((m) => s.messages.indexOf(m) >= n0 && m.type === 'assistant' && m.message?.content?.some((b: any) => b.type === 'tool_use' && b.name === 'Bash'));
+    const bashId: string = bashUse.message.content.find((b: any) => b.type === 'tool_use' && b.name === 'Bash').id;
+    await sleep(2500);
+    const sentAt = rec.now();
+    const nSend = s.messages.length;
+    const ticker = setInterval(stampAll, 50);
+    try {
+      s.send(`Reply with the single word ${marker} and nothing else.`, u, extra);
+      try {
+        await s.waitFor((m) => s.messages.indexOf(m) >= nSend && isResult(m), 120_000);
+      } catch {}
+      stampAll();
+      // Let later turns (a 'later' message, a background-task notification) run.
+      const deadline = Date.now() + settleMs;
+      while (Date.now() < deadline) {
+        await sleep(500);
+        stampAll();
+        if (mode === 'later' && s.messages.slice(nSend).filter(isResult).length >= 2) break;
+      }
+    } finally {
+      clearInterval(ticker);
+    }
     stampAll();
-    if (mode === 'later' && s.messages.slice(nSend).filter(isResult).length >= 2) break;
-  }
-  clearInterval(ticker);
-  stampAll();
+    return { bashId, sentAt, nSend };
+  });
   const init = s.messages.find((m: any) => m.type === 'system' && m.subtype === 'init') as any;
-  s.close();
-  await s.pump;
   const after = s.messages.slice(n0);
   const tOf = (m: unknown) => stamps.get(m) ?? -1;
   const markerMsg = after.find((m: any) => m.type === 'assistant' && text(m).toUpperCase().includes(marker));
@@ -91,7 +106,7 @@ async function part(rec: Recorder, mode: string, pingSeconds: number, extra: Par
   let verdict: string;
   if (!markerMsg) verdict = 'marker never answered';
   else if (mode === 'next') verdict = markerBeforeFirstResult && bashOutcome === 'completed' && !!bashResMsg && s.messages.indexOf(markerMsg) > s.messages.indexOf(bashResMsg) ? 'CONFIRMED: read in the same turn after the running tool call finished' : `NOT as documented (same turn ${markerBeforeFirstResult}, bash ${bashOutcome})`;
-  else if (mode === 'later') verdict = !markerBeforeFirstResult && results.length >= 2 ? 'CONFIRMED: waited for the end of the turn, then ran as its own turn' : `NOT as documented (same turn ${markerBeforeFirstResult}, results ${results.length})`;
+  else if (mode === 'later') verdict = laterVerdict(markerBeforeFirstResult, String(resultMsgs[0]?.result ?? ''), results.length);
   else {
     // Did the turn running when the message arrived still write its own reply ("done")?
     const first = resultMsgs[0];

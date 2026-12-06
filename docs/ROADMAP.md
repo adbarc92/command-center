@@ -306,6 +306,7 @@ decision (owner, 2026-12-02). Design: [`superpowers/specs/2026-12-03-chat-view-a
 Claude Code only queues a message sent while it works; the message is read at the next turn boundary. The
 owner wants to steer: to change what the agent is doing mid-turn. Likely needs the second-layer harness of
 O14 (for example, interrupt and resume with the new instruction, or a harness that owns the agent loop).
+Design (proposed, after the O13a probe): [`superpowers/specs/2026-12-06-steering-mid-turn-design.md`](superpowers/specs/2026-12-06-steering-mid-turn-design.md).
 
 ### O14. A second-layer orchestration harness around Claude Code  ·  💡 named by the owner 2026-12-03, not designed  ·  lane: product
 
@@ -327,6 +328,7 @@ opens in a new tab, without leaving the current one. The owner: *"It would be ni
 agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
 prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
 both), and what the new session is told.
+Design (proposed, not yet decided): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
 
 ### O18. Chat view on macOS and Linux  ·  💡 lower priority (owner, 2026-12-03)  ·  lane: product
 

@@ -160,6 +160,8 @@ const UNREAD_RETRIES = 10;
 const LIVE_MISSES = 2;
 /** A call that has not answered for this long has failed. */
 const LIVE_TIMEOUT_MS = 10_000;
+/** How long a chat that could not be attached is given to close before its session goes on in a terminal. */
+export const CHAT_CLOSE_WAIT_MS = 3000;
 
 export interface Clock {
   now(): number;
@@ -253,6 +255,7 @@ interface ChatHost {
 }
 
 const CARD_FIRST = 'Answer the card first.';
+const CLOSING = 'Not sent: the app is closing.';
 
 interface OutputChunk {
   /** The stream position of the first byte. */
@@ -774,9 +777,23 @@ export class SessionsStore {
   );
 
   // As text first, as `#listed` is: it is worked out with the time, and changes far less often.
-  readonly #archivedText: string = $derived.by(() =>
-    [...this.#archived.keys()].filter((id) => this.standing(id).archived).sort().join('\n'),
-  );
+  // It runs each tick, so it works out few standings of its own: a scanned session not in `standings`
+  // has no terminal or chat here, no process reporting on it anywhere, and has written nothing for a
+  // while, so it is not working, and it has gone on since it was archived only if its transcript
+  // says so. That is what `standing(id)` says of it.
+  readonly #archivedText: string = $derived.by(() => {
+    const { standings, byId } = this;
+    return [...this.#archived]
+      .filter(([id, atMs]) => {
+        const listed = standings.get(id);
+        if (listed) return listed.archived;
+        const summary = byId.get(id);
+        return summary ? summary.lastActivityMs <= atMs : this.standing(id).archived;
+      })
+      .map(([id]) => id)
+      .sort()
+      .join('\n');
+  });
   /** Sessions archived and not gone on since: under Archived in the explorer, and nowhere else there. */
   readonly archivedIds: ReadonlySet<string> = $derived.by(() => new Set(this.#archivedText.split('\n').filter(Boolean)));
   /** Their rows, newest first: one started here and not yet scanned has its provisional row. */
@@ -878,7 +895,8 @@ export class SessionsStore {
 
   titleOf(sessionId: string): string {
     const summary = this.byId.get(sessionId);
-    return sessionTitle(summary ?? { title: this.hostBySession.get(sessionId)?.title ?? null, lastPrompt: null });
+    const title = this.hostBySession.get(sessionId)?.title ?? (this.#chatHosts.has(sessionId) ? 'New session' : null);
+    return sessionTitle(summary ?? { title, lastPrompt: null });
   }
 
   /** The folder a session runs in; '' when that is not recorded. */
@@ -912,7 +930,10 @@ export class SessionsStore {
   /** The launch profile a session runs with, or would be resumed with. */
   profileOf(sessionId: string): LaunchProfile | null {
     const summary = this.byId.get(sessionId);
-    return this.profile(this.hostBySession.get(sessionId)?.profileId) ?? (summary ? this.resumeProfile(summary) : null);
+    const pty = this.hostBySession.get(sessionId);
+    // A chat here runs with the profile it was started or opened with, as long as no terminal here runs it.
+    const chat = pty?.alive ? undefined : this.#chatHosts.get(sessionId);
+    return this.profile(chat?.profileId) ?? this.profile(pty?.profileId) ?? (summary ? this.resumeProfile(summary) : null);
   }
 
   /** The profile's mark on a session; null for the default profile. */
@@ -1068,10 +1089,14 @@ export class SessionsStore {
     return pty ? { kind: 'pty', id: pty.ptyId, alive: false } : null;
   }
 
-  /** The chat that runs a session here; none while a terminal here does, or once its process has gone. */
+  /**
+   * The chat that runs a session here; none while a terminal here does, or once its process has gone.
+   * A new one is open here from the start, though its process starts with its first message.
+   */
   #chatOf(sessionId: string): ChatHost | null {
     const chat = this.#chatHosts.get(sessionId);
-    return chat?.channel && !chat.channel.closed && !this.hostBySession.get(sessionId)?.alive ? chat : null;
+    if (!chat || this.hostBySession.get(sessionId)?.alive) return null;
+    return (chat.channel ? !chat.channel.closed : chat.fresh) ? chat : null;
   }
 
   /** A session's chat channel, once its first message has opened one. */
@@ -1110,10 +1135,10 @@ export class SessionsStore {
     return this.profiles.find((p) => p.id === id) ?? null;
   }
 
-  /** The profile that would resume this session, or null when none can. */
-  resumeProfile(summary: SessionSummary): LaunchProfile | null {
+  /** The profile that would resume this session, or null when none can. `preferred` comes first if it can. */
+  resumeProfile(summary: SessionSummary, preferred?: string): LaunchProfile | null {
     const pty = this.hostBySession.get(summary.id);
-    return resumeProfileFor(this.profiles, summary.source, [pty?.profileId, this.config.defaultProfileId]);
+    return resumeProfileFor(this.profiles, summary.source, [preferred, pty?.profileId, this.config.defaultProfileId]);
   }
 
   workspaceFor(path: string): Workspace | null {
@@ -1876,19 +1901,39 @@ export class SessionsStore {
       const permissionMode = this.prefs.startMode;
       await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
     } catch (err) {
+      if (this.#stopped) throw new Error(CLOSING);
       return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
     }
+    // Stopped while it opened: nothing more starts, and an open channel is the next page's to take back.
+    if (this.#stopped) throw new Error(CLOSING);
     const channel = new ChatChannel(this.api, sessionId, channelId);
     try {
       await channel.attach();
     } catch (err) {
-      void this.api.chatClose(channelId).catch(() => undefined);
+      // Its process is ended before another is started on the session, unless that takes too long.
+      await this.#within(this.api.chatClose(channelId), CHAT_CLOSE_WAIT_MS);
+      if (this.#stopped) throw new Error(CLOSING);
+      // A new one would stand as ready with nothing to run it: it goes on in a terminal instead.
+      if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
     }
+    if (this.#stopped) throw new Error(CLOSING);
     const now = this.#clock.now();
     this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
     this.#keepArchived(sessionId, null);
     await channel.send(text);
+  }
+
+  /** Resolves when `promise` settles, or after `ms` by the store's clock, whichever is first. */
+  #within(promise: Promise<unknown>, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.#clock.clearInterval(timer);
+        resolve();
+      };
+      const timer = this.#clock.setInterval(done, ms);
+      promise.then(done, done);
+    });
   }
 
   /** No chat could be opened: the session is a terminal. A new one starts in one, told what was written. */
@@ -1897,6 +1942,8 @@ export class SessionsStore {
     reason: string,
     { profile, cwd, fresh, text, at }: { profile: LaunchProfile; cwd: string; fresh: boolean; text: string; at: Mark },
   ): Promise<void> {
+    // A new one closed while its first message was under way was never a session: nothing starts.
+    if (fresh && !this.#chatHosts.get(sessionId)?.fresh) throw new Error('Not sent: the chat was closed.');
     this.#noChat = new Map([...this.#noChat, [sessionId, reason]]);
     this.#dropChat(sessionId);
     this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };
@@ -1931,13 +1978,15 @@ export class SessionsStore {
       await this.endSession(host.id);
       return null;
     }
+    // It goes on in the terminal with the profile it ran with as a chat.
+    const profileId = this.#chatHosts.get(sessionId)?.profileId;
     if (channel) await channel.close();
     this.#dropChat(sessionId);
     this.#inTerminal = new Set([...this.#inTerminal, sessionId]);
     const views = new Map(this.#views);
     views.delete(sessionId);
     this.#views = new Map([...views, [sessionId, 'terminal'] as const].slice(-VIEWS_MAX));
-    await this.resume(sessionId);
+    await this.resume(sessionId, profileId);
     return null;
   }
 
@@ -1985,12 +2034,12 @@ export class SessionsStore {
   async #adoptChats(): Promise<void> {
     if (!this.#windows) return;
     try {
-      for (const { channelId, sessionId } of await this.api.chatsList()) {
+      for (const { channelId, sessionId, profileId } of await this.api.chatsList()) {
         if (this.#chatHosts.has(sessionId)) continue;
         const channel = new ChatChannel(this.api, sessionId, channelId);
         await channel.attach();
         const now = this.#clock.now();
-        this.#setChat(sessionId, { channel, cwd: '', profileId: '', fresh: false, startedAtMs: now, statusSinceMs: now });
+        this.#setChat(sessionId, { channel, cwd: '', profileId, fresh: false, startedAtMs: now, statusSinceMs: now });
       }
     } catch {
       // Those not taken back are opened again by their next message.
@@ -2170,8 +2219,11 @@ export class SessionsStore {
     if (this.workspaceFor(cwd)?.hidden) this.#editWorkspace(cwd, (w) => (w.hidden = false));
   }
 
-  /** Resumes a past session in its own folder. A failure is shown in the session's tab. */
-  async resume(sessionId: string): Promise<void> {
+  /**
+   * Resumes a past session in its own folder, with `profileId` if that can resume it. A failure is
+   * shown in the session's tab.
+   */
+  async resume(sessionId: string, profileId?: string): Promise<void> {
     const key = sessionTab(sessionId);
     // Two agents on one session would both write its transcript.
     if (this.#launching.has(sessionId)) return;
@@ -2184,7 +2236,7 @@ export class SessionsStore {
     if (!summary) return fail('This session has no transcript yet, so there is nothing to resume.');
     // A chat resumes with its next message.
     if (this.hostBySession.get(sessionId)?.alive || this.showsChat(key)) return this.#openTab(key);
-    const profile = this.resumeProfile(summary);
+    const profile = this.resumeProfile(summary, profileId);
     if (!profile?.resumeArgs) {
       return fail('No launch profile can resume this session. Add one with resume arguments in Settings.');
     }

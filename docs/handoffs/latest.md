@@ -5,64 +5,70 @@ session: n/a
 claimed_by:
 repo: adbarc92/command-center
 branch: main
-goal: "After the project-mode pilot: the owner's C5 ruling, the graph-view trial, then a new app icon"
-updated: 2026-12-05
+goal: "After the overnight run: the owner's waiting decisions, a daily-copy rebuild, then the graph-view trial"
+updated: 2026-12-06
 ---
 
-# Handoff — After the project-mode pilot: the owner's C5 ruling, then the graph-view trial
+# Handoff — After the overnight run: the owner's decisions, the daily copy, then the graph-view trial
 
-**Written:** 2026-12-05  ·  **Branch:** `docs/app-icon-handoff`  ·  **Session:** `n/a`
+**Written:** 2026-12-06  ·  **Branch:** `docs/overnight-results`  ·  **Session:** `n/a`
 
 ## Goal
-Use what the pilot built. The owner rules on how a graph node names its session (design C5) and tries the
-graph view (O11-trial). Then plan the next run (groups B and C of the design) from the run log.
+Put the overnight run's open questions to the owner and record each answer, rebuild the daily copy with
+tonight's fixes, then let the owner try the graph view (O11-trial).
 
 ## State
-- **Done (all on `main`, merged by agents after CI and automated review):** #112 graph refresh (`fad7a80`),
-  #113 O13a steering/fork probe (`4963f7d`), #114 O11b graph pane (`2154b17`), #115 O11c select a node to open
-  its session (`b7c54cc`); #116 pilot results (`1fdd1d3`); earlier the same day #108, #106, #110, #109, #111.
-- **Run log:** [`docs/runs/2026-12-05-project-mode-pilot.md`](../runs/2026-12-05-project-mode-pilot.md).
-  Headline: 9 merged for 3 owner interruptions; the pilot nodes needed none.
-- **Working tree:** clean. Worktrees to prune (all merged): `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/`
-  `graph-parser`, `graph-gaps`, `project-mode-design`, `handoff`, `graph-refresh`, `o13a`, `o11b`, `o11c`,
-  `o11c-fix`, `pilot-results`, and `app-icon-handoff` once #117 merges; `daily` (keep until the owner is done with this build);
-  `~/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
-  the session) the old `command-center-wt/*`.
+- **Overnight run:** 10 PRs merged by agents after CI and automated review, 0 owner interruptions: #119, #120,
+  #121, #122, #123, #124, #125, #126, #132, #133 (`33a0b80`). Run log:
+  [`docs/runs/2026-12-06-overnight.md`](../runs/2026-12-06-overnight.md).
+- **Graph:** O13b, O17a, O6a, C7a and O14a marked done in `docs/work-graph.json`. Their verify step is the
+  owner's own read ("owner smoke"), not yet done: set any the owner rejects back to `todo`. Every other open node
+  waits on the owner, a gate or a watched run.
+- **#127 conflicts with this packet** in `docs/STATUS.md` and `docs/work-graph.md` (`work-graph.json` merges
+  cleanly). To land #127: merge `main` into its branch, keep both STATUS session-log entries and the newer State
+  summary, then re-render `docs/work-graph.md` with
+  `node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs render docs/work-graph.json` (never force-push).
+- **Open PRs:** #127 (decisions 0006-0009, the owner's 2026-12-05 rulings); claudekit#54 (global push-and-merge
+  rule, into `main`); claudekit#55 (work-graph symlink guard, into `feat/work-graph-skill`).
+- **Daily copy:** still built from `b7c54cc`; none of tonight's fixes are in it.
 
 ## Successor autonomy
-autonomous for merges under decision 0005; C5 needs the owner's word.
+autonomous for merges under decision 0005; every decision below needs the owner's own words. Record each
+ruling with `tracking-decision-history`.
 
 ## Successor next action
-1. Ask the owner about C5: a node names its session with an optional `session` field (a session id),
-   built in O11c and recorded as *proposed* in the design. Record the answer on decision
-   0001-graph-view-three-pane-layout with `tracking-decision-history`.
-2. For O11-trial, tell the owner that a node needs a `session` field before selecting it opens anything
-   (agents never edit `docs/work-graph.json`, K8).
-3. The daily copy is already rebuilt from `b7c54cc` (`scripts/vantage-daily.ps1 build -Source <worktree>`;
-   its default source is on D:, which was unavailable). Fix what the owner's use of it turns up.
-4. O23, a new app icon (owner: "We need a new app icon."): put design options to the owner, then regenerate
-   every size in `cockpit/ui/src-tauri/icons/` from one source image (`npx tauri icon <png>`).
+1. **Ask the owner, in this order** (each doc proposes; nothing is decided):
+   1. **O23 app icon:** pick A, B, C or D in [`docs/design/app-icon/`](../design/app-icon/README.md) (contact
+      sheets beside it). D is the weakest at 16 px. Then regenerate the icon set (`npx tauri icon <png>`).
+   2. **C5:** how a graph node names its session. Options and recommendation (D: the `session` field now, an
+      app-side list with O14b) in [`docs/design/c5-node-session-link.md`](../design/c5-node-session-link.md).
+   3. **O13b steering:** five questions (e.g. is Enter a steer?) at the end of
+      [`2026-12-06-steering-mid-turn-design.md`](../superpowers/specs/2026-12-06-steering-mid-turn-design.md).
+   4. **O17a spawn into tabs:** eight questions, including an always-allowed `spawn_session` tool and its limits, in
+      [`2026-12-06-spawn-sessions-into-tabs-design.md`](../superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
+   5. **C7a and O6a:** the open questions in
+      [`2026-12-06-c7a-plan-usage-source.md`](../research/2026-12-06-c7a-plan-usage-source.md) and
+      [`2026-12-06-o6a-antigravity-session-history.md`](../research/2026-12-06-o6a-antigravity-session-history.md).
+   6. **#123 divider:** dragging one divider also saves the other pane's squeezed width. Keep, or save only the
+      dragged pane?
+   7. **claudekit#54 and #55:** the owner's to merge.
+2. **Rebuild the daily copy** once the owner has quit Vantage (the script refuses while it runs):
+   `pwsh $env:LOCALAPPDATA\Vantage-daily\vantage-daily.ps1 build -Source <a worktree of main>`.
+3. **O11-trial:** the owner uses the graph view once. Selecting a node opens nothing until a node has a
+   `session` field (after C5; agents never edit `docs/work-graph.json` as node workers, K8).
 
-**How the pilot ran (reuse it):** workers in `vantage-wt/<node>` worktrees from `origin/main`, opening PRs
-and never merging; reviews by tier (cheap: one fresh Claude reviewer; wide: spec and correctness Claude
-reviewers plus Gemini 4 Neon); revert tested on a detached scratch worktree; hidden-desktop GUI test with
-the hidden-smoke tooling (launch, stop, a CDP driver) kept in a session scratchpad on the owner's machine; it is temporary, so rebuild it if it is gone (its design is in the 2026-12-04 hidden-smoke report).
-Neon: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 900s` from the worktree;
-the prompt must say to use only file-reading tools (headless mode refuses shell tools), and give it the diff
-as a file. Merge by merging `main` in, never force-push; strict up-to-date checks are off.
+## Worktrees to prune
+All merged, under `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/`: `advisories`, `app-icon`, `brief-header`,
+`chat-followups`, `chat-profiles`, `chat-quirks`, `graph-polish`, `o13b`, `o17a`, `research`, and
+`overnight-results` once this PR merges. Also the leftover folder `pilot-results` (no longer a worktree) and the
+build caches `.cargo-target-*`. Keep `graph-gaps` (#127 open), `ablation-prune` (unmerged branch, no PR) and `daily`
+(until the rebuild).
 
 ## Live decisions (settled)
 - Decision 0005: agents push and merge after CI and automated review; no force-push; strict checks off;
-  the cross-family reviewer is Gemini 4 Neon through `agy`.
+  Gemini 4 Neon through `agy` is the cross-family reviewer.
 - Graph file format: the existing `work-graph.json` schema (decision 0001-graph-view).
 
 ## Open questions (unresolved)
-- C5: the node-to-session link (proposed: optional `session` field).
-- Groups B (before the first overnight run) and C of the design.
-- claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
-- O23: what the new app icon should look like.
-- Review advisories not fixed: on #114, no floor on the conversation's width with both side panes wide, the
-  old graph stays on screen while a new one loads, a folder outside a repo searches up to the drive root, and
-  focus is lost on fold/open; on #113, the probe's `later` verdict does not check the first reply and there is
-  no `try/finally` close; on #110, per-tick `standing()` over up to 1000 archived ids.
-- The work-graph skill's symlink no-op in claude-kit.
+- The seven items in step 1.
+- Groups B and C of the project-mode design.
