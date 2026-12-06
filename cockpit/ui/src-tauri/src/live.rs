@@ -1074,6 +1074,8 @@ mod tests {
                 session_id: None,
                 profile_id: None,
                 title: None,
+                resume: false,
+                prompt: None,
             },
             Arc::new(Ignored),
         )

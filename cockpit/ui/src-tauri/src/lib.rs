@@ -48,6 +48,7 @@ mod handoffs;
 mod live;
 // What a session used, in tokens per model, read from its saved transcripts (the metrics view).
 mod metrics;
+mod providers;
 mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
@@ -165,6 +166,10 @@ pub fn run() {
             config::config_get,
             config::config_set,
             config::pick_folder,
+            providers::provider_key_set,
+            providers::provider_key_status,
+            providers::provider_key_delete,
+            providers::profile_keyed_set,
             external::open_external,
             changes::git_changes,
             changes::git_diff,
@@ -194,6 +199,10 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             recovery::start(app.handle());
+
+            // MODEL PROVIDERS: the credential store, named after this build's identifier, and
+            // the native confirmation. Before the chats, which read keys through it.
+            app.manage(providers::manage(app.handle()));
 
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.

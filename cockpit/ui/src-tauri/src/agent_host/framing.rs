@@ -49,9 +49,11 @@ pub fn write_commands(
     failed: impl FnOnce(),
 ) {
     for cmd in queue {
-        let Ok(mut line) = serde_json::to_vec(&cmd) else {
+        // An `open` line may hold a key: overwritten once it is written.
+        let Ok(line) = serde_json::to_vec(&cmd) else {
             continue;
         };
+        let mut line = zeroize::Zeroizing::new(line);
         line.push(b'\n');
         if w.write_all(&line).and_then(|()| w.flush()).is_err() {
             failed();

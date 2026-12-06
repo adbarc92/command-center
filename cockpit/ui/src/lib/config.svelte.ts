@@ -192,6 +192,18 @@ export class AppConfigStore {
   get hasPendingSave(): boolean {
     return this.#timer !== null;
   }
+
+  /** Resolves once every change made so far is saved (or its save has failed). */
+  settled(): Promise<void> {
+    return this.hasPendingSave ? this.flush() : this.#writes;
+  }
+
+  /** Takes the config the backend saved as current: what a keyed-profile command returns. */
+  adopt(saved: AppConfig): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = null;
+    this.value = normalizeConfig(saved);
+  }
 }
 
 export const appConfig = new AppConfigStore();

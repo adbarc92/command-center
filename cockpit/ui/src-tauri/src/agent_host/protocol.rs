@@ -2,8 +2,6 @@
 //! line, `HostCommand`s on its stdin and `HostEvent`s on its stdout. Field names are camelCase on
 //! the wire.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -44,7 +42,8 @@ pub enum HostCommand {
         cwd: String,
         permission_mode: PermissionMode,
         claude_path: String,
-        env: BTreeMap<String, String>,
+        /// May hold a profile's key: `Debug` prints the names only.
+        env: crate::providers::RedactedEnv,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
@@ -192,7 +191,7 @@ mod tests {
             cwd: "C:/w".into(),
             permission_mode: PermissionMode::Auto,
             claude_path: "C:/claude.exe".into(),
-            env: BTreeMap::new(),
+            env: Default::default(),
             model: None,
         };
         assert_eq!(

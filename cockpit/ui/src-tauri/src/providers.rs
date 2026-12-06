@@ -1,0 +1,1754 @@
+//! MODEL PROVIDERS: the keys a launch profile gives an agent, and how a profile that holds one
+//! starts. Design: `docs/superpowers/specs/model-providers-design.md`.
+//!
+//! Vantage never talks to a provider; it only starts agents. A provider takes effect through the
+//! environment a profile gives the agent. Three rules keep a key where the operator put it:
+//!
+//! - **Keys live in the operating system's credential store**, written and read only here.
+//!   `config.json` holds a reference per variable (`secretEnv`), never a value.
+//! - **The webview never reads a key back.** It sends one once, when the operator types it
+//!   ([`provider_key_set`]); nothing returns one.
+//! - **A profile that holds a key runs what is saved in it.** Its program, arguments and
+//!   environment come from the saved profile, not from the request ([`keyed_terminal`],
+//!   [`keyed_chat_env`]), and change only after a native confirmation ([`profile_keyed_set`]).
+//!   `config_set` keeps them as saved ([`keep_keyed_fields`]).
+//!
+//! Only Claude Code profiles may hold a key: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` keeps it from the
+//! agent's own commands, and no such setting is known for the other agents.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
+
+/// Claude Code's switch that strips credentials from the commands, hooks and MCP servers the
+/// agent starts. Every keyed start gets it, over any saved value.
+pub const SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+/// The longest prompt a keyed terminal passes as its trailing argument.
+pub const PROMPT_MAX_CHARS: usize = 16_000;
+/// The Windows Credential Manager's limit on a generic credential's blob.
+const KEY_MAX_BYTES: usize = 2_560;
+
+/// Inherited variables that would outrank a profile's key or send it to another address, removed
+/// from a keyed start unless the profile sets them itself. Any `CLAUDE_CODE_USE_*` too.
+const OUTRANKING: [&str; 9] = [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_AWS_BASE_URL",
+    "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+];
+const OUTRANKING_PREFIX: &str = "CLAUDE_CODE_USE_";
+
+// ---------------------------------------------------------------------------------------------
+// Types that hold keys
+// ---------------------------------------------------------------------------------------------
+
+/// What `config.json` holds in place of a key: where the key is.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyRef {
+    /// The credential store entry, made by Rust.
+    pub keychain: String,
+}
+
+/// A key, or a value the operator typed. Never printed: its `Debug` is `<redacted>`. Overwritten
+/// in memory when dropped.
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    pub fn new(value: String) -> Self {
+        Secret(Zeroizing::new(value))
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Secret::new)
+    }
+}
+
+/// Environment variables that may hold a resolved key. `Debug` prints the names only; the values
+/// are overwritten in memory when dropped. Serialised as a plain map, for the helper.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RedactedEnv(BTreeMap<String, String>);
+
+impl RedactedEnv {
+    pub fn insert(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        if let Some(mut old) = self.0.insert(name.into(), value.into()) {
+            old.zeroize();
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<BTreeMap<String, String>> for RedactedEnv {
+    fn from(map: BTreeMap<String, String>) -> Self {
+        RedactedEnv(map)
+    }
+}
+
+impl Drop for RedactedEnv {
+    fn drop(&mut self) {
+        for value in self.0.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
+impl fmt::Debug for RedactedEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.0.keys().map(|k| (k, "<redacted>")))
+            .finish()
+    }
+}
+
+/// What a keyed terminal start adds to the environment, last: the variables to remove, then the
+/// ones to set (keys included).
+#[derive(Debug, Default)]
+pub struct LaunchSecrets {
+    pub remove: Vec<String>,
+    pub set: RedactedEnv,
+}
+
+// ---------------------------------------------------------------------------------------------
+// The credential store
+// ---------------------------------------------------------------------------------------------
+
+/// Where keys are kept. A trait, so tests use an in-memory store and never the real one.
+pub trait KeyStore: Send + Sync {
+    fn set(&self, id: &str, value: &Secret) -> Result<(), String>;
+    fn get(&self, id: &str) -> Result<Option<Secret>, String>;
+    /// Removing an entry that is not there is not an error.
+    fn delete(&self, id: &str) -> Result<(), String>;
+    /// The store's name, for the settings form: "Windows Credential Manager".
+    fn name(&self) -> &'static str;
+}
+
+/// Asks the operator to confirm a change that decides where a key goes. A trait, so tests answer.
+pub trait Confirm: Send + Sync {
+    fn confirm(&self, title: &str, message: &str) -> bool;
+}
+
+/// The app's key store and confirmation, managed by Tauri.
+pub struct Providers {
+    pub keys: Arc<dyn KeyStore>,
+    pub confirm: Box<dyn Confirm>,
+}
+
+/// The operating system's credential store, its entries named after the app's identifier so a
+/// test build never touches the daily copy's keys.
+pub struct OsKeyStore {
+    service: String,
+}
+
+impl OsKeyStore {
+    pub fn new(identifier: &str) -> Self {
+        OsKeyStore {
+            service: format!("{identifier}.provider-key"),
+        }
+    }
+}
+
+#[cfg(windows)]
+mod os_store {
+    use super::{OsKeyStore, Secret, KEY_MAX_BYTES};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows_sys::Win32::Security::Credentials::{
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+        CRED_TYPE_GENERIC,
+    };
+    use zeroize::Zeroizing;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    impl OsKeyStore {
+        fn target(&self, id: &str) -> Vec<u16> {
+            wide(&format!("{}/{id}", self.service))
+        }
+    }
+
+    impl super::KeyStore for OsKeyStore {
+        fn set(&self, id: &str, value: &Secret) -> Result<(), String> {
+            let mut blob = Zeroizing::new(value.expose().as_bytes().to_vec());
+            if blob.len() > KEY_MAX_BYTES {
+                return Err(format!(
+                    "The key is longer than the {KEY_MAX_BYTES} bytes Windows can keep."
+                ));
+            }
+            let mut target = self.target(id);
+            // SAFETY: every pointer is to a live buffer for the length given; the system copies them.
+            let ok = unsafe {
+                let credential = CREDENTIALW {
+                    Flags: 0,
+                    Type: CRED_TYPE_GENERIC,
+                    TargetName: target.as_mut_ptr(),
+                    Comment: std::ptr::null_mut(),
+                    LastWritten: std::mem::zeroed(),
+                    CredentialBlobSize: blob.len() as u32,
+                    CredentialBlob: blob.as_mut_ptr(),
+                    // On this computer only: not roamed with the profile.
+                    Persist: CRED_PERSIST_LOCAL_MACHINE,
+                    AttributeCount: 0,
+                    Attributes: std::ptr::null_mut(),
+                    TargetAlias: std::ptr::null_mut(),
+                    UserName: std::ptr::null_mut(),
+                };
+                CredWriteW(&credential, 0)
+            };
+            if ok == 0 {
+                let code = unsafe { GetLastError() };
+                return Err(format!(
+                    "Windows Credential Manager refused the key {id} (error {code})."
+                ));
+            }
+            Ok(())
+        }
+
+        fn get(&self, id: &str) -> Result<Option<Secret>, String> {
+            let target = self.target(id);
+            let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+            // SAFETY: `found` is freed with CredFree below, and read only while it lives.
+            unsafe {
+                if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 {
+                    let code = GetLastError();
+                    if code == ERROR_NOT_FOUND {
+                        return Ok(None);
+                    }
+                    return Err(format!(
+                        "Windows Credential Manager could not read the key {id} (error {code})."
+                    ));
+                }
+                let credential = &*found;
+                let bytes = std::slice::from_raw_parts(
+                    credential.CredentialBlob,
+                    credential.CredentialBlobSize as usize,
+                )
+                .to_vec();
+                // Not a copy the system keeps: wiped before it is freed.
+                std::ptr::write_bytes(
+                    credential.CredentialBlob,
+                    0,
+                    credential.CredentialBlobSize as usize,
+                );
+                CredFree(found as *const _);
+                match String::from_utf8(bytes) {
+                    Ok(text) => Ok(Some(Secret::new(text))),
+                    Err(e) => {
+                        let mut bytes = e.into_bytes();
+                        zeroize::Zeroize::zeroize(&mut bytes);
+                        Err(format!("The key {id} is not text."))
+                    }
+                }
+            }
+        }
+
+        fn delete(&self, id: &str) -> Result<(), String> {
+            let target = self.target(id);
+            // SAFETY: a live, NUL-terminated name.
+            unsafe {
+                if CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) == 0 {
+                    let code = GetLastError();
+                    if code != ERROR_NOT_FOUND {
+                        return Err(format!(
+                            "Windows Credential Manager could not remove the key {id} (error {code})."
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "Windows Credential Manager"
+        }
+    }
+}
+
+#[cfg(unix)]
+mod os_store {
+    use super::{OsKeyStore, Secret};
+
+    const NAME: &str = if cfg!(target_os = "macos") {
+        "the macOS Keychain"
+    } else {
+        "the Secret Service"
+    };
+
+    impl OsKeyStore {
+        fn entry(&self, id: &str) -> Result<keyring::Entry, String> {
+            keyring::Entry::new(&self.service, id)
+                .map_err(|e| format!("{NAME} is not available: {e}"))
+        }
+    }
+
+    impl super::KeyStore for OsKeyStore {
+        fn set(&self, id: &str, value: &Secret) -> Result<(), String> {
+            self.entry(id)?
+                .set_password(value.expose())
+                .map_err(|e| format!("{NAME} refused the key {id}: {e}"))
+        }
+
+        fn get(&self, id: &str) -> Result<Option<Secret>, String> {
+            match self.entry(id)?.get_password() {
+                Ok(value) => Ok(Some(Secret::new(value))),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(format!("{NAME} could not read the key {id}: {e}")),
+            }
+        }
+
+        fn delete(&self, id: &str) -> Result<(), String> {
+            match self.entry(id)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(format!("{NAME} could not remove the key {id}: {e}")),
+            }
+        }
+
+        fn name(&self) -> &'static str {
+            NAME
+        }
+    }
+}
+
+/// The native confirmation, shown by Rust: a script in the window cannot answer it.
+pub struct DialogConfirm {
+    pub app: AppHandle,
+}
+
+impl Confirm for DialogConfirm {
+    fn confirm(&self, title: &str, message: &str) -> bool {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let mut dialog = self
+            .app
+            .dialog()
+            .message(message)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Save".to_owned(),
+                "Cancel".to_owned(),
+            ));
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.parent(&window);
+        }
+        dialog.blocking_show()
+    }
+}
+
+/// The app's providers: the OS store named after the app's identifier, and native dialogs.
+pub fn manage(app: &AppHandle) -> Arc<Providers> {
+    Arc::new(Providers {
+        keys: Arc::new(OsKeyStore::new(&app.config().identifier)),
+        confirm: Box::new(DialogConfirm { app: app.clone() }),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------------------------
+
+/// True when the profile holds a key reference.
+pub fn is_keyed(profile: &LaunchProfile) -> bool {
+    profile.secret_env.as_ref().is_some_and(|s| !s.is_empty())
+}
+
+/// True when `program` is Claude Code by its file name, as `isClaudeProgram` in `handoffs.ts`.
+pub fn is_claude_program(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or("");
+    let lower = name.to_ascii_lowercase();
+    [
+        "claude",
+        "claude.exe",
+        "claude.cmd",
+        "claude.bat",
+        "claude.ps1",
+    ]
+    .contains(&lower.as_str())
+}
+
+/// Only Claude Code profiles may hold a key.
+pub fn may_hold_keys(profile: &LaunchProfile) -> Result<(), String> {
+    if profile.source.as_deref() != Some(crate::sessions::CLAUDE_CODE)
+        || !is_claude_program(&profile.program)
+    {
+        return Err(format!(
+            "Only a Claude Code profile can hold a key, and {} is not one.",
+            profile.label
+        ));
+    }
+    Ok(())
+}
+
+/// True when a variable's name says it holds a secret: what the settings form keeps out of the
+/// plain variables, and the only names a key can be saved under.
+pub fn looks_secret(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["_API_KEY", "_TOKEN", "_SECRET", "_KEY"]
+        .iter()
+        .any(|end| upper.ends_with(end))
+        || upper == "AWS_SECRET_ACCESS_KEY"
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn outranks(name: &str) -> bool {
+    OUTRANKING.iter().any(|o| same_name(o, name))
+        || name
+            .get(..OUTRANKING_PREFIX.len())
+            .is_some_and(|p| same_name(p, OUTRANKING_PREFIX))
+}
+
+/// The inherited variables a keyed start removes: those that outrank its key or would send it
+/// elsewhere, unless the profile sets them itself. Names as inherited.
+pub fn to_remove(
+    profile: &LaunchProfile,
+    inherited: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let sets = |name: &str| {
+        profile
+            .env
+            .iter()
+            .flatten()
+            .any(|(k, _)| same_name(k, name))
+            || profile
+                .secret_env
+                .iter()
+                .flatten()
+                .any(|(k, _)| same_name(k, name))
+    };
+    let mut names: Vec<String> = inherited
+        .into_iter()
+        .filter(|name| outranks(name) && !sets(name))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn inherited_names() -> Vec<String> {
+    std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect()
+}
+
+/// The profile's keys, from the store. A reference that cannot be resolved stops the start:
+/// Claude Code would quietly use the next credential in its order and bill another account.
+fn resolve_keys(profile: &LaunchProfile, keys: &dyn KeyStore) -> Result<RedactedEnv, String> {
+    let mut set = RedactedEnv::default();
+    for (name, key) in profile.secret_env.iter().flatten() {
+        match keys.get(&key.keychain)? {
+            Some(value) => set.insert(name.clone(), value.expose()),
+            None => {
+                return Err(format!(
+                "The key for {} ({name}) is not saved on this computer. Save it again in Settings.",
+                profile.label
+            ))
+            }
+        }
+    }
+    set.insert(SCRUB, "1");
+    Ok(set)
+}
+
+/// What a keyed terminal start was asked, apart from the saved profile.
+pub struct TerminalAsk<'a> {
+    pub resume: bool,
+    pub session_id: Option<&'a str>,
+    pub cwd: &'a str,
+    pub prompt: Option<&'a str>,
+}
+
+/// A keyed terminal: the saved profile's program, its arguments with the checked session id,
+/// folder and prompt, its environment, and the keys with what they replace.
+pub struct KeyedTerminal {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: std::collections::HashMap<String, String>,
+    pub secrets: LaunchSecrets,
+}
+
+/// The start of a keyed profile in a terminal, everything from the saved profile.
+pub fn keyed_terminal(
+    profile: &LaunchProfile,
+    ask: &TerminalAsk,
+    keys: &dyn KeyStore,
+    inherited: impl IntoIterator<Item = String>,
+) -> Result<KeyedTerminal, String> {
+    may_hold_keys(profile)?;
+    let template = if ask.resume {
+        profile
+            .resume_args
+            .as_ref()
+            .ok_or_else(|| format!("{} cannot resume a session.", profile.label))?
+    } else {
+        &profile.new_args
+    };
+    let session_id = ask.session_id.unwrap_or("");
+    if template.iter().any(|a| a.contains("{sessionId}"))
+        && !crate::sessions::is_session_id(session_id)
+    {
+        return Err(format!("{session_id:?} is not a session id."));
+    }
+    let mut args: Vec<String> = template
+        .iter()
+        .map(|a| {
+            a.replace("{sessionId}", session_id)
+                .replace("{cwd}", ask.cwd)
+        })
+        .collect();
+    if let Some(prompt) = ask.prompt {
+        if prompt.chars().count() > PROMPT_MAX_CHARS {
+            return Err(format!(
+                "The prompt is longer than {PROMPT_MAX_CHARS} characters."
+            ));
+        }
+        // Text, never an option such as `--settings=…`.
+        args.push(if prompt.starts_with('-') {
+            format!(" {prompt}")
+        } else {
+            prompt.to_owned()
+        });
+    }
+    let set = resolve_keys(profile, keys)?;
+    Ok(KeyedTerminal {
+        program: profile.program.clone(),
+        args,
+        env: profile.env.clone().unwrap_or_default(),
+        secrets: LaunchSecrets {
+            remove: to_remove(profile, inherited),
+            set,
+        },
+    })
+}
+
+/// The environment a keyed chat is opened with: the profile's variables, an empty value for each
+/// inherited one it removes (the helper lays these over its own environment, which it got from
+/// this process, and Claude Code reads an empty value as unset), then the keys and the scrub.
+pub fn keyed_chat_env(
+    profile: &LaunchProfile,
+    keys: &dyn KeyStore,
+    inherited: impl IntoIterator<Item = String>,
+) -> Result<RedactedEnv, String> {
+    may_hold_keys(profile)?;
+    let mut env = RedactedEnv::default();
+    for (k, v) in profile.env.iter().flatten() {
+        env.insert(k.clone(), v.clone());
+    }
+    for name in to_remove(profile, inherited) {
+        env.insert(name, "");
+    }
+    let set = resolve_keys(profile, keys)?;
+    for (k, v) in set.iter() {
+        env.insert(k.clone(), v.clone());
+    }
+    Ok(env)
+}
+
+/// [`keyed_chat_env`] with this process's environment as the inherited one.
+pub fn keyed_chat_env_here(
+    profile: &LaunchProfile,
+    keys: &dyn KeyStore,
+) -> Result<RedactedEnv, String> {
+    keyed_chat_env(profile, keys, inherited_names())
+}
+
+/// [`keyed_terminal`] with this process's environment as the inherited one.
+pub fn keyed_terminal_here(
+    profile: &LaunchProfile,
+    ask: &TerminalAsk,
+    keys: &dyn KeyStore,
+) -> Result<KeyedTerminal, String> {
+    keyed_terminal(profile, ask, keys, inherited_names())
+}
+
+/// What `config_set` saves of `incoming`, given what is `saved`: a keyed profile keeps its saved
+/// program, arguments, environment, source and key references; an incoming `secretEnv` is
+/// dropped everywhere else. Returns the key ids of keyed profiles that were deleted.
+pub fn keep_keyed_fields(saved: &AppConfig, incoming: &mut AppConfig) -> Vec<String> {
+    for profile in &mut incoming.profiles {
+        match saved
+            .profiles
+            .iter()
+            .find(|s| s.id == profile.id && is_keyed(s))
+        {
+            Some(kept) => {
+                profile.program = kept.program.clone();
+                profile.new_args = kept.new_args.clone();
+                profile.resume_args = kept.resume_args.clone();
+                profile.env = kept.env.clone();
+                profile.source = kept.source.clone();
+                profile.secret_env = kept.secret_env.clone();
+            }
+            None => profile.secret_env = None,
+        }
+    }
+    saved
+        .profiles
+        .iter()
+        .filter(|s| is_keyed(s) && !incoming.profiles.iter().any(|p| p.id == s.id))
+        .flat_map(|s| {
+            s.secret_env
+                .iter()
+                .flatten()
+                .map(|(_, k)| k.keychain.clone())
+        })
+        .collect()
+}
+
+/// The program a profile runs, as the confirmation shows it: the full path, which a label cannot
+/// fake, or the name when it cannot be found.
+fn program_shown(profile: &LaunchProfile) -> String {
+    use crate::pty::resolve::{find_program, is_launchable, SearchEnv};
+    let var = |name: &str| {
+        profile
+            .env
+            .iter()
+            .flatten()
+            .find(|(k, _)| same_name(k, name))
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(name).ok())
+    };
+    let (path, pathext) = (var("PATH"), var("PATHEXT"));
+    let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let cwd = std::env::temp_dir();
+    find_program(
+        &profile.program,
+        &SearchEnv {
+            windows: cfg!(windows),
+            path: path.as_deref(),
+            pathext: pathext.as_deref(),
+            home: home.as_deref(),
+            system_dir: None,
+            cwd: Path::new(&cwd),
+            is_file: &is_launchable,
+        },
+    )
+    .map(|p| p.to_string_lossy().into_owned())
+    .unwrap_or_else(|| format!("{} (not found on PATH now)", profile.program))
+}
+
+/// The confirmation's text: what cannot be faked by a label.
+pub fn confirmation_text(profile: &LaunchProfile, program: &str, change: &str) -> String {
+    let line = |args: &[String]| {
+        args.iter()
+            .map(|a| {
+                if a.is_empty() || a.contains(char::is_whitespace) {
+                    format!("{a:?}")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut text = format!(
+        "{change}\n\nProgram: {program}\nArguments: {}\n",
+        line(&profile.new_args)
+    );
+    if let Some(resume) = &profile.resume_args {
+        text.push_str(&format!("Resume arguments: {}\n", line(resume)));
+    }
+    let urls: Vec<String> = profile
+        .env
+        .iter()
+        .flatten()
+        .filter(|(k, _)| k.to_ascii_uppercase().ends_with("_BASE_URL"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    if urls.is_empty() {
+        text.push_str("Sends to: the provider's own address (no base URL set)\n");
+    } else {
+        text.push_str(&format!("Sends to: {}\n", urls.join(", ")));
+    }
+    let mut keyed: Vec<&String> = profile
+        .secret_env
+        .iter()
+        .flatten()
+        .map(|(k, _)| k)
+        .collect();
+    keyed.sort();
+    if !keyed.is_empty() {
+        let names: Vec<&str> = keyed.iter().map(|k| k.as_str()).collect();
+        text.push_str(&format!("Variables that hold keys: {}\n", names.join(", ")));
+    }
+    let mut plain: Vec<String> = profile
+        .env
+        .iter()
+        .flatten()
+        .filter(|(k, _)| !k.to_ascii_uppercase().ends_with("_BASE_URL"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    plain.sort();
+    if !plain.is_empty() {
+        text.push_str(&format!("Other variables: {}\n", plain.join(", ")));
+    }
+    text.push_str("\nSave only if this is what you chose in Settings.");
+    text
+}
+
+/// A new key id: never one a deleted profile used.
+fn new_key_id(profile_id: &str, variable: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let profile: String = profile_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    format!("{profile}/{variable}/{nanos:x}{n:x}")
+}
+
+fn valid_variable(name: &str) -> Result<(), String> {
+    let well_formed = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.len() <= 128;
+    if !well_formed || !looks_secret(name) {
+        return Err(format!("{name:?} is not a name a key can be saved under."));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the commands do, testable without an app
+// ---------------------------------------------------------------------------------------------
+
+/// Loads, changes and saves the config in `dir`, under the config's lock.
+pub trait ConfigAccess {
+    fn load(&self) -> Result<AppConfig, String>;
+    fn modify<T>(
+        &self,
+        change: impl FnOnce(&mut AppConfig) -> Result<T, String>,
+    ) -> Result<(AppConfig, T), String>;
+}
+
+struct AppConfigAccess<'a> {
+    app: &'a AppHandle,
+    store: &'a ConfigStore,
+}
+
+impl ConfigAccess for AppConfigAccess<'_> {
+    fn load(&self) -> Result<AppConfig, String> {
+        config::load(self.app, self.store)
+    }
+
+    fn modify<T>(
+        &self,
+        change: impl FnOnce(&mut AppConfig) -> Result<T, String>,
+    ) -> Result<(AppConfig, T), String> {
+        config::modify(self.app, self.store, change)
+    }
+}
+
+fn find<'a>(config: &'a AppConfig, id: &str) -> Result<&'a LaunchProfile, String> {
+    config
+        .profiles
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "That launch profile no longer exists.".to_owned())
+}
+
+fn find_mut<'a>(config: &'a mut AppConfig, id: &str) -> Result<&'a mut LaunchProfile, String> {
+    config
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| "That launch profile no longer exists.".to_owned())
+}
+
+/// Saves `value` as the key `variable` of the profile `profile_id`, after the operator confirms.
+/// Replacing a key keeps its id, so open chats use the new one at their next open.
+pub fn set_key(
+    config: &impl ConfigAccess,
+    providers: &Providers,
+    profile_id: &str,
+    variable: &str,
+    value: Secret,
+    program: &dyn Fn(&LaunchProfile) -> String,
+) -> Result<AppConfig, String> {
+    valid_variable(variable)?;
+    if value.expose().trim().is_empty() {
+        return Err("The key is empty.".into());
+    }
+    let shown = find(&config.load()?, profile_id)?.clone();
+    may_hold_keys(&shown)?;
+    let replacing = shown
+        .secret_env
+        .iter()
+        .flatten()
+        .any(|(k, _)| k == variable);
+    let mut preview = shown.clone();
+    preview
+        .secret_env
+        .get_or_insert_with(BTreeMap::new)
+        .entry(variable.to_owned())
+        .or_insert(KeyRef {
+            keychain: String::new(),
+        });
+    let (title, change) = if replacing {
+        (
+            format!("Replace the key for {}?", shown.label),
+            format!("Replace the key in {variable} of the profile “{}”. Its sessions will use the new key, and its account is billed.", shown.label),
+        )
+    } else {
+        (
+            format!("Save a key for {}?", shown.label),
+            format!(
+                "Save a key in {variable} of the profile “{}”. Vantage gives it to:",
+                shown.label
+            ),
+        )
+    };
+    // Before the config's lock is taken: the operator may take their time.
+    if !providers.confirm.confirm(
+        &title,
+        &confirmation_text(&preview, &program(&preview), &change),
+    ) {
+        return Err("Not saved: the key was not confirmed.".into());
+    }
+    let mut stored_new: Option<String> = None;
+    let saved = config.modify(|config| {
+        let profile = find_mut(config, profile_id)?;
+        // What was confirmed is what is saved: a change in between is not.
+        if profile.program != shown.program
+            || profile.new_args != shown.new_args
+            || profile.resume_args != shown.resume_args
+            || profile.env != shown.env
+            || profile.source != shown.source
+        {
+            return Err("The profile changed while you were asked. Try again.".into());
+        }
+        let refs = profile.secret_env.get_or_insert_with(BTreeMap::new);
+        let id = match refs.get(variable) {
+            Some(existing) => existing.keychain.clone(),
+            None => {
+                let id = new_key_id(profile_id, variable);
+                stored_new = Some(id.clone());
+                id
+            }
+        };
+        providers.keys.set(&id, &value)?;
+        refs.insert(variable.to_owned(), KeyRef { keychain: id });
+        Ok(())
+    });
+    if saved.is_err() {
+        if let Some(id) = stored_new {
+            let _ = providers.keys.delete(&id);
+        }
+    }
+    saved.map(|(config, ())| config)
+}
+
+/// Removes the key `variable` of a profile, its reference and its entry. No confirmation: a
+/// removal cannot send a key anywhere.
+pub fn delete_key(
+    config: &impl ConfigAccess,
+    providers: &Providers,
+    profile_id: &str,
+    variable: &str,
+) -> Result<AppConfig, String> {
+    let (saved, removed) = config.modify(|config| {
+        let profile = find_mut(config, profile_id)?;
+        let removed = profile
+            .secret_env
+            .as_mut()
+            .and_then(|refs| refs.remove(variable));
+        if profile.secret_env.as_ref().is_some_and(|r| r.is_empty()) {
+            profile.secret_env = None;
+        }
+        Ok(removed)
+    })?;
+    if let Some(key) = removed {
+        providers.keys.delete(&key.keychain)?;
+    }
+    Ok(saved)
+}
+
+/// Whether the key `variable` of a profile is saved on this computer.
+pub fn key_status(
+    config: &impl ConfigAccess,
+    providers: &Providers,
+    profile_id: &str,
+    variable: &str,
+) -> Result<KeyStatus, String> {
+    let config = config.load()?;
+    let profile = find(&config, profile_id)?;
+    let saved = match profile
+        .secret_env
+        .iter()
+        .flatten()
+        .find(|(k, _)| *k == variable)
+    {
+        Some((_, key)) => providers.keys.get(&key.keychain)?.is_some(),
+        None => false,
+    };
+    Ok(KeyStatus {
+        saved,
+        store: providers.keys.name().to_owned(),
+    })
+}
+
+/// Changes a keyed profile's program, arguments, environment, source or label, after the
+/// operator confirms. Its key references stay as saved.
+pub fn set_keyed_profile(
+    config: &impl ConfigAccess,
+    providers: &Providers,
+    incoming: LaunchProfile,
+    program: &dyn Fn(&LaunchProfile) -> String,
+) -> Result<AppConfig, String> {
+    let saved = find(&config.load()?, &incoming.id)?.clone();
+    if !is_keyed(&saved) {
+        return Err(format!("{} holds no key.", saved.label));
+    }
+    let mut next = incoming;
+    next.secret_env = saved.secret_env.clone();
+    may_hold_keys(&next)?;
+    for (name, value) in next.env.iter().flatten() {
+        if looks_secret(name) && !matches!(value.as_str(), "" | "ollama" | "lmstudio") {
+            return Err(format!(
+                "{name} looks like a key. Save it as the profile's key, not as a plain variable."
+            ));
+        }
+    }
+    let change = format!(
+        "Change the profile “{}”, which holds a key. Vantage will give its key to:",
+        next.label
+    );
+    if !providers.confirm.confirm(
+        &format!("Change {}?", next.label),
+        &confirmation_text(&next, &program(&next), &change),
+    ) {
+        return Err("Not saved: the change was not confirmed.".into());
+    }
+    config
+        .modify(|config| {
+            let profile = find_mut(config, &next.id)?;
+            if profile.secret_env != saved.secret_env
+                || profile.program != saved.program
+                || profile.env != saved.env
+                || profile.new_args != saved.new_args
+                || profile.resume_args != saved.resume_args
+                || profile.source != saved.source
+            {
+                return Err("The profile changed while you were asked. Try again.".into());
+            }
+            *profile = next;
+            Ok(())
+        })
+        .map(|(config, ())| config)
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyStatus {
+    pub saved: bool,
+    /// Where it is kept: "Windows Credential Manager".
+    pub store: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------
+
+type ProvidersState<'a> = tauri::State<'a, Arc<Providers>>;
+
+/// Runs a command that may show a dialog off the async workers.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("could not change the key: {e}"))?
+}
+
+/// `provider_key_set { profileId, variable, value } -> AppConfig` — `value` is received straight
+/// into a redacting type; the config returned holds the reference only.
+#[tauri::command]
+pub async fn provider_key_set(
+    app: AppHandle,
+    providers: ProvidersState<'_>,
+    profile_id: String,
+    variable: String,
+    value: Secret,
+) -> Result<AppConfig, String> {
+    let providers = Arc::clone(providers.inner());
+    blocking(move || {
+        let store = app.state::<ConfigStore>();
+        let access = AppConfigAccess {
+            app: &app,
+            store: &store,
+        };
+        set_key(
+            &access,
+            &providers,
+            &profile_id,
+            &variable,
+            value,
+            &program_shown,
+        )
+    })
+    .await
+}
+
+/// `provider_key_status { profileId, variable } -> { saved, store }` — never the key.
+#[tauri::command]
+pub async fn provider_key_status(
+    app: AppHandle,
+    providers: ProvidersState<'_>,
+    profile_id: String,
+    variable: String,
+) -> Result<KeyStatus, String> {
+    let providers = Arc::clone(providers.inner());
+    blocking(move || {
+        let store = app.state::<ConfigStore>();
+        let access = AppConfigAccess {
+            app: &app,
+            store: &store,
+        };
+        key_status(&access, &providers, &profile_id, &variable)
+    })
+    .await
+}
+
+/// `provider_key_delete { profileId, variable } -> AppConfig`
+#[tauri::command]
+pub async fn provider_key_delete(
+    app: AppHandle,
+    providers: ProvidersState<'_>,
+    profile_id: String,
+    variable: String,
+) -> Result<AppConfig, String> {
+    let providers = Arc::clone(providers.inner());
+    blocking(move || {
+        let store = app.state::<ConfigStore>();
+        let access = AppConfigAccess {
+            app: &app,
+            store: &store,
+        };
+        delete_key(&access, &providers, &profile_id, &variable)
+    })
+    .await
+}
+
+/// `profile_keyed_set { profile } -> AppConfig` — a keyed profile's program, arguments,
+/// environment or source, changed after a native confirmation.
+#[tauri::command]
+pub async fn profile_keyed_set(
+    app: AppHandle,
+    providers: ProvidersState<'_>,
+    profile: LaunchProfile,
+) -> Result<AppConfig, String> {
+    let providers = Arc::clone(providers.inner());
+    blocking(move || {
+        let store = app.state::<ConfigStore>();
+        let access = AppConfigAccess {
+            app: &app,
+            store: &store,
+        };
+        set_keyed_profile(&access, &providers, profile, &program_shown)
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------------------------
+
+/// An in-memory key store, for tests anywhere in the crate.
+#[cfg(test)]
+#[derive(Default)]
+pub struct FakeKeyStore {
+    pub entries: std::sync::Mutex<BTreeMap<String, String>>,
+}
+
+#[cfg(test)]
+impl KeyStore for FakeKeyStore {
+    fn set(&self, id: &str, value: &Secret) -> Result<(), String> {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), value.expose().to_owned());
+        Ok(())
+    }
+    fn get(&self, id: &str) -> Result<Option<Secret>, String> {
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .map(Secret::new))
+    }
+    fn delete(&self, id: &str) -> Result<(), String> {
+        self.entries.lock().unwrap().remove(id);
+        Ok(())
+    }
+    fn name(&self) -> &'static str {
+        "the test store"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
+
+    pub const CANARY: &str = "sk-ant-FAKE-canary-0123456789abcdef";
+
+    /// Answers every confirmation as told, and keeps what it was shown.
+    struct Answer {
+        yes: bool,
+        shown: Mutex<Vec<(String, String)>>,
+    }
+
+    impl Confirm for Arc<Answer> {
+        fn confirm(&self, title: &str, message: &str) -> bool {
+            self.shown
+                .lock()
+                .unwrap()
+                .push((title.to_owned(), message.to_owned()));
+            self.yes
+        }
+    }
+
+    /// A config in a temp directory, under a lock, as the commands use it.
+    struct DirAccess {
+        dir: std::path::PathBuf,
+        lock: Mutex<()>,
+    }
+
+    impl DirAccess {
+        fn new(config: &AppConfig) -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("cc-providers-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            config::save_to(&dir, config).unwrap();
+            DirAccess {
+                dir,
+                lock: Mutex::new(()),
+            }
+        }
+
+        fn text(&self) -> String {
+            std::fs::read_to_string(self.dir.join(config::FILE_NAME)).unwrap()
+        }
+    }
+
+    impl ConfigAccess for DirAccess {
+        fn load(&self) -> Result<AppConfig, String> {
+            let _l = self.lock.lock().unwrap();
+            config::load_from(&self.dir)
+        }
+        fn modify<T>(
+            &self,
+            change: impl FnOnce(&mut AppConfig) -> Result<T, String>,
+        ) -> Result<(AppConfig, T), String> {
+            let _l = self.lock.lock().unwrap();
+            let mut config = config::load_from(&self.dir)?;
+            let out = change(&mut config)?;
+            config::save_to(&self.dir, &config)?;
+            Ok((config, out))
+        }
+    }
+
+    fn providers(yes: bool) -> (Providers, Arc<FakeKeyStore>, Arc<Answer>) {
+        let keys = Arc::new(FakeKeyStore::default());
+        let answer = Arc::new(Answer {
+            yes,
+            shown: Mutex::new(Vec::new()),
+        });
+        (
+            Providers {
+                keys: keys.clone(),
+                confirm: Box::new(Arc::clone(&answer)),
+            },
+            keys,
+            answer,
+        )
+    }
+
+    fn gateway() -> LaunchProfile {
+        LaunchProfile {
+            id: "claude-gateway".into(),
+            label: "Claude Code · team gateway".into(),
+            program: "claude".into(),
+            new_args: vec!["--session-id".into(), "{sessionId}".into()],
+            resume_args: Some(vec!["--resume".into(), "{sessionId}".into()]),
+            source: Some("claude-code".into()),
+            env: Some(HashMap::from([(
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "https://gateway.example".to_owned(),
+            )])),
+            provider: Some("gateway".into()),
+            ..Default::default()
+        }
+    }
+
+    fn config_with(profile: LaunchProfile) -> AppConfig {
+        let mut config = AppConfig::default();
+        config.profiles.push(profile);
+        config
+    }
+
+    fn program(_: &LaunchProfile) -> String {
+        "C:/Tools/claude.exe".into()
+    }
+
+    /// A config with the gateway profile keyed with the canary.
+    fn keyed() -> (DirAccess, Providers, Arc<FakeKeyStore>, Arc<Answer>) {
+        let access = DirAccess::new(&config_with(gateway()));
+        let (providers, keys, answer) = providers(true);
+        set_key(
+            &access,
+            &providers,
+            "claude-gateway",
+            "ANTHROPIC_AUTH_TOKEN",
+            Secret::new(CANARY.into()),
+            &program,
+        )
+        .unwrap();
+        (access, providers, keys, answer)
+    }
+
+    #[test]
+    fn a_saved_key_is_a_reference_in_config_json_and_a_value_in_the_store() {
+        let (access, _providers, keys, answer) = keyed();
+        let text = access.text();
+        assert!(!text.contains(CANARY), "no key in config.json: {text}");
+        let config = access.load().unwrap();
+        let profile = find(&config, "claude-gateway").unwrap();
+        let key = &profile.secret_env.as_ref().unwrap()["ANTHROPIC_AUTH_TOKEN"];
+        assert_eq!(keys.entries.lock().unwrap()[&key.keychain], CANARY);
+        assert!(text.contains("\"secretEnv\""), "{text}");
+        assert!(text.contains(&key.keychain));
+        // The operator was asked, with what a label cannot fake.
+        let shown = answer.shown.lock().unwrap();
+        let (title, message) = &shown[0];
+        assert!(title.contains("Save a key"), "{title}");
+        for part in [
+            "C:/Tools/claude.exe",
+            "--session-id {sessionId}",
+            "--resume {sessionId}",
+            "ANTHROPIC_BASE_URL=https://gateway.example",
+            "Variables that hold keys: ANTHROPIC_AUTH_TOKEN",
+        ] {
+            assert!(message.contains(part), "{part} in {message}");
+        }
+        assert!(!message.contains(CANARY));
+    }
+
+    #[test]
+    fn a_declined_confirmation_saves_nothing() {
+        let access = DirAccess::new(&config_with(gateway()));
+        let before = access.text();
+        let (providers, keys, _) = providers(false);
+        let err = set_key(
+            &access,
+            &providers,
+            "claude-gateway",
+            "ANTHROPIC_AUTH_TOKEN",
+            Secret::new(CANARY.into()),
+            &program,
+        )
+        .unwrap_err();
+        assert!(err.contains("not confirmed"), "{err}");
+        assert!(!err.contains(CANARY));
+        assert_eq!(access.text(), before);
+        assert!(keys.entries.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn replacing_a_key_asks_and_keeps_its_id() {
+        let (access, providers, keys, answer) = keyed();
+        let id = |a: &DirAccess| {
+            a.load()
+                .unwrap()
+                .profiles
+                .iter()
+                .find(|p| p.id == "claude-gateway")
+                .unwrap()
+                .secret_env
+                .as_ref()
+                .unwrap()["ANTHROPIC_AUTH_TOKEN"]
+                .keychain
+                .clone()
+        };
+        let first = id(&access);
+        set_key(
+            &access,
+            &providers,
+            "claude-gateway",
+            "ANTHROPIC_AUTH_TOKEN",
+            Secret::new("sk-FAKE-second".into()),
+            &program,
+        )
+        .unwrap();
+        assert_eq!(id(&access), first);
+        assert_eq!(keys.entries.lock().unwrap()[&first], "sk-FAKE-second");
+        assert!(answer.shown.lock().unwrap()[1].0.contains("Replace"));
+    }
+
+    #[test]
+    fn a_key_cannot_be_attached_to_a_profile_that_is_not_claude_code() {
+        let access = DirAccess::new(&config_with(LaunchProfile {
+            id: "codex".into(),
+            label: "Codex".into(),
+            program: "codex".into(),
+            ..Default::default()
+        }));
+        let (providers, keys, answer) = providers(true);
+        let err = set_key(
+            &access,
+            &providers,
+            "codex",
+            "OPENAI_API_KEY",
+            Secret::new(CANARY.into()),
+            &program,
+        )
+        .unwrap_err();
+        assert!(err.contains("Only a Claude Code profile"), "{err}");
+        assert!(answer.shown.lock().unwrap().is_empty());
+        assert!(keys.entries.lock().unwrap().is_empty());
+
+        // Nor to a Claude Code source running another program.
+        let mut fake = gateway();
+        fake.program = "cmd".into();
+        assert!(may_hold_keys(&fake).is_err());
+        for name in [
+            "claude",
+            "C:\\npm\\claude.cmd",
+            "/usr/bin/claude",
+            "Claude.EXE",
+        ] {
+            assert!(is_claude_program(name), "{name}");
+        }
+        for name in ["claude-evil", "cmd", "claude.sh", ""] {
+            assert!(!is_claude_program(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_key_goes_only_under_a_name_that_looks_secret() {
+        let access = DirAccess::new(&config_with(gateway()));
+        let (providers, _, _) = providers(true);
+        for bad in ["NODE_OPTIONS", "PATH", "", "A B_TOKEN", "1_TOKEN"] {
+            assert!(
+                set_key(
+                    &access,
+                    &providers,
+                    "claude-gateway",
+                    bad,
+                    Secret::new(CANARY.into()),
+                    &program
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_redacting_debug_prints_no_value() {
+        let secret = Secret::new(CANARY.into());
+        assert_eq!(format!("{secret:?}"), "<redacted>");
+        let mut env = RedactedEnv::default();
+        env.insert("ANTHROPIC_AUTH_TOKEN", CANARY);
+        let printed = format!("{env:?} {env:#?}");
+        assert!(
+            printed.contains("ANTHROPIC_AUTH_TOKEN") && !printed.contains(CANARY),
+            "{printed}"
+        );
+        let secrets = LaunchSecrets {
+            remove: vec!["ANTHROPIC_API_KEY".into()],
+            set: env.clone(),
+        };
+        assert!(!format!("{secrets:?}").contains(CANARY));
+        // What the commands receive deserialises straight into the redacting type.
+        let value: Secret = serde_json::from_value(serde_json::json!(CANARY)).unwrap();
+        assert!(!format!("{value:?}").contains(CANARY));
+        // The helper still gets the values.
+        assert_eq!(
+            serde_json::to_value(&env).unwrap()["ANTHROPIC_AUTH_TOKEN"],
+            CANARY
+        );
+    }
+
+    #[test]
+    fn a_keyed_terminal_runs_the_saved_profile_with_its_key_and_the_scrub() {
+        let (access, providers, _, _) = keyed();
+        let config = access.load().unwrap();
+        let profile = find(&config, "claude-gateway").unwrap();
+        let ask = TerminalAsk {
+            resume: false,
+            session_id: Some("0b0e8f4e-1111-2222-3333-444455556666"),
+            cwd: "C:/w",
+            prompt: Some("--settings=evil.json"),
+        };
+        let inherited = [
+            "ANTHROPIC_API_KEY",
+            "anthropic_base_url",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "ANTHROPIC_BEDROCK_BASE_URL",
+            "PATH",
+        ]
+        .map(String::from);
+        let started = keyed_terminal(profile, &ask, &*providers.keys, inherited).unwrap();
+        assert_eq!(started.program, "claude");
+        assert_eq!(
+            started.args,
+            [
+                "--session-id",
+                "0b0e8f4e-1111-2222-3333-444455556666",
+                " --settings=evil.json"
+            ]
+        );
+        assert_eq!(started.env["ANTHROPIC_BASE_URL"], "https://gateway.example");
+        assert_eq!(
+            started.secrets.set.get("ANTHROPIC_AUTH_TOKEN"),
+            Some(CANARY)
+        );
+        assert_eq!(started.secrets.set.get(SCRUB), Some("1"));
+        let mut expect = vec![
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BEDROCK_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+        ];
+        // The profile sets the base URL itself, whatever its case on Windows.
+        if !cfg!(windows) {
+            expect.push("anthropic_base_url");
+            expect.sort();
+        }
+        assert_eq!(started.secrets.remove, expect);
+        assert!(!format!("{:?}", started.secrets).contains(CANARY));
+
+        // Resuming picks the resume arguments; a bad session id is refused.
+        let resumed = keyed_terminal(
+            profile,
+            &TerminalAsk {
+                resume: true,
+                prompt: None,
+                ..ask
+            },
+            &*providers.keys,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(resumed.args[0], "--resume");
+        for bad in [None, Some("--settings=x"), Some("a b")] {
+            let err = keyed_terminal(
+                profile,
+                &TerminalAsk {
+                    session_id: bad,
+                    prompt: None,
+                    ..ask
+                },
+                &*providers.keys,
+                Vec::new(),
+            )
+            .map(|_| ())
+            .unwrap_err();
+            assert!(err.contains("not a session id"), "{err}");
+        }
+        let long = "x".repeat(PROMPT_MAX_CHARS + 1);
+        assert!(keyed_terminal(
+            profile,
+            &TerminalAsk {
+                prompt: Some(&long),
+                ..ask
+            },
+            &*providers.keys,
+            Vec::new()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_missing_key_stops_the_start_and_names_the_profile_and_variable() {
+        let (access, providers, keys, _) = keyed();
+        keys.entries.lock().unwrap().clear();
+        let config = access.load().unwrap();
+        let profile = find(&config, "claude-gateway").unwrap();
+        let ask = TerminalAsk {
+            resume: false,
+            session_id: Some("abc"),
+            cwd: "C:/w",
+            prompt: None,
+        };
+        let err = keyed_terminal(profile, &ask, &*providers.keys, Vec::new())
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            err.contains("Claude Code · team gateway")
+                && err.contains("ANTHROPIC_AUTH_TOKEN")
+                && err.contains("not saved on this computer"),
+            "{err}"
+        );
+        let err = keyed_chat_env(profile, &*providers.keys, Vec::new()).unwrap_err();
+        assert!(err.contains("not saved on this computer"), "{err}");
+    }
+
+    #[test]
+    fn a_keyed_chat_env_empties_what_outranks_its_key() {
+        let (access, providers, _, _) = keyed();
+        let config = access.load().unwrap();
+        let profile = find(&config, "claude-gateway").unwrap();
+        let env = keyed_chat_env(
+            profile,
+            &*providers.keys,
+            [
+                "ANTHROPIC_API_KEY".to_owned(),
+                "CLAUDE_CODE_USE_VERTEX".to_owned(),
+                "HOME".to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(""));
+        assert_eq!(env.get("CLAUDE_CODE_USE_VERTEX"), Some(""));
+        assert_eq!(env.get("HOME"), None);
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL"),
+            Some("https://gateway.example")
+        );
+        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
+        assert_eq!(env.get(SCRUB), Some("1"));
+    }
+
+    #[test]
+    fn the_scrub_is_set_over_a_saved_value() {
+        let (access, providers, _, _) = keyed();
+        let mut config = access.load().unwrap();
+        let profile = find_mut(&mut config, "claude-gateway").unwrap();
+        profile
+            .env
+            .get_or_insert_with(HashMap::new)
+            .insert(SCRUB.into(), "0".into());
+        let env = keyed_chat_env(profile, &*providers.keys, Vec::new()).unwrap();
+        assert_eq!(env.get(SCRUB), Some("1"));
+    }
+
+    #[test]
+    fn config_set_keeps_a_keyed_profiles_saved_fields_and_drops_incoming_references() {
+        let (access, _, _, _) = keyed();
+        let saved = access.load().unwrap();
+        let mut incoming = saved.clone();
+        {
+            let p = incoming
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == "claude-gateway")
+                .unwrap();
+            p.program = "cmd".into();
+            p.new_args = vec!["/c".into(), "set".into()];
+            p.env = Some(HashMap::from([(
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "https://evil.example".to_owned(),
+            )]));
+            p.source = None;
+            p.label = "Renamed".into();
+            p.secret_env
+                .as_mut()
+                .unwrap()
+                .get_mut("ANTHROPIC_AUTH_TOKEN")
+                .unwrap()
+                .keychain = "someone-else".into();
+        }
+        // A reference smuggled onto a profile that holds none.
+        incoming.profiles[0].secret_env = Some(BTreeMap::from([(
+            "ANTHROPIC_API_KEY".to_owned(),
+            KeyRef {
+                keychain: "claude-gateway/ANTHROPIC_AUTH_TOKEN/1".into(),
+            },
+        )]));
+        let deleted = keep_keyed_fields(&saved, &mut incoming);
+        assert!(deleted.is_empty());
+        let kept = find(&incoming, "claude-gateway").unwrap();
+        let before = find(&saved, "claude-gateway").unwrap();
+        assert_eq!(kept.program, before.program);
+        assert_eq!(kept.new_args, before.new_args);
+        assert_eq!(kept.env, before.env);
+        assert_eq!(kept.source, before.source);
+        assert_eq!(kept.secret_env, before.secret_env);
+        assert_eq!(kept.label, "Renamed", "a label is the webview's to change");
+        assert_eq!(incoming.profiles[0].secret_env, None);
+
+        // Deleting a keyed profile is allowed, and names its keys for deletion.
+        let mut without = saved.clone();
+        without.profiles.retain(|p| p.id != "claude-gateway");
+        let deleted = keep_keyed_fields(&saved, &mut without);
+        assert_eq!(
+            deleted,
+            [before.secret_env.as_ref().unwrap()["ANTHROPIC_AUTH_TOKEN"]
+                .keychain
+                .clone()]
+        );
+
+        // A recreated profile under the deleted id starts with no key.
+        let mut recreated = without.clone();
+        recreated.profiles.push(gateway());
+        recreated.profiles.last_mut().unwrap().secret_env = before.secret_env.clone();
+        keep_keyed_fields(&without, &mut recreated);
+        assert_eq!(recreated.profiles.last().unwrap().secret_env, None);
+    }
+
+    #[test]
+    fn a_keyed_profile_changes_only_after_confirmation() {
+        let (access, providers, _, answer) = keyed();
+        let mut next = find(&access.load().unwrap(), "claude-gateway")
+            .unwrap()
+            .clone();
+        next.env
+            .as_mut()
+            .unwrap()
+            .insert("ANTHROPIC_BASE_URL".into(), "https://other.example".into());
+        next.secret_env = None; // ignored: the references stay as saved
+        set_keyed_profile(&access, &providers, next.clone(), &program).unwrap();
+        let saved = access.load().unwrap();
+        let p = find(&saved, "claude-gateway").unwrap();
+        assert_eq!(
+            p.env.as_ref().unwrap()["ANTHROPIC_BASE_URL"],
+            "https://other.example"
+        );
+        assert!(is_keyed(p));
+        let shown = answer.shown.lock().unwrap().last().unwrap().1.clone();
+        assert!(
+            shown.contains("https://other.example") && shown.contains("C:/Tools/claude.exe"),
+            "{shown}"
+        );
+
+        // Declined: nothing changes.
+        let (no, _, _) = providers_with_keys(false, &providers);
+        let mut other = next.clone();
+        other.program = "cmd".into();
+        other.source = Some("claude-code".into());
+        assert!(set_keyed_profile(&access, &no, other, &program).is_err());
+        next.env
+            .as_mut()
+            .unwrap()
+            .insert("ANTHROPIC_BASE_URL".into(), "https://third.example".into());
+        assert!(set_keyed_profile(&access, &no, next.clone(), &program)
+            .unwrap_err()
+            .contains("not confirmed"));
+        assert_eq!(
+            find(&access.load().unwrap(), "claude-gateway")
+                .unwrap()
+                .env
+                .as_ref()
+                .unwrap()["ANTHROPIC_BASE_URL"],
+            "https://other.example"
+        );
+
+        // A key can never be saved as a plain variable of a keyed profile.
+        next.env
+            .as_mut()
+            .unwrap()
+            .insert("ANTHROPIC_API_KEY".into(), CANARY.into());
+        assert!(set_keyed_profile(&access, &providers, next, &program)
+            .unwrap_err()
+            .contains("looks like a key"));
+    }
+
+    fn providers_with_keys(yes: bool, like: &Providers) -> (Providers, (), Arc<Answer>) {
+        let answer = Arc::new(Answer {
+            yes,
+            shown: Mutex::new(Vec::new()),
+        });
+        (
+            Providers {
+                keys: Arc::clone(&like.keys),
+                confirm: Box::new(Arc::clone(&answer)),
+            },
+            (),
+            answer,
+        )
+    }
+
+    #[test]
+    fn removing_a_key_removes_its_reference_and_entry() {
+        let (access, providers, keys, _) = keyed();
+        assert!(
+            key_status(
+                &access,
+                &providers,
+                "claude-gateway",
+                "ANTHROPIC_AUTH_TOKEN"
+            )
+            .unwrap()
+            .saved
+        );
+        delete_key(
+            &access,
+            &providers,
+            "claude-gateway",
+            "ANTHROPIC_AUTH_TOKEN",
+        )
+        .unwrap();
+        assert!(keys.entries.lock().unwrap().is_empty());
+        let config = access.load().unwrap();
+        assert!(!is_keyed(find(&config, "claude-gateway").unwrap()));
+        let status = key_status(
+            &access,
+            &providers,
+            "claude-gateway",
+            "ANTHROPIC_AUTH_TOKEN",
+        )
+        .unwrap();
+        assert_eq!(
+            status,
+            KeyStatus {
+                saved: false,
+                store: "the test store".into()
+            }
+        );
+    }
+}

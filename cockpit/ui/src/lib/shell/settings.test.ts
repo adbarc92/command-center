@@ -123,6 +123,11 @@ describe('launch profiles', () => {
       source: 'claude-code',
       badgeText: '',
       badgeShape: 'outline',
+      provider: 'login',
+      baseUrl: '',
+      model: '',
+      localProvider: 'ollama',
+      vars: '',
     });
 
     applyDraft(claude, { ...draft, label: '  ', program: '', resumeArgs: ' ', source: '' });

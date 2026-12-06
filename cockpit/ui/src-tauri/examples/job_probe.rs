@@ -8,8 +8,6 @@
 //! Prints one line per helper event and answers every permission request with allow. Runs until
 //! it is killed, or until the helper ends.
 
-use std::collections::BTreeMap;
-
 use app_lib::protocol::{HostCommand, HostEvent, PermissionMode};
 use app_lib::{find_node, helper_dir, AgentHost, HelperEvent};
 use serde_json::{json, Value};
@@ -42,7 +40,7 @@ fn main() {
         cwd: cwd.clone(),
         permission_mode: PermissionMode::AcceptEdits,
         claude_path: claude_path.clone(),
-        env: BTreeMap::new(),
+        env: Default::default(),
         model: None,
     });
     send(HostCommand::Send {

@@ -312,6 +312,38 @@ describe('starting sessions', () => {
     expect(store.selectedTab).toBe(sessionTab('id-1'));
   });
 
+  // MODEL PROVIDERS: the backend starts a keyed profile from what is saved, so a pending change is
+  // saved first, and it is told which run it is.
+  it('saves pending settings before a start, and tells the backend a keyed start is new', async () => {
+    const { store, api, config } = setup({
+      config: {
+        profiles: [
+          {
+            id: 'claude',
+            label: 'Claude Code',
+            program: 'claude',
+            newArgs: ['--session-id', '{sessionId}'],
+            resumeArgs: ['--resume', '{sessionId}'],
+            source: 'claude-code',
+            secretEnv: { ANTHROPIC_AUTH_TOKEN: { keychain: 'k1' } },
+          },
+        ],
+      },
+    });
+    await store.start();
+    config.store.update((d) => void (d.ui.marker = 'pending'));
+    let savedAtSpawn: unknown;
+    const spawn = api.ptySpawn.bind(api);
+    api.ptySpawn = async (req) => {
+      savedAtSpawn = config.saved().ui.marker;
+      return spawn(req);
+    };
+    await store.startSession({ cwd: 'C:/work/alpha', profileId: 'claude' });
+    expect(savedAtSpawn).toBe('pending');
+    const [req] = api.callsTo('ptySpawn')[0] as [Record<string, unknown>];
+    expect(req).toMatchObject({ profileId: 'claude', resume: false, prompt: null });
+  });
+
   it('lists a provisional row that is archived under Archived, not nowhere', async () => {
     const { store } = setup();
     await store.start();
