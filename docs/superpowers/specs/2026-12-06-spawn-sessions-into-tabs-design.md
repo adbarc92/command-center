@@ -6,6 +6,9 @@ node O17a; the build is O17b) · **Builds on:** the chat view (O12,
 [`2026-12-03-chat-view-adapters-design.md`](2026-12-03-chat-view-adapters-design.md)) · **Touches:** O19,
 O20, O21, project mode ([`2026-12-05-project-mode-orchestration-design.md`](2026-12-05-project-mode-orchestration-design.md)).
 
+**Since 2026-12-06:** the feature is named Spinoff and O21 is merged into it as **Start later**
+([decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)); the open questions below still stand.
+
 ## What the owner asked
 
 "It would be nice if I could spawn separate agent sessions in situations like this that popped up in new

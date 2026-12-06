@@ -329,6 +329,8 @@ agent sessions in situations like this that popped up in new tabs. That's a majo
 prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
 both), and what the new session is told.
 Design (proposed, not yet decided): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
+Named **Spinoff** and merged with O21 as its **Start now** half (owner, 2026-12-06,
+[decision 0010](decisions/0010-spinoff-start-now-or-later.md)).
 
 ### O18. Chat view on macOS and Linux  ·  💡 lower priority (owner, 2026-12-03)  ·  lane: product
 
@@ -352,6 +354,9 @@ The owner's words: "In session mode, when a handoff is triggered by me that will
 another session, an 'in utero' session should be created and live in a 'queued work' section of the sidebar
 that can be started with the relevant context when I decide to do so." Relates to O19 (resume from handoffs),
 which already lists open briefs under Ready to resume.
+Merged into Spinoff as its **Start later** half (owner, 2026-12-06,
+[decision 0010](decisions/0010-spinoff-start-now-or-later.md)); designed with O17, not apart. Until it is
+built, the `spinoff` skill (claude-kit) writes open briefs that Ready to resume lists.
 
 ### O22. A standing strategy for overnight work  ·  💡 raised by the owner 2026-12-05, not designed  ·  lane: workflow
 
