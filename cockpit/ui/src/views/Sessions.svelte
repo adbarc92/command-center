@@ -162,13 +162,15 @@
   let graphCol = $state<HTMLElement>();
   /** The widths shown, and how far the sheet is above its floor; 0 before anything is laid out. */
   let measured = $state.raw({ sidebar: 0, graph: 0, slack: 0 });
+  /** Measures the panes as they are laid out now; nothing before the observer is set up. */
+  let measure = () => {};
   $effect(() => {
     const cols = [sidebarCol, mainCol, graphCol];
     const main = mainCol;
     const graphOpen = graphLayout.open;
     if (!main || typeof ResizeObserver === 'undefined') return;
     const width = (el: HTMLElement | undefined) => el?.getBoundingClientRect().width ?? 0;
-    const observer = new ResizeObserver(() => {
+    const now = () => {
       const mainWidth = width(main);
       if (!(mainWidth > 0)) return; // hidden: nothing is laid out
       measured = {
@@ -176,29 +178,33 @@
         graph: graphOpen ? width(graphCol) : 0,
         slack: mainWidth - (parseFloat(getComputedStyle(main).minWidth) || 0),
       };
-    });
+    };
+    measure = now;
+    const observer = new ResizeObserver(now);
     for (const col of cols) if (col) observer.observe(col);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (measure === now) measure = () => {};
+    };
   });
   const sidebarFit = $derived(fitSide(store?.sidebarWidth ?? SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX, measured.sidebar, measured.slack));
   const graphFit = $derived(fitSide(graphLayout.width, GRAPH_MIN, GRAPH_MAX, measured.graph, measured.slack));
   /**
-   * A divider let go: its pane takes the width, and the other, if squeezed, keeps the width it is shown
-   * at. The widths then fit, so they are what the next measure finds; until it comes, they stand for it,
-   * so a key pressed again before the next frame moves on from them.
+   * A divider let go, or reset: its pane takes the width, and the other, if squeezed, keeps the width it
+   * is shown at. The panes are measured again once laid out, without waiting for the observer, which
+   * does not fire when nothing moved; so a key pressed again moves on from what is shown.
    */
-  function setSide(side: 'sidebar' | 'graph', width: number) {
+  async function setSide(side: 'sidebar' | 'graph', width: number) {
     const m = measured;
     if (side === 'sidebar') {
-      if (!store) return;
-      store.setSidebarWidth(width);
+      store?.setSidebarWidth(width);
       if (graphLayout.open && squeezed(graphLayout.width, m.graph, m.slack)) graphLayout.setWidth(m.graph);
-      if (m.sidebar > 0) measured = { ...m, sidebar: store.sidebarWidth, slack: m.slack - (store.sidebarWidth - m.sidebar) };
     } else {
       graphLayout.setWidth(width);
       if (store?.explorerOpen && squeezed(store.sidebarWidth, m.sidebar, m.slack)) store.setSidebarWidth(m.sidebar);
-      if (m.graph > 0) measured = { ...m, graph: graphLayout.width, slack: m.slack - (graphLayout.width - m.graph) };
     }
+    await tick();
+    measure();
   }
 
   const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
@@ -629,8 +635,8 @@
           step={10}
           valueAt={(px) => px - root.getBoundingClientRect().left}
           placeOf={(width) => root.getBoundingClientRect().left + width}
-          onset={(width) => setSide('sidebar', width)}
-          onreset={() => setSide('sidebar', SIDEBAR_DEFAULT)}
+          onset={(width) => void setSide('sidebar', width)}
+          onreset={() => void setSide('sidebar', SIDEBAR_DEFAULT)}
         />
       </div>
     {/if}
@@ -805,8 +811,8 @@
           step={10}
           valueAt={(px) => root.getBoundingClientRect().right - px}
           placeOf={(width) => root.getBoundingClientRect().right - width}
-          onset={(width) => setSide('graph', width)}
-          onreset={() => setSide('graph', GRAPH_DEFAULT)}
+          onset={(width) => void setSide('graph', width)}
+          onreset={() => void setSide('graph', GRAPH_DEFAULT)}
         />
       </div>
     {/if}

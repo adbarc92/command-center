@@ -71,9 +71,12 @@ describe('the graph pane', () => {
     await waitFor(() => expect(document.activeElement).toBe(within(pane()).getByRole('button', { name: 'Fold the work graph' })));
   });
 
-  it('reads and drags each divider from the width shown while the panes yield, and saves what is seen', async () => {
-    // jsdom lays nothing out: the widths the panes are shown at are given here.
-    const shown: Record<string, number> = { 'sidebar-col': 484, main: 360, 'graph-col': 596 };
+  /**
+   * jsdom lays nothing out: here the side panes are laid out as flex lays them out, from the widths set
+   * on them, in a row `room` wide with the sheet's floor at 360px. Returns what the test needs.
+   */
+  function layOut(room: number) {
+    const floor = 360;
     const fire = new Set<() => void>();
     vi.stubGlobal(
       'ResizeObserver',
@@ -91,25 +94,47 @@ describe('the graph pane', () => {
       },
     );
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const width = Object.entries(shown).find(([cls]) => this.classList.contains(cls))?.[1] ?? 0;
+      const row = this.closest<HTMLElement>('[data-testid="sessions-view"]');
+      const set = (sel: string) => parseFloat(row?.querySelector<HTMLElement>(sel)?.style.width ?? '') || 0;
+      const sidebar = set('.sidebar-col');
+      const graph = set('.graph-col');
+      const over = Math.max(0, sidebar + graph + floor - room);
+      const k = sidebar + graph > 0 ? over / (sidebar + graph) : 0;
+      const widths: Record<string, number> = { 'sidebar-col': sidebar * (1 - k), 'graph-col': graph * (1 - k), main: room - (sidebar + graph) + over };
+      const width = Object.entries(widths).find(([cls]) => this.classList.contains(cls))?.[1] ?? 0;
       return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, width, height: 0, toJSON: () => ({}) } as DOMRect;
     });
+    return {
+      /** The observer fires, as after a resize. */
+      resized: async () => {
+        document.querySelector<HTMLElement>('section.main')!.style.minWidth = `${floor}px`;
+        for (const f of fire) f();
+        await settle();
+      },
+      restore: () => {
+        rect.mockRestore();
+        vi.unstubAllGlobals();
+      },
+    };
+  }
+  const list = () => screen.getByRole('separator', { name: 'Resize the session list' });
+  const graphBar = () => screen.getByRole('separator', { name: 'Resize the work graph' });
+  const read = (bar: HTMLElement) => ['valuemin', 'valuenow', 'valuemax'].map((a) => bar.getAttribute(`aria-${a}`));
+
+  it('reads and drags each divider from the width shown while the panes yield, and saves what is seen', async () => {
+    const layout = layOut(1440);
     try {
       const { config } = await mountView();
       const savedGraph = () => (config.saved().ui.graph as { width: number }).width;
       workbench.store!.setSidebarWidth(520);
-      const list = () => screen.getByRole('separator', { name: 'Resize the session list' });
-      const graph = () => screen.getByRole('separator', { name: 'Resize the work graph' });
-      await fireEvent.keyDown(graph(), { key: 'End' });
+      await fireEvent.keyDown(graphBar(), { key: 'End' });
       await settle();
       expect(savedGraph()).toBe(640);
 
-      document.querySelector<HTMLElement>('section.main')!.style.minWidth = '360px';
-      for (const f of fire) f();
-      await settle();
-      const read = (bar: HTMLElement) => [bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuemax')];
-      expect(read(list())).toEqual(['484', '484']);
-      expect(read(graph())).toEqual(['596', '596']);
+      // 520 + 640 + 360 is 80px more than the row: the panes give it up in proportion.
+      await layout.resized();
+      expect(read(list())).toEqual(['200', '484', '484']);
+      expect(read(graphBar())).toEqual(['220', '596', '596']);
       // Shown squeezed is not saved squeezed.
       expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([520, 640]);
 
@@ -117,20 +142,46 @@ describe('the graph pane', () => {
       await fireEvent.keyDown(list(), { key: 'ArrowLeft' });
       await settle();
       expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([474, 596]);
-      // Again before the next measure: it moves on from where it went.
+      // Again, with no resize seen in between: it moves on from where it went.
       await fireEvent.keyDown(list(), { key: 'ArrowLeft' });
       await settle();
-      expect(read(list())).toEqual(['464', '484']);
+      expect(read(list())).toEqual(['200', '464', '484']);
       expect(workbench.store!.sidebarWidth).toBe(464);
 
       // The graph's divider has the 20px the list gave up, no more; the list, not squeezed, is left as it is.
-      expect(read(graph())).toEqual(['596', '616']);
-      await fireEvent.keyDown(graph(), { key: 'End' });
+      expect(read(graphBar())).toEqual(['220', '596', '616']);
+      await fireEvent.keyDown(graphBar(), { key: 'End' });
       await settle();
       expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([464, 616]);
+
+      // A reset is measured again too, though nothing may move for the observer to see.
+      await fireEvent.dblClick(list());
+      await settle();
+      expect([workbench.store!.sidebarWidth, read(list())[1]]).toEqual([300, '300']);
     } finally {
-      rect.mockRestore();
-      vi.unstubAllGlobals();
+      layout.restore();
+    }
+  });
+
+  it('holds a divider where it is when its pane is squeezed under its least, and saves nothing', async () => {
+    const layout = layOut(700);
+    try {
+      const { config } = await mountView();
+      const savedGraph = () => (config.saved().ui.graph as { width: number }).width;
+      workbench.store!.setSidebarWidth(520);
+      await fireEvent.keyDown(graphBar(), { key: 'End' });
+      await layout.resized();
+      // 1160px of panes in 340px of room: 152 and 188, both under their least.
+      expect(read(list())).toEqual(['152', '152', '152']);
+      expect(read(graphBar())).toEqual(['188', '188', '188']);
+      for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+        await fireEvent.keyDown(list(), { key });
+        await fireEvent.keyDown(graphBar(), { key });
+      }
+      await settle();
+      expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([520, 640]);
+    } finally {
+      layout.restore();
     }
   });
 

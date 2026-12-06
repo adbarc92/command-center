@@ -9,6 +9,9 @@ describe('fitSide', () => {
   it('is the width shown, and goes no wider than the sheet can give up', () => {
     // Saved 640, squeezed to 596 with the sheet at its floor.
     expect(fitSide(640, 220, 640, 596.4, 0)).toEqual({ width: 596, min: 220, max: 596 });
+    // Never past the room there is, rounding included.
+    expect(fitSide(640, 220, 640, 484.6, 10)).toEqual({ width: 485, min: 220, max: 494 });
+    expect(fitSide(640, 220, 640, 595.9, 0)).toEqual({ width: 596, min: 220, max: 596 });
     // Room to spare: as wide as the sheet allows, up to its own most.
     expect(fitSide(300, 200, 520, 300, 150)).toEqual({ width: 300, min: 200, max: 450 });
     expect(fitSide(300, 200, 520, 300, 900)).toEqual({ width: 300, min: 200, max: 520 });
@@ -16,7 +19,8 @@ describe('fitSide', () => {
 
   it('squeezed under its least, stays where it is shown: no drag widens it by surprise', () => {
     expect(fitSide(520, 200, 520, 150, 0)).toEqual({ width: 150, min: 150, max: 150 });
-    expect(fitSide(520, 200, 520, 150, 30)).toEqual({ width: 150, min: 150, max: 180 });
+    expect(fitSide(520, 200, 520, 150, 30)).toEqual({ width: 150, min: 150, max: 150 });
+    expect(fitSide(520, 200, 520, 150, 60)).toEqual({ width: 150, min: 150, max: 210 });
   });
 });
 
