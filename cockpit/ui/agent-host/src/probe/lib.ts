@@ -195,6 +195,16 @@ function stripSignal(opts: any) {
   return rest;
 }
 
+/** Runs `fn`, then closes the session and waits for its pump, also when `fn` throws. */
+export async function closing<T>(s: Pick<Session, 'close' | 'pump'>, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } finally {
+    s.close();
+    await s.pump;
+  }
+}
+
 export const isResult = (m: any) => m.type === 'result';
 
 /** Read a session JSONL as parsed entries. */
