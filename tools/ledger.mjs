@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// Token ledger (decision 0011): what each merged PR cost, read from the agents' transcripts on disk.
+//
+//   node tools/ledger.mjs record --pr <n> [--sessions <id,...>] [--node <id>] [--provider claude|codex|agy]
+//   node tools/ledger.mjs report [--since <ref>]
+//   node tools/ledger.mjs hook            (Claude Code Stop/SubagentStop on stdin, Codex notify as last arg)
+//
+// Only counts, model names, ids, branches and times are written. No prompt or response text, ever.
+// See docs/runs/ledger.md.
+
+import { createReadStream, openSync, readSync, closeSync, existsSync, readFileSync, readdirSync, appendFileSync, mkdirSync, statSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const LEDGER = join(REPO, 'docs', 'runs', 'ledger.jsonl');
+const home = () => process.env.LEDGER_HOME || homedir();
+export const sessionsLog = () => join(home(), '.vantage', 'ledger-sessions.jsonl');
+
+// ---- Prices: parsed from the UI's table so they are kept in one place. ----
+
+export function loadPrices(file = join(REPO, 'cockpit', 'ui', 'src', 'lib', 'sessions', 'metrics.ts')) {
+  const src = readFileSync(file, 'utf8');
+  const helpers = (src.match(/^const \w+ = \{[^}]*\};$/gm) || []).join('\n');
+  const table = src.match(/export const PRICES[^=]*=\s*(\{[\s\S]*?\n\});/);
+  const num = (name) => Number(src.match(new RegExp(`${name} = ([\\d.]+)`))[1]);
+  if (!table) throw new Error(`no PRICES table in ${file}`);
+  return {
+    prices: new Function(`${helpers}\nreturn ${table[1]};`)(),
+    write5m: num('WRITE_5M'),
+    write1h: num('WRITE_1H'),
+    asOf: src.match(/PRICES_AS_OF = '([^']+)'/)?.[1] ?? null,
+  };
+}
+
+/** Same rule as metrics.ts costOf: US dollars, or null when the model has no price. */
+export function costOf(m, table) {
+  const price = m.fast ? null : table.prices[m.model.replace(/-\d{8}$/, '')];
+  if (!price) return null;
+  const unsaid = Math.max(0, m.cache_write - m.write5m - m.write1h);
+  return (
+    (m.input * price.input +
+      m.output * price.output +
+      m.cache_read * price.cacheRead +
+      (m.write5m + unsaid) * price.input * table.write5m +
+      m.write1h * price.input * table.write1h) /
+    1e6
+  );
+}
+
+// ---- Transcript readers. Each takes lines and adds to a tally: { models: Map, first, last }. ----
+
+export const newTally = () => ({ models: new Map(), first: null, last: null });
+
+function stamp(t, at) {
+  const ms = Date.parse(at);
+  if (Number.isNaN(ms)) return;
+  if (!t.first || ms < Date.parse(t.first)) t.first = at;
+  if (!t.last || ms > Date.parse(t.last)) t.last = at;
+}
+
+function bucket(t, provider, model, fast = false) {
+  const key = `${provider}\0${model}\0${fast}`;
+  if (!t.models.has(key)) {
+    t.models.set(key, { provider, model, fast, requests: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, write5m: 0, write1h: 0 });
+  }
+  return t.models.get(key);
+}
+
+const parse = (line) => {
+  if (typeof line !== 'string') return line;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+};
+
+/** Claude Code: one line per reply block, each with its request's usage; a request counts once, max of each field. */
+export function tallyClaude(lines, t = newTally()) {
+  const seen = new Map();
+  for (const line of lines) {
+    const o = parse(line);
+    if (!o) continue;
+    stamp(t, o.timestamp);
+    const msg = o.message;
+    if (o.type !== 'assistant' || !msg?.usage) continue;
+    const u = msg.usage;
+    const c = {
+      input: u.input_tokens ?? 0,
+      output: u.output_tokens ?? 0,
+      cache_read: u.cache_read_input_tokens ?? 0,
+      cache_write: u.cache_creation_input_tokens ?? 0,
+      write5m: u.cache_creation?.ephemeral_5m_input_tokens ?? 0,
+      write1h: u.cache_creation?.ephemeral_1h_input_tokens ?? 0,
+    };
+    const model = msg.model ?? '';
+    if (model === '<synthetic>' || !(c.input || c.output || c.cache_read || c.cache_write)) continue;
+    const id = msg.id || o.requestId || null;
+    const prev = id && seen.get(id);
+    if (prev) {
+      for (const k of Object.keys(c)) prev.c[k] = Math.max(prev.c[k], c[k]);
+    } else {
+      const req = { model, fast: u.speed === 'fast', c };
+      if (id) seen.set(id, req);
+      else add(t, 'claude', req);
+    }
+  }
+  for (const req of seen.values()) add(t, 'claude', req);
+  return t;
+}
+
+function add(t, provider, { model, fast, c }) {
+  const m = bucket(t, provider, model, fast);
+  m.requests += 1;
+  m.input += c.input;
+  m.output += c.output;
+  m.cache_read += c.cache_read;
+  m.cache_write += c.cache_write;
+  const w5 = Math.min(c.write5m ?? 0, c.cache_write);
+  m.write5m += w5;
+  m.write1h += Math.min(c.write1h ?? 0, c.cache_write - w5);
+}
+
+/** Codex: token_count events; last_token_usage is one request, input includes the cached part. */
+export function tallyCodex(lines, t = newTally()) {
+  let model = '';
+  let lastTotal = null;
+  for (const line of lines) {
+    const o = parse(line);
+    if (!o) continue;
+    stamp(t, o.timestamp);
+    const p = o.payload;
+    if (o.type === 'turn_context' && p?.model) model = p.model;
+    if (o.type !== 'event_msg' || p?.type !== 'token_count' || !p.info?.last_token_usage) continue;
+    const total = JSON.stringify(p.info.total_token_usage ?? null);
+    if (total === lastTotal) continue; // the same count, sent again
+    lastTotal = total;
+    const u = p.info.last_token_usage;
+    const cached = u.cached_input_tokens ?? 0;
+    add(t, 'codex', { model, fast: false, c: { input: (u.input_tokens ?? 0) - cached, output: u.output_tokens ?? 0, cache_read: cached, cache_write: 0 } });
+  }
+  return t;
+}
+
+/** Antigravity: planner steps carry input (uncached), output and cache-read tokens. */
+export function tallyAgy(lines, t = newTally()) {
+  const steps = new Set();
+  for (const line of lines) {
+    const o = parse(line);
+    if (!o) continue;
+    stamp(t, o.created_at);
+    if (o.input_tokens == null && o.output_tokens == null) continue;
+    if (steps.has(o.step_index)) continue;
+    steps.add(o.step_index);
+    add(t, 'agy', { model: o.model ?? '', fast: false, c: { input: o.input_tokens ?? 0, output: o.output_tokens ?? 0, cache_read: o.cache_read_tokens ?? 0, cache_write: 0 } });
+  }
+  return t;
+}
+
+const TALLY = { claude: tallyClaude, codex: tallyCodex, agy: tallyAgy };
+
+/** Reads a transcript, keeping of each line only the fields the readers use: no text is held. */
+async function tallyFile(provider, file, t) {
+  const kept = [];
+  for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+    const o = parse(line);
+    if (!o) continue;
+    const m = o.message;
+    if (provider === 'claude') kept.push({ type: o.type, timestamp: o.timestamp, requestId: o.requestId, message: m && { id: m.id, model: m.model, usage: m.usage } });
+    else if (provider === 'codex') kept.push({ type: o.type, timestamp: o.timestamp, payload: o.type === 'turn_context' ? { model: o.payload?.model } : o.payload?.type === 'token_count' ? o.payload : null });
+    else kept.push({ created_at: o.created_at, step_index: o.step_index, model: o.model, input_tokens: o.input_tokens, output_tokens: o.output_tokens, cache_read_tokens: o.cache_read_tokens });
+  }
+  TALLY[provider](kept, t);
+}
+
+// ---- Finding a session's transcripts. ----
+
+const safeDir = (d) => {
+  try {
+    return readdirSync(d);
+  } catch {
+    return [];
+  }
+};
+const isFile = (f) => {
+  try {
+    return statSync(f).isFile();
+  } catch {
+    return false;
+  }
+};
+
+export function transcriptsOf(provider, id) {
+  const h = home();
+  if (provider === 'claude') {
+    const root = join(h, '.claude', 'projects');
+    // A subagent alone (a fan-out worker): `agent-<id>`, found under any session's subagents folder.
+    if (id.startsWith('agent-')) {
+      for (const project of safeDir(root)) {
+        for (const session of safeDir(join(root, project))) {
+          const f = join(root, project, session, 'subagents', `${id}.jsonl`);
+          if (isFile(f)) return [f];
+        }
+      }
+      return [];
+    }
+    for (const project of safeDir(root)) {
+      const main = join(root, project, `${id}.jsonl`);
+      if (!isFile(main)) continue;
+      const sub = join(root, project, id, 'subagents');
+      return [main, ...safeDir(sub).filter((f) => /^agent-.*\.jsonl$/.test(f)).map((f) => join(sub, f))];
+    }
+    return [];
+  }
+  if (provider === 'codex') {
+    const found = [];
+    const walk = (d) => {
+      for (const e of safeDir(d)) {
+        const p = join(d, e);
+        if (e.startsWith('rollout-') && e.endsWith(`${id}.jsonl`)) found.push(p);
+        else if (!e.includes('.')) walk(p);
+      }
+    };
+    walk(join(h, '.codex', 'sessions'));
+    return found;
+  }
+  if (provider === 'agy') {
+    for (const store of ['antigravity-cli', 'antigravity']) {
+      const brain = join(h, '.gemini', store, 'brain');
+      const log = join(brain, id, '.system_generated', 'logs', 'transcript.jsonl');
+      if (!isFile(log)) continue;
+      const subs = join(brain, id, '.system_generated', 'subagents');
+      const children = safeDir(subs).flatMap((f) => {
+        const child = parse(readFileSync(join(subs, f), 'utf8'))?.conversationId;
+        return child ? transcriptsOf('agy', child) : [];
+      });
+      return [log, ...children];
+    }
+    return [];
+  }
+  return [];
+}
+
+// ---- record ----
+
+export function summarize(t, table) {
+  const models = [...t.models.values()]
+    .map((m) => {
+      const cost = costOf(m, table);
+      const row = { provider: m.provider, model: m.model, requests: m.requests, input: m.input, output: m.output, cache_read: m.cache_read, cache_write: m.provider === 'claude' ? m.cache_write : null };
+      if (m.fast) row.fast = true;
+      row.cost_usd = cost === null ? null : Math.round(cost * 100) / 100;
+      return row;
+    })
+    .sort((a, b) => b.input + b.output + b.cache_read + b.cache_write - (a.input + a.output + a.cache_read + a.cache_write));
+  const sum = (k) => models.reduce((s, m) => s + (m[k] ?? 0), 0);
+  const priced = models.filter((m) => m.cost_usd !== null);
+  return {
+    models,
+    totals: { input: sum('input'), output: sum('output'), cache_read: sum('cache_read'), cache_write: sum('cache_write') },
+    cost_usd: priced.length ? Math.round(priced.reduce((s, m) => s + m.cost_usd, 0) * 100) / 100 : null,
+    unpriced: models.filter((m) => m.cost_usd === null).map((m) => m.model + (m.fast ? ' (fast)' : '')),
+    started_at: t.first,
+    ended_at: t.last,
+    wall_seconds: t.first && t.last ? Math.round((Date.parse(t.last) - Date.parse(t.first)) / 1000) : null,
+  };
+}
+
+const UNMEASURED = {
+  codex: 'cache_write: Codex logs report no cache writes; cost: no OpenAI prices in metrics.ts',
+  agy: 'cache_write: Antigravity transcripts report no cache writes; cost: no Gemini prices in metrics.ts',
+};
+
+/**
+ * Sessions the hook saw on a branch, each once. A subagent's stop names the agent, so only its own
+ * transcript is counted, unless its whole session was seen on the branch too (that one includes it).
+ */
+export function sessionsOnBranch(branch, file = sessionsLog()) {
+  if (!existsSync(file)) return [];
+  const found = new Map();
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const r = parse(line);
+    if (r?.branch !== branch || !r.session_id) continue;
+    const id = r.agent_id ? `agent-${String(r.agent_id).replace(/^agent-/, '')}` : r.session_id;
+    found.set(`${r.provider}:${id}`, { id, provider: r.provider, parent: r.agent_id ? r.session_id : null });
+  }
+  const whole = new Set([...found.values()].filter((s) => !s.parent).map((s) => s.id));
+  return [...found.values()].filter((s) => !whole.has(s.parent)).map(({ id, provider }) => ({ id, provider }));
+}
+
+const gh = (...args) => JSON.parse(execFileSync('gh', args, { cwd: REPO, encoding: 'utf8' }));
+
+async function record(opts) {
+  const pr = Number(opts.pr);
+  if (!pr) throw new Error('--pr <n> is required');
+  const info = gh('pr', 'view', String(pr), '--json', 'headRefName,mergedAt,comments,reviews');
+  const inline = gh('api', `repos/{owner}/{repo}/pulls/${pr}/comments`).length;
+  let sessions = opts.sessions
+    ? opts.sessions.split(',').map((id) => ({ id: id.trim(), provider: opts.provider ?? null }))
+    : sessionsOnBranch(info.headRefName);
+  if (!sessions.length) throw new Error(`no sessions given and none logged on branch ${info.headRefName} (${sessionsLog()})`);
+
+  const t = newTally();
+  const out = [];
+  for (const s of sessions) {
+    const providers = s.provider ? [s.provider] : ['claude', 'codex', 'agy'];
+    let files = [];
+    let provider = s.provider;
+    for (const p of providers) {
+      files = transcriptsOf(p, s.id);
+      if (files.length) {
+        provider = p;
+        break;
+      }
+    }
+    for (const f of files) await tallyFile(provider, f, t);
+    out.push(files.length ? { id: s.id, provider, files: files.length } : { id: s.id, provider, files: 0, tokens: null, reason: 'no transcript found on this machine' });
+  }
+  const table = loadPrices();
+  const sum = summarize(t, table);
+  const providers = new Set(out.map((s) => s.provider));
+  const row = {
+    pr,
+    node: opts.node ?? null,
+    branch: info.headRefName,
+    merged_at: info.mergedAt ?? null,
+    sessions: out,
+    ...sum,
+    prices_as_of: table.asOf,
+    review: { reviews: info.reviews.length, comments: info.comments.length, inline },
+    unmeasured: [...providers].filter((p) => UNMEASURED[p]).map((p) => ({ provider: p, what: UNMEASURED[p] })),
+    recorded_at: new Date().toISOString(),
+  };
+  const line = JSON.stringify(row);
+  if (!opts['dry-run']) appendFileSync(opts.out ?? LEDGER, line + '\n');
+  console.log(line);
+}
+
+// ---- report ----
+
+export function reportText(rows) {
+  const fmt = (n) => (n == null ? '-' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n));
+  const usd = (n) => (n == null ? '-' : `$${n.toFixed(2)}`);
+  const line = (label, r) =>
+    [label.padEnd(14), ...['input', 'output', 'cache_read', 'cache_write'].map((k) => fmt(r.totals[k]).padStart(8)), usd(r.cost_usd).padStart(9), (r.wall_seconds == null ? '-' : `${Math.round(r.wall_seconds / 60)}m`).padStart(6)].join(' ');
+  const head = ['', 'input', 'output', 'c.read', 'c.write'].map((h, i) => (i ? h.padStart(8) : h.padEnd(14))).join(' ') + '     cost   wall';
+  const merge = (list) => {
+    const totals = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    let cost = null;
+    let wall = null;
+    for (const r of list) {
+      for (const k of Object.keys(totals)) totals[k] += r.totals[k] ?? 0;
+      if (r.cost_usd != null) cost = (cost ?? 0) + r.cost_usd;
+      if (r.wall_seconds != null) wall = (wall ?? 0) + r.wall_seconds;
+    }
+    return { totals, cost_usd: cost, wall_seconds: wall };
+  };
+  const out = [head, ...rows.map((r) => line(`#${r.pr}${r.node ? ` ${r.node}` : ''}`, r))];
+  const nodes = [...new Set(rows.map((r) => r.node).filter(Boolean))];
+  if (nodes.length) out.push('', 'per node', ...nodes.map((n) => line(n, merge(rows.filter((r) => r.node === n)))));
+  out.push('', line(`total (${rows.length} PR)`, merge(rows)));
+  return out.join('\n');
+}
+
+function report(opts) {
+  const rows = existsSync(opts.out ?? LEDGER) ? readFileSync(opts.out ?? LEDGER, 'utf8').split('\n').map(parse).filter(Boolean) : [];
+  let since = null;
+  if (opts.since) since = execFileSync('git', ['log', '-1', '--format=%cI', opts.since], { cwd: REPO, encoding: 'utf8' }).trim();
+  const kept = since ? rows.filter((r) => r.merged_at && Date.parse(r.merged_at) >= Date.parse(since)) : rows;
+  console.log(reportText(kept));
+}
+
+// ---- hook ----
+
+/** The session record for a hook payload, or null when the payload is neither provider's. No text is kept. */
+export function hookRecord(payload, now = new Date().toISOString(), branchOf = gitBranch) {
+  let r = null;
+  if (payload?.session_id && payload.transcript_path) {
+    r = { provider: 'claude', session_id: payload.session_id, cwd: payload.cwd ?? null, event: payload.hook_event_name ?? null, start: firstStamp(payload.transcript_path) };
+    if (payload.agent_id) r.agent_id = payload.agent_id;
+  } else if (payload?.['thread-id'] || payload?.type === 'agent-turn-complete') {
+    r = { provider: 'codex', session_id: payload['thread-id'] ?? null, cwd: payload.cwd ?? null, event: payload.type ?? null, start: null };
+  }
+  if (!r) return null;
+  r.branch = r.cwd ? branchOf(r.cwd) : null;
+  r.end = now;
+  return r;
+}
+
+function gitBranch(cwd) {
+  try {
+    return execFileSync('git', ['-C', cwd, 'branch', '--show-current'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first timestamp in the transcript's first 256 KB. */
+function firstStamp(file) {
+  try {
+    const fd = openSync(file, 'r');
+    const buf = Buffer.alloc(256 * 1024);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    closeSync(fd);
+    return buf.toString('utf8', 0, n).match(/"timestamp":"([^"]+)"/)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function hook() {
+  // Codex passes its payload as the last argument; Claude Code on stdin.
+  let text = process.argv.length > 3 ? process.argv.at(-1) : '';
+  if (!text && !process.stdin.isTTY) for await (const c of process.stdin) text += c;
+  const r = hookRecord(parse(text));
+  if (!r) return;
+  mkdirSync(dirname(sessionsLog()), { recursive: true });
+  appendFileSync(sessionsLog(), JSON.stringify(r) + '\n');
+}
+
+// ---- main ----
+
+function args(argv) {
+  const o = {};
+  for (let i = 0; i < argv.length; i++) {
+    if (!argv[i].startsWith('--')) continue;
+    const k = argv[i].slice(2);
+    o[k] = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true;
+  }
+  return o;
+}
+
+if (process.argv[1] && basename(process.argv[1]) === 'ledger.mjs') {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const run = { record: () => record(args(rest)), report: () => report(args(rest)), hook: () => hook().catch(() => {}) }[cmd];
+  if (!run) {
+    console.error('usage: ledger.mjs record --pr <n> [--sessions <id,...>] [--node <id>] [--provider claude|codex|agy] | report [--since <ref>] | hook');
+    process.exit(2);
+  }
+  Promise.resolve(run()).catch((e) => {
+    console.error(e.message);
+    process.exit(1);
+  });
+}
