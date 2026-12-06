@@ -20,9 +20,10 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - **Branch:** `docs/overnight-results`
 - **Focus:** The overnight run: 10 PRs merged by agents with 0 owner interruptions; the owner's decisions are next
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main now (overnight):** #119 latest brief under Ready to resume; #120 O23 icon options; #121 O6a and C7a research; #124 O13b steering design; #126 O17a spawn-into-tabs design; #125 review advisories; #122 chat-view quirks; #123 graph-pane advisories; #132 chat-view follow-ups; #133 chat profiles kept, folds kept open, nothing started after stop (`33a0b80`). Also #128-#131 (graph statuses, probe recordings, branch history, C5 options). Open: #127 (decisions 0006-0009) and this PR.
+- **On main now (overnight):** #119 latest brief under Ready to resume; #120 O23 icon options; #121 O6a and C7a research; #124 O13b steering design; #126 O17a spawn-into-tabs design; #125 review advisories; #122 chat-view quirks; #123 graph-pane advisories; #132 chat-view follow-ups; #133 chat profiles kept, folds kept open, nothing started after stop (`33a0b80`). Also #128-#131 (graph statuses, probe recordings, branch history, C5 options). #127 (decisions 0006-0009).
 - **Daily copy:** still the build from `b7c54cc`; none of tonight's fixes are in it. Rebuild once the owner has quit it.
 - **Overnight result:** 10 merged, 0 owner interruptions. Neon caught 5 blockers, a Claude reviewer 1 more. Run log: [`runs/2026-12-06-overnight.md`](runs/2026-12-06-overnight.md).
+- **Rulings 2026-12-05:** history rewrite then a GitHub Support request (0006), certificates after the watched smoke run and plugin 0.2.0 (0007), and the owner's approval of each security spec (0008) are decided; eight low-stakes questions took the recommended option, proposed-applied (0009). Ready for the owner's go: the history rewrite and force-push, the Support request, the certificate purchases, the first release tag (version not named), the plugin 0.2.0 release.
 - **Known gaps:** code signing and the first signed release (#58); repository clean-up (#52); on #123, dragging one divider also saves the other pane's squeezed width (owner question); no graph node has a `session` field yet, so selecting a node opens nothing until C5 is ruled and one is added.
 - **Next steps:**
   1. The owner rules on the waiting decisions, in the handoff's order: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55.
@@ -39,6 +40,11 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - Designs and research are proposed only; each ends with questions for the owner.
 - Mechanics: per-lane scratch file names, one `worktree add` at a time, and `cargo fmt --check` in the brief next time.
 - **Run log:** [`runs/2026-12-06-overnight.md`](runs/2026-12-06-overnight.md) · **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
+
+### 2026-12-05 — The owner's remaining rulings recorded
+- **Branch:** `docs/rulings-2026-12-05`
+- Owner: "Go with your recommendations. I'm stepping away for the evening. Work to completion"; read as taking each recommended option. Recorded as decisions 0006, 0007, 0008 (decided) and 0009 (proposed-applied); the work graph and roadmap updated to match. G-O7 was already done.
+- Nothing approved was carried out: no rewrite, push to `main`, purchase, tag, release or message.
 
 ### 2026-12-05 — Daily copy rebuilt; a new app icon requested
 - **Branch:** `docs/app-icon-handoff`

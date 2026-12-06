@@ -6,22 +6,16 @@
 
 | Node | Title | Done when | Undo | Writes |
 |---|---|---|---|---|
+| **O2a** | Re-run automated checks and the scripted run; write pass criteria | On the chosen commit the test suites and the scripted packaged-app run have recorded results, and each watched-run step has a pass criterion written before the run | cheap | docs/testing/o2-watched-run.md |
 | **O9a** | Model providers: design settings and key storage | A spec says where keys are kept (not config.json), which agents work with which providers, local ones included, and how a launch profile applies them | cheap | docs/superpowers/specs/model-providers-design.md |
 
 ## Owner queue
 
 - **O19-watch** (decision) A person picks up a real handoff brief and watches the successor claim it — Run it on its own, or as a step of the O2 watched run?
-- **O2-build** (decision) Choose the build the watched run exercises — Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch; Guided run against written criteria, or free use first?
 - **O11-trial** (decision) Owner uses the graph prototype once and says what to change — What should change? How is ready work handed to agents, and where does a person's gate show?; Does graph orchestration stay in this app or become a separate tool?
 - **O14-q** (decision) Project mode: answer the design's group B questions — Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)
-- **O8-q** (decision) Metrics and benchmarks: settle the questions they answer — Which questions should it answer?
-- **O10-q** (decision) Session hooks: choose which to build in — Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?
-- **S2** (decision) Swarm Handoff: say what remains beyond the skill form — The skill form exists and the engine form moved away; is anything left to build here?
-- **G-S3** (gate) Owner's go-ahead to sync repository documents through the claude.ai connector — Approve sending repository documents to a claude.ai project over the authenticated connector?
-- **S6E** (decision) Budget rule 6E: confirm cache-window pacing is done — tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?
-- **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?
-- **Certs** (decision) Obtain code-signing certificates and set the signing secrets — Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)
-- **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?
+- **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
+- **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -31,16 +25,15 @@
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2-build, O2f, O11-trial, O13c, O14-q, O17b, O18, O20, O21, N1, C7b, O4a, O5a, R-spec, O8-q, O9a, O10-q, S2, S3-conn, G-S3, S6E, S6B-ext, G-HB, Certs, G-history, P-gc
-- Wave 2: O2a, O14b, O22, G-O4, O5b, G-R, O8a, G-O9, O10, S3, S6B, HB-pub, History
-- Wave 3: O2b, O2d, O4b, R-build, O8b, O9b, HB-inst
-- Wave 4: O2c, O2e, O6b
-- Wave 5: G-release
-- Wave 6: P-release
+- Wave 1: O19-watch, O2a, O2f, O11-trial, O13c, O14-q, O17b, O18, O20, O21, N1, C7b, O4a, O5a, R-spec, O8a, O9a, O10, S3-conn, S6B-ext, G-HB, G-history
+- Wave 2: O2b, O2d, O14b, O22, G-O4, O5b, G-R, O8b, G-O9, S3, S6B, HB-pub, History
+- Wave 3: O2c, O2e, O4b, O6b, R-build, O9b, HB-inst, Certs, P-gc
+- Wave 4: G-release
+- Wave 5: P-release
 
 ## Critical path
 
-O2-build → O2a → O2b → O2c → G-release → P-release (weight 6; S=1, M=2, L=3)
+O2a → O2b → O2c → G-release → P-release (weight 6; S=1, M=2, L=3)
 
 ## Parallel conflicts
 
@@ -51,8 +44,7 @@ _None._
 ```mermaid
 flowchart LR
   O19_watch{{"O19-watch: A person picks up a real handoff brief and watches the successor claim it"}}:::ready
-  O2_build{{"O2-build: Choose the build the watched run exercises"}}:::ready
-  O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::blocked
+  O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::ready
   O2b{{"O2b: Watched smoke run on Windows (a person operates an installed build)"}}:::blocked
   O2c["O2c: Fix what the Windows watched run turns up"]:::blocked
   O2d{{"O2d: Watched smoke run on macOS and Linux"}}:::blocked
@@ -78,31 +70,27 @@ flowchart LR
   R_spec["R-spec: Remote Control: brainstorm and spec"]:::blocked
   G_R{{"G-R: Owner's go-ahead for the Remote Control design"}}:::blocked
   R_build["R-build: Remote Control: build it"]:::blocked
-  O8_q{{"O8-q: Metrics and benchmarks: settle the questions they answer"}}:::ready
   O8a["O8a: Metrics view over saved transcripts"]:::blocked
   O8b["O8b: Benchmark runner that asks before spending"]:::blocked
   O9a["O9a: Model providers: design settings and key storage"]:::ready
   G_O9{{"G-O9: Owner's go-ahead for provider key handling"}}:::blocked
   O9b["O9b: Model providers: build the settings"]:::blocked
-  O10_q{{"O10-q: Session hooks: choose which to build in"}}:::ready
   O10["O10: Build the chosen session hooks into the system"]:::blocked
-  S2{{"S2: Swarm Handoff: say what remains beyond the skill form"}}:::ready
   S3_conn["S3-conn: claude.ai connector reliably available"]:::ready
-  G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::ready
   S3["S3: Context offload Tier 2: project knowledge synced from the repo"]:::blocked
-  S6E{{"S6E: Budget rule 6E: confirm cache-window pacing is done"}}:::ready
   S6B_ext["S6B-ext: ContextCurator ships its API"]:::ready
   S6B["S6B: Budget rule 6B: integrate ContextCurator evict/pin"]:::blocked
   G_HB{{"G-HB: Owner's go-ahead to publish a session-state plugin release"}}:::ready
   HB_pub["HB-pub: Publish a session-state plugin release containing H1-H4"]:::blocked
   HB_inst["HB-inst: Reinstall the released plugin on the owner's machine"]:::blocked
-  Certs{{"Certs: Obtain code-signing certificates and set the signing secrets"}}:::ready
+  Certs{{"Certs: Obtain code-signing certificates and set the signing secrets"}}:::blocked
   G_release{{"G-release: Owner's go-ahead for the first public signed release"}}:::blocked
   P_release["P-release: Run the first signed cross-platform release"]:::blocked
   G_history{{"G-history: Owner's explicit go-ahead for the one-time history rewrite"}}:::ready
   History["History: One-time rewrite of the repository's git history"]:::blocked
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
+  O2_build{{"O2-build: Choose the build the watched run exercises"}}:::done
   O1["O1: First build of the session organizer"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
   C8["C8: Land OS notifications when a session needs the operator"]:::done
@@ -114,6 +102,9 @@ flowchart LR
   O12["O12: Chat view through adapters (Windows)"]:::done
   C7a["C7a: Plan-usage panel: find and specify the data source"]:::done
   O6a["O6a: Antigravity: find what session history it keeps and whether it can be read"]:::done
+  O8_q{{"O8-q: Metrics and benchmarks: settle the questions they answer"}}:::done
+  O10_q{{"O10-q: Session hooks: choose which to build in"}}:::done
+  G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
   O19 --> O19_watch
   O2_build --> O2a
@@ -202,6 +193,8 @@ flowchart LR
   S3 -.-> S6B
   G_HB --> HB_pub
   HB_pub --> HB_inst
+  O2b --> Certs
+  O2d --> Certs
   O2b --> G_release
   O2d --> G_release
   Certs --> G_release
@@ -215,7 +208,7 @@ flowchart LR
   O7 --> History
   C8 --> History
   P_rename --> History
-  History -.-> P_gc
+  History --> P_gc
   O7 -.-> P_rename
   C8 -.-> P_rename
   O1 --> C8
@@ -314,13 +307,13 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O2-build — Choose the build the watched run exercises
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#O2
-- **Open:** Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch; Guided run against written criteria, or free use first?
+- **Open:** Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch; Guided run against written criteria, or free use first?; Answered 2026-12-05: main, a guided run against criteria written first in O2a (decision 0009, proposed-applied).
 
 ### O2a — Re-run automated checks and the scripted run; write pass criteria
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · ready · size M
 - **Source:** ROADMAP.md#O2
 - **Depends on:**
   - O2-build (hard): the checks run against, and the criteria describe, that build
@@ -637,7 +630,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** ROADMAP.md#O4
 - **Depends on:**
   - O4a (hard): the approval is of that spec
-- **Open:** Approve the daemon design and its access control?
+- **Open:** Approve the daemon design and its access control?; Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008).
 
 ### O4b — Session daemon: build it
 
@@ -726,7 +719,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** ROADMAP.md#R
 - **Depends on:**
   - R-spec (hard): the approval is of that spec
-- **Open:** Approve remote access as specified?
+- **Open:** Approve remote access as specified?; Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008).
 
 ### R-build — Remote Control: build it
 
@@ -746,9 +739,9 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O8-q — Metrics and benchmarks: settle the questions they answer
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#O8
-- **Open:** Which questions should it answer?
+- **Open:** Which questions should it answer?; Answered 2026-12-05: cost and cache per session, as a narrow first view (decision 0009, proposed-applied).
 
 ### O8a — Metrics view over saved transcripts
 
@@ -794,7 +787,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** ROADMAP.md#O9
 - **Depends on:**
   - O9a (hard): the approval is of that design
-- **Open:** Approve the key storage design?
+- **Open:** Approve the key storage design?; Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008).
 
 ### O9b — Model providers: build the settings
 
@@ -812,9 +805,9 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O10-q — Session hooks: choose which to build in
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#O10
-- **Open:** Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?
+- **Open:** Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?; Answered 2026-12-05: report a failing hook only; build no new hooks yet (decision 0009, proposed-applied).
 
 ### O10 — Build the chosen session hooks into the system
 
@@ -835,21 +828,21 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### S2 — Swarm Handoff: say what remains beyond the skill form
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#2-swarm-handoff
-- **Open:** The skill form exists and the engine form moved away; is anything left to build here?
+- **Open:** The skill form exists and the engine form moved away; is anything left to build here?; Answered 2026-12-05: item 2 closed; nothing left here (decision 0009, proposed-applied).
 
 ### S3-conn — claude.ai connector reliably available
 
 - **Kind / status:** external · ready
 - **Source:** ROADMAP.md#3-dual-tier-context-offload
-- **Open:** What counts as reliable enough, and who checks?
+- **Open:** What counts as reliable enough, and who checks?; Answered 2026-12-05: one week with no failures, logged by an agent (decision 0009, proposed-applied). The test has not run.
 
 ### G-S3 — Owner's go-ahead to sync repository documents through the claude.ai connector
 
-- **Kind / status:** gate · ready
+- **Kind / status:** gate · done
 - **Source:** ROADMAP.md#3-dual-tier-context-offload
-- **Open:** Approve sending repository documents to a claude.ai project over the authenticated connector?
+- **Open:** Approve sending repository documents to a claude.ai project over the authenticated connector?; Answered 2026-12-05: approved; this public repository's documents, one way from git (decision 0009, proposed-applied).
 
 ### S3 — Context offload Tier 2: project knowledge synced from the repo
 
@@ -866,14 +859,15 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### S6E — Budget rule 6E: confirm cache-window pacing is done
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#6-proactive-budget-discipline
-- **Open:** tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?
+- **Open:** tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?; Answered 2026-12-05: done; tools/cache-countdown/PACING.md is the rule (decision 0009, proposed-applied).
 
 ### S6B-ext — ContextCurator ships its API
 
 - **Kind / status:** external · ready
 - **Source:** ROADMAP.md#6-proactive-budget-discipline
+- **Open:** Answered 2026-12-05: keep waiting; no work until the API ships (decision 0009, proposed-applied).
 
 ### S6B — Budget rule 6B: integrate ContextCurator evict/pin
 
@@ -891,7 +885,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 - **Kind / status:** gate · ready
 - **Source:** ROADMAP.md#hardening-backlog
-- **Open:** Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?
+- **Open:** Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
 
 ### HB-pub — Publish a session-state plugin release containing H1-H4
 
@@ -917,9 +911,12 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### Certs — Obtain code-signing certificates and set the signing secrets
 
-- **Kind / status:** decision · ready · #58
+- **Kind / status:** decision · blocked · #58
 - **Source:** ROADMAP.md#requires-your-attention
-- **Open:** Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)
+- **Depends on:**
+  - O2b (hard): owner ruling 2026-12-05 (decision 0007): buy the certificates after the watched smoke run passes
+  - O2d (hard): the same ruling: the smoke run covers macOS and Linux too
+- **Open:** Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task); Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).; Ready for the owner's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass.
 
 ### G-release — Owner's go-ahead for the first public signed release
 
@@ -931,7 +928,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - Certs (hard): there is nothing signed to approve without them
   - O2c (hard): the release needs O1 and D verified by O2: each Windows failure fixed or deferred by the owner
   - O2e (hard): the same for the macOS and Linux failures
-- **Open:** Release now, and at which version?
+- **Open:** Release now, and at which version?; Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, the owner names it.; Ready for the owner's go: tag the first public signed release, at the version the owner names.
 
 ### P-release — Run the first signed cross-platform release
 
@@ -952,7 +949,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 - **Kind / status:** gate · ready
 - **Source:** ROADMAP.md#requires-your-attention
-- **Open:** Run the rewrite at all, and after which branches close?
+- **Open:** Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
 
 ### History — One-time rewrite of the repository's git history
 
@@ -974,8 +971,8 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Kind / status:** decision · blocked · #52
 - **Source:** proposed
 - **Depends on:**
-  - History (soft): a rewrite leaves more unreachable objects; one request could cover both
-- **Open:** File the ticket now, or together with the history rewrite?
+  - History (hard): owner ruling 2026-12-05 (decision 0006): ask Support after the rewrite, in one request covering both
+- **Open:** File the ticket now, or together with the history rewrite?; Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.; Ready for the owner's go: send the GitHub Support request (draft it after the rewrite).
 
 ## Learned constraints
 

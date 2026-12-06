@@ -277,12 +277,13 @@
       "title": "Choose the build the watched run exercises",
       "kind": "decision",
       "source": "ROADMAP.md#O2",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner names the commit or branch the person will operate",
       "open": [
         "Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch",
-        "Guided run against written criteria, or free use first?"
+        "Guided run against written criteria, or free use first?",
+        "Answered 2026-12-05: main, a guided run against criteria written first in O2a (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1041,7 +1042,8 @@
       ],
       "done_when": "The owner approves the spec, including who may connect to a process that can type into sessions",
       "open": [
-        "Approve the daemon design and its access control?"
+        "Approve the daemon design and its access control?",
+        "Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008)."
       ]
     },
     {
@@ -1259,7 +1261,8 @@
       ],
       "done_when": "The owner approves the remote access and authentication design",
       "open": [
-        "Approve remote access as specified?"
+        "Approve remote access as specified?",
+        "Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008)."
       ]
     },
     {
@@ -1314,11 +1317,12 @@
       "title": "Metrics and benchmarks: settle the questions they answer",
       "kind": "decision",
       "source": "ROADMAP.md#O8",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner lists the questions the metrics and benchmarks must answer",
       "open": [
-        "Which questions should it answer?"
+        "Which questions should it answer?",
+        "Answered 2026-12-05: cost and cache per session, as a narrow first view (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1426,7 +1430,8 @@
       ],
       "done_when": "The owner approves where and how keys are stored",
       "open": [
-        "Approve the key storage design?"
+        "Approve the key storage design?",
+        "Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008)."
       ]
     },
     {
@@ -1472,11 +1477,12 @@
       "title": "Session hooks: choose which to build in",
       "kind": "decision",
       "source": "ROADMAP.md#O10",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner names the hooks still wanted and says whether the app reports a failing hook",
       "open": [
-        "Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?"
+        "Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?",
+        "Answered 2026-12-05: report a failing hook only; build no new hooks yet (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1538,11 +1544,12 @@
       "title": "Swarm Handoff: say what remains beyond the skill form",
       "kind": "decision",
       "source": "ROADMAP.md#2-swarm-handoff",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner closes item 2 or states its remaining done-when",
       "open": [
-        "The skill form exists and the engine form moved away; is anything left to build here?"
+        "The skill form exists and the engine form moved away; is anything left to build here?",
+        "Answered 2026-12-05: item 2 closed; nothing left here (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1554,7 +1561,8 @@
       "deps": [],
       "done_when": "The owner states a reliability test for the claude.ai connector from Claude Code and it passes",
       "open": [
-        "What counts as reliable enough, and who checks?"
+        "What counts as reliable enough, and who checks?",
+        "Answered 2026-12-05: one week with no failures, logged by an agent (decision 0009, proposed-applied). The test has not run."
       ]
     },
     {
@@ -1562,11 +1570,12 @@
       "title": "Owner's go-ahead to sync repository documents through the claude.ai connector",
       "kind": "gate",
       "source": "ROADMAP.md#3-dual-tier-context-offload",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner approves which documents are sent and how the connector is authenticated",
       "open": [
-        "Approve sending repository documents to a claude.ai project over the authenticated connector?"
+        "Approve sending repository documents to a claude.ai project over the authenticated connector?",
+        "Answered 2026-12-05: approved; this public repository's documents, one way from git (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1605,11 +1614,12 @@
       "title": "Budget rule 6E: confirm cache-window pacing is done",
       "kind": "decision",
       "source": "ROADMAP.md#6-proactive-budget-discipline",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner marks 6E done or states what remains",
       "open": [
-        "tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?"
+        "tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?",
+        "Answered 2026-12-05: done; tools/cache-countdown/PACING.md is the rule (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1619,7 +1629,10 @@
       "source": "ROADMAP.md#6-proactive-budget-discipline",
       "status": "todo",
       "deps": [],
-      "done_when": "A released ContextCurator API offering evict and pin exists"
+      "done_when": "A released ContextCurator API offering evict and pin exists",
+      "open": [
+        "Answered 2026-12-05: keep waiting; no work until the API ships (decision 0009, proposed-applied)."
+      ]
     },
     {
       "id": "S6B",
@@ -1657,7 +1670,9 @@
       "deps": [],
       "done_when": "The owner says to release, and names the version",
       "open": [
-        "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?"
+        "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?",
+        "Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).",
+        "Ready for the owner's go: publish session-state plugin 0.2.0."
       ]
     },
     {
@@ -1709,11 +1724,24 @@
       "kind": "decision",
       "source": "ROADMAP.md#requires-your-attention",
       "status": "todo",
-      "deps": [],
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": true,
+          "why": "owner ruling 2026-12-05 (decision 0007): buy the certificates after the watched smoke run passes"
+        },
+        {
+          "on": "O2d",
+          "hard": true,
+          "why": "the same ruling: the smoke run covers macOS and Linux too"
+        }
+      ],
       "issue": 58,
       "done_when": "Apple Developer ID and Windows Authenticode credentials exist and are set under the secret names in docs/release/signing-and-updates.md",
       "open": [
-        "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)"
+        "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)",
+        "Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).",
+        "Ready for the owner's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass."
       ]
     },
     {
@@ -1752,7 +1780,9 @@
       "issue": 58,
       "done_when": "The owner says to tag the first release",
       "open": [
-        "Release now, and at which version?"
+        "Release now, and at which version?",
+        "Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, the owner names it.",
+        "Ready for the owner's go: tag the first public signed release, at the version the owner names."
       ]
     },
     {
@@ -1806,7 +1836,9 @@
       "deps": [],
       "done_when": "The owner explicitly says to rewrite, with no other branches open, and states what is to be removed and how to check that it is gone",
       "open": [
-        "Run the rewrite at all, and after which branches close?"
+        "Run the rewrite at all, and after which branches close?",
+        "Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.",
+        "Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open)."
       ]
     },
     {
@@ -1857,14 +1889,16 @@
       "deps": [
         {
           "on": "History",
-          "hard": false,
-          "why": "a rewrite leaves more unreachable objects; one request could cover both"
+          "hard": true,
+          "why": "owner ruling 2026-12-05 (decision 0006): ask Support after the rewrite, in one request covering both"
         }
       ],
       "issue": 52,
       "done_when": "The support ticket is answered and the objects named in #52 are no longer served",
       "open": [
-        "File the ticket now, or together with the history rewrite?"
+        "File the ticket now, or together with the history rewrite?",
+        "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.",
+        "Ready for the owner's go: send the GitHub Support request (draft it after the rewrite)."
       ]
     }
   ]
