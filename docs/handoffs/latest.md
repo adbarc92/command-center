@@ -55,10 +55,10 @@ ruling with `tracking-decision-history`.
    8. **Added 2026-12-06:** O5a's eight questions at the end of
       [`external-source-design.md`](../superpowers/specs/external-source-design.md); G-O9 on #137 (O9a, ten
       questions) and G-O4 on #138 (O4a, seven questions). The owner merges #137 and #138 (security designs).
-   10. **Added later 2026-12-06:** G-R on #140 (R-spec, 12 questions; the owner merges it); O8a's 4 questions
+   9. **Added later 2026-12-06:** G-R on #140 (R-spec, 12 questions; the owner merges it); O8a's 4 questions
       in #141's description; #142 (ablation prune, opened outside the fan-out) needs a review and merge; the
       automation proposals in [`runs/2026-12-06-fanout.md`](../runs/2026-12-06-fanout.md).
-   9. **O2b, the watched run:** the six questions at the end of
+   10. **O2b, the watched run:** the six questions at the end of
       [`o2-watched-run.md`](../testing/o2-watched-run.md), then the owner runs it (P1 rebuilds the daily copy).
 2. **Rebuild the daily copy** once the owner has quit Vantage (the script refuses while it runs):
    `pwsh $env:LOCALAPPDATA\Vantage-daily\vantage-daily.ps1 build -Source <a worktree of main>`.
