@@ -51,7 +51,7 @@ It does not decide what work runs" (`docs/command-center-vision.md`).
 - **Sources.** `SessionSource` (`src-tauri/src/sessions.rs:257-273`) has one implementation,
   `ClaudeCodeSource` (`:280-288`); transcript and agent reads go to `only_source()`, hard-coded to
   `claude-code` (`:301-309`). A listed session is a `SessionSummary` built from a transcript (`:146-165`;
-  the UI's copy `src/lib/sessions/types.ts:63-90`); `SourceId` is a plain string (`types.ts:36-37`).
+  the UI's copy `src/lib/sessions/types.ts:63-90`); `SourceId` is a plain string (`types.ts:37-38`).
 - **Polling.** The UI scans sessions every 3 s (`store.svelte.ts:130`, `:1269`) and merges by `source` +
   `storeKey` + id (`:1293`); handoff briefs are scanned on a 30 s clock of their own (`:134`, `:2094`).
 - **Status** is derived: from the agent's live process files where they exist (`src-tauri/src/live.rs:1-13`),
@@ -66,7 +66,7 @@ It does not decide what work runs" (`docs/command-center-vision.md`).
   (`src-tauri/src/reach.rs:1-7`, `walk` at `:80`), because Windows connects to a share as soon as a path on it
   is read and hands it the operator's credentials. The store keeps folders on other computers out of its own
   scans unless the operator chose them (`networkHost` and `#allowedHosts`, `store.svelte.ts:2056-2070`), and
-  out of chats (`:1131`). Links open only as http, https or mailto (`external.rs:15`, command at `:44`).
+  out of chats (`:1130`). Links open only as http, https or mailto (`external.rs:15`, command at `:44`).
 - **Config.** `config.json` is written atomically and keeps fields an older build does not know
   (`config.rs:1-12`, `:46-48`); `config_set` saves whatever `AppConfig` the page sends (`:274-284`). The
   native pickers run in Rust (`pick_folder`, `:286-292`; `tauri-plugin-dialog`, `Cargo.toml:35`).
