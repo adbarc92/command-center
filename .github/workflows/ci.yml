@@ -282,5 +282,5 @@ jobs:
       - name: Lint proposed specs for owner questions
         run: node tools/owner-inbox.mjs lint
 
-      - name: Run owner-inbox tests
-        run: node --test tools/owner-inbox.test.mjs
+      - name: Run owner-inbox and ledger tests
+        run: node --test tools/owner-inbox.test.mjs tools/ledger.test.mjs
