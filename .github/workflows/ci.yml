@@ -226,3 +226,24 @@ jobs:
             cockpit/ui/src-tauri/target/release/bundle/**/*.app
             cockpit/ui/src-tauri/target/release/bundle/**/*.msi
             cockpit/ui/src-tauri/target/release/bundle/**/*.exe
+
+  # ---------------------------------------------------------------------------
+  # Owner inbox: every proposed spec must end with owner questions the
+  # tools/owner-inbox.mjs parser can read. Node only, a few seconds.
+  # ---------------------------------------------------------------------------
+  owner-inbox:
+    name: owner-inbox lint + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Lint proposed specs for owner questions
+        run: node tools/owner-inbox.mjs lint
+
+      - name: Run owner-inbox and ledger tests
+        run: node --test tools/owner-inbox.test.mjs tools/ledger.test.mjs

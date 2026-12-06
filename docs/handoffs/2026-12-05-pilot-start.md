@@ -13,7 +13,7 @@ Run the project-mode pilot: orchestrate O11b, O11c and a steering/fork probe thr
 - **Done:** worktree D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view
 - **Done:** npm test 2269/2269
 - **Done:** hidden-tested
-- **Done:** not pushed). Design draft + decision 0005 + roadmap O20-O22 + STATUS in PR #108 (branch docs/project-mode-design). Global rule changed in C:/Users/barclay/repos/claude-kit/AGENTS.global.md (uncommitted
+- **Done:** not pushed). Design draft + decision 0005 + roadmap O20-O22 + STATUS in PR #108 (branch docs/project-mode-design). Global rule changed in ~/repos/claude-kit/AGENTS.global.md (uncommitted
 - **Done:** that repo is on feat/cross-provider-agent-kit with an unrelated dirty bin/repo-state.mjs).
 - **Working tree:** 2 modified/untracked path(s)
 
