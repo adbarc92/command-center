@@ -10,6 +10,11 @@ Status: decided 2026-12-06 (the rule, in the owner's words below). The gates and
 Prose that a check replaced is cut from the worker brief. The prose left was put through the
 instruction-ablation eval; all of it earned its place, and the two failure modes the eval saw became gates.
 
+`tools/lane.mjs` turns the pre-push hook on in the lane's worktree only (`git config --worktree`), so the
+main checkout keeps its own hooks. The hook runs the CI guards plus `cargo fmt --check` (clippy stays in
+CI; no cargo on PATH is a warning). K8 files (work graph, STATUS, ROADMAP, handoffs) pass in CI with the
+PR label `coordinator`, and on a local push with `VANTAGE_COORDINATOR=1 git push`.
+
 **Open questions:**
 
 1. CI cannot read `workgraph.mjs` (private claudekit repository; K4 forbids copying it here). Add a

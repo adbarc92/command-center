@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,7 +34,19 @@ test('parallel lanes all get their own worktree and scratch folder', async () =>
     assert.ok(fs.existsSync(path.join(top, 'wt', n, '.git')));
     assert.ok(fs.existsSync(path.join(top, 'scratch', n)));
   }
-  assert.equal(execFileSync('git', ['config', 'core.hooksPath'], { cwd: dir, encoding: 'utf8' }).trim(), '.githooks');
+  // The hook is on in each lane's worktree only; the main checkout is untouched.
+  assert.equal(execFileSync('git', ['config', 'core.hooksPath'], { cwd: path.join(top, 'wt', 'a'), encoding: 'utf8' }).trim(), '.githooks');
+  assert.throws(() => execFileSync('git', ['config', 'core.hooksPath'], { cwd: dir, stdio: 'pipe' }));
+});
+
+test('a lock left by a process that has exited is stale and is taken over', async () => {
+  const { dir, lane } = setup();
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(path.join(dir, '.git', 'lane.lock'), String(dead));
+  const t = Date.now();
+  const r = await lane('s', 'feat/s');
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(Date.now() - t < 20000);
 });
 
 test('a lane name already in use is refused, so scratch folders are never shared', async () => {

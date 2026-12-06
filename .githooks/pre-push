@@ -1,7 +1,8 @@
 #!/bin/sh
-# The CI agent guards (.github/workflows/agent-guards.yml) before the push leaves, plus cargo fmt and
-# clippy when .rs files changed and the work-graph check when docs/work-graph.* changed.
-# tools/lane.mjs turns this on (core.hooksPath=.githooks). A coordinator sets VANTAGE_COORDINATOR=1.
+# The CI agent guards (.github/workflows/agent-guards.yml) before the push leaves, plus cargo fmt
+# --check when .rs files changed (clippy stays in CI) and the work-graph check when
+# docs/work-graph.* changed. tools/lane.mjs turns this on for the lane's worktree only
+# (git config --worktree core.hooksPath .githooks). A coordinator sets VANTAGE_COORDINATOR=1.
 set --
 [ -n "$VANTAGE_COORDINATOR" ] && set -- --coordinator
 exec node tools/agent-guards.mjs --rust --workgraph "$@"

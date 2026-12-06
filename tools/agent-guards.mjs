@@ -5,15 +5,17 @@
 //   node tools/agent-guards.mjs [--base <ref>] [--coordinator] [--rust] [--workgraph <workgraph.mjs>]
 //
 //   always       citations   path:line in docs/superpowers/specs/ names a tracked file, range within it
-//                private     no home paths (C:\Users\<name>, /Users/<name>, /home/<name>) and no
-//                            author name or email from git history in added lines
+//                private     no home paths (C:\Users\<name>, /Users/<name>, /home/<name>, the
+//                            C--Users-<name>- slug, %5CUsers%5C<name>) and no author full name,
+//                            surname or email from git history in added lines
 //                spec-status a spec added on the branch says "proposed" in its status line, cites
 //                            code as path:line and has a numbered list of owner questions that
 //                            each recommend an option; a changed spec has a known state
 //                k8          docs/work-graph.*, docs/STATUS.md, docs/ROADMAP.md, docs/handoffs/
 //                            change only with --coordinator (CI: the PR carries the label
 //                            "coordinator")
-//   --rust       when .rs files changed: cargo fmt --check and clippy -D warnings, as CI does
+//   --rust       when .rs files changed: cargo fmt --check (clippy stays in CI); skipped with a
+//                warning when cargo is not on PATH
 //   --workgraph  when docs/work-graph.* changed: workgraph check, and render must equal the
 //                committed docs/work-graph.md
 //
@@ -83,6 +85,8 @@ export function checkCitations(cwd, { added }, tracked) {
         const end = b ? Number(b) : start;
         const c = cited.replace(/^\.\//, '');
         const candidates = tracked.filter((t) => t === c || t.endsWith('/' + c));
+        // host:port (api.github.com:443): one segment, no slash, and no tracked file of that name.
+        if (!c.includes('/') && candidates.length === 0) continue;
         const where = `${file}:${n}`;
         if (candidates.length === 0) errors.push(`${where}: cites ${whole} but no tracked file is named ${c}`);
         else if (start < 1 || end < start) errors.push(`${where}: cites ${whole}: bad line range`);
@@ -102,14 +106,16 @@ export function identities(cwd) {
     const v = s.trim();
     if (!v || /noreply|\[bot\]/i.test(v)) continue;
     if (v.includes('@')) out.add(v);
-    // A one-word name is a login, public in every repository URL. Of a full name, each part counts
-    // too, so "<First> chose it" is caught.
-    else if (v.includes(' ')) for (const p of [v, ...v.split(/\s+/)]) if (p.length >= 4) out.add(p);
+    // A one-word name is a login, public in every repository URL. Of a full name the surname counts
+    // too; a first name alone is fine (older records quote the owner by it).
+    else if (v.includes(' ')) for (const p of [v, v.split(/\s+/).pop()]) if (p.length >= 4) out.add(p);
   }
   return [...out];
 }
 
-const HOME = /(?:[\\/]+Users[\\/]+|\/home\/)([^\\/\s'"`<>()[\]{},;:|]+)/gi;
+// Case-sensitive, so github.com/users/<x> and /users/42 pass. Also the C--Users-<name>- slug and
+// the URL-encoded %5CUsers%5C<name>.
+const HOME = /(?:[\\/]+Users[\\/]+|\/home\/|%5[Cc]Users%5[Cc])([^\\/\s'"`<>()[\]{},;:|%]+)|\b[A-Za-z]--Users-([^\\/\s'"`<>()[\]{},;:|%-]+)/g;
 
 export function checkPrivate(cwd, { added }, ids) {
   const errors = [];
@@ -118,7 +124,7 @@ export function checkPrivate(cwd, { added }, ids) {
     const identityOk = IDENTITY_OK.some((r) => r.test(file));
     for (const { n, text } of rows) {
       for (const m of text.matchAll(HOME)) {
-        const user = m[1];
+        const user = m[1] ?? m[2];
         if (GENERIC_USERS.has(user.toLowerCase()) || /^[<%$]/.test(user)) continue;
         errors.push(`${file}:${n}: home path names a user ("${m[0].replace(/[\\/]+/g, '/')}"): write <name> or a path relative to the repo`);
       }
@@ -171,21 +177,23 @@ export function checkNewSpecBody(file, text) {
 export function checkCoordinatorOnly({ status }) {
   return [...status.keys()]
     .filter((f) => COORDINATOR_ONLY.some((r) => r.test(f)))
-    .map((f) => `${f}: only the coordinator edits this (K8); drop the change or put the PR label "coordinator" on a coordinator PR`);
+    .map((f) => `${f}: only the coordinator edits this (K8); drop the change, or on a coordinator PR put the label "coordinator" (local push: VANTAGE_COORDINATOR=1 git push)`);
 }
 
-function run(cmd, args, cwd) {
-  const r = spawnSync(cmd, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+function run(cmd, args, cwd, stdio = 'inherit') {
+  const r = spawnSync(cmd, args, { cwd, stdio, shell: process.platform === 'win32' });
   return r.status === 0;
 }
 
-export function checkRust(cwd, { status }) {
+// Only the fast fmt check; clippy is a full build and stays in CI.
+export function checkRust(cwd, { status }, { cargo = 'cargo', runner = run } = {}) {
   if (![...status.keys()].some((f) => f.endsWith('.rs'))) return [];
-  const crate = path.join(cwd, 'cockpit/ui/src-tauri');
-  const errors = [];
-  if (!run('cargo', ['fmt', '--all', '--', '--check'], crate)) errors.push('cargo fmt --check failed: run cargo fmt in cockpit/ui/src-tauri');
-  else if (!run('cargo', ['clippy', '--all-targets', '--', '-D', 'warnings'], crate)) errors.push('cargo clippy -D warnings failed');
-  return errors;
+  if (!runner(cargo, ['--version'], cwd, 'ignore')) {
+    console.log('WARN cargo is not on PATH: cargo fmt --check skipped (CI runs it)');
+    return [];
+  }
+  if (runner(cargo, ['fmt', '--all', '--', '--check'], path.join(cwd, 'cockpit/ui/src-tauri'))) return [];
+  return ['cargo fmt --check failed: run cargo fmt in cockpit/ui/src-tauri'];
 }
 
 export function checkWorkgraph(cwd, { status }, workgraph) {

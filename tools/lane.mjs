@@ -6,7 +6,8 @@
 // Under a lock in the repository's git dir: makes the worktree <repo>-wt/<lane> on a new branch
 // from the base, and the lane's own scratch folder <tmp>/vantage-lanes/<lane>/. Refuses a lane
 // whose worktree or scratch folder exists, so no two lanes share either. Points core.hooksPath at
-// .githooks so the pre-push guards run. Prints the paths as JSON.
+// .githooks in the new worktree's own config (extensions.worktreeConfig), so the pre-push guards
+// run there and the main checkout is untouched. Prints the paths as JSON.
 // LANE_WT_ROOT and LANE_SCRATCH_ROOT override the two parent folders.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +18,15 @@ import { fileURLToPath } from 'node:url';
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+
 function withLock(lockPath, fn, timeoutMs = 120000) {
   const until = Date.now() + timeoutMs;
   for (;;) {
@@ -24,7 +34,17 @@ function withLock(lockPath, fn, timeoutMs = 120000) {
       fs.writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
       break;
     } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      // EPERM: Windows, while another process is deleting the lock.
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
+      let holder = 0;
+      try {
+        holder = Number(fs.readFileSync(lockPath, 'utf8'));
+      } catch {}
+      // A lock whose process has exited is stale.
+      if (holder > 0 && !alive(holder)) {
+        fs.rmSync(lockPath, { force: true });
+        continue;
+      }
       if (Date.now() > until) throw new Error(`lock held too long: ${lockPath} (delete it if no lane is being made)`);
       sleep(200);
     }
@@ -49,7 +69,8 @@ export function newLane(cwd, lane, branch, base = 'origin/main') {
     fs.mkdirSync(wtRoot, { recursive: true });
     git(mainRoot, 'worktree', 'add', '-q', '-b', branch, worktree, base);
     fs.mkdirSync(scratch, { recursive: true });
-    git(mainRoot, 'config', 'core.hooksPath', '.githooks');
+    git(mainRoot, 'config', 'extensions.worktreeConfig', 'true');
+    git(worktree, 'config', '--worktree', 'core.hooksPath', '.githooks');
     return { lane, branch, base, worktree, scratch };
   });
 }

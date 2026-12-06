@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { main } from './agent-guards.mjs';
+import { checkRust, main } from './agent-guards.mjs';
 
 function repo(files = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guards-'));
@@ -136,4 +136,73 @@ test('work graph: check must be green and the committed view must equal a fresh 
   assert.match(second.out, /differs from what workgraph render writes/);
   r.commit({ 'docs/work-graph.md': 'view\n' });
   assert.equal(guard(r.dir, '--coordinator', '--workgraph', wg).code, 0);
+});
+
+test('host:port is not a citation; a cite to a file deleted on the branch is red unless the citing doc goes too', () => {
+  const r = repo({ base: { 'src/gone.ts': 'x\n', 'docs/superpowers/specs/dying.md': '# D\n\n**Status:** built.\n' } });
+  fs.rmSync(path.join(r.dir, 'src/gone.ts'));
+  fs.rmSync(path.join(r.dir, 'docs/superpowers/specs/dying.md'));
+  r.commit({ 'docs/superpowers/specs/new.md': spec('proposed', 'Calls `api.github.com:443`; see `src/a.ts:2` and `src/gone.ts:1`.') });
+  const { code, out } = guard(r.dir);
+  assert.equal(code, 1);
+  assert.doesNotMatch(out, /api\.github/);
+  assert.doesNotMatch(out, /dying\.md/);
+  assert.match(out, /new\.md:\d+: cites src\/gone\.ts:1 but no tracked file/);
+});
+
+test('home path forms: drive is case-sensitive, slug and URL-encoded forms are red', () => {
+  const r = repo();
+  r.commit({
+    'docs/paths.md': [
+      `Slug ${['C-', 'Users', 'pquill', '-claude'].join('-')}.`,
+      `Encoded file:///C:${['', 'Users', 'pquill', 'x'].join('%5C')}.`,
+      `Fine: github.com/users/pquill and /users/42 and ${'c:'}/users/pquill.`,
+    ].join('\n'),
+  });
+  const { out } = guard(r.dir);
+  assert.match(out, /paths\.md:1: home path/);
+  assert.match(out, /paths\.md:2: home path/);
+  assert.doesNotMatch(out, /paths\.md:3/);
+});
+
+test('a first name alone passes; the surname is red', () => {
+  const r = repo();
+  execFileSync('git', ['config', 'user.name', 'Robin Quillon'], { cwd: r.dir });
+  r.commit({ 'docs/who.md': `${'Robin'} approved it.\nAsk ${'Quillon'}.\n` });
+  const { out } = guard(r.dir);
+  assert.doesNotMatch(out, /who\.md:1/);
+  assert.match(out, /who\.md:2: names a commit author/);
+});
+
+test('K8 failure tells a local coordinator push to set VANTAGE_COORDINATOR=1', () => {
+  const r = repo({ base: { 'docs/STATUS.md': 's\n' } });
+  r.commit({ 'docs/STATUS.md': 't\n' });
+  assert.match(guard(r.dir).out, /VANTAGE_COORDINATOR=1/);
+});
+
+test('rust: only cargo fmt --check runs; no cargo on PATH warns and passes', () => {
+  const ch = { status: new Map([['src/x.rs', 'M']]) };
+  const calls = [];
+  const runner = (cmd, args) => (calls.push(args.join(' ')), true);
+  assert.deepEqual(checkRust('.', ch, { runner }), []);
+  assert.deepEqual(calls, ['--version', 'fmt --all -- --check']);
+  const log = console.log;
+  const lines = [];
+  console.log = (s) => lines.push(s);
+  try {
+    assert.deepEqual(checkRust('.', ch, { cargo: 'no-such-cargo-zz' }), []);
+  } finally {
+    console.log = log;
+  }
+  assert.match(lines.join('\n'), /WARN cargo is not on PATH/);
+  assert.deepEqual(checkRust('.', ch, { runner: (c, a) => a[0] === '--version' }), ['cargo fmt --check failed: run cargo fmt in cockpit/ui/src-tauri']);
+});
+
+test('workflow: a missing CLAUDEKIT_TOKEN warns and skips; both skips write the job summary', () => {
+  const wf = fs.readFileSync(new URL('../.github/workflows/agent-guards.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(wf, /::error::/);
+  assert.match(wf, /::warning::.*CLAUDEKIT_TOKEN/);
+  assert.match(wf, /work-graph check skipped: no CLAUDEKIT_TOKEN secret" >> "\$GITHUB_STEP_SUMMARY"/);
+  assert.match(wf, /work-graph check skipped: docs\/work-graph\.\* did not change" >> "\$GITHUB_STEP_SUMMARY"/);
+  assert.doesNotMatch(wf, /exit 1/);
 });
