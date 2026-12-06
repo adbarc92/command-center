@@ -1,3 +1,14 @@
+---
+type: handoff
+status: open
+session: n/a
+claimed_by:
+repo: adbarc92/command-center
+branch: main
+goal: "After the project-mode pilot: the owner's C5 ruling, the graph-view trial, then a new app icon"
+updated: 2026-12-05
+---
+
 # Handoff — After the project-mode pilot: the owner's C5 ruling, then the graph-view trial
 
 **Written:** 2026-12-05  ·  **Branch:** `docs/app-icon-handoff`  ·  **Session:** `n/a`
