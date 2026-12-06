@@ -1,54 +1,52 @@
-# Handoff — Run the project-mode pilot: refresh the work graph, then O11b and O11c stacked with a steering/fork probe beside them
+# Handoff — After the project-mode pilot: the owner's C5 ruling, then the graph-view trial
 
-**Written:** 2026-12-05T21:45Z  ·  **Branch:** `docs/handoff-pilot-ready`  ·  **Session:** `n/a`
+**Written:** 2026-12-05  ·  **Branch:** `docs/pilot-results`  ·  **Session:** `n/a`
 
 ## Goal
-Run the project-mode pilot through the work graph, with automated review by undo tier and agent merges,
-logging the measures. Headline number: changes merged per owner interruption.
-Design: [`docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](../superpowers/specs/2026-12-05-project-mode-orchestration-design.md)
-(sections "Automated review" and "Open questions" A1-A5).
+Use what the pilot built. The owner rules on how a graph node names its session (design C5) and tries the
+graph view (O11-trial). Then plan the next run (groups B and C of the design) from the run log.
 
 ## State
-- **Done (all on `main`, each after CI green and one fresh-context reviewer; each had one blocking finding, fixed and passed in round 2):**
-  - #108 project-mode design, decision 0005, roadmap O20-O22 → `87404af`
-  - #106 work-graph gap patches, graph file format ruling → `f6181b6`
-  - #110 archive as in Copilot, amber only for the cache warning → `0d68d94` (hidden-desktop tested in all 7 palettes, dark and light)
-  - #109 O11a graph parser and node states → `d0b6615`
-- **Run log (outside git, A4):** `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md`. Owner interruptions so far: 0.
-- **Working tree:** clean. Merged worktrees left to prune: `vantage-wt/graph-parser`, `vantage-wt/graph-gaps`,
-  `vantage-wt/project-mode-design`, `D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view`.
+- **Done (all on `main`, merged by agents after CI and automated review):** #112 graph refresh (`fad7a80`),
+  #113 O13a steering/fork probe (`4963f7d`), #114 O11b graph pane (`2154b17`), #115 O11c select a node to open
+  its session (`b7c54cc`); earlier the same day #108, #106, #110, #109, #111.
+- **Run log:** [`docs/runs/2026-12-05-project-mode-pilot.md`](../runs/2026-12-05-project-mode-pilot.md).
+  Headline: 9 merged for 3 owner interruptions; the pilot nodes needed none.
+- **Working tree:** clean. Worktrees to prune (all merged): `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/`
+  `graph-parser`, `graph-gaps`, `project-mode-design`, `handoff`, `graph-refresh`, `o13a`, `o11b`, `o11c`,
+  `o11c-fix`; `C:/Users/barclay/repos/claude-kit-wt/agents-push-and-merge`; on D: (unavailable at the end of
+  the session) the old `command-center-wt/*`.
 
 ## Successor autonomy
-autonomous
+autonomous for merges under decision 0005; C5 needs the owner's word.
 
 ## Successor next action
-1. **Refresh `docs/work-graph.json` from `main`** (A5, work-graph skill): mark O11a and PR104 done; add the
-   steering/fork probe node (writes `cockpit/ui/agent-host/src/probe/`; verify: probe cases pass on SDK
-   0.3.336, confirming `priority`, `forkSession`, `shouldQuery:false`); change O11b/O11c `done_when` from
-   "the sample graph" to `docs/work-graph.json` (decision 0001-graph-view); drop the G-O7/K6 text saying
-   push and merge happen only on the owner's word. Check with the **real path**:
-   `node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs check docs/work-graph.json`
-   (through the `~/.claude/skills` symlink it prints nothing and exits 0). PR, one reviewer, merge.
-2. **Pilot:** O11b then O11c stacked, probe in parallel; worktrees in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/<node>`.
-   O11b and O11c are `undo: wide`: three separate fresh-context reviewers (one of them Gemini 4 Neon through
-   `agy`, see open questions) and a revert tested on a scratch branch, then agent merge. Probe: cheap tier. Log each node.
-3. Report the headline number.
-4. Rebuild the owner's daily copy (`scripts/vantage-daily.ps1`) only after they quit it.
+1. Ask the owner about C5: a node names its session with an optional `session` field (a session id),
+   built in O11c and recorded as *proposed* in the design. Record the answer on decision
+   0001-graph-view-three-pane-layout with `tracking-decision-history`.
+2. For O11-trial, tell the owner that a node needs a `session` field before selecting it opens anything
+   (agents never edit `docs/work-graph.json`, K8).
+3. Rebuild the owner's daily copy (`scripts/vantage-daily.ps1`) only after they quit it; check D: is back first.
 
-**Mechanics learned:** no force-push (owner, 2026-12-05; decision 0005), so update a pushed branch by
-merging `origin/main`, not rebasing. Branch protection no longer requires PRs up to date with `main` (turned off 2026-12-05). The chat-view worktree belongs to a separate
-clone (`D:/MajorProjects/INFRASTRUCTURE/command-center`); fetch there separately. `repo-state wrap`
-splits list items on `;` and `, `, so write long items by hand.
+**How the pilot ran (reuse it):** workers in `vantage-wt/<node>` worktrees from `origin/main`, opening PRs
+and never merging; reviews by tier (cheap: one fresh Claude reviewer; wide: spec and correctness Claude
+reviewers plus Gemini 4 Neon); revert tested on a detached scratch worktree; hidden-desktop GUI test with
+the tooling in `C:/Users/barclay/AppData/Local/Temp/claude/s/264997064851/scratchpad/hidden-smoke/`.
+Neon: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 900s` from the worktree;
+the prompt must say to use only file-reading tools (headless mode refuses shell tools), and give it the diff
+as a file. Merge by merging `main` in, never force-push; strict up-to-date checks are off.
 
 ## Live decisions (settled)
-- Agents commit, push and merge after CI and automated review; hard-to-undo or security-sensitive changes wait for the owner (decision 0005).
-- Group A answered: A1 graph-view set; A3 allowlist and sibling `vantage-wt` worktrees; A4 one run log outside git (on decision 0001-graph-view); A5 refresh the graph first.
-- Graph file format is the existing `work-graph.json` schema (decision 0001-graph-view).
-- Cache warning is amber, the only amber (decision 0004). Archive: auto-unarchive kept, cap 1000 (decision 0003).
+- Decision 0005: agents push and merge after CI and automated review; no force-push; strict checks off;
+  the cross-family reviewer is Gemini 4 Neon through `agy`.
+- Graph file format: the existing `work-graph.json` schema (decision 0001-graph-view).
 
 ## Open questions (unresolved)
-- Groups B (before the first overnight run) and C of the design doc.
-- (resolved) Cross-family reviewer: Gemini 4 Neon via the Antigravity CLI, installed and tried: `agy -p "<review prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s` from the node's worktree (plan mode reads, does not edit). Decision 0005.
-- adbarc92/claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
-- Fix the work-graph skill's symlink no-op in claude-kit?
-- Review advisories left: #110 per-tick `standing()` over up to 1000 archived ids, Archived fold not virtualised, idle live rows lack an Archive button; two decision files numbered 0001.
+- C5: the node-to-session link (proposed: optional `session` field).
+- Groups B (before the first overnight run) and C of the design.
+- claudekit#54 (the global push-and-merge rule) waits for the owner to merge.
+- Review advisories not fixed: on #114, no floor on the conversation's width with both side panes wide, the
+  old graph stays on screen while a new one loads, a folder outside a repo searches up to the drive root, and
+  focus is lost on fold/open; on #113, the probe's `later` verdict does not check the first reply and there is
+  no `try/finally` close; on #110, per-tick `standing()` over up to 1000 archived ids.
+- The work-graph skill's symlink no-op in claude-kit.

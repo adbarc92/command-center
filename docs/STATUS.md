@@ -17,18 +17,26 @@ are frozen history). The front-matter above was read by the Projects board, whic
 ## State summary
 
 - **Updated:** 2026-12-05
-- **Branch:** `docs/handoff-pilot-ready`
-- **Focus:** Run the project-mode pilot (O11b then O11c, a steering/fork probe beside them) with automated review and agent merges
+- **Branch:** `docs/pilot-results`
+- **Focus:** The project-mode pilot ran: O13a, O11b and O11c merged by agents after automated review
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main today:** #108 project-mode design and decision 0005; #106 graph file format ruling; #110 archive as in Copilot and amber only for the cache warning; #109 O11a graph parser. Open: #111 (this STATUS and handoff).
-- **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52).
+- **On main today:** #108 project-mode design and decision 0005; #106 graph file format; #110 archive as in Copilot and amber cache warning; #109 O11a graph parser; #111 STATUS and handoff; #112 work-graph refresh; #113 O13a steering/fork probe; #114 O11b graph pane; #115 O11c select a node to open its session. Open: this PR.
+- **Pilot result:** 9 PRs merged by agents for 3 owner interruptions (3 per interruption); the 3 pilot nodes needed none. Run log: [`runs/2026-12-05-project-mode-pilot.md`](runs/2026-12-05-project-mode-pilot.md).
+- **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52); review advisories on #114/#115 (no floor on the conversation's width; old graph shown while a new one loads; a non-repo folder searches up to the drive root; focus lost on fold/open).
 - **Next steps:**
-  1. Refresh `docs/work-graph.json` from main (A5): O11a and PR104 done, add the probe node, O11b/O11c read `docs/work-graph.json`.
-  2. Run the pilot per the handoff; log it in `E:/MajorProjects/INFRASTRUCTURE/vantage-wt/pilot-run-log.md`.
-  3. Rebuild the owner's daily copy only after they quit it.
-- **Open questions:** see the handoff (groups B and C of the design; claudekit#54 waits for the owner).
+  1. The owner decides design C5: how a graph node names its session (proposed: an optional `session` field).
+  2. O11-trial: the owner uses the graph view once. For selecting a node to open anything, a node needs a `session` field.
+  3. Rebuild the owner's daily copy once they quit it (D: was unavailable at the end of this session).
+- **Open questions:** C5 above; groups B and C of the design; claudekit#54 waits for the owner.
 
 ## Session log
+
+### 2026-12-05 — The project-mode pilot ran
+- **Branch:** `docs/pilot-results`
+- Graph refreshed from main (#112). O13a (#113): `priority` next/later/now, `forkSession` and `shouldQuery:false` all confirmed on SDK 0.3.336; `now` without a human origin does not interrupt. O11b (#114): read-only graph pane. O11c (#115): selecting a node opens its session.
+- Wide nodes got three reviewers (one cross-family: Gemini 4 Neon via `agy`), a tested revert and a hidden-desktop GUI test. Neon alone found a network-share read without consent (#114) and a scan race (#115).
+- Owner: no force-push; strict up-to-date checks off; Gemini 4 Neon through `agy` as the cross-family reviewer (decision 0005).
+- **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
 
 ### 2026-12-05 — Landed the day's work; the pilot is ready to run
 - **Branch:** `docs/handoff-pilot-ready`
