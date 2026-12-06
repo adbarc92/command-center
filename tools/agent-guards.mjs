@@ -7,8 +7,9 @@
 //   always       citations   path:line in docs/superpowers/specs/ names a tracked file, range within it
 //                private     no home paths (C:\Users\<name>, /Users/<name>, /home/<name>) and no
 //                            author name or email from git history in added lines
-//                spec-status a spec added on the branch says "proposed" in its status line;
-//                            a changed spec has a status line with a known state
+//                spec-status a spec added on the branch says "proposed" in its status line, cites
+//                            code as path:line and has a numbered list of owner questions that
+//                            each recommend an option; a changed spec has a known state
 //                k8          docs/work-graph.*, docs/STATUS.md, docs/ROADMAP.md, docs/handoffs/
 //                            change only with --coordinator (CI: the PR carries the label
 //                            "coordinator")
@@ -142,7 +143,28 @@ export function checkSpecStatus(cwd, { status }) {
     if (!line) errors.push(`${file}: no "Status:" line in the first 15 lines`);
     else if (s === 'A' && !/\bproposed\b/i.test(line)) errors.push(`${file}: a new spec waits for the owner: its status line must say "proposed"`);
     else if (!SPEC_STATES.test(line)) errors.push(`${file}: status line names no known state (proposed, approved, built, superseded, ...)`);
+    if (s === 'A') errors.push(...checkNewSpecBody(file, fs.readFileSync(path.join(cwd, file), 'utf8')));
   }
+  return errors;
+}
+
+// The ablation eval (2026-12-06) saw runs leave both out; the brief's lines asking for them are kept too.
+export function checkNewSpecBody(file, text) {
+  const errors = [];
+  const lines = text.split('\n');
+  let items = null;
+  let ok = false;
+  for (const l of [...lines, '# end']) {
+    if (/^#{1,6}\s/.test(l)) {
+      if (items && items.length >= 2 && items.every((i) => /recommend/i.test(i))) ok = true;
+      items = /question/i.test(l) ? [] : null;
+    } else if (items) {
+      if (/^\s*\d+\.\s/.test(l)) items.push(l);
+      else if (items.length && l.trim()) items[items.length - 1] += ' ' + l;
+    }
+  }
+  if (!ok) errors.push(`${file}: a new spec needs a "questions" section: a numbered list of the owner's questions, each recommending an option`);
+  if (![...text.matchAll(CITE)].length) errors.push(`${file}: a new spec cites no code as path:line`);
   return errors;
 }
 

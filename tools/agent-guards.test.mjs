@@ -45,7 +45,9 @@ const guard = (dir, ...args) => {
   }
 };
 
-const spec = (status, body = '') => `# Design\n\n**Date:** 2026-12-06 · **Status:** ${status}\n\n${body}\n`;
+const QUESTIONS = '## Open questions for the owner\n\n1. Roots? Recommend: parents of known folders.\n2. Depth? Recommend 2.\n';
+const spec = (status, body = 'Uses `src/a.ts:2`.', questions = QUESTIONS) =>
+  `# Design\n\n**Date:** 2026-12-06 · **Status:** ${status}\n\n${body}\n\n${questions}`;
 
 test('green on a clean proposed spec with valid citations', () => {
   const r = repo();
@@ -73,6 +75,19 @@ test('a new spec without "proposed" is red; a changed old one only needs a known
   assert.equal(code, 1);
   assert.match(out, /new\.md: a new spec waits for the owner/);
   assert.doesNotMatch(out, /old\.md/);
+});
+
+test('a new spec without owner questions that each recommend, or without a path:line, is red', () => {
+  const r = repo();
+  r.commit({
+    'docs/superpowers/specs/q.md': spec('proposed', 'Uses `src/a.ts:2`.', '## Open questions\n\n1. Roots?\n2. Depth? Recommend 2.\n'),
+    'docs/superpowers/specs/c.md': spec('proposed', 'Uses `src/a.ts`.'),
+  });
+  const { code, out } = guard(r.dir);
+  assert.equal(code, 1);
+  assert.match(out, /q\.md: a new spec needs a "questions" section/);
+  assert.match(out, /c\.md: a new spec cites no code/);
+  assert.doesNotMatch(out, /c\.md: a new spec needs/);
 });
 
 test('home paths and commit-author names or emails are red; placeholders pass', () => {
