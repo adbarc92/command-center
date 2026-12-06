@@ -1,0 +1,71 @@
+name: Agent guards
+
+# Checks for mistakes agent runs have made here (tools/agent-guards.mjs): spec citations past the
+# end of a file, home paths and author names in committed text, a new spec not marked proposed,
+# and non-coordinator PRs editing docs/work-graph.*, STATUS, ROADMAP or handoffs (K8). A
+# coordinator PR carries the label "coordinator". The graph job runs workgraph check and requires
+# docs/work-graph.md to equal a fresh render.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: guards-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    name: agent guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Guard tests
+        run: node --test tools/agent-guards.test.mjs tools/lane.test.mjs
+      - name: Guards on this PR
+        run: node tools/agent-guards.mjs --base "origin/${{ github.base_ref }}" ${{ contains(github.event.pull_request.labels.*.name, 'coordinator') && '--coordinator' || '' }}
+
+  # workgraph.mjs lives in the owner's private claudekit repository and is not copied here (K4).
+  # It is read with the CLAUDEKIT_TOKEN secret (read-only, contents). Without it the check is skipped
+  # with a warning and a line in the job summary, so a coordinator PR is not red for a missing secret.
+  workgraph:
+    name: work-graph check + render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Did the graph change?
+        id: changed
+        run: |
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^docs/work-graph\.(json|md)$'; then
+            echo "graph=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "work-graph check skipped: docs/work-graph.* did not change" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Fetch workgraph.mjs
+        id: fetch
+        if: steps.changed.outputs.graph == '1'
+        env:
+          TOKEN: ${{ secrets.CLAUDEKIT_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::docs/work-graph.* changed but the CLAUDEKIT_TOKEN secret is not set; work-graph check skipped"
+            echo "work-graph check skipped: no CLAUDEKIT_TOKEN secret" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/adbarc92/claudekit/contents/skills/work-graph/workgraph.mjs" -o "$RUNNER_TEMP/workgraph.mjs"
+      - uses: actions/setup-node@v4
+        if: steps.changed.outputs.graph == '1' && steps.fetch.outputs.skip != '1'
+        with:
+          node-version: 22
+      - name: Check and render-diff
+        if: steps.changed.outputs.graph == '1' && steps.fetch.outputs.skip != '1'
+        run: node tools/agent-guards.mjs --base "origin/${{ github.base_ref }}" --coordinator --workgraph "$RUNNER_TEMP/workgraph.mjs"
