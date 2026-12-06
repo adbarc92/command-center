@@ -76,9 +76,10 @@ export class WorkGraphView {
   /** Reads the graph of the repository `folder` is in. A read that a later one overtakes is dropped. */
   async load(folder: string): Promise<void> {
     const seq = ++this.#seq;
+    // Another folder's graph is not shown while this one's is read; the same folder's stays.
+    if (folder !== this.folder) this.#show(null, null, null);
     this.folder = folder;
     if (!folder) {
-      this.#show(null, null, null);
       this.loading = false;
       return;
     }

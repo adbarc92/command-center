@@ -43,6 +43,7 @@
     type TabGroupView,
     type TabView,
   } from '../lib/sessions/store.svelte';
+  import { fitSide, squeezed } from '../lib/sessions/sides';
   import { goTo } from '../lib/sessions/switcher-go';
   import Switcher from '../lib/sessions/Switcher.svelte';
   import SwitcherPlace from '../lib/sessions/SwitcherPlace.svelte';
@@ -153,6 +154,57 @@
   /** Before the first scan the store takes any id for a session; so nothing opens until then. */
   function canOpenNodeSession(sessionId: string): boolean {
     return !!store?.ready && !!store.viewOf(sessionTab(sessionId));
+  }
+
+  // ── the side panes: shown narrower than saved while the sheet is at its floor (sides.ts) ─────
+  let sidebarCol = $state<HTMLElement>();
+  let mainCol = $state<HTMLElement>();
+  let graphCol = $state<HTMLElement>();
+  /** The widths shown, and how far the sheet is above its floor; 0 before anything is laid out. */
+  let measured = $state.raw({ sidebar: 0, graph: 0, slack: 0 });
+  /** Measures the panes as they are laid out now; nothing before the observer is set up. */
+  let measure = () => {};
+  $effect(() => {
+    const cols = [sidebarCol, mainCol, graphCol];
+    const main = mainCol;
+    const graphOpen = graphLayout.open;
+    if (!main || typeof ResizeObserver === 'undefined') return;
+    const width = (el: HTMLElement | undefined) => el?.getBoundingClientRect().width ?? 0;
+    const now = () => {
+      const mainWidth = width(main);
+      if (!(mainWidth > 0)) return; // hidden: nothing is laid out
+      measured = {
+        sidebar: width(sidebarCol),
+        graph: graphOpen ? width(graphCol) : 0,
+        slack: mainWidth - (parseFloat(getComputedStyle(main).minWidth) || 0),
+      };
+    };
+    measure = now;
+    const observer = new ResizeObserver(now);
+    for (const col of cols) if (col) observer.observe(col);
+    return () => {
+      observer.disconnect();
+      if (measure === now) measure = () => {};
+    };
+  });
+  const sidebarFit = $derived(fitSide(store?.sidebarWidth ?? SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX, measured.sidebar, measured.slack));
+  const graphFit = $derived(fitSide(graphLayout.width, GRAPH_MIN, GRAPH_MAX, measured.graph, measured.slack));
+  /**
+   * A divider let go, or reset: its pane takes the width, and the other, if squeezed, keeps the width it
+   * is shown at. The panes are measured again once laid out, without waiting for the observer, which
+   * does not fire when nothing moved; so a key pressed again moves on from what is shown.
+   */
+  async function setSide(side: 'sidebar' | 'graph', width: number) {
+    const m = measured;
+    if (side === 'sidebar') {
+      store?.setSidebarWidth(width);
+      if (graphLayout.open && squeezed(graphLayout.width, m.graph, m.slack)) graphLayout.setWidth(m.graph);
+    } else {
+      graphLayout.setWidth(width);
+      if (store?.explorerOpen && squeezed(store.sidebarWidth, m.sidebar, m.slack)) store.setSidebarWidth(m.sidebar);
+    }
+    await tick();
+    measure();
   }
 
   const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
@@ -562,7 +614,7 @@
 <div class="sessions" data-testid="sessions-view" data-active={active} bind:this={root}>
   {#if store}
     {#if store.explorerOpen}
-      <div class="sidebar-col" style:width={`${store.sidebarWidth}px`}>
+      <div class="sidebar-col" style:width={`${store.sidebarWidth}px`} bind:this={sidebarCol}>
         <Sidebar
           {store}
           onnew={(folder) => (workbench.newSession = { folder })}
@@ -577,19 +629,19 @@
         <Divider
           label="Resize the session list"
           upright
-          value={store.sidebarWidth}
-          min={SIDEBAR_MIN}
-          max={SIDEBAR_MAX}
+          value={sidebarFit.width}
+          min={sidebarFit.min}
+          max={sidebarFit.max}
           step={10}
           valueAt={(px) => px - root.getBoundingClientRect().left}
           placeOf={(width) => root.getBoundingClientRect().left + width}
-          onset={(width) => store?.setSidebarWidth(width)}
-          onreset={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
+          onset={(width) => void setSide('sidebar', width)}
+          onreset={() => void setSide('sidebar', SIDEBAR_DEFAULT)}
         />
       </div>
     {/if}
 
-    <section class="main" aria-label="Open sessions">
+    <section class="main" aria-label="Open sessions" bind:this={mainCol}>
       <div class="ui-sr" aria-live="polite" data-testid="guard-said">
         {#if held}
           Keys are held in “{held.title}”, so that this jump cannot answer anything. Pause, then press Enter to type there.
@@ -753,18 +805,18 @@
           label="Resize the work graph"
           upright
           reversed
-          value={graphLayout.width}
-          min={GRAPH_MIN}
-          max={GRAPH_MAX}
+          value={graphFit.width}
+          min={graphFit.min}
+          max={graphFit.max}
           step={10}
           valueAt={(px) => root.getBoundingClientRect().right - px}
           placeOf={(width) => root.getBoundingClientRect().right - width}
-          onset={(width) => graphLayout.setWidth(width)}
-          onreset={() => graphLayout.setWidth(GRAPH_DEFAULT)}
+          onset={(width) => void setSide('graph', width)}
+          onreset={() => void setSide('graph', GRAPH_DEFAULT)}
         />
       </div>
     {/if}
-    <div class="graph-col" class:open={graphLayout.open} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
+    <div class="graph-col" class:open={graphLayout.open} bind:this={graphCol} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
       <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} />
     </div>
 
@@ -891,8 +943,9 @@
     background: var(--surface-1);
     overflow: clip; /* nothing scrolls it, focus included */
   }
+  /* The side panes yield, in proportion to their widths, before the sheet is narrower than its floor. */
   .sidebar-col {
-    flex: none;
+    flex: 0 1 auto;
     min-width: 0;
     max-width: 60%;
   }
@@ -905,7 +958,7 @@
   /* The sheet, on the ground that the explorer and the bars are on. */
   .main {
     flex: 1;
-    min-width: 0;
+    min-width: var(--main-min-w);
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border);
@@ -919,6 +972,9 @@
     width: var(--graph-strip-w);
     min-width: 0;
     max-width: 60%;
+  }
+  .graph-col.open {
+    flex: 0 1 auto;
   }
   .stage {
     position: relative;

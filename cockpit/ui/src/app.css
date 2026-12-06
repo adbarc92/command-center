@@ -290,6 +290,7 @@
   --head-h: calc(var(--tab-h) + var(--strip-h) + var(--seam-h) + var(--seam-room));
   --statusbar-h: 36px;
   --graph-strip-w: 36px; /* the graph pane, folded to a strip of node states */
+  --main-min-w: 360px; /* the sheet between the side panes: they yield before it is narrower */
   --row-h: 34px; /* menus and lists */
   --row-wait-h: 64px; /* the explorer: waiting, other running, folder and past rows */
   --row-live-h: 46px;
