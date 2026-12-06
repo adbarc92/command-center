@@ -2,10 +2,13 @@
   // The graph pane, right of the conversation (decision 0001): the work graph of the repository the
   // session in front runs in, read-only, from docs/work-graph.json as it was last read. Open, it lists
   // the nodes by layer (a node sits below everything it needs) with their states; folded, it is a thin
-  // strip of their marks. Selecting a node does nothing yet.
+  // strip of their marks. Each node in the open pane is a button, so the keyboard reaches it too;
+  // selecting one that names a session (its `session` field) hands that id to `onopen`, and one that
+  // names none does nothing.
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import { byPointer } from '../sessions/guard';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
   import type { GraphNode } from './parse';
   import type { WorkGraphView } from './pane.svelte';
@@ -14,8 +17,10 @@
     view: WorkGraphView;
     open: boolean;
     ontoggle: (open: boolean) => void;
+    /** A node naming a session was selected; `pointer` when by mouse. */
+    onopen?: (sessionId: string, pointer: boolean) => void;
   }
-  let { view, open, ontoggle }: Props = $props();
+  let { view, open, ontoggle, onopen }: Props = $props();
 
   const graph = $derived(view.graph);
   const layers = $derived.by(() => {
@@ -38,6 +43,7 @@
     const on = needs.get(n.id);
     if (on?.length) lines.push(`Needs ${on.join(', ')}`);
     if (n.doneWhen) lines.push(`Done when: ${n.doneWhen}`);
+    if (n.session) lines.push(`Opens session ${n.session}`);
     return lines.join('\n');
   };
   /** The marks in the legend: those the graph has. */
@@ -90,10 +96,20 @@
         {#each layers as layer, i (i)}
           <ol class="layer" aria-label={`Layer ${i + 1}`}>
             {#each layer as n (n.id)}
-              <li class="node" data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node" title={tip(n)}>
-                <NodeMark mark={mark(n)} />
-                <span class="id">{n.id}</span>
-                <span class="title ui-truncate">{n.title}</span>
+              <li data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node">
+                <button
+                  type="button"
+                  class="node"
+                  title={tip(n)}
+                  aria-disabled={n.session ? undefined : 'true'}
+                  onclick={(e) => {
+                    if (n.session) onopen?.(n.session, byPointer(e));
+                  }}
+                >
+                  <NodeMark mark={mark(n)} />
+                  <span class="id">{n.id}</span>
+                  <span class="title ui-truncate">{n.title}</span>
+                </button>
               </li>
             {/each}
           </ol>
@@ -174,11 +190,24 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    width: 100%;
     min-height: var(--lh-row);
     padding: 2px var(--sp-2) 2px var(--gutter);
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
     color: var(--fg-muted);
+    cursor: default;
   }
-  .node[data-state='dropped'] .title {
+  .node:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+  .node:not([aria-disabled='true']):hover {
+    background: var(--surface-3);
+    color: var(--fg);
+  }
+  [data-state='dropped'] .title {
     text-decoration: line-through;
   }
   .id {

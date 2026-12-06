@@ -29,6 +29,11 @@ export interface GraphNode {
   undo?: string;
   issue?: number;
   branch?: string;
+  /**
+   * The id of the agent session working the node, opened when the node is selected. Optional and not
+   * part of workgraph.mjs's schema, which ignores fields it does not know; blank counts as none.
+   */
+  session?: string;
   /** Longest chain of deps (hard or soft) above the node: 0 for a node with no deps. For layered layout. */
   layer: number;
 }
@@ -135,6 +140,7 @@ export function parseGraph(text: string): Graph {
       undo: optString(raw, 'undo', where, id),
       issue: typeof issue === 'number' ? issue : undefined,
       branch: optString(raw, 'branch', where, id),
+      session: optString(raw, 'session', where, id)?.trim() || undefined,
       layer: 0,
     });
   });

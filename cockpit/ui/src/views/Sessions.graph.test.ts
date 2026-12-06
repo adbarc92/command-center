@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { settle } from '../lib/sessions/testkit';
+import { workbench } from '../lib/shell/workbench.svelte';
 import { mountView, rowButton, setupSessionsTests } from './testing/sessions-world';
 
 // The graph pane on the right: the work graph of the repository the session in front runs in.
@@ -56,5 +57,40 @@ describe('the graph pane', () => {
 
     await fireEvent.click(within(pane()).getByRole('button', { name: 'Open the work graph' }));
     expect(screen.getByRole('separator', { name: 'Resize the work graph' }).getAttribute('aria-valuenow')).toBe('350');
+  });
+});
+
+describe('selecting a node', () => {
+  const store = () => workbench.store!;
+  const linked = JSON.stringify({
+    repo: 'alpha',
+    nodes: [
+      { id: 'A', title: 'Parse the file', kind: 'task', status: 'done' },
+      { id: 'B', title: 'Show the pane', kind: 'task', status: 'doing', deps: [{ on: 'A' }], session: 'live' },
+      { id: 'C', title: 'Open a node', kind: 'task', status: 'todo', deps: [{ on: 'B' }], session: 'not-here' },
+    ],
+  });
+  const nodeButton = (name: RegExp) => within(pane()).getByRole('button', { name });
+
+  it('opens the session a node names in the conversation area, and nothing for a node without one', async () => {
+    const { api } = await mountView();
+    api.graphs['C:/work/alpha'] = { path: FILE, text: linked };
+    await fireEvent.click(rowButton('past'));
+    await waitFor(() => expect(marks()).toHaveLength(3));
+    expect(store().selectedTab).toBe('s:past');
+
+    // No session, or one this app knows nothing of: nothing opens.
+    await fireEvent.click(nodeButton(/A Parse the file/), { detail: 1 });
+    await fireEvent.click(nodeButton(/C Open a node/), { detail: 1 });
+    await settle();
+    expect(store().selectedTab).toBe('s:past');
+    expect(store().tabs).not.toContain('s:not-here');
+
+    // By keyboard: Enter or Space on the focused node is a click without a pointer.
+    const b = nodeButton(/B Show the pane/);
+    b.focus();
+    await fireEvent.click(b, { detail: 0 });
+    await waitFor(() => expect(store().selectedTab).toBe('s:live'));
+    expect(within(pane()).getAllByTestId('graph-node')).toHaveLength(3); // the same repository's graph stays
   });
 });

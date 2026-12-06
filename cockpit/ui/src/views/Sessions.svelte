@@ -145,6 +145,11 @@
       if (folder !== graphView.folder) void graphView.load(folder);
     });
   });
+  /** A node's session, opened as a session row opens it; one this store knows nothing of, not at all. */
+  function openNodeSession(sessionId: string, pointer: boolean) {
+    if (!store?.viewOf(sessionTab(sessionId))) return;
+    store.openSession(sessionId, { preview: true, pointer });
+  }
 
   const asking = $derived(!!confirmEnd || !!store?.networkPrompt || !!store?.resumePrompt || !!store?.switchPrompt);
   $effect(() => {
@@ -756,7 +761,7 @@
       </div>
     {/if}
     <div class="graph-col" class:open={graphLayout.open} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
-      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} />
+      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} />
     </div>
 
     {#if store.cycling}
