@@ -91,6 +91,7 @@ describe('launch profiles', () => {
   it('adds a profile with split arguments and a unique id', () => {
     const config = defaultConfig();
     const id = addProfile(config, {
+      ...emptyDraft(),
       label: 'Claude Code', // the same name as a built-in profile
       program: ' claude ',
       newArgs: '--session-id {sessionId} --add-dir "{cwd}/my docs"',
