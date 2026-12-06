@@ -358,7 +358,8 @@ time." Depends on project mode's pilot and its group B questions (design:
 
 The owner's words: "We need a new app icon." The app still ships the icon set in
 `cockpit/ui/src-tauri/icons/` (listed in `tauri.conf.json`). Nothing about the new design is decided yet:
-start by putting options to the owner, then regenerate every size from one source image.
+start by putting options to the owner, then regenerate every size from one source image. Four proposed
+options, with a contact sheet, are in [`design/app-icon/`](design/app-icon/README.md) (2026-12-05).
 
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 

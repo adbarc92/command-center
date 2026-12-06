@@ -25,7 +25,7 @@ Full list: [index](index.md). Carried-over facts: [state](state.md).
 - Sign or ship a release: [release/signing-and-updates.md](release/signing-and-updates.md)
 - Human-gated items today: [ROADMAP.md](ROADMAP.md); the 2026-06-25 cert runbook (its spikes are history): [handoff/2026-06-25-spikes-handoff.md](handoff/2026-06-25-spikes-handoff.md)
 - Cost rules for agents: [playbooks/budget-discipline.md](playbooks/budget-discipline.md)
-- Change the look of the app: the rules and tokens in [app.css](../cockpit/ui/src/app.css); the Workbench design is item D in [ROADMAP.md](ROADMAP.md); the keys are in [keys.ts](../cockpit/ui/src/lib/sessions/keys.ts); [design/current-state.md](design/current-state.md) is the retired HUD audit, kept as history
+- Change the look of the app: the rules and tokens in [app.css](../cockpit/ui/src/app.css); the Workbench design is item D in [ROADMAP.md](ROADMAP.md); the keys are in [keys.ts](../cockpit/ui/src/lib/sessions/keys.ts); [design/current-state.md](design/current-state.md) is the retired HUD audit, kept as history; proposed app icons (O23) are in [design/app-icon/](design/app-icon/README.md)
 
 ## Never
 

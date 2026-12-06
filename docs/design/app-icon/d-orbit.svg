@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Option D, "Orbit": the operator at the centre with every session on one ring around them; one (amber) is waiting. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22355a"/>
+      <stop offset="1" stop-color="#0e1729"/>
+    </linearGradient>
+    <mask id="gap">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <circle cx="702.9" cy="321.1" r="132" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="8"/>
+  <g fill="#e8eff9" mask="url(#gap)">
+    <circle cx="512" cy="512" r="270" fill="none" stroke="#e8eff9" stroke-width="64"/>
+    <circle cx="581.9" cy="772.8" r="62"/>
+    <circle cx="251.2" cy="581.9" r="62"/>
+    <circle cx="338.4" cy="305.2" r="62"/>
+  </g>
+  <circle cx="512" cy="512" r="126" fill="#6cc7f5"/>
+  <circle cx="702.9" cy="321.1" r="98" fill="#f2c06c"/>
+</svg>
