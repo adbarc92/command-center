@@ -16,21 +16,29 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
-- **Updated:** 2026-12-05
-- **Branch:** `docs/app-icon-handoff`
-- **Focus:** The project-mode pilot ran: O13a, O11b and O11c merged by agents after automated review
+- **Updated:** 2026-12-06
+- **Branch:** `docs/overnight-results`
+- **Focus:** The overnight run: 10 PRs merged by agents with 0 owner interruptions; the owner's decisions are next
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main today:** #108 project-mode design and decision 0005; #106 graph file format; #110 archive as in Copilot and amber cache warning; #109 O11a graph parser; #111 STATUS and handoff; #112 work-graph refresh; #113 O13a steering/fork probe; #114 O11b graph pane; #115 O11c select a node to open its session; #116 pilot results. Open: this PR.
-- **Daily copy:** rebuilt from `b7c54cc` (everything above but #116) into `%LOCALAPPDATA%\Vantage-daily\builds\current`; the previous build is kept. Built from a worktree on E: because D: was unavailable.
-- **Pilot result:** 9 PRs merged by agents for 3 owner interruptions (3 per interruption); the 3 pilot nodes needed none. Run log: [`runs/2026-12-05-project-mode-pilot.md`](runs/2026-12-05-project-mode-pilot.md).
-- **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52); review advisories on #114/#115 (no floor on the conversation's width; old graph shown while a new one loads; a non-repo folder searches up to the drive root; focus lost on fold/open).
+- **On main now (overnight):** #119 latest brief under Ready to resume; #120 O23 icon options; #121 O6a and C7a research; #124 O13b steering design; #126 O17a spawn-into-tabs design; #125 review advisories; #122 chat-view quirks; #123 graph-pane advisories; #132 chat-view follow-ups; #133 chat profiles kept, folds kept open, nothing started after stop (`33a0b80`). Also #128-#131 (graph statuses, probe recordings, branch history, C5 options). Open: #127 (decisions 0006-0009) and this PR.
+- **Daily copy:** still the build from `b7c54cc`; none of tonight's fixes are in it. Rebuild once the owner has quit it.
+- **Overnight result:** 10 merged, 0 owner interruptions. Neon caught 5 blockers, a Claude reviewer 1 more. Run log: [`runs/2026-12-06-overnight.md`](runs/2026-12-06-overnight.md).
+- **Known gaps:** code signing and the first signed release (#58); repository clean-up (#52); on #123, dragging one divider also saves the other pane's squeezed width (owner question); no graph node has a `session` field yet, so selecting a node opens nothing until C5 is ruled and one is added.
 - **Next steps:**
-  1. The owner decides design C5: how a graph node names its session (proposed: an optional `session` field).
-  2. O11-trial: the owner uses the graph view once. For selecting a node to open anything, a node needs a `session` field.
-  3. O23: a new app icon (owner, 2026-12-05). Put design options to the owner first.
-- **Open questions:** C5 above; groups B and C of the design; claudekit#54 waits for the owner; what the new app icon should look like.
+  1. The owner rules on the waiting decisions, in the handoff's order: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55.
+  2. Rebuild the daily copy from a worktree of main once the owner has quit it.
+  3. O11-trial: the owner uses the graph view once.
+- **Open questions:** the decisions in step 1; groups B and C of the project-mode design.
 
 ## Session log
+
+### 2026-12-06 — The overnight run
+- **Branch:** `docs/overnight-results`
+- Owner away: "Run overnight. Work as aggressively as you can to accomplish all work graph items using subagents."
+- Merged by agents after CI and review, 0 owner interruptions: #119, #120, #121, #122, #123, #124, #125, #126, #132, #133. Nodes done: O13b, O17a, O6a, C7a, O14a; `docs/work-graph.json` refreshed.
+- Designs and research are proposed only; each ends with questions for the owner.
+- Mechanics: per-lane scratch file names, one `worktree add` at a time, and `cargo fmt --check` in the brief next time.
+- **Run log:** [`runs/2026-12-06-overnight.md`](runs/2026-12-06-overnight.md) · **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
 
 ### 2026-12-05 — Daily copy rebuilt; a new app icon requested
 - **Branch:** `docs/app-icon-handoff`

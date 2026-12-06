@@ -623,7 +623,7 @@
       "title": "Steering: design how a message sent mid-turn reaches the agent",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O13a",
@@ -632,10 +632,10 @@
         }
       ],
       "writes": [
-        "docs/superpowers/specs/steering-design.md"
+        "docs/superpowers/specs/2026-12-06-steering-mid-turn-design.md"
       ],
       "done_when": "A spec says how the chat view sends a steer (read after the current step) and a queued message (read at the end of the turn), what the composer shows for each, and what replaces any primitive the probe refuted",
-      "verify": "owner smoke: read the spec and confirm it covers steer, queue and the refuted cases",
+      "verify": "owner smoke: read the spec and confirm it covers steer, queue and the refuted cases. Done: PR #124 merged 2026-12-06 (7e65855)",
       "undo": "cheap",
       "size": "S"
     },
@@ -685,7 +685,7 @@
       "title": "Project mode pilot: run log and morning packet",
       "kind": "task",
       "source": "ROADMAP.md#O14",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O11c",
@@ -702,7 +702,7 @@
         "outside:project-mode run log"
       ],
       "done_when": "The run log outside git records, for each pilot node, the measures in the design (done-when passed first try, rework, owner interruptions and steers, gate wait, usage, merged or not) and the headline changes merged per owner interruption, and a morning packet lists every auto-merge",
-      "verify": "owner smoke: read the morning packet against the run log",
+      "verify": "owner smoke: read the morning packet against the run log. Done: pilot run log and packet in PR #116 merged 2026-12-06 (1fdd1d3); overnight packet docs/runs/2026-12-06-overnight.md",
       "undo": "cheap",
       "size": "S"
     },
@@ -753,13 +753,13 @@
       "title": "Spawn sessions into new tabs: design",
       "kind": "task",
       "source": "ROADMAP.md#O17",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "writes": [
-        "docs/superpowers/specs/spawn-sessions-design.md"
+        "docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md"
       ],
       "done_when": "A spec says who can start a separate session (the operator, the agent or both), what the new session is told, and how its tab opens without leaving the current one",
-      "verify": "owner smoke: read the spec and confirm it answers who triggers it and what the new session is told",
+      "verify": "owner smoke: read the spec and confirm it answers who triggers it and what the new session is told. Done: PR #126 merged 2026-12-06 (a36e311)",
       "undo": "cheap",
       "size": "S",
       "open": [
@@ -948,7 +948,7 @@
       "title": "Plan-usage panel: find and specify the data source",
       "kind": "task",
       "source": "ROADMAP.md#O3",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -957,10 +957,10 @@
         }
       ],
       "writes": [
-        "docs/superpowers/specs/plan-usage-design.md"
+        "docs/research/2026-12-06-c7a-plan-usage-source.md"
       ],
       "done_when": "A spec names where the 5-hour, daily and weekly figures and resets come from, what access it needs, and how the 80% warning is shown",
-      "verify": "owner smoke: read the spec and confirm it answers where the figures come from and what must be read",
+      "verify": "owner smoke: read the spec and confirm it answers where the figures come from and what must be read. Done: PR #121 merged 2026-12-06 (ca94b0d)",
       "undo": "cheap",
       "size": "M",
       "open": [
@@ -1157,7 +1157,7 @@
       "title": "Antigravity: find what session history it keeps and whether it can be read",
       "kind": "task",
       "source": "ROADMAP.md#O6",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O5a",
@@ -1166,10 +1166,10 @@
         }
       ],
       "writes": [
-        "docs/superpowers/specs/antigravity-sessions-design.md"
+        "docs/research/2026-12-06-o6a-antigravity-session-history.md"
       ],
       "done_when": "A note states where Antigravity stores sessions, their format and whether they can be read, with no private content copied in",
-      "verify": "owner smoke: compare the note against one real Antigravity session on disk",
+      "verify": "owner smoke: compare the note against one real Antigravity session on disk. Done: PR #121 merged 2026-12-06 (ca94b0d)",
       "undo": "cheap",
       "size": "S"
     },
