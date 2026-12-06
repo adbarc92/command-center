@@ -6,7 +6,7 @@ first in the build order, so details may move after them. "Who may connect" is s
 approves this spec (gate G-O4, [decision 0008](../../decisions/0008-owner-approves-each-security-design.md))
 before any build, and a merge review does not stand in for that. · **Roadmap:** O4 (work-graph node O4a; O4b
 builds it) · **Keeps the interfaces of:** steering ([`2026-12-06-steering-mid-turn-design.md`](2026-12-06-steering-mid-turn-design.md),
-with one amendment) and spawning into tabs ([`2026-12-06-spawn-sessions-into-tabs-design.md`](2026-12-06-spawn-sessions-into-tabs-design.md)).
+unchanged; held items are added on top by O4b) and spawning into tabs ([`2026-12-06-spawn-sessions-into-tabs-design.md`](2026-12-06-spawn-sessions-into-tabs-design.md)).
 
 ## Words used here
 
@@ -17,8 +17,9 @@ with one amendment) and spawning into tabs ([`2026-12-06-spawn-sessions-into-tab
 - **Build id:** a hash of the daemon's executable and the chat helper's files as shipped, written to a
   manifest beside the app once bundling and any signing are done. Two different builds never share one, even
   when both say version 0.1.0 (the daily copy rebuilds without changing the version).
-- **Endpoint:** the local address the daemon listens on: a named pipe on Windows, a Unix socket elsewhere.
-  Neither is reachable from the network.
+- **Endpoint:** the local address the daemon listens on: a named pipe on Windows, a Unix socket elsewhere. A
+  Unix socket cannot be reached from the network. A Windows named pipe can, by default, over file sharing
+  (SMB); the pipe here is set up to refuse that (check 2 under "Who may connect").
 - **Login session:** one logon of a user. On Windows the same user can have two at once (the console and a
   remote desktop).
 - **SID, DACL, integrity level:** on Windows, a user's identity, the list of who may open an object, and the
@@ -147,8 +148,10 @@ command needs routing.
 **One daemon per user and app identifier; on Windows, per login session too.** Its files are in
 `<data>/sessiond/<login>/`, where `<data>` is the app's local data folder (named by the app identifier) and
 `<login>` the Windows session id, or `user` on macOS and Linux, where a second login of the same user (SSH,
-VNC) shares the one daemon. A lock there (a named mutex in the `Local\` namespace on Windows, which is per
-login session; `flock` on a file elsewhere) keeps two from starting; the loser connects to the winner. The test build (`com.vantage.chattest`) has its own `<data>`, so it never meets
+VNC) shares the one daemon. A lock file there (`LockFileEx` on Windows, `flock` elsewhere), in a folder only
+the user can write to, keeps two from starting; the loser connects to the winner. Not a named mutex: its name
+would be predictable, and another user in the same login session (`runas`) could create it first and keep the
+daemon from ever starting. The test build (`com.vantage.chattest`) has its own `<data>`, so it never meets
 the daily copy's daemon.
 
 **Starting it.** On start the app reads `<data>/sessiond/<login>/endpoint.json` and connects if a daemon is
@@ -168,7 +171,8 @@ session. Then the app starts the copy detached:
   hidden top-level window, never shown, only so that Windows tells it of a logoff or shutdown
   (`WM_QUERYENDSESSION`, `WM_ENDSESSION`); without one it would be ended with no warning.
 - **macOS:** `posix_spawn` with a new session (`setsid`), so it gets no SIGHUP from the app's side. Quitting
-  an app on macOS does not end its children; logging out ends them.
+  an app on macOS does not end its children. Logging out is expected to end them (launchd ends the user's
+  processes); not verified here, and probed below.
 - **Linux:** under `systemd --user` when there is one, in a transient scope of its own (`systemd-run --user
   --scope`), so it is not in the desktop's scope for the app, and its own exit kills nothing it leaves behind
   on purpose (a `tmux` server, a `nohup` job; `pty/mod.rs:1246-1252`); otherwise double fork and `setsid`.
@@ -187,7 +191,7 @@ to `<data>/sessiond/<login>/held.json` (see "Held items").
 
 **At logoff and shutdown** the daemon ends its sessions as the app's quit does today (SIGHUP or the process
 tree, then the chats' grace), within what the system allows. Windows tells it through the hidden window;
-macOS ends it with the login session; on Linux logind may leave a user's processes running after logout
+macOS is expected to end it with the login session (probed); on Linux logind may leave a user's processes running after logout
 (`KillUserProcesses=no` is a common default), so the daemon watches the user's state in logind and ends its
 sessions when the user's last login session has ended, so that no agent runs on with nobody logged in.
 
@@ -258,7 +262,7 @@ terminals stay listed with their exit code until the app forgets them (at most 3
 - `pty_set_note` and the note on `PtyInfo`.
 - A `host://state` event: connected; disconnected (daemon stopped, or connection closed for backlog); older
   build (and what it cannot do); in-process (and why).
-- `held_take` and `held_ack` (held items above; the steering amendment below).
+- `held_take` and `held_ack` (held items above; what O4b adds to steering, below).
 - `sessions_end_all`, behind **End sessions and quit**, and `host_restart`, behind **Restart session host**:
   it sends `shutdown { endSessions: true }`, waits for the old daemon to release its lock, then starts the new
   one.
@@ -271,7 +275,7 @@ the operator's credentials, some in `auto` mode. That is the same as running cod
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Other users of the machine | kept out | kept out | kept out |
-| The network, web pages | kept out (no port) | kept out | kept out |
+| The network, web pages | kept out (no TCP port; remote pipe clients refused) | kept out (no port) | kept out (no port) |
 | The same user's other login session (remote desktop, SSH, VNC) | kept out | **can connect** | **can connect** |
 | The same user's programs at a lower integrity level | kept out | no such levels | no such levels |
 | The same user's sandboxed apps | kept out if low integrity or AppContainer | kept out if the sandbox hides the user's temporary folder (the App Sandbox does; probed) | kept out if the sandbox hides `$XDG_RUNTIME_DIR` (Flatpak and Snap do by default; probed) |
@@ -280,19 +284,29 @@ the operator's credentials, some in `auto` mode. That is the same as running cod
 **Why the last row cannot be closed.** A program running as the same user at the same level can already run
 `claude`, read the transcripts and change the files; no local design keeps it out, and this one does not
 pretend to. On macOS it gains one thing by connecting: the daemon and its sessions hold Vantage's privacy
-grants (files and folders the owner allowed), and the copy outside the app bundle loses macOS's protection of
-the bundle against changes by other programs; the app's check of the copy before it connects (check 3) is
-what stands in for that.
+grants (files and folders the owner allowed).
+
+**What the copy gives up.** Inside the app bundle (or Program Files on Windows) the daemon's files are
+protected from change by other programs: macOS guards the bundle, and the installer's folder needs an
+administrator to write. The copy under `<data>` has no such protection: any program of the same user can
+change it. The hashes are checked only when the copy is made; at each start check 3 checks the daemon's
+path, not its contents; and the helper's JavaScript is loaded later from the same writable folder. So a
+program of the same user could change the copy and have its code run inside the daemon. That is the last row
+of the table again (it could as well change the operator's shell profile), not a new way in for anyone else,
+but it is a protection the installed app has and the copy does not. Checking the hashes at every start would
+narrow it only for the moment of the check, at the cost of reading hundreds of MB each time; not proposed.
 
 **The checks, all of them required:**
 
 1. **No TCP, no HTTP.** A pipe or a socket only.
 2. **The endpoint is closed by the operating system.**
-   - *Windows:* the pipe's name is random, made at each start and written only to `endpoint.json` in the
-     user's own folder, so another user cannot guess it and create it first. It is created with
-     `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, a DACL that grants only the current
-     user's SID, and a mandatory label at the daemon's integrity level that forbids lower levels from writing.
-     The daemon always keeps one instance listening, so the name is never free for someone else to take.
+   - *Windows:* named pipes can be opened over the network (SMB) unless refused, so the pipe is created with
+     `PIPE_REJECT_REMOTE_CLIENTS` (required) and its DACL denies the NETWORK SID (S-1-5-2) explicitly, then
+     grants only the current user's SID. Its name is random, made at each start and written only to
+     `endpoint.json` in the user's own folder, so another user cannot guess it and create it first. It is
+     created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and a mandatory label at the daemon's integrity level that
+     forbids lower levels from writing. The daemon always keeps one instance listening, so the name is never
+     free for someone else to take.
    - *macOS and Linux:* the socket is in a folder of the user's with mode 0700 (`$XDG_RUNTIME_DIR` on Linux,
      else `<data>/run`; `$TMPDIR` on macOS, which also keeps the path under the 104-byte socket-path limit). The
      daemon refuses to start if the folder is not the user's or is open to others; the socket is 0600.
@@ -300,14 +314,20 @@ what stands in for that.
    - *The daemon checks the client:* on Windows it impersonates the client at identification level
      (`ImpersonateNamedPipeClient`) and compares the token's SID and integrity level with its own, and
      `GetNamedPipeClientSessionId` with its login session; a reused pid cannot fool it. On Linux
-     `SO_PEERCRED`, on macOS `getpeereid`: the uid must be its own (there is no login-session check there).
-   - *The app checks the daemon* before it sends anything: it opens the pipe allowing identification only
-     (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so a server posing as the daemon cannot act as the
-     app; then `GetNamedPipeServerProcessId` (the same calls elsewhere): the user must be its own and the
-     process's executable the copy under `<data>/sessiond/builds/<build id>/`.
-4. **A token.** 32 random bytes made by the daemon at start, in `<data>/sessiond/<login>/token`, readable
-   only by the user (on Windows also labelled so that lower integrity levels cannot read it). The `hello`
-   must carry it. In plain words: it protects only if one of the checks above has a bug or a gap on some
+     `SO_PEERCRED` gives the uid, which must be its own; where a pid is needed, `SO_PEERPIDFD` (Linux 6.5 and
+     later) rather than `SO_PEERCRED`'s pid, which can be reused. On macOS, where there is no `SO_PEERCRED`,
+     `getpeereid` gives the uid, and `LOCAL_PEERTOKEN` (the peer's audit token, which a reused pid cannot
+     fake) the process, rather than `LOCAL_PEERPID`. There is no login-session check on macOS and Linux.
+   - *The app checks the daemon* before it sends anything. On Windows it opens the pipe allowing
+     identification only (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`), so a server posing as the daemon
+     cannot act as the app, then asks `GetNamedPipeServerProcessId`; on Linux `SO_PEERCRED` and
+     `SO_PEERPIDFD`; on macOS `getpeereid` and `LOCAL_PEERTOKEN`. The user must be its own and the process's
+     executable the copy under `<data>/sessiond/builds/<build id>/` (its path; see "What the copy gives up").
+4. **A token.** 32 random bytes made by the daemon at start. On Windows it is in `<data>/sessiond/<login>/token`
+   with a DACL for the user alone and a label so that lower integrity levels cannot read it. On macOS and
+   Linux it is in the socket's 0700 folder, not in `<data>`, created 0600 in one step (`O_CREAT | O_EXCL`, so
+   there is no moment when it exists with looser rights and no file someone else made first is used); the
+   folder's owner and mode are checked as for the socket. The `hello` must carry it. In plain words: it protects only if one of the checks above has a bug or a gap on some
    system; it costs a file and a comparison. It is never logged and never put on a command line, and it is
    what Remote Control's pairing could later build on.
 5. **One kind of client.** A connected client may do what the app does today, nothing more. There are no
@@ -357,10 +377,11 @@ the `Delivery` and `Requeue` events; the unread texts in `ChatSnapshot`, which n
 reload; `running` while a sent uuid is unfinished; `background_tasks_changed`. Its idle-close rules hold, and
 the daemon's own exit adds to them (above).
 
-**Amendment to steering's Mechanisms 3 and 6** (to be agreed in O13c): steering returns unread texts with a
-`Requeue` event and drops the sent entries when a channel closes. With no app connected, that event would
-reach nobody. So requeued texts become held items (see "Held items"): kept until the app confirms it has put
-them back in the composer (`heldAck`), and written to `held.json` if the daemon exits first.
+**Steering's Mechanisms 3 and 6, and what O4b adds.** O13c builds steering's Mechanisms 3 and 6 as written:
+unread texts come back with a `Requeue` event, and the sent entries are dropped when a channel closes. O4b
+adds held items on top: with no app connected that event would reach nobody, so in the daemon requeued texts
+become held items (see "Held items"), kept until the app confirms it has put them back in the composer
+(`heldAck`), and written to `held.json` if the daemon exits first. Nothing in O13c changes for this.
 
 **Spawning into tabs (O17a, `2026-12-06-spawn-sessions-into-tabs-design.md`).** The `spawn` event and the
 `spawned` command pass through the daemon as they would through Rust today; a pending spawn card is kept with
@@ -431,13 +452,14 @@ sessions and quit** was chosen or the app hosts them itself.
 - killing the daemon ends its ConPTY children (the "expected, not tested" line above);
 - macOS: a copied daemon, signed ad hoc as builds are today, starts from `<data>`, survives Cmd-Q, and whether
   macOS privacy prompts (TCC) for the files its sessions touch come back after each update, when the copy's
-  path changes;
+  path changes; logging out ends the daemon and its sessions (the "expected" line above);
 - Linux: it survives the app's exit under GNOME's and KDE's app scopes, with and without `systemd-run
   --scope`, and from an AppImage; it ends its sessions when its login session ends; a Flatpak or Snap app
   cannot reach its socket;
 - the peer checks return the expected user on each OS; on Windows a low-integrity client is refused by the
   (medium) daemon, an elevated app starts and connects to no daemon, a client from another login session is
-  refused, and a client that opened the pipe at identification level is still checked correctly.
+  refused, a client over SMB is refused, a client that opened the pipe at identification level is still
+  checked correctly, and a lock file made by another user cannot stop the daemon starting.
 
 **In O4b:**
 
@@ -447,8 +469,10 @@ sessions and quit** was chosen or the app hosts them itself.
   card, an unread message and a requeued one survives a reconnect (fake helper); the requeued one is dropped
   only after `heldAck`, and is in `held.json` if the daemon exits first. `shutdown` ends sessions with the
   chats' grace and releases the lock. The handshake: a wrong token, a wrong user or login session (identity
-  injected), a second client, and a newer or older protocol are refused or reduced as the table says. A client that stops reading gets `resync`, then a closed connection, and never
-  stalls a pty or `Channels`. Idle exit waits for every condition listed and ignores idle-closed chats. The
+  injected), a second client, and a newer or older protocol are refused or reduced as the table says. A
+  client that stops reading gets `resync`, then a closed connection, and never stalls a pty or `Channels`.
+  On Unix the token file is created 0600 with `O_EXCL`, and a token folder with the wrong owner or mode
+  stops the daemon. Idle exit waits for every condition listed and ignores idle-closed chats. The
   lock lets one of two starters win. A build folder whose files do not match its id is not used.
 - **UI** (`npx vitest run`): a gap or `resync` leads to a new attach; adopting terminals with notes;
   `host://state` lines; Resume all after the daemon dies; the quit items and the notification.
@@ -465,7 +489,8 @@ binary), `cockpit/ui/agent-host/` only if the helper is told where its folder is
 second binary to build and sign), the installers' uninstall step, and `tauri.conf.json` (`bundle.externalBin`).
 O4b's own note already says to split it into PR-sized nodes, for example: the library move with no behaviour
 change; the daemon behind the in-process host; reconnect and the page's additions; access checks; updates.
-Steering's amendment touches O13c.
+O4b's notes should point at "Steering's Mechanisms 3 and 6, and what O4b adds": held items are O4b's work,
+built on O13c's steering as written.
 
 ## Open questions for the owner (recommendations, not decisions)
 
@@ -562,3 +587,15 @@ design forbids; a refused second app starts no sessions; macOS privacy grants an
 by the copy are stated; the side-by-side paragraph and the reference-design paragraph cut, and question 2 is
 now the single owner-facing statement of the access proposal. The reviewer judged the doc ready for the owner
 once the three blocking items were fixed.
+
+### Review fixes on PR #138
+
+The coordinator's review, all taken. Named pipes are reachable over SMB by default: said so, and
+`PIPE_REJECT_REMOTE_CLIENTS` plus an explicit deny of the NETWORK SID are required. The lock is a file in the
+user's own folder, not a predictable `Local\` mutex another user in the same login session could take first.
+"What the copy gives up" states plainly that the copy is checked by path at each start and by hash only when
+made, and that the helper's JavaScript loads from a folder the user can write to. The peer-identity calls are
+named per OS (`SO_PEERPIDFD` on Linux, `LOCAL_PEERTOKEN` on macOS, against pid reuse). On macOS and Linux the
+token is created 0600 with `O_EXCL` in the socket's checked 0700 folder. macOS logout ending the daemon is
+marked expected and given a probe. O13c builds steering's Mechanisms 3 and 6 as written; held items are O4b's
+addition, and O4b's notes point at that section.
