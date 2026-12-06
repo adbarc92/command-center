@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { whyWaiting } from './alerts';
 import { cacheWords, stateWords } from './attention';
-import type { ChatOpenRequest } from './chat-types';
+import type { ChatListing, ChatOpenRequest } from './chat-types';
 import { sessionMenu } from './explorer-menu';
 import { pickUpPrompt } from './handoffs';
 import { CHAT_CLOSE_WAIT_MS, POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
@@ -2183,10 +2183,13 @@ describe('terminals that moved to another session, after the window is reloaded'
 });
 
 describe('chats', () => {
-  async function chatWorld(init: { sessions?: SessionSummary[]; config?: Partial<AppConfig>; windows?: boolean; handoffs?: Handoff[] } = {}) {
+  async function chatWorld(
+    init: { sessions?: SessionSummary[]; config?: Partial<AppConfig>; windows?: boolean; handoffs?: Handoff[]; chats?: ChatListing[] } = {},
+  ) {
     const clock = new FakeClock();
     const api = fakeApi({ sessions: init.sessions ?? [summary({ id: 'a' })], now: () => clock.now() });
     api.handoffs = init.handoffs ?? [];
+    api.chatsListImpl = async () => init.chats ?? [];
     const config = memoryConfig(init.config);
     let n = 0;
     const store = new SessionsStore({ api, clock, config: config.store, newId: () => `id-${++n}`, windows: init.windows ?? true });
@@ -2369,6 +2372,60 @@ describe('chats', () => {
     await poll();
     expect(store.byId.has('id-1')).toBe(true);
     expect(store.badgeOf('id-1')).toEqual({ text: 'W', shape: 'filled' });
+  });
+
+  /** The default profile, and a second Claude Code one that is not the default. */
+  const withWork = () => {
+    const config = defaultConfig();
+    config.profiles.push({ ...config.profiles[0], id: 'work', label: 'Work', badge: { text: 'W', shape: 'filled' } });
+    return config;
+  };
+
+  it('a chat switched to its terminal resumes there with the profile it was started with', async () => {
+    const { store, api, poll } = await chatWorld({ config: withWork() });
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'work' });
+    await store.sendFromChat('id-1', 'go');
+    api.sessions = [...api.sessions, summary({ id: 'id-1', projectDir: 'C:/work/beta' })];
+    await poll();
+    expect(await store.toggleHost('id-1')).toBeNull();
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect([req.sessionId, req.profileId, req.args]).toEqual(['id-1', 'work', ['--resume', 'id-1']]);
+    expect(store.profileOf('id-1')?.id).toBe('work');
+  });
+
+  it('a chat taken back after a reload keeps the profile it was opened with, and its terminal does too', async () => {
+    const { store, api } = await chatWorld({ config: withWork(), chats: [{ channelId: 'c1', sessionId: 'a', status: 'idle', profileId: 'work' }] });
+    expect(store.chatFor('a')?.channelId).toBe('c1');
+    expect(store.profileOf('a')?.id).toBe('work');
+    expect(store.badgeOf('a')).toEqual({ text: 'W', shape: 'filled' });
+    await store.toggleHost('a');
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect([req.sessionId, req.profileId]).toEqual(['a', 'work']);
+  });
+
+  it('a new chat whose channel is still opening when the app stops starts nothing once the open is done', async () => {
+    const { store, api } = await chatWorld();
+    const opens: ReturnType<typeof deferred<void>>[] = [];
+    api.chatOpenImpl = () => {
+      const open = deferred<void>();
+      opens.push(open);
+      return open.promise;
+    };
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const failed = store.sendFromChat('id-1', 'go');
+    await store.startSession({ cwd: 'C:/work/gamma', profileId: 'claude' });
+    const opened = store.sendFromChat(store.selectedTab!.slice(2), 'go');
+    await settle();
+    expect(opens).toHaveLength(2);
+    store.stop();
+    // One that fails goes on in no terminal; one that opens is not attached or written to.
+    opens[0].reject('`claude` was not found on PATH.');
+    opens[1].resolve();
+    await expect(failed).rejects.toThrow(/Not sent: the app is closing/);
+    await expect(opened).rejects.toThrow(/Not sent: the app is closing/);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(api.callsTo('chatAttach')).toEqual([]);
+    expect(api.callsTo('chatSend')).toEqual([]);
   });
 
   it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {

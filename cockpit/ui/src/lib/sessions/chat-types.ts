@@ -88,6 +88,8 @@ export interface ChatListing {
   channelId: string;
   sessionId: string;
   status: ChatStatus;
+  /** The launch profile it was opened with. */
+  profileId: string;
 }
 
 export interface ChatOpenRequest {

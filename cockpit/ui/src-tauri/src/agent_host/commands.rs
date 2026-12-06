@@ -74,6 +74,7 @@ pub fn plan_open(
             .flatten()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        profile_id,
     })
 }
 
@@ -346,7 +347,7 @@ pub async fn chat_attach(
     chats.attach(&channel_id)
 }
 
-/// `chats_list -> {channelId, sessionId, status}[]`
+/// `chats_list -> {channelId, sessionId, status, profileId}[]`
 #[tauri::command]
 pub async fn chats_list(
     chats: tauri::State<'_, Arc<Channels>>,
@@ -469,6 +470,7 @@ mod tests {
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/tools/claude.exe".into(),
                 env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]),
+                profile_id: "claude".into(),
             }
         );
 
