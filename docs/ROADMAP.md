@@ -354,6 +354,12 @@ overnight as long as we manage our usage properly to allow for any questions to 
 time." Depends on project mode's pilot and its group B questions (design:
 [`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md)).
 
+### O23. A new app icon  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+
+The owner's words: "We need a new app icon." The app still ships the icon set in
+`cockpit/ui/src-tauri/icons/` (listed in `tauri.conf.json`). Nothing about the new design is decided yet:
+start by putting options to the owner, then regenerate every size from one source image.
+
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 
 The only main objective now is that the owner can work in Vantage full time (O12). After that, in no set order:
