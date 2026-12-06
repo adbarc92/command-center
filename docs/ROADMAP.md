@@ -323,6 +323,7 @@ opens in a new tab, without leaving the current one. The owner: *"It would be ni
 agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
 prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
 both), and what the new session is told.
+Design (proposed, not yet decided): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
 
 ### O18. Chat view on macOS and Linux  ·  💡 lower priority (owner, 2026-12-03)  ·  lane: product
 
