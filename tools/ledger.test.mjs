@@ -46,6 +46,19 @@ test('claude: a request counts once, with the largest of each field', () => {
   assert.ok(!JSON.stringify(s).includes('secret'));
 });
 
+test('claude: a request seen in two files counts once; PR cost sums unrounded costs', () => {
+  const t = L.newTally();
+  const line = (id, model, out) => jl({ type: 'assistant', message: { id, model, usage: { input_tokens: 1, output_tokens: out } } });
+  L.tallyClaude(line('m1', 'claude-opus-5-5', 100), t);
+  L.tallyClaude(line('m1', 'claude-opus-5-5', 200), t);
+  L.tallyClaude(line('m2', 'claude-sonnet-5-5', 200), t);
+  const s = L.summarize(t, L.loadPrices());
+  assert.equal(s.models.find((m) => m.model === 'claude-opus-5-5').output, 200);
+  assert.equal(s.models.find((m) => m.model === 'claude-opus-5-5').requests, 1);
+  // 0.004004 + 0.002002: each rounds to 0.00, together 0.01.
+  assert.equal(s.cost_usd, 0.01);
+});
+
 test('codex: token_count per request, cached input split out, repeats skipped', () => {
   const tc = (total, last) => ({ timestamp: '2026-12-03T19:10:00Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } } });
   const a = { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 };
@@ -86,6 +99,7 @@ test('transcripts are found per provider', () => {
   writeFileSync(join(brain, 'g1', '.system_generated', 'subagents', 'g2.json'), JSON.stringify({ conversationId: 'g2' }));
   assert.equal(L.transcriptsOf('agy', 'g1').length, 2);
   assert.deepEqual(L.transcriptsOf('claude', 'nope'), []);
+  delete process.env.LEDGER_HOME;
 });
 
 test('hook: detects the provider by shape and keeps no text', () => {
@@ -94,6 +108,7 @@ test('hook: detects the provider by shape and keeps no text', () => {
   assert.deepEqual(claude, { provider: 'claude', session_id: 's1', cwd: '/w', event: 'SubagentStop', start: null, agent_id: 'x1', branch: 'feat/x', end: 'T' });
   const codex = L.hookRecord({ type: 'agent-turn-complete', 'thread-id': 't1', cwd: '/w', 'input-messages': ['secret'], 'last-assistant-message': 'secret' }, 'T', branch);
   assert.deepEqual(codex, { provider: 'codex', session_id: 't1', cwd: '/w', event: 'agent-turn-complete', start: null, branch: 'feat/x', end: 'T' });
+  assert.equal(L.hookRecord({ type: 'agent-turn-complete', cwd: '/w' }), null);
   assert.equal(L.hookRecord({ hello: 1 }), null);
   assert.equal(L.hookRecord(null), null);
 });

@@ -38,7 +38,8 @@ export function loadPrices(file = join(REPO, 'cockpit', 'ui', 'src', 'lib', 'ses
 
 /** Same rule as metrics.ts costOf: US dollars, or null when the model has no price. */
 export function costOf(m, table) {
-  const price = m.fast ? null : table.prices[m.model.replace(/-\d{8}$/, '')];
+  const name = m.model.replace(/-\d{8}$/, '');
+  const price = m.fast || !Object.hasOwn(table.prices, name) ? null : table.prices[name];
   if (!price) return null;
   const unsaid = Math.max(0, m.cache_write - m.write5m - m.write1h);
   return (
@@ -53,7 +54,7 @@ export function costOf(m, table) {
 
 // ---- Transcript readers. Each takes lines and adds to a tally: { models: Map, first, last }. ----
 
-export const newTally = () => ({ models: new Map(), first: null, last: null });
+export const newTally = () => ({ models: new Map(), first: null, last: null, claude: new Map() });
 
 function stamp(t, at) {
   const ms = Date.parse(at);
@@ -79,9 +80,12 @@ const parse = (line) => {
   }
 };
 
-/** Claude Code: one line per reply block, each with its request's usage; a request counts once, max of each field. */
+/**
+ * Claude Code: one line per reply block, each with its request's usage; a request counts once, max of
+ * each field, across every file read into the tally (as metrics.rs). Counted when summarized.
+ */
 export function tallyClaude(lines, t = newTally()) {
-  const seen = new Map();
+  const seen = t.claude;
   for (const line of lines) {
     const o = parse(line);
     if (!o) continue;
@@ -105,11 +109,9 @@ export function tallyClaude(lines, t = newTally()) {
       for (const k of Object.keys(c)) prev.c[k] = Math.max(prev.c[k], c[k]);
     } else {
       const req = { model, fast: u.speed === 'fast', c };
-      if (id) seen.set(id, req);
-      else add(t, 'claude', req);
+      seen.set(id ?? Symbol(), req);
     }
   }
-  for (const req of seen.values()) add(t, 'claude', req);
   return t;
 }
 
@@ -136,12 +138,12 @@ export function tallyCodex(lines, t = newTally()) {
     const p = o.payload;
     if (o.type === 'turn_context' && p?.model) model = p.model;
     if (o.type !== 'event_msg' || p?.type !== 'token_count' || !p.info?.last_token_usage) continue;
-    const total = JSON.stringify(p.info.total_token_usage ?? null);
-    if (total === lastTotal) continue; // the same count, sent again
+    const total = p.info.total_token_usage ? JSON.stringify(p.info.total_token_usage) : null;
+    if (total && total === lastTotal) continue; // the same count, sent again
     lastTotal = total;
     const u = p.info.last_token_usage;
     const cached = u.cached_input_tokens ?? 0;
-    add(t, 'codex', { model, fast: false, c: { input: (u.input_tokens ?? 0) - cached, output: u.output_tokens ?? 0, cache_read: cached, cache_write: 0 } });
+    add(t, 'codex', { model, fast: false, c: { input: Math.max(0, (u.input_tokens ?? 0) - cached), output: u.output_tokens ?? 0, cache_read: cached, cache_write: 0 } });
   }
   return t;
 }
@@ -154,8 +156,10 @@ export function tallyAgy(lines, t = newTally()) {
     if (!o) continue;
     stamp(t, o.created_at);
     if (o.input_tokens == null && o.output_tokens == null) continue;
-    if (steps.has(o.step_index)) continue;
-    steps.add(o.step_index);
+    if (o.step_index != null) {
+      if (steps.has(o.step_index)) continue;
+      steps.add(o.step_index);
+    }
     add(t, 'agy', { model: o.model ?? '', fast: false, c: { input: o.input_tokens ?? 0, output: o.output_tokens ?? 0, cache_read: o.cache_read_tokens ?? 0, cache_write: 0 } });
   }
   return t;
@@ -171,7 +175,7 @@ async function tallyFile(provider, file, t) {
     if (!o) continue;
     const m = o.message;
     if (provider === 'claude') kept.push({ type: o.type, timestamp: o.timestamp, requestId: o.requestId, message: m && { id: m.id, model: m.model, usage: m.usage } });
-    else if (provider === 'codex') kept.push({ type: o.type, timestamp: o.timestamp, payload: o.type === 'turn_context' ? { model: o.payload?.model } : o.payload?.type === 'token_count' ? o.payload : null });
+    else if (provider === 'codex') kept.push({ type: o.type, timestamp: o.timestamp, payload: o.type === 'turn_context' ? { model: o.payload?.model } : o.payload?.type === 'token_count' ? { type: 'token_count', info: o.payload.info && { total_token_usage: o.payload.info.total_token_usage, last_token_usage: o.payload.info.last_token_usage } } : null });
     else kept.push({ created_at: o.created_at, step_index: o.step_index, model: o.model, input_tokens: o.input_tokens, output_tokens: o.output_tokens, cache_read_tokens: o.cache_read_tokens });
   }
   TALLY[provider](kept, t);
@@ -194,7 +198,7 @@ const isFile = (f) => {
   }
 };
 
-export function transcriptsOf(provider, id) {
+export function transcriptsOf(provider, id, visited = new Set()) {
   const h = home();
   if (provider === 'claude') {
     const root = join(h, '.claude', 'projects');
@@ -221,7 +225,7 @@ export function transcriptsOf(provider, id) {
     const walk = (d) => {
       for (const e of safeDir(d)) {
         const p = join(d, e);
-        if (e.startsWith('rollout-') && e.endsWith(`${id}.jsonl`)) found.push(p);
+        if (e.startsWith('rollout-') && e.endsWith(`-${id}.jsonl`)) found.push(p);
         else if (!e.includes('.')) walk(p);
       }
     };
@@ -232,11 +236,15 @@ export function transcriptsOf(provider, id) {
     for (const store of ['antigravity-cli', 'antigravity']) {
       const brain = join(h, '.gemini', store, 'brain');
       const log = join(brain, id, '.system_generated', 'logs', 'transcript.jsonl');
-      if (!isFile(log)) continue;
+      if (!isFile(log) || visited.has(id)) continue;
+      visited.add(id);
       const subs = join(brain, id, '.system_generated', 'subagents');
       const children = safeDir(subs).flatMap((f) => {
-        const child = parse(readFileSync(join(subs, f), 'utf8'))?.conversationId;
-        return child ? transcriptsOf('agy', child) : [];
+        let child = null;
+        try {
+          child = parse(readFileSync(join(subs, f), 'utf8'))?.conversationId;
+        } catch {}
+        return child ? transcriptsOf('agy', child, visited) : [];
       });
       return [log, ...children];
     }
@@ -248,9 +256,13 @@ export function transcriptsOf(provider, id) {
 // ---- record ----
 
 export function summarize(t, table) {
+  for (const req of t.claude.values()) add(t, 'claude', req);
+  t.claude.clear();
+  let total = null;
   const models = [...t.models.values()]
     .map((m) => {
       const cost = costOf(m, table);
+      if (cost !== null) total = (total ?? 0) + cost;
       const row = { provider: m.provider, model: m.model, requests: m.requests, input: m.input, output: m.output, cache_read: m.cache_read, cache_write: m.provider === 'claude' ? m.cache_write : null };
       if (m.fast) row.fast = true;
       row.cost_usd = cost === null ? null : Math.round(cost * 100) / 100;
@@ -258,11 +270,10 @@ export function summarize(t, table) {
     })
     .sort((a, b) => b.input + b.output + b.cache_read + b.cache_write - (a.input + a.output + a.cache_read + a.cache_write));
   const sum = (k) => models.reduce((s, m) => s + (m[k] ?? 0), 0);
-  const priced = models.filter((m) => m.cost_usd !== null);
   return {
     models,
     totals: { input: sum('input'), output: sum('output'), cache_read: sum('cache_read'), cache_write: sum('cache_write') },
-    cost_usd: priced.length ? Math.round(priced.reduce((s, m) => s + m.cost_usd, 0) * 100) / 100 : null,
+    cost_usd: total === null ? null : Math.round(total * 100) / 100,
     unpriced: models.filter((m) => m.cost_usd === null).map((m) => m.model + (m.fast ? ' (fast)' : '')),
     started_at: t.first,
     ended_at: t.last,
@@ -298,13 +309,16 @@ async function record(opts) {
   const pr = Number(opts.pr);
   if (!pr) throw new Error('--pr <n> is required');
   const info = gh('pr', 'view', String(pr), '--json', 'headRefName,mergedAt,comments,reviews');
-  const inline = gh('api', `repos/{owner}/{repo}/pulls/${pr}/comments`).length;
+  const inline = execFileSync('gh', ['api', '--paginate', `repos/{owner}/{repo}/pulls/${pr}/comments`, '--jq', 'length'], { cwd: REPO, encoding: 'utf8' })
+    .split('\n')
+    .reduce((n, l) => n + (Number(l) || 0), 0);
   let sessions = opts.sessions
     ? opts.sessions.split(',').map((id) => ({ id: id.trim(), provider: opts.provider ?? null }))
     : sessionsOnBranch(info.headRefName);
   if (!sessions.length) throw new Error(`no sessions given and none logged on branch ${info.headRefName} (${sessionsLog()})`);
 
   const t = newTally();
+  const read = new Set();
   const out = [];
   for (const s of sessions) {
     const providers = s.provider ? [s.provider] : ['claude', 'codex', 'agy'];
@@ -317,7 +331,8 @@ async function record(opts) {
         break;
       }
     }
-    for (const f of files) await tallyFile(provider, f, t);
+    files = files.filter((f) => !read.has(f));
+    for (const f of files) read.add(f), await tallyFile(provider, f, t);
     out.push(files.length ? { id: s.id, provider, files: files.length } : { id: s.id, provider, files: 0, tokens: null, reason: 'no transcript found on this machine' });
   }
   const table = loadPrices();
@@ -370,7 +385,8 @@ function report(opts) {
   const rows = existsSync(opts.out ?? LEDGER) ? readFileSync(opts.out ?? LEDGER, 'utf8').split('\n').map(parse).filter(Boolean) : [];
   let since = null;
   if (opts.since) since = execFileSync('git', ['log', '-1', '--format=%cI', opts.since], { cwd: REPO, encoding: 'utf8' }).trim();
-  const kept = since ? rows.filter((r) => r.merged_at && Date.parse(r.merged_at) >= Date.parse(since)) : rows;
+  const latest = [...new Map(rows.map((r) => [r.pr, r])).values()]; // a re-recorded PR: its newest row
+  const kept = since ? latest.filter((r) => r.merged_at && Date.parse(r.merged_at) >= Date.parse(since)) : latest;
   console.log(reportText(kept));
 }
 
@@ -380,10 +396,10 @@ function report(opts) {
 export function hookRecord(payload, now = new Date().toISOString(), branchOf = gitBranch) {
   let r = null;
   if (payload?.session_id && payload.transcript_path) {
-    r = { provider: 'claude', session_id: payload.session_id, cwd: payload.cwd ?? null, event: payload.hook_event_name ?? null, start: firstStamp(payload.transcript_path) };
+    r = { provider: 'claude', session_id: payload.session_id, cwd: payload.cwd ?? null, event: payload.hook_event_name ?? null, start: firstStamp(payload.agent_transcript_path || payload.transcript_path) };
     if (payload.agent_id) r.agent_id = payload.agent_id;
-  } else if (payload?.['thread-id'] || payload?.type === 'agent-turn-complete') {
-    r = { provider: 'codex', session_id: payload['thread-id'] ?? null, cwd: payload.cwd ?? null, event: payload.type ?? null, start: null };
+  } else if (payload?.['thread-id']) {
+    r = { provider: 'codex', session_id: payload['thread-id'], cwd: payload.cwd ?? null, event: payload.type ?? null, start: null };
   }
   if (!r) return null;
   r.branch = r.cwd ? branchOf(r.cwd) : null;
@@ -399,23 +415,31 @@ function gitBranch(cwd) {
   }
 }
 
-/** The first timestamp in the transcript's first 256 KB. */
+/** The first line's timestamp in the transcript's first 256 KB, if it is a date. */
 function firstStamp(file) {
+  let fd;
   try {
-    const fd = openSync(file, 'r');
+    fd = openSync(file, 'r');
     const buf = Buffer.alloc(256 * 1024);
     const n = readSync(fd, buf, 0, buf.length, 0);
-    closeSync(fd);
-    return buf.toString('utf8', 0, n).match(/"timestamp":"([^"]+)"/)?.[1] ?? null;
+    for (const line of buf.toString('utf8', 0, n).split('\n')) {
+      const at = parse(line)?.timestamp;
+      if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) return at;
+    }
   } catch {
-    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
+  return null;
 }
 
 async function hook() {
   // Codex passes its payload as the last argument; Claude Code on stdin.
   let text = process.argv.length > 3 ? process.argv.at(-1) : '';
-  if (!text && !process.stdin.isTTY) for await (const c of process.stdin) text += c;
+  if (!text && !process.stdin.isTTY) {
+    process.stdin.setEncoding('utf8');
+    for await (const c of process.stdin) text += c;
+  }
   const r = hookRecord(parse(text));
   if (!r) return;
   mkdirSync(dirname(sessionsLog()), { recursive: true });
