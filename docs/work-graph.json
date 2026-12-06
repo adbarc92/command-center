@@ -1,7 +1,7 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "a09e10d",
+  "built_from": "057fdb7",
   "updated": "2026-12-06",
   "constraints": [
     {
@@ -43,6 +43,11 @@
       "id": "K9",
       "rule": "The UI tests parse the live docs/work-graph.json (cockpit/ui/src/lib/graph/parse.test.ts, state.test.ts): every graph edit keeps it parseable (known kinds and statuses, deps on existing nodes, no hard-dep cycle), and a refresh runs those tests.",
       "learned_from": "O11a (#109)"
+    },
+    {
+      "id": "K10",
+      "rule": "When a node is marked done, its soft ordering edges stop ordering anything: move each to the nodes that depended on it, then run check.",
+      "learned_from": "2026-12-06: marking O8a done left O8b, O9b and O10 unordered (39 conflicts)"
     }
   ],
   "omitted": [
@@ -1228,7 +1233,7 @@
       "title": "Remote Control: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O4a",
@@ -1246,7 +1251,7 @@
           "why": "build order: R is last"
         }
       ],
-      "issue": 57,
+      "issue": 140,
       "writes": [
         "docs/superpowers/specs/remote-control-design.md"
       ],
@@ -1256,7 +1261,8 @@
       "size": "M",
       "open": [
         "Issue #57 still describes the removed engine; rewrite or close it?"
-      ]
+      ],
+      "branch": "docs/r-spec-remote-control"
     },
     {
       "id": "G-R",
@@ -1321,7 +1327,8 @@
       "undo": "wide",
       "size": "L",
       "open": [
-        "Split into PR-sized nodes once the spec exists"
+        "Split into PR-sized nodes once the spec exists",
+        "The R spec (#140) says R-build also writes cockpit/ui/vite.config.ts and src-tauri/tauri.conf.json; adding them makes R-build overlap most app nodes, so order it when G-R passes."
       ]
     },
     {
@@ -1342,7 +1349,7 @@
       "title": "Metrics view over saved transcripts",
       "kind": "task",
       "source": "ROADMAP.md#O8",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O8-q",
@@ -1394,6 +1401,11 @@
           "on": "O2b",
           "hard": false,
           "why": "roadmap: O2 gates later work"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "one order for shared app files (carried over from O8a when it finished)"
         }
       ],
       "writes": [

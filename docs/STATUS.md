@@ -17,22 +17,29 @@ are frozen history). The front-matter above was read by the Projects board, whic
 ## State summary
 
 - **Updated:** 2026-12-06
-- **Branch:** `docs/fanout-2026-12-06`
-- **Focus:** The day's fan-out: the ready set (O2a, O9a) plus two specs pulled ahead (O4a, O5a); the watched run (O2b) is next
+- **Branch:** `docs/fanout-2-results`
+- **Focus:** The fan-out ran until no agent-doable node was left: 6 nodes moved, 0 owner interruptions; the owner's decisions and the watched run (O2b) are next
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main now:** #127 decisions 0006-0009 (`a3b82f8`); #135 O5a external-source spec; #136 O2a checks re-run on `a3b82f8` and the watched run's pass criteria ([`testing/o2-watched-run.md`](testing/o2-watched-run.md)). Overnight before that: #119-#126, #128-#134.
-- **Open, waiting for the owner to merge (security designs, decision 0008):** #137 O9a model providers and key storage; #138 O4a session daemon. Each has had a fresh-context review with no blockers and its advisories applied. Approving the design is the gate (G-O9, G-O4), not the merge.
-- **Checks on `a3b82f8`:** UI vitest 2360/2360, agent-host 30/30, `cargo test` 348 passed (4 ignored on purpose), `npm run check` and `cargo fmt --check` clean; the scripted run's 15 phases passed on the hidden desktop.
+- **On main now:** #127 decisions 0006-0009 (`a3b82f8`); #135 O5a external-source spec; #136 O2a checks re-run on `a3b82f8` and the watched run's pass criteria ([`testing/o2-watched-run.md`](testing/o2-watched-run.md)); #139 status; #141 O8a cost and cache per session in Details (`057fdb7`). Run log and evaluation: [`runs/2026-12-06-fanout.md`](runs/2026-12-06-fanout.md). Overnight before that: #119-#126, #128-#134.
+- **Open, waiting for the owner to merge (security designs, decision 0008):** #137 O9a model providers and key storage; #138 O4a session daemon; #140 R-spec Remote Control. Each has had a fresh-context review with no blockers and its advisories applied. Approving the design is the gate (G-O9, G-O4, G-R), not the merge.
+- **Checks:** after #141, `cargo test` 354 and vitest 2376. On `a3b82f8` (O2a): UI vitest 2360/2360, agent-host 30/30, `cargo test` 348 passed (4 ignored on purpose), `npm run check` and `cargo fmt --check` clean; the scripted run's 15 phases passed on the hidden desktop.
 - **Daily copy:** still the build from `b7c54cc`. Rebuild from `main` once the owner has quit it; O2a's step P1 rebuilds it for the watched run.
 - **Rulings 2026-12-05:** history rewrite then a GitHub Support request (0006), certificates after the watched smoke run and plugin 0.2.0 (0007), and the owner's approval of each security spec (0008) are decided; eight low-stakes questions took the recommended option, proposed-applied (0009). Ready for the owner's go: the history rewrite and force-push, the Support request, the certificate purchases, the first release tag (version not named), the plugin 0.2.0 release.
 - **Known gaps:** code signing and the first signed release (#58); repository clean-up (#52); on #123, dragging one divider also saves the other pane's squeezed width (owner question); no graph node has a `session` field yet, so selecting a node opens nothing until C5 is ruled and one is added; "Error removing system tray icon" printed three times on a hidden-desktop run (O2a); `config_set` saves whatever launch profiles the page sends, programs included (noted by O5a); request types that carry env derive `Debug` (noted by O9a).
 - **Next steps:**
   1. O2b: the owner runs the watched run against [`testing/o2-watched-run.md`](testing/o2-watched-run.md) (answer its 6 questions first).
-  2. The owner rules on the waiting decisions: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55; then O5a's 8 questions, and G-O9 (#137) and G-O4 (#138).
+  2. The owner rules on the waiting decisions: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55; then O5a's 8 questions, O8a's 4, and G-O9 (#137), G-O4 (#138) and G-R (#140, 12 questions).
   3. Rebuild the daily copy from a worktree of main once the owner has quit it; O11-trial.
 - **Open questions:** the decisions in step 2; groups B and C of the project-mode design.
 
 ## Session log
+
+### 2026-12-06 — Fan-out, wave 2, and the evaluation
+- **Branch:** `docs/fanout-2-results`
+- Owner: "work on the graph until you run out of work or context fills ... then evaluate".
+- Wave 2: O8a (#141, merged by an agent after Neon found 5 blockers, all fixed, and a Claude review found none) and R-spec (#140, security design, left for the owner).
+- Stopped because every remaining node waits on an owner answer, a gate, a paid benchmark or the watched run.
+- Evaluation, with automation proposals for each snag: [`runs/2026-12-06-fanout.md`](runs/2026-12-06-fanout.md). Graph constraint K10 learned.
 
 ### 2026-12-06 — Fan-out by the work graph
 - **Branch:** `docs/fanout-2026-12-06`
