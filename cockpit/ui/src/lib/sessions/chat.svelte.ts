@@ -54,6 +54,8 @@ export class ChatChannel {
   /** The texts sent from here, by uuid. */
   readonly #sent = new Map<string, string>();
   #lastText: string | null = null;
+  /** The context window the session reports for a model. */
+  #window: { model: string; max: number } | null = null;
   #unlisten: (() => void) | null = null;
   /** Events at or below this number are in the snapshot already. */
   #floor = 0;
@@ -216,11 +218,15 @@ export class ChatChannel {
         // A turn that asked no model, such as /clear or /compact, reports nothing used: how full the
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
+        const model = event.model ?? this.usage?.model ?? null;
+        const window = this.#window?.model === model ? this.#window.max : null;
         this.usage = {
-          model: event.model ?? this.usage?.model ?? null,
+          model,
           contextUsed: used,
-          contextMax: event.contextMax ?? this.usage?.contextMax ?? null,
+          // The model's own window until the session says what it uses.
+          contextMax: window ?? event.contextMax ?? this.usage?.contextMax ?? null,
         };
+        if (window === null && model !== null) void this.#askWindow(model);
         break;
       }
       case 'turnFailed':
@@ -249,6 +255,24 @@ export class ChatChannel {
         this.closed = true;
         break;
     }
+  }
+
+  /**
+   * The window the session works in, as `/context` says it: the model's own, or less where the
+   * auto-compact window is set lower (by default, for some models). Asked once per model, without
+   * the per-category token counts; where it is not answered, the model's own stays.
+   */
+  async #askWindow(model: string): Promise<void> {
+    let answer: unknown;
+    try {
+      answer = await this.query('getContextUsage', { detail: 'summary' });
+    } catch {
+      return;
+    }
+    const max = (answer as { maxTokens?: unknown } | null)?.maxTokens;
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0) return;
+    this.#window = { model, max };
+    if (this.usage?.model === model) this.usage = { ...this.usage, contextMax: max };
   }
 
   #show(entry: KeyedEntry): void {

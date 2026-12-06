@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { whyWaiting } from './alerts';
-import { cacheWords } from './attention';
+import { cacheWords, stateWords } from './attention';
 import type { ChatOpenRequest } from './chat-types';
 import { pickUpPrompt } from './handoffs';
 import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
@@ -2215,6 +2215,22 @@ describe('chats', () => {
     expect(api.callsTo('chatOpen')[1]).toEqual([
       { channelId: 'id-3', sessionId: 'id-2', resume: false, cwd: 'C:/work/beta', profileId: 'claude', permissionMode: 'plan' },
     ]);
+  });
+
+  it('a new chat stands as one open here before its first message, not as a past session', async () => {
+    const { store, api } = await chatWorld();
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    expect(started(api)).toEqual([]);
+    const standing = store.standing('id-1');
+    expect(standing).toMatchObject({ section: 'idle', here: true, ready: true, elsewhere: false });
+    expect(stateWords(standing)).toBe('Ready, nothing asked yet');
+    expect(store.sections.idle.map((s) => s.id)).toContain('id-1');
+    // Closed unsent, it was never a session: it is in no section.
+    store.closeTab('s:id-1');
+    expect(store.sections.idle.map((s) => s.id)).not.toContain('id-1');
+    // An existing session opened as a chat has no process until it is written in.
+    store.openSession('a');
+    expect(stateWords(store.standing('a'))).toBe('Past session');
   });
 
   it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {

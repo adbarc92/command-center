@@ -373,9 +373,12 @@ export function isWhole(list: readonly TranscriptEntry[], count: number, fileByt
 
 export interface Diff {
   lines: { sign: ' ' | '-' | '+'; text: string }[];
-  /** The input was cut short, and the end of the change with it. */
+  /** The input was cut short, and the end of the change with it, or the change has more lines than are drawn. */
   cut: boolean;
 }
+
+/** Lines of a change that are drawn: each is an element, and a change can be as long as a file. */
+export const DIFF_MAX_LINES = 2000;
 
 /** What an edit changes, from its input. Null for an input that does not say. */
 export function editDiff(input: string): Diff | null {
@@ -395,15 +398,13 @@ export function editDiff(input: string): Diff | null {
   let tail = 0;
   while (tail < old.length - head && tail < now.length - head && old[old.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
   const signed = (sign: ' ' | '-' | '+', lines: string[]) => lines.map((text) => ({ sign, text }));
-  return {
-    lines: [
-      ...signed(' ', old.slice(0, head)),
-      ...signed('-', old.slice(head, old.length - tail)),
-      ...signed('+', now.slice(head, now.length - tail)),
-      ...signed(' ', old.slice(old.length - tail)),
-    ],
-    cut,
-  };
+  const lines = [
+    ...signed(' ', old.slice(0, head)),
+    ...signed('-', old.slice(head, old.length - tail)),
+    ...signed('+', now.slice(head, now.length - tail)),
+    ...signed(' ', old.slice(old.length - tail)),
+  ];
+  return { lines: lines.slice(0, DIFF_MAX_LINES), cut: cut || lines.length > DIFF_MAX_LINES };
 }
 
 function parsed(text: string): unknown {

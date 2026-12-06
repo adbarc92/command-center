@@ -1068,10 +1068,14 @@ export class SessionsStore {
     return pty ? { kind: 'pty', id: pty.ptyId, alive: false } : null;
   }
 
-  /** The chat that runs a session here; none while a terminal here does, or once its process has gone. */
+  /**
+   * The chat that runs a session here; none while a terminal here does, or once its process has gone.
+   * A new one is open here from the start, though its process starts with its first message.
+   */
   #chatOf(sessionId: string): ChatHost | null {
     const chat = this.#chatHosts.get(sessionId);
-    return chat?.channel && !chat.channel.closed && !this.hostBySession.get(sessionId)?.alive ? chat : null;
+    if (!chat || this.hostBySession.get(sessionId)?.alive) return null;
+    return (chat.channel ? !chat.channel.closed : chat.fresh) ? chat : null;
   }
 
   /** A session's chat channel, once its first message has opened one. */

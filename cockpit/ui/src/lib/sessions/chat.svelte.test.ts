@@ -194,6 +194,33 @@ describe('ChatChannel', () => {
     expect(chat.sessionId).toBe('sess-9');
   });
 
+  it('the context window is the one the session works in, as /context says, once it says so', async () => {
+    const { api, chat, play } = await attached();
+    let answer: unknown = { totalTokens: 36054, maxTokens: 400000, rawMaxTokens: 1000000 };
+    api.queryImpl = async () => answer;
+    // The model's own window first; the session's when it answers.
+    play([{ type: 'usage', model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 1000000 }]);
+    expect(chat.usage?.contextMax).toBe(1000000);
+    await vi.waitFor(() => expect(chat.usage).toEqual({ model: 'claude-opus-5-5', contextUsed: 42932, contextMax: 400000 }));
+    expect(api.callsTo('chatQuery')).toEqual([[CH, 'getContextUsage', [{ detail: 'summary' }]]]);
+    // Asked once for a model: the next turn keeps it, with no 1M in between.
+    play([{ type: 'usage', model: 'claude-opus-5-5', contextUsed: 50000, contextMax: 1000000 }]);
+    expect(chat.usage?.contextMax).toBe(400000);
+    expect(api.callsTo('chatQuery')).toHaveLength(1);
+    // Another model is asked again; one with no answer keeps the model's own.
+    answer = null;
+    play([{ type: 'usage', model: 'claude-haiku-5-5', contextUsed: 9000, contextMax: 200000 }]);
+    await vi.waitFor(() => expect(api.callsTo('chatQuery')).toHaveLength(2));
+    await Promise.resolve();
+    expect(chat.usage?.contextMax).toBe(200000);
+    api.queryImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    play([{ type: 'usage', model: 'claude-haiku-5-5', contextUsed: 9500, contextMax: 200000 }]);
+    await vi.waitFor(() => expect(api.callsTo('chatQuery')).toHaveLength(3));
+    expect(chat.usage?.contextMax).toBe(200000);
+  });
+
   it('withdrawn helperRestarted sets failure to the stopped-while-waiting text', async () => {
     const { chat, play } = await attached();
     play(P02);
