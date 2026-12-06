@@ -1908,7 +1908,7 @@ export class SessionsStore {
     } catch (err) {
       // Its process is ended before another is started on the session, unless that takes too long.
       await this.#within(this.api.chatClose(channelId), CHAT_CLOSE_WAIT_MS);
-      if (this.#stopped) return;
+      if (this.#stopped) throw new Error('Not sent: the app is closing.');
       // A new one would stand as ready with nothing to run it: it goes on in a terminal instead.
       if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
@@ -1937,6 +1937,8 @@ export class SessionsStore {
     reason: string,
     { profile, cwd, fresh, text, at }: { profile: LaunchProfile; cwd: string; fresh: boolean; text: string; at: Mark },
   ): Promise<void> {
+    // A new one closed while its first message was under way was never a session: nothing starts.
+    if (fresh && !this.#chatHosts.get(sessionId)?.fresh) throw new Error('Not sent: the chat was closed.');
     this.#noChat = new Map([...this.#noChat, [sessionId, reason]]);
     this.#dropChat(sessionId);
     this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };

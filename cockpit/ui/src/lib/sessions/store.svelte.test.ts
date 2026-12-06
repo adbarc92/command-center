@@ -2332,8 +2332,26 @@ describe('chats', () => {
     await settle();
     store.stop();
     closing[2].done();
-    await late;
+    await expect(late).rejects.toThrow(/Not sent/);
     expect(api.callsTo('ptySpawn')).toHaveLength(2);
+  });
+
+  it('a new chat closed while its first send waits for its failed channel to close starts no terminal and stays closed', async () => {
+    const { store, api, clock } = await chatWorld();
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    api.chatClose = () => new Promise<void>(() => {});
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const tab = store.selectedTab!;
+    const sent = store.sendFromChat(tab.slice(2), 'go');
+    await settle();
+    store.closeTab(tab);
+    clock.advance(CHAT_CLOSE_WAIT_MS);
+    await expect(sent).rejects.toThrow(/Not sent: the chat was closed/);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.tabs).not.toContain(tab);
+    expect(store.tabErrors[tab]).toBeUndefined();
   });
 
   it("a new chat wears the badge of the profile it was started with, before its first message and after", async () => {
