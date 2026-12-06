@@ -101,3 +101,10 @@ test('digest: newly done nodes and at most 8 lines', () => {
   assert.equal(lines[1], 'Merged (2): #1 add a thing; #2 b');
   assert.equal(lines.at(-1), 'Failures: #4 (cargo test)');
 });
+
+test('digest: gh unavailable says unknown, never a false all-clear', () => {
+  const out = formatDigest({ since: 'abc', merged: null, newlyDone: ['X'], waiting: null, inboxCount: 3, failing: null });
+  assert.match(out, /^Merged: unknown \(gh unavailable\)$/m);
+  assert.match(out, /^PRs waiting for the owner: unknown/m);
+  assert.match(out, /^Failures: unknown/m);
+});

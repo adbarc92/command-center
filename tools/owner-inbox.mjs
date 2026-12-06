@@ -239,21 +239,27 @@ export function statusDiff(before, after) {
 
 const shortTitle = (t) => clip(t.replace(/^\w+(\([^)]*\))?!?:\s*/, ''), 50);
 
+// null means gh was unavailable: say so rather than print a false all-clear.
+const UNKNOWN = 'unknown (gh unavailable)';
+
 export function formatDigest({ since, merged, newlyDone, waiting, inboxCount, failing }) {
   return [
     `Since ${since}`,
-    `Merged (${merged.length}): ${merged.map((p) => `#${p.number} ${shortTitle(p.title)}`).join('; ') || 'none'}`,
+    merged == null ? `Merged: ${UNKNOWN}`
+      : `Merged (${merged.length}): ${merged.map((p) => `#${p.number} ${shortTitle(p.title)}`).join('; ') || 'none'}`,
     `Nodes done: ${newlyDone.join(', ') || 'none'}`,
-    `PRs waiting for the owner: ${waiting.length}${waiting.length ? ` (${waiting.map((p) => `#${p}`).join(', ')})` : ''}`,
+    waiting == null ? `PRs waiting for the owner: ${UNKNOWN}`
+      : `PRs waiting for the owner: ${waiting.length}${waiting.length ? ` (${waiting.map((p) => `#${p}`).join(', ')})` : ''}`,
     `Inbox items: ${inboxCount}`,
-    `Failures: ${failing.map((p) => `#${p.number} (${p.checks.join(', ')})`).join('; ') || 'none'}`,
+    failing == null ? `Failures: ${UNKNOWN}`
+      : `Failures: ${failing.map((p) => `#${p.number} (${p.checks.join(', ')})`).join('; ') || 'none'}`,
   ].join('\n');
 }
 
 // ---------- I/O ----------
 
 function sh(cmd, args, opts = {}) {
-  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20, ...opts });
+  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20, timeout: 120_000, ...opts });
 }
 const trySh = (cmd, args) => { try { return sh(cmd, args); } catch { return null; } };
 
@@ -272,7 +278,7 @@ function localDocs() {
 function openPrs() {
   const txt = trySh('gh', ['pr', 'list', '--state', 'open', '--limit', '100',
     '--json', 'number,title,headRefName,labels,files,statusCheckRollup']);
-  if (!txt) { console.error('owner-inbox: gh pr list failed; PRs left out'); return []; }
+  if (!txt) { console.error('owner-inbox: gh pr list failed; PRs left out'); return null; }
   return JSON.parse(txt).map((p) => ({
     number: p.number, title: p.title, branch: p.headRefName,
     labels: p.labels.map((l) => l.name), files: p.files.map((f) => f.path),
@@ -298,9 +304,9 @@ function prDocs(prs) {
 function gatherInbox() {
   const graph = readGraph();
   const prs = openPrs();
-  const fromPrs = prDocs(prs);
+  const fromPrs = prDocs(prs ?? []);
   const docs = localDocs().filter((d) => !fromPrs.some((p) => p.path === d.path));
-  const items = buildInbox({ docs: [...docs, ...fromPrs], graph, prs });
+  const items = buildInbox({ docs: [...docs, ...fromPrs], graph, prs: prs ?? [] });
   return { items, prs };
 }
 
@@ -319,15 +325,15 @@ function cmdDigest(since) {
   if (!mergedTxt) console.error('owner-inbox: gh pr list --state merged failed; merged PRs left out');
   const merged = mergedTxt ? JSON.parse(mergedTxt)
     .filter((p) => new Date(p.mergedAt) > new Date(when))
-    .sort((a, b) => a.number - b.number) : [];
+    .sort((a, b) => a.number - b.number) : null;
   const { items, prs } = gatherInbox();
   console.log(formatDigest({
     since,
     merged,
     newlyDone: baseline ? statusDiff(baseline, readGraph('HEAD') ?? readGraph()) : [`unknown (no ${GRAPH} at ${since})`],
-    waiting: items.filter((i) => i.kind === 'pr').map((i) => Number(i.id.slice(3))),
+    waiting: prs ? items.filter((i) => i.kind === 'pr').map((i) => Number(i.id.slice(3))) : null,
     inboxCount: items.length,
-    failing: prs.filter((p) => p.checks.length),
+    failing: prs ? prs.filter((p) => p.checks.length) : null,
   }));
   return 0;
 }
