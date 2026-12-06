@@ -33,7 +33,7 @@ review advisories left on #110, #113 and #114.
 
 Merged in the same window outside this table: #128 (graph statuses O11b, O11c, O13a), #129 (O13a probe
 recordings), #130 (the unmerged session branch's history), #131 (C5 options for the owner). Still open: #127
-(the owner's 2026-12-05 rulings as decisions 0006-0008).
+(the owner's 2026-12-05 rulings as decisions 0006-0009).
 
 ## Owner interruptions
 

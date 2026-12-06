@@ -21,9 +21,14 @@ tonight's fixes, then let the owner try the graph view (O11-trial).
 - **Overnight run:** 10 PRs merged by agents after CI and automated review, 0 owner interruptions: #119, #120,
   #121, #122, #123, #124, #125, #126, #132, #133 (`33a0b80`). Run log:
   [`docs/runs/2026-12-06-overnight.md`](../runs/2026-12-06-overnight.md).
-- **Graph:** O13b, O17a, O6a, C7a and O14a marked done in `docs/work-graph.json`. Every other open node waits
-  on the owner, a gate or a watched run.
-- **Open PRs:** #127 (decisions 0006-0008, the owner's 2026-12-05 rulings); claudekit#54 (global push-and-merge
+- **Graph:** O13b, O17a, O6a, C7a and O14a marked done in `docs/work-graph.json`. Their verify step is the
+  owner's own read ("owner smoke"), not yet done: set any the owner rejects back to `todo`. Every other open node
+  waits on the owner, a gate or a watched run.
+- **#127 conflicts with this packet** in `docs/STATUS.md` and `docs/work-graph.md` (`work-graph.json` merges
+  cleanly). To land #127: merge `main` into its branch, keep both STATUS session-log entries and the newer State
+  summary, then re-render `docs/work-graph.md` with
+  `node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs render docs/work-graph.json` (never force-push).
+- **Open PRs:** #127 (decisions 0006-0009, the owner's 2026-12-05 rulings); claudekit#54 (global push-and-merge
   rule, into `main`); claudekit#55 (work-graph symlink guard, into `feat/work-graph-skill`).
 - **Daily copy:** still built from `b7c54cc`; none of tonight's fixes are in it.
 
