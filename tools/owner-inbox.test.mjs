@@ -10,7 +10,7 @@ const fx = (name) => readFileSync(new URL(`./owner-inbox-fixtures/${name}`, impo
 
 const graph = {
   nodes: [
-    { id: 'A', kind: 'task', status: 'done', deps: [], writes: ['docs/superpowers/specs/numbered-spec.md'] },
+    { id: 'A', kind: 'task', status: 'doing', deps: [], writes: ['docs/superpowers/specs/numbered-spec.md'] },
     { id: 'G-A', kind: 'gate', status: 'todo', deps: [{ on: 'A', hard: true }], open: ['Approve A?'], title: 'Gate A' },
     { id: 'A2', kind: 'task', status: 'todo', deps: [{ on: 'G-A', hard: true }] },
     { id: 'A3', kind: 'task', status: 'todo', deps: [{ on: 'A2', hard: true }] },
@@ -18,6 +18,7 @@ const graph = {
     { id: 'R', kind: 'task', status: 'done', deps: [], writes: ['docs/research/bullet-research.md'] },
     { id: 'R2', kind: 'task', status: 'todo', deps: [{ on: 'R', hard: true }] },
     { id: 'D', kind: 'decision', status: 'done', deps: [], open: 'Old?', title: 'Done decision' },
+    { id: 'X', kind: 'gate', status: 'dropped', deps: [{ on: 'A', hard: true }], title: 'Dropped gate' },
   ],
 };
 
@@ -38,6 +39,17 @@ test('numbered questions with bold titles, Recommend and options', () => {
   assert.match(q[2].recommendation, /^approve: it is the smallest change/);
   assert.deepEqual(q[3].options, ["Steer (today's behaviour)", 'queue']);
   assert.ok(!q.some((x) => /Not a question|preamble/.test(x.question)));
+});
+
+test('a title that says Recommended is not the recommendation', () => {
+  const [q] = parseQuestions('**Status:** proposed.\n\n## Owner questions\n\n1. **Recommended timeout?** 5s or 10s. Recommend: 5s.\n');
+  assert.equal(q.question, 'Recommended timeout?');
+  assert.equal(q.recommendation, '5s.');
+  assert.deepEqual(q.options, ['5s', '10s']);
+});
+
+test('a heading that mentions status is not the status line', () => {
+  assert.equal(isProposed('# Session status view\n\n**Status:** proposed.\n'), true);
 });
 
 test('bullet questions without recommendations, alternatives as options', () => {
@@ -61,8 +73,8 @@ test('inbox ranks by nodes unblocked and skips approved docs and done nodes', ()
   ];
   const items = buildInbox({ docs, graph, prs });
   assert.equal(items[0].id, 'PR#7');
-  assert.deepEqual(items[0].unblocks, ['G-A', 'A2', 'A3']);
-  assert.ok(!items.some((i) => i.id === 'PR#8' || i.id === 'D' || /Already answered/.test(i.question)));
+  assert.deepEqual(items[0].unblocks, ['A', 'G-A', 'A2', 'A3']);
+  assert.ok(!items.some((i) => i.id === 'PR#8' || i.id === 'D' || i.id === 'X' || /Already answered/.test(i.question)));
   assert.equal(items.find((i) => i.id === 'A#q1').unblocks.length, 3);
   assert.deepEqual(items.find((i) => i.id === 'G-A').unblocks, ['A2', 'A3']);
   assert.equal(items.at(-1).id, 'R#q2');

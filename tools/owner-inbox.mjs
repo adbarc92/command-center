@@ -6,12 +6,13 @@
 //   node tools/owner-inbox.mjs lint
 // No dependencies; shells out to git and gh. See docs/owner-inbox.md.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DOC_DIRS = ['docs/superpowers/specs', 'docs/research'];
 const GRAPH = 'docs/work-graph.json';
+const closed = (n) => n?.status === 'done' || n?.status === 'dropped';
 const SECTION_RE = /^(#{2,4})\s+.*\b(open questions|owner questions|questions for the owner)\b/i;
 
 // ---------- parsing ----------
@@ -19,7 +20,7 @@ const SECTION_RE = /^(#{2,4})\s+.*\b(open questions|owner questions|questions fo
 /** True when the doc's status line (and the line after it) says "proposed". */
 export function isProposed(md) {
   const lines = md.split(/\r?\n/).slice(0, 25);
-  const i = lines.findIndex((l) => /\bstatus\b/i.test(l));
+  const i = lines.findIndex((l) => /\bstatus\b\**:/i.test(l));
   if (i < 0) return false;
   return /\bproposed\b/i.test(lines[i] + ' ' + (lines[i + 1] ?? ''));
 }
@@ -89,7 +90,9 @@ function optionsOf(body, recommendation) {
 function parseItem(text) {
   const bold = text.match(/^\*\*(.+?)\*\*\s*/);
   const plain = text.replace(/\*\*/g, '');
-  const recAt = plain.search(/\*?\bRecommend(?:ed|ation)?\b/);
+  const skip = bold ? bold[1].length : 0; // a title may itself say 'Recommended'
+  const found = plain.slice(skip).search(/\*?\bRecommend(?:ed|ation)?\b/);
+  const recAt = found < 0 ? -1 : found + skip;
   const before = (recAt >= 0 ? plain.slice(0, recAt) : plain).replace(/\*+$/, '').trim();
   let recommendation = '';
   if (recAt >= 0) {
@@ -156,7 +159,7 @@ export function hardDependents(graph, id) {
       if ((n.deps ?? []).some((d) => d.on === at && d.hard)) { seen.add(n.id); queue.push(n.id); }
     }
   }
-  return graph.nodes.filter((n) => seen.has(n.id) && n.status !== 'done').map((n) => n.id);
+  return graph.nodes.filter((n) => seen.has(n.id) && !closed(n)).map((n) => n.id);
 }
 
 /** Graph nodes whose `writes` or `source` names the path. */
@@ -178,12 +181,12 @@ export function buildInbox({ docs, graph, prs }) {
   for (const pr of prs) {
     const files = pr.files ?? [];
     const nodes = [...new Set(files.flatMap((f) => nodesForPath(graph, f)))];
-    const gated = nodes.some((id) => hardDependents(graph, id)
+    const pending = nodes.filter((id) => !closed(graph.nodes.find((n) => n.id === id)));
+    const gated = pending.some((id) => hardDependents(graph, id)
       .some((d) => graph.nodes.find((n) => n.id === d)?.kind === 'gate'));
-    const named = /\b(security|owner)\b/i.test(pr.title)
+    const named = /\bsecurity\b|\bowner(?:'s)? (?:merge|approval|decision)\b/i.test(pr.title)
       || (pr.labels ?? []).some((l) => /owner|security/i.test(l));
     if (!gated && !named) continue;
-    const pending = nodes.filter((id) => graph.nodes.find((n) => n.id === id)?.status !== 'done');
     items.push({
       id: `PR#${pr.number}`, kind: 'pr', question: `Merge PR #${pr.number}: ${pr.title}?`,
       recommendation: '', options: ['Merge', 'Request changes', 'Hold'],
@@ -192,7 +195,7 @@ export function buildInbox({ docs, graph, prs }) {
   }
 
   for (const n of graph.nodes) {
-    if (n.status === 'done' || (n.kind !== 'gate' && n.kind !== 'decision')) continue;
+    if (closed(n) || (n.kind !== 'gate' && n.kind !== 'decision')) continue;
     items.push({
       id: n.id, kind: n.kind, question: squash(`${n.title}. ${openText(n)}`),
       recommendation: '', options: [], source: GRAPH, unblocks: unblocksOf([n.id]),
@@ -279,15 +282,13 @@ function openPrs() {
   }));
 }
 
-function prDocs(prs, have) {
+function prDocs(prs) {
   const out = [];
   for (const pr of prs) {
-    for (const f of pr.files) {
-      if (have.has(f) || !DOC_DIRS.some((d) => f.startsWith(d + '/')) || !f.endsWith('.md')) continue;
-      let md = trySh('git', ['show', `origin/${pr.branch}:${f}`]);
-      if (md == null && trySh('git', ['fetch', '-q', 'origin', pr.branch]) != null) {
-        md = trySh('git', ['show', `origin/${pr.branch}:${f}`]);
-      }
+    const files = pr.files.filter((f) => f.endsWith('.md') && DOC_DIRS.some((d) => f.startsWith(d + '/')));
+    if (!files.length || trySh('git', ['fetch', '-q', 'origin', `pull/${pr.number}/head`]) == null) continue;
+    for (const f of files) {
+      const md = trySh('git', ['show', `FETCH_HEAD:${f}`]);
       if (md != null) out.push({ path: f, md, pr: pr.number });
     }
   }
@@ -297,19 +298,25 @@ function prDocs(prs, have) {
 function gatherInbox() {
   const graph = readGraph();
   const prs = openPrs();
-  const docs = localDocs();
-  const items = buildInbox({ docs: [...docs, ...prDocs(prs, new Set(docs.map((d) => d.path)))], graph, prs });
+  const fromPrs = prDocs(prs);
+  const docs = localDocs().filter((d) => !fromPrs.some((p) => p.path === d.path));
+  const items = buildInbox({ docs: [...docs, ...fromPrs], graph, prs });
   return { items, prs };
 }
 
 function cmdDigest(since) {
   if (!since) { console.error('usage: owner-inbox.mjs digest --since <ISO time | git ref>'); return 2; }
   const isTime = /^\d{4}-\d{2}-\d{2}/.test(since);
-  const ref = isTime ? trySh('git', ['rev-list', '-1', `--before=${since}`, 'HEAD'])?.trim() : since;
-  const when = isTime ? since : trySh('git', ['log', '-1', '--format=%cI', since])?.trim();
-  if (!when) { console.error(`owner-inbox: cannot resolve ${since}`); return 2; }
+  if (isTime && Number.isNaN(Date.parse(since))) { console.error(`owner-inbox: bad time ${since}`); return 2; }
+  const iso = isTime ? new Date(since).toISOString()
+    : trySh('git', ['log', '-1', '--format=%cI', '--end-of-options', since])?.trim();
+  if (!iso) { console.error(`owner-inbox: cannot resolve ${since}`); return 2; }
+  const when = new Date(iso).toISOString();
+  const ref = isTime ? trySh('git', ['rev-list', '-1', `--before=${when}`, 'HEAD'])?.trim() : since;
+  const baseline = ref ? readGraph(ref) : null;
   const mergedTxt = trySh('gh', ['pr', 'list', '--state', 'merged', '--limit', '100',
     '--search', `merged:>=${when}`, '--json', 'number,title,mergedAt']);
+  if (!mergedTxt) console.error('owner-inbox: gh pr list --state merged failed; merged PRs left out');
   const merged = mergedTxt ? JSON.parse(mergedTxt)
     .filter((p) => new Date(p.mergedAt) > new Date(when))
     .sort((a, b) => a.number - b.number) : [];
@@ -317,7 +324,7 @@ function cmdDigest(since) {
   console.log(formatDigest({
     since,
     merged,
-    newlyDone: statusDiff(ref ? readGraph(ref) : null, readGraph('HEAD') ?? readGraph()),
+    newlyDone: baseline ? statusDiff(baseline, readGraph('HEAD') ?? readGraph()) : [`unknown (no ${GRAPH} at ${since})`],
     waiting: items.filter((i) => i.kind === 'pr').map((i) => Number(i.id.slice(3))),
     inboxCount: items.length,
     failing: prs.filter((p) => p.checks.length),
@@ -341,6 +348,8 @@ function cmdLint() {
 }
 
 function main(argv) {
+  const root = trySh('git', ['rev-parse', '--show-toplevel'])?.trim();
+  if (root) process.chdir(root);
   const [cmd, ...rest] = argv;
   if (cmd === 'inbox') {
     const { items } = gatherInbox();
@@ -353,6 +362,10 @@ function main(argv) {
   return 2;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const samePath = (a, b) => {
+  const [x, y] = [a, b].map((p) => realpathSync(p));
+  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+};
+if (process.argv[1] && samePath(fileURLToPath(import.meta.url), process.argv[1])) {
   process.exitCode = main(process.argv.slice(2));
 }
