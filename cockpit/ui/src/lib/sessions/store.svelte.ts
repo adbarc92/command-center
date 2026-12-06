@@ -1908,6 +1908,7 @@ export class SessionsStore {
     } catch (err) {
       // Its process is ended before another is started on the session, unless that takes too long.
       await this.#within(this.api.chatClose(channelId), CHAT_CLOSE_WAIT_MS);
+      if (this.#stopped) return;
       // A new one would stand as ready with nothing to run it: it goes on in a terminal instead.
       if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;

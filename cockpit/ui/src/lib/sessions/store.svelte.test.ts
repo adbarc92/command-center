@@ -2325,6 +2325,15 @@ describe('chats', () => {
     await stuck;
     const [req] = api.callsTo('ptySpawn')[1] as [PtySpawnRequest];
     expect(req.args).toEqual(['--session-id', fresh, 'go']);
+
+    // A store stopped while it waits starts nothing.
+    await store.startSession({ cwd: 'C:/work/delta', profileId: 'claude' });
+    const late = store.sendFromChat(store.selectedTab!.slice(2), 'go');
+    await settle();
+    store.stop();
+    closing[2].done();
+    await late;
+    expect(api.callsTo('ptySpawn')).toHaveLength(2);
   });
 
   it("a new chat wears the badge of the profile it was started with, before its first message and after", async () => {

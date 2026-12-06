@@ -229,6 +229,11 @@ export class ChatChannel {
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
         const model = event.model ?? this.usage?.model ?? null;
+        // An ask about another model is overtaken, even with none made in its place: its answer may be of either.
+        if (this.#asking !== null && this.#asking !== model) {
+          this.#asking = null;
+          this.#asks++;
+        }
         const window = this.#window?.model === model ? this.#window.max : null;
         // Only the window the session says it works in. The model's own (`event.contextMax`) can be
         // larger, and the session never fills it: until the session says, the window goes unsaid.

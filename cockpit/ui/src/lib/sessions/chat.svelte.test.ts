@@ -252,6 +252,29 @@ describe('ChatChannel', () => {
     await vi.waitFor(() => expect(answers).toHaveLength(2 * WINDOW_ASKS + 1));
   });
 
+  it('an ask overtaken by another model, though none was asked about in its place, is asked again', async () => {
+    const { api, chat, play } = await attached();
+    const answers: ((value: unknown) => void)[] = [];
+    api.queryImpl = () => new Promise((resolve) => answers.push(resolve));
+    const usage = (model: string, contextUsed: number): ChatEvent => ({ type: 'usage', model, contextUsed, contextMax: null });
+    for (let n = 0; n < WINDOW_ASKS; n++) {
+      play([usage('claude-haiku-5-5', 100 + n)]);
+      await vi.waitFor(() => expect(answers).toHaveLength(n + 1));
+      answers[n](null);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    play([usage('claude-opus-5-5', 200)]);
+    await vi.waitFor(() => expect(answers).toHaveLength(WINDOW_ASKS + 1));
+    // Haiku is not asked about again, and Opus is back before the answer: it may be Haiku's.
+    play([usage('claude-haiku-5-5', 300), usage('claude-opus-5-5', 400)]);
+    await vi.waitFor(() => expect(answers).toHaveLength(WINDOW_ASKS + 2));
+    answers[WINDOW_ASKS]({ maxTokens: 200000 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(chat.usage?.contextMax).toBeNull();
+    answers[WINDOW_ASKS + 1]({ maxTokens: 400000 });
+    await vi.waitFor(() => expect(chat.usage?.contextMax).toBe(400000));
+  });
+
   it('a model left unsaid is asked about again after a model change, or once its process has gone', async () => {
     const { api, chat, play } = await attached();
     let asked = 0;
