@@ -234,6 +234,16 @@ describe('the graph pane', () => {
     expect(rule('.sidebar-col')).toMatch(/flex: 0 1 auto;/);
     expect(rule('.graph-col.open')).toMatch(/flex: 0 1 auto;/);
   });
+
+  it('is held by nothing in its style short of the width its divider allows', () => {
+    // A percentage cap stopped it below the divider's most in a narrow window with the list closed.
+    const view = readFileSync(resolve(process.cwd(), 'src/views/Sessions.svelte'), 'utf8');
+    for (const selector of ['.graph-col', '.graph-col.open']) {
+      const rule = view.match(new RegExp(`^\\s*${selector.replaceAll('.', '\\.')} \\{([^}]*)\\}`, 'm'))?.[1];
+      expect(rule).toBeDefined();
+      expect(rule).not.toMatch(/max-width/);
+    }
+  });
 });
 
 describe('selecting a node', () => {

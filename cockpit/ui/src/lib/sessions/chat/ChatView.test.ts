@@ -127,6 +127,15 @@ describe('the chat view', () => {
     expect(screen.getByTestId('composer')).toBeTruthy();
   });
 
+  it('an open edit stays open, its diff as it was, when the reply starts arriving in the same turn', async () => {
+    const { play } = await mount([operator('Change it'), edit()], { status: 'running' });
+    await fireEvent.click(within(screen.getByTestId('fold')).getAllByRole('button')[0]);
+    const diff = screen.getByTestId('diff');
+    await play({ type: 'partial', messageId: 'm2', blockIndex: 0, text: 'Changed it.' });
+    expect(screen.getByText('Changed it.')).toBeTruthy();
+    expect(screen.getByTestId('diff')).toBe(diff);
+  });
+
   it('subagent messages go to the agents panel, not the main turn', async () => {
     const { play } = await mount([operator('Look around'), calls({ id: 'toolu_a', name: 'Agent', tool: 'agent' })]);
     await play(

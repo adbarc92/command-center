@@ -188,6 +188,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
   /** Open chats. The mock has no agent behind them: nothing ever answers. */
   const chats = new Map<string, ChatSnapshot>();
+  const chatProfiles = new Map<string, string>();
   const chatHandlers = new Set<(e: ChatEnvelope) => void>();
   let picked = 0;
 
@@ -702,8 +703,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return () => exitHandlers.delete(handler);
     },
 
-    async chatOpen({ channelId, sessionId, permissionMode }) {
-      if (!chats.has(channelId)) chats.set(channelId, { seq: 0, sessionId, status: 'idle', mode: permissionMode, pending: [] });
+    async chatOpen({ channelId, sessionId, permissionMode, profileId }) {
+      if (chats.has(channelId)) return;
+      chats.set(channelId, { seq: 0, sessionId, status: 'idle', mode: permissionMode, pending: [] });
+      chatProfiles.set(channelId, profileId);
     },
     async chatSend(channelId) {
       chat(channelId);
@@ -727,12 +730,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     },
     async chatClose(channelId) {
       chats.delete(channelId);
+      chatProfiles.delete(channelId);
     },
     async chatAttach(channelId) {
       return structuredClone(chat(channelId));
     },
     async chatsList() {
-      return [...chats].map(([channelId, { sessionId, status }]) => ({ channelId, sessionId, status }));
+      return [...chats].map(([channelId, { sessionId, status }]) => ({ channelId, sessionId, status, profileId: chatProfiles.get(channelId) ?? '' }));
     },
     onChatEvent(handler) {
       chatHandlers.add(handler);

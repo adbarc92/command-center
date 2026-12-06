@@ -966,12 +966,12 @@
     background: var(--surface-0);
     overflow: clip; /* nothing scrolls it, focus included */
   }
-  /* The graph pane, on the ground beside the sheet: open at its width, else a strip. */
+  /* The graph pane, on the ground beside the sheet: open at its width, else a strip. Its divider
+     (sides.ts) bounds it, and the sheet's floor: no other limit here, or it would stop short of the divider's. */
   .graph-col {
     flex: none;
     width: var(--graph-strip-w);
     min-width: 0;
-    max-width: 60%;
   }
   .graph-col.open {
     flex: 0 1 auto;
