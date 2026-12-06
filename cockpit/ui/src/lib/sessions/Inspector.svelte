@@ -11,6 +11,7 @@
   import StateGlyph from './StateGlyph.svelte';
   import { STATUS_WORDS } from './status';
   import type { SessionsStore, TabView } from './store.svelte';
+  import UsageSection from './UsageSection.svelte';
 
   interface Props {
     store: SessionsStore;
@@ -101,6 +102,9 @@
       <p class="none">
         {summary ? 'The transcript has no cache information for this session.' : 'Nothing is known until the agent writes its first reply.'}
       </p>
+    {/if}
+    {#if summary?.storeKey}
+      <UsageSection {store} storeKey={summary.storeKey} sessionId={summary.id} />
     {/if}
   {/if}
 

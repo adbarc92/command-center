@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::agents::{read_agents, SessionAgent};
+use crate::metrics::{read_metrics, SessionMetrics};
 
 /// The `source` of every session [`ClaudeCodeSource`] returns.
 pub const CLAUDE_CODE: &str = "claude-code";
@@ -270,6 +271,8 @@ pub trait SessionSource: Send + Sync {
     fn last_turn(&self, store_key: &str, id: &str) -> Result<Vec<TranscriptEntry>, String>;
     /// The agents that one session's own agent started, and theirs.
     fn agents(&self, store_key: &str, id: &str) -> Result<Vec<SessionAgent>, String>;
+    /// What one session used, in tokens per model, read from the whole of its transcripts.
+    fn metrics(&self, store_key: &str, id: &str) -> Result<SessionMetrics, String>;
 }
 
 /// Tauri-managed: the sources the commands read from.
@@ -382,6 +385,19 @@ pub async fn session_agents(
     tauri::async_runtime::spawn_blocking(move || index.only_source()?.agents(&store_key, &id))
         .await
         .map_err(|e| format!("agents read failed: {e}"))?
+}
+
+/// `session_metrics { storeKey, id } -> SessionMetrics`. Reads whole files, so only on request.
+#[tauri::command]
+pub async fn session_metrics(
+    index: tauri::State<'_, Arc<SessionIndex>>,
+    store_key: String,
+    id: String,
+) -> Result<SessionMetrics, String> {
+    let index = Arc::clone(index.inner());
+    tauri::async_runtime::spawn_blocking(move || index.only_source()?.metrics(&store_key, &id))
+        .await
+        .map_err(|e| format!("metrics read failed: {e}"))?
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -584,6 +600,10 @@ impl SessionSource for ClaudeCodeSource {
         let transcript = self.transcript_path(store_key, id)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         read_agents(&transcript.with_extension(""), now.map_or(0, date_ms))
+    }
+
+    fn metrics(&self, store_key: &str, id: &str) -> Result<SessionMetrics, String> {
+        read_metrics(&self.transcript_path(store_key, id)?)
     }
 }
 

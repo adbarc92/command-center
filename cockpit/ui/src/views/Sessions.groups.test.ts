@@ -335,7 +335,8 @@ describe('Sessions view: details', () => {
 
     expect(inspector.getByTestId('inspector-status').textContent).toMatch(/Waiting on you\s*Your turn/);
     expect(inspector.getByTestId('inspector-cache').textContent).toContain('42m left');
-    expect(inspector.getByText('estimate')).toBeTruthy();
+    // The cache's, and the usage's.
+    expect(inspector.getAllByText('estimate')).toHaveLength(2);
     // How warm it is, and the fuse, are in the strip and the seam; there is no second fuse.
     expect(strip().getByTestId('strip-cache').dataset.phase).toBe('warm');
     expect(screen.getByTestId('seam').dataset.kind).toBe('burn');

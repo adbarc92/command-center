@@ -27,6 +27,7 @@ import type {
   PtyExitEvent,
   PtyInfo,
   PtySpawnRequest,
+  SessionMetrics,
   SessionSummary,
   TranscriptEntry,
 } from './types';
@@ -560,6 +561,27 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       const s = sessions.get(id);
       if (!s || s.storeKey === 'mock-new') return [];
       return mockAgents(s, endings.get(id) ?? 'finished', now());
+    },
+
+    // Figures made up from the session's context size: the session's own model, and a cheap one
+    // for its agents.
+    async sessionMetrics(storeKey, id): Promise<SessionMetrics> {
+      if (!storeKey) throw `invalid store key: ""`;
+      const s = sessions.get(id);
+      if (!s || s.storeKey === 'mock-new') return { models: [], agentFiles: 0 };
+      const context = s.contextTokens ?? 20_000;
+      const usage = (model: string, requests: number, scale: number) => ({
+        model,
+        fast: false,
+        requests,
+        inputTokens: Math.round(40 * requests * scale),
+        outputTokens: Math.round(900 * requests * scale),
+        cacheReadTokens: Math.round(context * requests * 0.9 * scale),
+        cacheWriteTokens: Math.round(context * 0.4 * scale),
+        cacheWrite5mTokens: Math.round(context * 0.4 * scale),
+        cacheWrite1hTokens: 0,
+      });
+      return { models: [usage(s.model ?? '', 24, 1), usage('claude-haiku-4-5', 6, 0.2)], agentFiles: 2 };
     },
 
     async ptySpawn(req: PtySpawnRequest) {
