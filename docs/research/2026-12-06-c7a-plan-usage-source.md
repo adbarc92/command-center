@@ -57,10 +57,10 @@ Evidence for each:
    session_id }`; `SDKRateLimitInfo { status: 'allowed' | 'allowed_warning' | 'rejected', resetsAt?,
    rateLimitType?: 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' |
    'seven_day_overage_included' | 'overage', utilization?, surpassedThreshold?, overage fields }`. The
-   probe recordings in `cockpit/ui/agent-host/samples/*.ndjson` contain 13 of them: all
+   probe recordings in `cockpit/ui/agent-host/samples/*.ndjson` contain 15 of them: all
    `allowed_warning` on `seven_day`, with `utilization` as a fraction (0 to 1, not 0 to 100),
    `resetsAt` in epoch seconds, `surpassedThreshold` 0.75, and an untyped `unifiedWindows` object.
-   Vantage ignores it today (`src-tauri/src/agent_host/convert.rs`, test list of ignored types). It
+   Vantage ignores it today (`cockpit/ui/src-tauri/src/agent_host/convert.rs`, test list of ignored types). It
    only arrives while a chat is open and carries one window, so it cannot fill the panel alone.
 3. **Status line.** <https://code.claude.com/docs/en/statusline>: `rate_limits.five_hour.used_percentage`,
    `rate_limits.seven_day.used_percentage` (0-100) and `.resets_at` (Unix epoch seconds); "appears only
