@@ -27,7 +27,7 @@ tonight's fixes, then let the owner try the graph view (O11-trial).
 - **#127 conflicts with this packet** in `docs/STATUS.md` and `docs/work-graph.md` (`work-graph.json` merges
   cleanly). To land #127: merge `main` into its branch, keep both STATUS session-log entries and the newer State
   summary, then re-render `docs/work-graph.md` with
-  `node C:/Users/barclay/repos/claude-kit/skills/work-graph/workgraph.mjs render docs/work-graph.json` (never force-push).
+  `node ~/repos/claude-kit/skills/work-graph/workgraph.mjs render docs/work-graph.json` (never force-push).
 - **Open PRs:** #127 (decisions 0006-0009, the owner's 2026-12-05 rulings); claudekit#54 (global push-and-merge
   rule, into `main`); claudekit#55 (work-graph symlink guard, into `feat/work-graph-skill`).
 - **Daily copy:** still built from `b7c54cc`; none of tonight's fixes are in it.
