@@ -324,6 +324,38 @@ describe('starting sessions', () => {
     expect(store.sections.idle.map((s) => s.id)).toEqual(['id-1']);
   });
 
+  it('lists under Archived exactly the archived sessions whose standing says so, as time passes', async () => {
+    const HOUR = 3_600_000;
+    const at = T0 - HOUR / 2;
+    const ids = ['old', 'went-on', 'ghost', 'hosted', 'there', 'busy'];
+    const { store, api, clock } = setup({
+      sessions: [
+        summary({ id: 'old', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'went-on', lastActivityMs: T0 - HOUR / 4 }),
+        summary({ id: 'hosted', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'there', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'busy', lastActivityMs: T0 - HOUR }),
+      ],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'hosted' })],
+      config: { ui: { sessions: { archived: Object.fromEntries(ids.map((id) => [id, at])) } } } as Partial<AppConfig>,
+    });
+    api.live = [
+      liveSession({ sessionId: 'there', status: 'waiting', statusSinceMs: T0 - HOUR, entrypoint: 'claude-vscode' }),
+      liveSession({ sessionId: 'busy', status: 'busy', statusSinceMs: T0 - HOUR }),
+    ];
+    const bystanding = () => ids.filter((id) => store.standing(id).archived).sort();
+    await store.start();
+    await settle();
+    expect([...store.archivedIds].sort()).toEqual(['ghost', 'hosted', 'old', 'there']);
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+
+    store.now = clock.now() + 2 * HOUR;
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+    clock.advance(POLL_MS);
+    await settle();
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+  });
+
   it('shows a provisional row until the scan returns the real summary with the same id', async () => {
     const { store, api, clock } = setup();
     await store.start();
