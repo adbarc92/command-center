@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { settle } from '../lib/sessions/testkit';
+import { GraphPaneLayout } from '../lib/graph/pane.svelte';
 import { workbench } from '../lib/shell/workbench.svelte';
 import { mountView, rowButton, setupSessionsTests } from './testing/sessions-world';
 
@@ -73,7 +74,7 @@ describe('the graph pane', () => {
 
   /**
    * jsdom lays nothing out: here the side panes are laid out as flex lays them out, from the widths set
-   * on them, in a row `room` wide with the sheet's floor at 360px. Returns what the test needs.
+   * on them, in a row `room` wide (at least 360) with the sheet's floor at 360px.
    */
   function layOut(room: number) {
     const floor = 360;
@@ -107,6 +108,7 @@ describe('the graph pane', () => {
     return {
       /** The observer fires, as after a resize. */
       resized: async () => {
+        await settle(); // the widths set are on the panes
         document.querySelector<HTMLElement>('section.main')!.style.minWidth = `${floor}px`;
         for (const f of fire) f();
         await settle();
@@ -125,11 +127,12 @@ describe('the graph pane', () => {
     const layout = layOut(1440);
     try {
       const { config } = await mountView();
+      await layout.resized();
       const savedGraph = () => (config.saved().ui.graph as { width: number }).width;
+      // The graph pane's width, saved as the app keeps it, without a divider.
+      const graphLayoutWidth = (width: number) => new GraphPaneLayout(config.store).setWidth(width);
       workbench.store!.setSidebarWidth(520);
-      await fireEvent.keyDown(graphBar(), { key: 'End' });
-      await settle();
-      expect(savedGraph()).toBe(640);
+      graphLayoutWidth(640);
 
       // 520 + 640 + 360 is 80px more than the row: the panes give it up in proportion.
       await layout.resized();
@@ -168,8 +171,10 @@ describe('the graph pane', () => {
     try {
       const { config } = await mountView();
       const savedGraph = () => (config.saved().ui.graph as { width: number }).width;
+      // The graph pane's width, saved as the app keeps it, without a divider.
+      const graphLayoutWidth = (width: number) => new GraphPaneLayout(config.store).setWidth(width);
       workbench.store!.setSidebarWidth(520);
-      await fireEvent.keyDown(graphBar(), { key: 'End' });
+      graphLayoutWidth(640);
       await layout.resized();
       // 1160px of panes in 340px of room: 152 and 188, both under their least.
       expect(read(list())).toEqual(['152', '152', '152']);
@@ -180,6 +185,40 @@ describe('the graph pane', () => {
       }
       await settle();
       expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([520, 640]);
+    } finally {
+      layout.restore();
+    }
+  });
+
+  it('measures again after a reset that moves nothing, and after the other pane is raised to its least', async () => {
+    const layout = layOut(800);
+    try {
+      const { config } = await mountView();
+      await layout.resized();
+      const savedGraph = () => (config.saved().ui.graph as { width: number }).width;
+      // The graph pane's width, saved as the app keeps it, without a divider.
+      const graphLayoutWidth = (width: number) => new GraphPaneLayout(config.store).setWidth(width);
+
+      // 300 + 220 + 360 in 800: shown 254 and 186. A reset of the list changes no width.
+      workbench.store!.setSidebarWidth(300);
+      graphLayoutWidth(220);
+      await layout.resized();
+      expect(read(list())).toEqual(['200', '254', '254']);
+      await fireEvent.dblClick(list());
+      await settle();
+      expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([300, 220]);
+      expect(read(list())).toEqual(['200', '254', '254']);
+
+      // 300 + 250 in 440: shown 240 and 200, the graph under its least. Narrowing the list keeps the
+      // graph's shown width, which is saved as its least, 220; 230 + 220 still overflows, and is measured so.
+      graphLayoutWidth(250);
+      await layout.resized();
+      expect(read(list())).toEqual(['200', '240', '240']);
+      await fireEvent.keyDown(list(), { key: 'ArrowLeft' });
+      await settle();
+      expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([230, 220]);
+      expect(read(list())).toEqual(['200', '225', '225']);
+      expect(read(graphBar())).toEqual(['215', '215', '215']);
     } finally {
       layout.restore();
     }

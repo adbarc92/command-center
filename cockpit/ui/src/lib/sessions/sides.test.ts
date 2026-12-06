@@ -17,7 +17,7 @@ describe('fitSide', () => {
     expect(fitSide(300, 200, 520, 300, 900)).toEqual({ width: 300, min: 200, max: 520 });
   });
 
-  it('squeezed under its least, stays where it is shown: no drag widens it by surprise', () => {
+  it('squeezed under its least, is held where it is shown until there is room for its least', () => {
     expect(fitSide(520, 200, 520, 150, 0)).toEqual({ width: 150, min: 150, max: 150 });
     expect(fitSide(520, 200, 520, 150, 30)).toEqual({ width: 150, min: 150, max: 150 });
     expect(fitSide(520, 200, 520, 150, 60)).toEqual({ width: 150, min: 150, max: 210 });
