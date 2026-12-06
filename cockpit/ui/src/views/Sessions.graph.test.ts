@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { settle } from '../lib/sessions/testkit';
@@ -57,6 +59,27 @@ describe('the graph pane', () => {
 
     await fireEvent.click(within(pane()).getByRole('button', { name: 'Open the work graph' }));
     expect(screen.getByRole('separator', { name: 'Resize the work graph' }).getAttribute('aria-valuenow')).toBe('350');
+  });
+
+  it('hands the keyboard to the button that undoes a fold or an open', async () => {
+    await mountView();
+    const fold = within(pane()).getByRole('button', { name: 'Fold the work graph' });
+    fold.focus();
+    await fireEvent.click(fold, { detail: 0 });
+    await waitFor(() => expect(document.activeElement).toBe(within(pane()).getByRole('button', { name: 'Open the work graph' })));
+    await fireEvent.click(document.activeElement!, { detail: 0 });
+    await waitFor(() => expect(document.activeElement).toBe(within(pane()).getByRole('button', { name: 'Fold the work graph' })));
+  });
+
+  it('never squeezes the conversation to nothing: the side panes yield to its floor', () => {
+    // jsdom lays nothing out, so the rules are read from the source; the hidden-desktop test measures them.
+    const read = (file: string) => readFileSync(resolve(process.cwd(), file), 'utf8');
+    const view = read('src/views/Sessions.svelte');
+    const rule = (selector: string) => view.match(new RegExp(`^\\s*${selector.replaceAll('.', '\\.')} \\{([^}]*)\\}`, 'm'))?.[1] ?? '';
+    expect(read('src/app.css')).toMatch(/--main-min-w: \d+px;/);
+    expect(rule('.main')).toMatch(/min-width: var\(--main-min-w\);/);
+    expect(rule('.sidebar-col')).toMatch(/flex: 0 1 auto;/);
+    expect(rule('.graph-col.open')).toMatch(/flex: 0 1 auto;/);
   });
 });
 

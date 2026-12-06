@@ -891,8 +891,9 @@
     background: var(--surface-1);
     overflow: clip; /* nothing scrolls it, focus included */
   }
+  /* The side panes yield, in proportion to their widths, before the sheet is narrower than its floor. */
   .sidebar-col {
-    flex: none;
+    flex: 0 1 auto;
     min-width: 0;
     max-width: 60%;
   }
@@ -905,7 +906,7 @@
   /* The sheet, on the ground that the explorer and the bars are on. */
   .main {
     flex: 1;
-    min-width: 0;
+    min-width: var(--main-min-w);
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border);
@@ -919,6 +920,9 @@
     width: var(--graph-strip-w);
     min-width: 0;
     max-width: 60%;
+  }
+  .graph-col.open {
+    flex: 0 1 auto;
   }
   .stage {
     position: relative;

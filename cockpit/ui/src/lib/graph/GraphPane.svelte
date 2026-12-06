@@ -55,6 +55,19 @@
     const seen = new Set(graph?.nodes.map(mark) ?? []);
     return (Object.keys(MARK_WORDS) as Mark[]).filter((m) => seen.has(m));
   });
+  // Folding or opening the pane swaps its toggle for the other one: the keyboard moves with it.
+  let toggle = $state<HTMLButtonElement>();
+  let refocus = false;
+  function flip(next: boolean) {
+    refocus = true;
+    ontoggle(next);
+  }
+  $effect(() => {
+    if (toggle && refocus) {
+      refocus = false;
+      toggle.focus();
+    }
+  });
   const empty = $derived(
     !view.folder
       ? 'Open a session to see the work graph of its repository.'
@@ -87,7 +100,8 @@
         aria-expanded="true"
         title="Fold to a strip"
         data-testid="graph-toggle"
-        onclick={() => ontoggle(false)}
+        bind:this={toggle}
+        onclick={() => flip(false)}
       >
         <PanelRightClose size={15} aria-hidden="true" />
       </button>
@@ -137,7 +151,8 @@
       aria-expanded="false"
       title="Open the work graph"
       data-testid="graph-toggle"
-      onclick={() => ontoggle(true)}
+      bind:this={toggle}
+      onclick={() => flip(true)}
     >
       <PanelRightOpen size={15} aria-hidden="true" />
     </button>

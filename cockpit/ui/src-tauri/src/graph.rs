@@ -3,7 +3,8 @@
 //! Read-only: nothing here writes the file. The view passes the folder of the session in front; the
 //! file is looked for there and in each folder above it, up to and including the first one that is
 //! a git worktree's root (it has a `.git`), so a session started in a subfolder finds its
-//! repository's graph and a repository never shows the graph of a folder it sits in.
+//! repository's graph and a repository never shows the graph of a folder it sits in. A folder in
+//! no worktree is looked in only itself.
 //!
 //! Like the handoff scan, each path is walked first (see `reach`), and one that leads to another
 //! computer than the folder's own is not read.
@@ -54,24 +55,37 @@ fn read_with(folder: &Path, ok: Reach) -> Result<Option<WorkGraphFile>, String> 
     }))
 }
 
-/// The first `docs/work-graph.json` from `folder` up to its worktree's root.
+/// The first `docs/work-graph.json` from `folder` up to its worktree's root. Outside a worktree only
+/// `folder` itself is looked in: the folders above it are only checked for a `.git`, never read.
 fn find(folder: &Path, ok: Reach) -> Option<PathBuf> {
-    let mut dir = folder;
-    for _ in 0..MAX_DEPTH {
+    let here = |dir: &Path| -> Result<Option<PathBuf>, ()> {
         let candidate = dir.join(GRAPH_FILE);
         if !ok(&candidate) {
-            return None;
+            return Err(());
         }
-        if candidate.is_file() {
-            return Some(candidate);
+        Ok(candidate.is_file().then_some(candidate))
+    };
+    if let Some(found) = here(folder).ok()? {
+        return Some(found);
+    }
+    let root = worktree_root(folder, ok)?;
+    for dir in folder.ancestors().skip(1).take_while(|d| d.starts_with(root)) {
+        if let Some(found) = here(dir).ok()? {
+            return Some(found);
         }
+    }
+    None
+}
+
+/// The nearest folder at or above `folder` that is a git worktree's root (it has a `.git`).
+fn worktree_root<'a>(folder: &'a Path, ok: Reach) -> Option<&'a Path> {
+    for dir in folder.ancestors().take(MAX_DEPTH) {
         let dot_git = dir.join(".git");
-        if !ok(&dot_git) || dot_git.exists() {
+        if !ok(&dot_git) {
             return None;
         }
-        match dir.parent() {
-            Some(parent) if parent != dir => dir = parent,
-            _ => return None,
+        if dot_git.exists() {
+            return Some(dir);
         }
     }
     None
@@ -158,6 +172,42 @@ mod tests {
         // A worktree's `.git` is a file.
         fs::write(repo.join(".git"), "gitdir: elsewhere\n").unwrap();
         assert_eq!(read(&repo), None);
+    }
+
+    #[test]
+    fn outside_a_repository_looks_only_in_the_folder() {
+        let outer = tmp();
+        write_graph(&outer, ONE);
+        let plain = outer.join("notes").join("deep");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(read(&plain), None);
+        write_graph(&plain, TWO);
+        assert_eq!(read(&plain).unwrap().text, TWO);
+    }
+
+    #[test]
+    fn looks_no_higher_than_the_repository_root() {
+        let outer = tmp();
+        write_graph(&outer, TWO);
+        let repo = outer.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let sub = repo.join("a").join("b");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(read(&sub), None);
+        write_graph(&repo.join("a"), ONE);
+        assert_eq!(read(&sub).unwrap().text, ONE);
+    }
+
+    #[test]
+    fn walking_up_never_looks_at_a_path_on_another_computer() {
+        let root = tmp();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        write_graph(&root, ONE);
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        // The folder itself may be read; the repository root above it may not.
+        let far = root.join(GRAPH_FILE);
+        assert_eq!(read_with(&sub, &|p| p != far.as_path()).unwrap(), None);
     }
 
     #[test]
