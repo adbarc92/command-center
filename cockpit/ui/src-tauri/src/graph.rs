@@ -69,7 +69,11 @@ fn find(folder: &Path, ok: Reach) -> Option<PathBuf> {
         return Some(found);
     }
     let root = worktree_root(folder, ok)?;
-    for dir in folder.ancestors().skip(1).take_while(|d| d.starts_with(root)) {
+    for dir in folder
+        .ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+    {
         if let Some(found) = here(dir).ok()? {
             return Some(found);
         }
