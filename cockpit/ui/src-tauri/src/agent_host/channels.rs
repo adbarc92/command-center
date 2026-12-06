@@ -170,6 +170,8 @@ pub struct ChatListing {
     pub channel_id: String,
     pub session_id: String,
     pub status: ChatStatus,
+    /// The launch profile it was opened with: a reloaded page takes it back with that profile.
+    pub profile_id: String,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +192,7 @@ pub struct OpenRequest {
     pub permission_mode: PermissionMode,
     pub claude_path: String,
     pub env: BTreeMap<String, String>,
+    pub profile_id: String,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -203,6 +206,7 @@ struct Channel {
     cwd: String,
     claude_path: String,
     env: BTreeMap<String, String>,
+    profile_id: String,
     mode: PermissionMode,
     model: Option<String>,
     requests: Requests,
@@ -270,6 +274,7 @@ impl Channel {
             cwd: req.cwd,
             claude_path: req.claude_path,
             env: req.env,
+            profile_id: req.profile_id,
             mode: req.permission_mode,
             model: None,
             requests: Requests::default(),
@@ -757,6 +762,7 @@ impl Channels {
                 channel_id: channel.id.clone(),
                 session_id: channel.session_id.clone(),
                 status: channel.status(),
+                profile_id: channel.profile_id.clone(),
             })
             .collect();
         list.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
@@ -1232,6 +1238,7 @@ mod tests {
             permission_mode: PermissionMode::Auto,
             claude_path: "C:/claude.exe".into(),
             env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+            profile_id: "claude".into(),
         }
     }
 
@@ -1325,12 +1332,14 @@ mod tests {
                 ChatListing {
                     channel_id: "a".into(),
                     session_id: "s-a".into(),
-                    status: ChatStatus::Idle
+                    status: ChatStatus::Idle,
+                    profile_id: "claude".into(),
                 },
                 ChatListing {
                     channel_id: "b".into(),
                     session_id: "s-b".into(),
-                    status: ChatStatus::Idle
+                    status: ChatStatus::Idle,
+                    profile_id: "claude".into(),
                 },
             ]
         );

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Option C, "Graph V": a V drawn as a work graph; two pieces of work converge on one that waits for both (amber). -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6e4f5"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#c9c6e3" stroke-width="8"/>
+  <path d="M300 320 L512 724 L724 320" fill="none" stroke="#191a26" stroke-width="66" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="300" cy="320" r="100" fill="#5344c4"/>
+  <circle cx="724" cy="320" r="100" fill="#5344c4"/>
+  <circle cx="512" cy="724" r="100" fill="#e9a93a"/>
+</svg>

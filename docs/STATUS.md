@@ -16,21 +16,44 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ## State summary
 
-- **Updated:** 2026-12-05
-- **Branch:** `docs/app-icon-handoff`
-- **Focus:** The project-mode pilot ran: O13a, O11b and O11c merged by agents after automated review
+- **Updated:** 2026-12-06
+- **Branch:** `docs/fanout-2026-12-06`
+- **Focus:** The day's fan-out: the ready set (O2a, O9a) plus two specs pulled ahead (O4a, O5a); the watched run (O2b) is next
 - **Active handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
-- **On main today:** #108 project-mode design and decision 0005; #106 graph file format; #110 archive as in Copilot and amber cache warning; #109 O11a graph parser; #111 STATUS and handoff; #112 work-graph refresh; #113 O13a steering/fork probe; #114 O11b graph pane; #115 O11c select a node to open its session; #116 pilot results. Open: this PR.
-- **Daily copy:** rebuilt from `b7c54cc` (everything above but #116) into `%LOCALAPPDATA%\Vantage-daily\builds\current`; the previous build is kept. Built from a worktree on E: because D: was unavailable.
-- **Pilot result:** 9 PRs merged by agents for 3 owner interruptions (3 per interruption); the 3 pilot nodes needed none. Run log: [`runs/2026-12-05-project-mode-pilot.md`](runs/2026-12-05-project-mode-pilot.md).
-- **Known gaps:** chat-view quirks (a new chat's header says "Past session" until the first send; context "of 1M" vs `/context` 400000; edit diffs cut at 2000 characters); code signing and the first signed release (#58); repository clean-up (#52); review advisories on #114/#115 (no floor on the conversation's width; old graph shown while a new one loads; a non-repo folder searches up to the drive root; focus lost on fold/open).
+- **On main now:** #127 decisions 0006-0009 (`a3b82f8`); #135 O5a external-source spec; #136 O2a checks re-run on `a3b82f8` and the watched run's pass criteria ([`testing/o2-watched-run.md`](testing/o2-watched-run.md)). Overnight before that: #119-#126, #128-#134.
+- **Open, waiting for the owner to merge (security designs, decision 0008):** #137 O9a model providers and key storage; #138 O4a session daemon. Each has had a fresh-context review with no blockers and its advisories applied. Approving the design is the gate (G-O9, G-O4), not the merge.
+- **Checks on `a3b82f8`:** UI vitest 2360/2360, agent-host 30/30, `cargo test` 348 passed (4 ignored on purpose), `npm run check` and `cargo fmt --check` clean; the scripted run's 15 phases passed on the hidden desktop.
+- **Daily copy:** still the build from `b7c54cc`. Rebuild from `main` once the owner has quit it; O2a's step P1 rebuilds it for the watched run.
+- **Rulings 2026-12-05:** history rewrite then a GitHub Support request (0006), certificates after the watched smoke run and plugin 0.2.0 (0007), and the owner's approval of each security spec (0008) are decided; eight low-stakes questions took the recommended option, proposed-applied (0009). Ready for the owner's go: the history rewrite and force-push, the Support request, the certificate purchases, the first release tag (version not named), the plugin 0.2.0 release.
+- **Known gaps:** code signing and the first signed release (#58); repository clean-up (#52); on #123, dragging one divider also saves the other pane's squeezed width (owner question); no graph node has a `session` field yet, so selecting a node opens nothing until C5 is ruled and one is added; "Error removing system tray icon" printed three times on a hidden-desktop run (O2a); `config_set` saves whatever launch profiles the page sends, programs included (noted by O5a); request types that carry env derive `Debug` (noted by O9a).
 - **Next steps:**
-  1. The owner decides design C5: how a graph node names its session (proposed: an optional `session` field).
-  2. O11-trial: the owner uses the graph view once. For selecting a node to open anything, a node needs a `session` field.
-  3. O23: a new app icon (owner, 2026-12-05). Put design options to the owner first.
-- **Open questions:** C5 above; groups B and C of the design; claudekit#54 waits for the owner; what the new app icon should look like.
+  1. O2b: the owner runs the watched run against [`testing/o2-watched-run.md`](testing/o2-watched-run.md) (answer its 6 questions first).
+  2. The owner rules on the waiting decisions: O23 icon, C5, O13b, O17a, C7a/O6a, the #123 divider, claudekit#54 and #55; then O5a's 8 questions, and G-O9 (#137) and G-O4 (#138).
+  3. Rebuild the daily copy from a worktree of main once the owner has quit it; O11-trial.
+- **Open questions:** the decisions in step 2; groups B and C of the project-mode design.
 
 ## Session log
+
+### 2026-12-06 — Fan-out by the work graph
+- **Branch:** `docs/fanout-2026-12-06`
+- Owner: "Today, we are fanning out agents according to the work graph."
+- #127 landed first (main merged in, a reviewer found no blockers, 3 advisories fixed). The ready set was then O2a and O9a; O4a and O5a (cheap specs whose dependencies are only soft) were pulled ahead, as O6a and C7a were overnight.
+- Four lanes, each a worktree from `a3b82f8`; workers opened PRs and never merged. Every PR had a fresh-context Claude review: 0 blockers in 4. Advisories went back to the workers on #136, #137 and #138 and to the orchestrator on #135.
+- Merged by agents: #135 (O5a), #136 (O2a). Left for the owner to merge: #137 (O9a) and #138 (O4a), security designs; an attempt to merge #137 was refused by the session's permission check, in line with the global rule.
+- Housekeeping: 13 merged worktrees removed, 15 stale D: worktree entries pruned, 43 contained local branches deleted.
+
+### 2026-12-06 — The overnight run
+- **Branch:** `docs/overnight-results`
+- Owner away: "Run overnight. Work as aggressively as you can to accomplish all work graph items using subagents."
+- Merged by agents after CI and review, 0 owner interruptions: #119, #120, #121, #122, #123, #124, #125, #126, #132, #133. Nodes done: O13b, O17a, O6a, C7a, O14a; `docs/work-graph.json` refreshed.
+- Designs and research are proposed only; each ends with questions for the owner.
+- Mechanics: per-lane scratch file names, one `worktree add` at a time, and `cargo fmt --check` in the brief next time.
+- **Run log:** [`runs/2026-12-06-overnight.md`](runs/2026-12-06-overnight.md) · **Handoff:** [`docs/handoffs/latest.md`](handoffs/latest.md)
+
+### 2026-12-05 — The owner's remaining rulings recorded
+- **Branch:** `docs/rulings-2026-12-05`
+- Owner: "Go with your recommendations. I'm stepping away for the evening. Work to completion"; read as taking each recommended option. Recorded as decisions 0006, 0007, 0008 (decided) and 0009 (proposed-applied); the work graph and roadmap updated to match. G-O7 was already done.
+- Nothing approved was carried out: no rewrite, push to `main`, purchase, tag, release or message.
 
 ### 2026-12-05 — Daily copy rebuilt; a new app icon requested
 - **Branch:** `docs/app-icon-handoff`

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { whyWaiting } from './alerts';
-import { cacheWords } from './attention';
-import type { ChatOpenRequest } from './chat-types';
+import { cacheWords, stateWords } from './attention';
+import type { ChatListing, ChatOpenRequest, ChatSnapshot } from './chat-types';
+import { sessionMenu } from './explorer-menu';
 import { pickUpPrompt } from './handoffs';
-import { POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
+import { CHAT_CLOSE_WAIT_MS, POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import { deferred, FakeClock, fakeApi, handoff, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
 import type { AppConfig, Handoff, PtySnapshot, PtySpawnRequest, SessionSummary } from './types';
@@ -322,6 +323,48 @@ describe('starting sessions', () => {
     store.setArchived('id-1', false);
     expect(store.archived).toEqual([]);
     expect(store.sections.idle.map((s) => s.id)).toEqual(['id-1']);
+  });
+
+  it('lists under Archived exactly the archived sessions whose standing says so, as time passes', async () => {
+    const HOUR = 3_600_000;
+    const at = T0 - HOUR / 2;
+    const saved = ['old', 'went-on', 'ghost', 'hosted', 'there', 'busy'];
+    // Archived between polls, each after it went on: one quiet by then, one with a process reporting.
+    const ids = [...saved, 'later', 'there-later'];
+    const { store, api, clock } = setup({
+      sessions: [
+        summary({ id: 'old', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'went-on', lastActivityMs: T0 - HOUR / 4 }),
+        summary({ id: 'hosted', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'there', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'busy', lastActivityMs: T0 - HOUR }),
+        summary({ id: 'later', lastActivityMs: T0 + HOUR / 6 }),
+        summary({ id: 'there-later', lastActivityMs: T0 - HOUR }),
+      ],
+      ptys: [ptyInfo({ ptyId: 'p1', sessionId: 'hosted' })],
+      config: { ui: { sessions: { archived: Object.fromEntries(saved.map((id) => [id, at])) } } } as Partial<AppConfig>,
+    });
+    api.live = [
+      liveSession({ sessionId: 'there', status: 'waiting', statusSinceMs: T0 - HOUR, entrypoint: 'claude-vscode' }),
+      liveSession({ sessionId: 'busy', status: 'busy', statusSinceMs: T0 - HOUR }),
+      liveSession({ sessionId: 'there-later', status: 'waiting', statusSinceMs: T0 + HOUR / 6, entrypoint: 'claude-vscode' }),
+    ];
+    const bystanding = () => ids.filter((id) => store.standing(id).archived).sort();
+    await store.start();
+    await settle();
+    expect([...store.archivedIds].sort()).toEqual(['ghost', 'hosted', 'old', 'there']);
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+
+    store.now = clock.now() + 2 * HOUR;
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+    // Archived at the clock's time, before they went on: neither is listed, and no poll has run.
+    store.setArchived('later', true);
+    store.setArchived('there-later', true);
+    expect([...store.archivedIds].sort()).toEqual(['ghost', 'hosted', 'old', 'there']);
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
+    clock.advance(POLL_MS);
+    await settle();
+    expect([...store.archivedIds].sort()).toEqual(bystanding());
   });
 
   it('shows a provisional row until the scan returns the real summary with the same id', async () => {
@@ -2140,10 +2183,13 @@ describe('terminals that moved to another session, after the window is reloaded'
 });
 
 describe('chats', () => {
-  async function chatWorld(init: { sessions?: SessionSummary[]; config?: Partial<AppConfig>; windows?: boolean; handoffs?: Handoff[] } = {}) {
+  async function chatWorld(
+    init: { sessions?: SessionSummary[]; config?: Partial<AppConfig>; windows?: boolean; handoffs?: Handoff[]; chats?: ChatListing[] } = {},
+  ) {
     const clock = new FakeClock();
     const api = fakeApi({ sessions: init.sessions ?? [summary({ id: 'a' })], now: () => clock.now() });
     api.handoffs = init.handoffs ?? [];
+    api.chatsListImpl = async () => init.chats ?? [];
     const config = memoryConfig(init.config);
     let n = 0;
     const store = new SessionsStore({ api, clock, config: config.store, newId: () => `id-${++n}`, windows: init.windows ?? true });
@@ -2215,6 +2261,187 @@ describe('chats', () => {
     expect(api.callsTo('chatOpen')[1]).toEqual([
       { channelId: 'id-3', sessionId: 'id-2', resume: false, cwd: 'C:/work/beta', profileId: 'claude', permissionMode: 'plan' },
     ]);
+  });
+
+  it('a new chat stands as one open here before its first message, not as a past session', async () => {
+    const { store, api } = await chatWorld();
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    expect(started(api)).toEqual([]);
+    const standing = store.standing('id-1');
+    expect(standing).toMatchObject({ section: 'idle', here: true, ready: true, elsewhere: false });
+    expect(stateWords(standing)).toBe('Ready, nothing asked yet');
+    expect(store.sections.idle.map((s) => s.id)).toContain('id-1');
+    expect(store.titleOf('id-1')).toBe('New session');
+    // It has no terminal to end: its menu does not offer to.
+    const labels = sessionMenu(store, 'id-1', { onend: () => {}, onresume: () => {}, onnew: () => {} }).items.map((i) => i.label);
+    expect(labels).toContain('Open');
+    expect(labels).not.toContain('End session…');
+    // Closed unsent, it was never a session: it is in no section.
+    store.closeTab('s:id-1');
+    expect(store.sections.idle.map((s) => s.id)).not.toContain('id-1');
+    // An existing session opened as a chat has no process until it is written in.
+    store.openSession('a');
+    expect(stateWords(store.standing('a'))).toBe('Past session');
+  });
+
+  it('a new chat whose channel cannot be attached is not left standing as ready: it goes on in a terminal', async () => {
+    const { store, api } = await chatWorld();
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    await store.sendFromChat('id-1', 'go');
+    expect(api.callsTo('chatClose')).toEqual([['id-2']]);
+    expect(store.chatFor('id-1')).toBeNull();
+    expect(store.showsChat('s:id-1')).toBe(false);
+    expect(store.tabErrors['s:id-1']).toMatch(/helper has stopped/);
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect(req.args).toEqual(['--session-id', 'id-1', 'go']);
+    expect(store.hostBySession.get('id-1')?.alive).toBe(true);
+  });
+
+  it('a new chat whose channel cannot be attached goes on in a terminal once that channel has closed, or has had its time to', async () => {
+    const { store, api, clock } = await chatWorld();
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    const closing: { id: string; done: () => void }[] = [];
+    api.chatClose = (channelId) => new Promise<void>((resolve) => closing.push({ id: channelId, done: resolve }));
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const sent = store.sendFromChat('id-1', 'go');
+    await settle();
+    expect(closing.map((c) => c.id)).toEqual(['id-2']);
+    // Two processes on one session would both write its transcript.
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    closing[0].done();
+    await sent;
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+
+    // A close that never ends does not keep the session from going on.
+    await store.startSession({ cwd: 'C:/work/gamma', profileId: 'claude' });
+    const fresh = store.selectedTab!.slice(2);
+    const stuck = store.sendFromChat(fresh, 'go');
+    await settle();
+    expect(closing).toHaveLength(2);
+    expect(api.callsTo('ptySpawn')).toHaveLength(1);
+    clock.advance(CHAT_CLOSE_WAIT_MS);
+    await stuck;
+    const [req] = api.callsTo('ptySpawn')[1] as [PtySpawnRequest];
+    expect(req.args).toEqual(['--session-id', fresh, 'go']);
+
+    // A store stopped while it waits starts nothing.
+    await store.startSession({ cwd: 'C:/work/delta', profileId: 'claude' });
+    const late = store.sendFromChat(store.selectedTab!.slice(2), 'go');
+    await settle();
+    store.stop();
+    closing[2].done();
+    await expect(late).rejects.toThrow(/Not sent/);
+    expect(api.callsTo('ptySpawn')).toHaveLength(2);
+  });
+
+  it('a new chat closed while its first send waits for its failed channel to close starts no terminal and stays closed', async () => {
+    const { store, api, clock } = await chatWorld();
+    api.attachImpl = async () => {
+      throw new Error('The chat helper has stopped.');
+    };
+    api.chatClose = () => new Promise<void>(() => {});
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const tab = store.selectedTab!;
+    const sent = store.sendFromChat(tab.slice(2), 'go');
+    await settle();
+    store.closeTab(tab);
+    clock.advance(CHAT_CLOSE_WAIT_MS);
+    await expect(sent).rejects.toThrow(/Not sent: the chat was closed/);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.tabs).not.toContain(tab);
+    expect(store.tabErrors[tab]).toBeUndefined();
+  });
+
+  it("a new chat wears the badge of the profile it was started with, before its first message and after", async () => {
+    const config = defaultConfig();
+    config.profiles.push({ ...config.profiles[0], id: 'work', label: 'Work', badge: { text: 'W', shape: 'filled' } });
+    const { store, api, poll } = await chatWorld({ config });
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'work' });
+    expect(store.showsChat('s:id-1')).toBe(true);
+    expect(store.profileOf('id-1')?.id).toBe('work');
+    expect(store.badgeOf('id-1')).toEqual({ text: 'W', shape: 'filled' });
+    await store.sendFromChat('id-1', 'go');
+    expect((api.callsTo('chatOpen')[0][0] as ChatOpenRequest).profileId).toBe('work');
+    // Once its transcript is read, the chat still runs with its own profile, not the one a resume would pick.
+    api.sessions = [...api.sessions, summary({ id: 'id-1', projectDir: 'C:/work/beta' })];
+    await poll();
+    expect(store.byId.has('id-1')).toBe(true);
+    expect(store.badgeOf('id-1')).toEqual({ text: 'W', shape: 'filled' });
+  });
+
+  /** The default profile, and a second Claude Code one that is not the default. */
+  const withWork = () => {
+    const config = defaultConfig();
+    config.profiles.push({ ...config.profiles[0], id: 'work', label: 'Work', badge: { text: 'W', shape: 'filled' } });
+    return config;
+  };
+
+  it('a chat switched to its terminal resumes there with the profile it was started with', async () => {
+    const { store, api, poll } = await chatWorld({ config: withWork() });
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'work' });
+    await store.sendFromChat('id-1', 'go');
+    api.sessions = [...api.sessions, summary({ id: 'id-1', projectDir: 'C:/work/beta' })];
+    await poll();
+    expect(await store.toggleHost('id-1')).toBeNull();
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect([req.sessionId, req.profileId, req.args]).toEqual(['id-1', 'work', ['--resume', 'id-1']]);
+    expect(store.profileOf('id-1')?.id).toBe('work');
+  });
+
+  it('a chat taken back after a reload keeps the profile it was opened with, and its terminal does too', async () => {
+    const { store, api } = await chatWorld({ config: withWork(), chats: [{ channelId: 'c1', sessionId: 'a', status: 'idle', profileId: 'work' }] });
+    expect(store.chatFor('a')?.channelId).toBe('c1');
+    expect(store.profileOf('a')?.id).toBe('work');
+    expect(store.badgeOf('a')).toEqual({ text: 'W', shape: 'filled' });
+    await store.toggleHost('a');
+    const [req] = api.callsTo('ptySpawn')[0] as [PtySpawnRequest];
+    expect([req.sessionId, req.profileId]).toEqual(['a', 'work']);
+  });
+
+  it('a new chat whose channel is still opening when the app stops starts nothing once the open is done', async () => {
+    const { store, api } = await chatWorld();
+    const opens: ReturnType<typeof deferred<void>>[] = [];
+    api.chatOpenImpl = () => {
+      const open = deferred<void>();
+      opens.push(open);
+      return open.promise;
+    };
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const failed = store.sendFromChat('id-1', 'go');
+    await store.startSession({ cwd: 'C:/work/gamma', profileId: 'claude' });
+    const opened = store.sendFromChat(store.selectedTab!.slice(2), 'go');
+    await settle();
+    expect(opens).toHaveLength(2);
+    store.stop();
+    // One that fails goes on in no terminal; one that opens is not attached or written to.
+    opens[0].reject('`claude` was not found on PATH.');
+    opens[1].resolve();
+    await expect(failed).rejects.toThrow(/Not sent: the app is closing/);
+    await expect(opened).rejects.toThrow(/Not sent: the app is closing/);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(api.callsTo('chatAttach')).toEqual([]);
+    expect(api.callsTo('chatSend')).toEqual([]);
+  });
+
+  it('a chat whose channel is still being attached when the app stops is not written to once it is', async () => {
+    const { store, api } = await chatWorld();
+    const attached = deferred<ChatSnapshot>();
+    api.attachImpl = () => attached.promise;
+    await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
+    const sent = store.sendFromChat('id-1', 'go');
+    await settle();
+    expect(api.callsTo('chatAttach')).toHaveLength(1);
+    store.stop();
+    attached.resolve({ seq: 0, sessionId: 'id-1', status: 'idle', mode: 'auto', pending: [] });
+    await expect(sent).rejects.toThrow(/Not sent: the app is closing/);
+    expect(api.callsTo('chatSend')).toEqual([]);
+    expect(api.callsTo('ptySpawn')).toEqual([]);
+    expect(store.chatFor('id-1')).toBeNull();
   });
 
   it('missing node or claude, or an unknown profile arg, keeps the terminal with the reason', async () => {

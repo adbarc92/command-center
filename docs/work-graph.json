@@ -1,8 +1,8 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "1731b2f",
-  "updated": "2026-12-05",
+  "built_from": "a09e10d",
+  "updated": "2026-12-06",
   "constraints": [
     {
       "id": "K1",
@@ -277,12 +277,13 @@
       "title": "Choose the build the watched run exercises",
       "kind": "decision",
       "source": "ROADMAP.md#O2",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner names the commit or branch the person will operate",
       "open": [
         "Which build: main, PR #102, or the later unmerged daily-use branches? The newest handoff points at a daily copy of an unmerged branch",
-        "Guided run against written criteria, or free use first?"
+        "Guided run against written criteria, or free use first?",
+        "Answered 2026-12-05: main, a guided run against criteria written first in O2a (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -290,7 +291,7 @@
       "title": "Re-run automated checks and the scripted run; write pass criteria",
       "kind": "task",
       "source": "ROADMAP.md#O2",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2-build",
@@ -520,7 +521,7 @@
       "title": "Graph view: read-only right-hand pane from the file on disk",
       "kind": "task",
       "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O11a",
@@ -549,7 +550,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "The app shows this repository's docs/work-graph.json (the sample, decision 0001) in a resizable, collapsible right-hand pane with the node states, writes nothing to the file, and shows an edit to the file after a reload",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that reads a changed file and sees the change",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that reads a changed file and sees the change. Done: PR #114 merged 2026-12-06 (2154b17)",
       "undo": "wide",
       "size": "M",
       "open": [
@@ -561,7 +562,7 @@
       "title": "Graph view: selecting a node opens its session in the conversation",
       "kind": "task",
       "source": "ROADMAP.md#O11 (origin/docs/graph-view-brief, PR #104)",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O11b",
@@ -575,7 +576,7 @@
         "cockpit/ui/src/lib/sessions/store.svelte.ts"
       ],
       "done_when": "Clicking a node of this repository's docs/work-graph.json that names a session opens that session in the conversation area; a node without one opens nothing",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for both cases",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for both cases. Done: PR #115 merged 2026-12-06 (b7c54cc)",
       "undo": "wide",
       "size": "S"
     },
@@ -604,14 +605,14 @@
       "title": "Steering and fork probe on the pinned Agent SDK",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "writes": [
         "cockpit/ui/agent-host/src/probe/",
         "docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md"
       ],
       "done_when": "The probe confirms or refutes SDKUserMessage.priority ('next', 'later', 'now'), forkSession and shouldQuery:false on the pinned SDK 0.3.336, and each answer is recorded in the project-mode design (research finding 1)",
-      "verify": "probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes",
+      "verify": "probe cases pass: in cockpit/ui/agent-host, npm run build then npm run probe for the new cases prints an answer for each, none ERROR; npm test passes. Done: PR #113 merged 2026-12-05 (4963f7d)",
       "undo": "cheap",
       "size": "M",
       "open": [
@@ -623,7 +624,7 @@
       "title": "Steering: design how a message sent mid-turn reaches the agent",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O13a",
@@ -632,10 +633,10 @@
         }
       ],
       "writes": [
-        "docs/superpowers/specs/steering-design.md"
+        "docs/superpowers/specs/2026-12-06-steering-mid-turn-design.md"
       ],
       "done_when": "A spec says how the chat view sends a steer (read after the current step) and a queued message (read at the end of the turn), what the composer shows for each, and what replaces any primitive the probe refuted",
-      "verify": "owner smoke: read the spec and confirm it covers steer, queue and the refuted cases",
+      "verify": "owner smoke: read the spec and confirm it covers steer, queue and the refuted cases. Done: PR #124 merged 2026-12-06 (7e65855)",
       "undo": "cheap",
       "size": "S"
     },
@@ -685,7 +686,7 @@
       "title": "Project mode pilot: run log and morning packet",
       "kind": "task",
       "source": "ROADMAP.md#O14",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O11c",
@@ -702,7 +703,7 @@
         "outside:project-mode run log"
       ],
       "done_when": "The run log outside git records, for each pilot node, the measures in the design (done-when passed first try, rework, owner interruptions and steers, gate wait, usage, merged or not) and the headline changes merged per owner interruption, and a morning packet lists every auto-merge",
-      "verify": "owner smoke: read the morning packet against the run log",
+      "verify": "owner smoke: read the morning packet against the run log. Done: pilot run log and packet in PR #116 merged 2026-12-06 (1fdd1d3); overnight packet docs/runs/2026-12-06-overnight.md",
       "undo": "cheap",
       "size": "S"
     },
@@ -753,13 +754,13 @@
       "title": "Spawn sessions into new tabs: design",
       "kind": "task",
       "source": "ROADMAP.md#O17",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "writes": [
-        "docs/superpowers/specs/spawn-sessions-design.md"
+        "docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md"
       ],
       "done_when": "A spec says who can start a separate session (the operator, the agent or both), what the new session is told, and how its tab opens without leaving the current one",
-      "verify": "owner smoke: read the spec and confirm it answers who triggers it and what the new session is told",
+      "verify": "owner smoke: read the spec and confirm it answers who triggers it and what the new session is told. Done: PR #126 merged 2026-12-06 (a36e311)",
       "undo": "cheap",
       "size": "S",
       "open": [
@@ -948,7 +949,7 @@
       "title": "Plan-usage panel: find and specify the data source",
       "kind": "task",
       "source": "ROADMAP.md#O3",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -957,10 +958,10 @@
         }
       ],
       "writes": [
-        "docs/superpowers/specs/plan-usage-design.md"
+        "docs/research/2026-12-06-c7a-plan-usage-source.md"
       ],
       "done_when": "A spec names where the 5-hour, daily and weekly figures and resets come from, what access it needs, and how the 80% warning is shown",
-      "verify": "owner smoke: read the spec and confirm it answers where the figures come from and what must be read",
+      "verify": "owner smoke: read the spec and confirm it answers where the figures come from and what must be read. Done: PR #121 merged 2026-12-06 (ca94b0d)",
       "undo": "cheap",
       "size": "M",
       "open": [
@@ -1005,7 +1006,7 @@
       "title": "Session daemon: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#O4",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O2b",
@@ -1024,7 +1025,9 @@
       "done_when": "A spec says which process owns the terminals, how the app reconnects, who may connect, and how it works on Windows, macOS and Linux",
       "verify": "owner smoke: read the spec and confirm it answers ownership, reconnection, access control and all three OSes",
       "undo": "cheap",
-      "size": "M"
+      "size": "M",
+      "branch": "docs/o4a-session-daemon-design",
+      "issue": 138
     },
     {
       "id": "G-O4",
@@ -1041,7 +1044,8 @@
       ],
       "done_when": "The owner approves the spec, including who may connect to a process that can type into sessions",
       "open": [
-        "Approve the daemon design and its access control?"
+        "Approve the daemon design and its access control?",
+        "Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008)."
       ]
     },
     {
@@ -1070,19 +1074,29 @@
           "on": "C7b",
           "hard": false,
           "why": "build order; shares app files"
+        },
+        {
+          "on": "P-release",
+          "hard": false,
+          "why": "both edit .github/workflows/; the first signed release goes first"
         }
       ],
       "writes": [
         "cockpit/ui/src/",
         "cockpit/ui/src-tauri/",
-        "cockpit/ui/package*.json"
+        "cockpit/ui/package*.json",
+        "cockpit/sessiond/",
+        ".github/workflows/",
+        "cockpit/ui/agent-host/"
       ],
       "done_when": "Quitting and restarting the app leaves a hosted session running and reattached with its output, on all three OSes",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; an automated restart-and-reattach test; owner smoke: quit mid-session and reopen",
       "undo": "wide",
       "size": "L",
       "open": [
-        "Split into PR-sized nodes once the spec exists"
+        "Split into PR-sized nodes once the spec exists",
+        "Where the daemon crate lives (cockpit/sessiond/ or a second binary in src-tauri/) follows the approved O4a spec; agent-host only if the helper is told its folder.",
+        "Held items (requeued steering texts, reports back) are O4b work, built on O13c Mechanisms 3 and 6 as written; see the section on them in session-daemon-design.md."
       ]
     },
     {
@@ -1090,7 +1104,7 @@
       "title": "External-source contract: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#O5",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -1157,7 +1171,7 @@
       "title": "Antigravity: find what session history it keeps and whether it can be read",
       "kind": "task",
       "source": "ROADMAP.md#O6",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O5a",
@@ -1166,10 +1180,10 @@
         }
       ],
       "writes": [
-        "docs/superpowers/specs/antigravity-sessions-design.md"
+        "docs/research/2026-12-06-o6a-antigravity-session-history.md"
       ],
       "done_when": "A note states where Antigravity stores sessions, their format and whether they can be read, with no private content copied in",
-      "verify": "owner smoke: compare the note against one real Antigravity session on disk",
+      "verify": "owner smoke: compare the note against one real Antigravity session on disk. Done: PR #121 merged 2026-12-06 (ca94b0d)",
       "undo": "cheap",
       "size": "S"
     },
@@ -1259,7 +1273,8 @@
       ],
       "done_when": "The owner approves the remote access and authentication design",
       "open": [
-        "Approve remote access as specified?"
+        "Approve remote access as specified?",
+        "Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008)."
       ]
     },
     {
@@ -1314,11 +1329,12 @@
       "title": "Metrics and benchmarks: settle the questions they answer",
       "kind": "decision",
       "source": "ROADMAP.md#O8",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner lists the questions the metrics and benchmarks must answer",
       "open": [
-        "Which questions should it answer?"
+        "Which questions should it answer?",
+        "Answered 2026-12-05: cost and cache per session, as a narrow first view (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1395,7 +1411,7 @@
       "title": "Model providers: design settings and key storage",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O6a",
@@ -1409,7 +1425,9 @@
       "done_when": "A spec says where keys are kept (not config.json), which agents work with which providers, local ones included, and how a launch profile applies them",
       "verify": "owner smoke: read the spec and confirm it answers key storage and the agent/provider matrix",
       "undo": "cheap",
-      "size": "M"
+      "size": "M",
+      "branch": "docs/o9a-model-providers-design",
+      "issue": 137
     },
     {
       "id": "G-O9",
@@ -1426,7 +1444,8 @@
       ],
       "done_when": "The owner approves where and how keys are stored",
       "open": [
-        "Approve the key storage design?"
+        "Approve the key storage design?",
+        "Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008)."
       ]
     },
     {
@@ -1472,11 +1491,12 @@
       "title": "Session hooks: choose which to build in",
       "kind": "decision",
       "source": "ROADMAP.md#O10",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner names the hooks still wanted and says whether the app reports a failing hook",
       "open": [
-        "Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?"
+        "Which hooks are still wanted now the app shows cache time, and should the app say when a hook fails?",
+        "Answered 2026-12-05: report a failing hook only; build no new hooks yet (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1538,11 +1558,12 @@
       "title": "Swarm Handoff: say what remains beyond the skill form",
       "kind": "decision",
       "source": "ROADMAP.md#2-swarm-handoff",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner closes item 2 or states its remaining done-when",
       "open": [
-        "The skill form exists and the engine form moved away; is anything left to build here?"
+        "The skill form exists and the engine form moved away; is anything left to build here?",
+        "Answered 2026-12-05: item 2 closed; nothing left here (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1554,7 +1575,8 @@
       "deps": [],
       "done_when": "The owner states a reliability test for the claude.ai connector from Claude Code and it passes",
       "open": [
-        "What counts as reliable enough, and who checks?"
+        "What counts as reliable enough, and who checks?",
+        "Answered 2026-12-05: one week with no failures, logged by an agent (decision 0009, proposed-applied). The test has not run."
       ]
     },
     {
@@ -1562,11 +1584,12 @@
       "title": "Owner's go-ahead to sync repository documents through the claude.ai connector",
       "kind": "gate",
       "source": "ROADMAP.md#3-dual-tier-context-offload",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner approves which documents are sent and how the connector is authenticated",
       "open": [
-        "Approve sending repository documents to a claude.ai project over the authenticated connector?"
+        "Approve sending repository documents to a claude.ai project over the authenticated connector?",
+        "Answered 2026-12-05: approved; this public repository's documents, one way from git (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1605,11 +1628,12 @@
       "title": "Budget rule 6E: confirm cache-window pacing is done",
       "kind": "decision",
       "source": "ROADMAP.md#6-proactive-budget-discipline",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner marks 6E done or states what remains",
       "open": [
-        "tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?"
+        "tools/cache-countdown/PACING.md writes 6E as a standing rule, but item 6 lists only A, C, D, F and G as shipped, and the rule assumes the 5-minute cache: is 6E done, moot or still open?",
+        "Answered 2026-12-05: done; tools/cache-countdown/PACING.md is the rule (decision 0009, proposed-applied)."
       ]
     },
     {
@@ -1619,7 +1643,10 @@
       "source": "ROADMAP.md#6-proactive-budget-discipline",
       "status": "todo",
       "deps": [],
-      "done_when": "A released ContextCurator API offering evict and pin exists"
+      "done_when": "A released ContextCurator API offering evict and pin exists",
+      "open": [
+        "Answered 2026-12-05: keep waiting; no work until the API ships (decision 0009, proposed-applied)."
+      ]
     },
     {
       "id": "S6B",
@@ -1657,7 +1684,9 @@
       "deps": [],
       "done_when": "The owner says to release, and names the version",
       "open": [
-        "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?"
+        "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?",
+        "Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).",
+        "Ready for the owner's go: publish session-state plugin 0.2.0."
       ]
     },
     {
@@ -1709,11 +1738,24 @@
       "kind": "decision",
       "source": "ROADMAP.md#requires-your-attention",
       "status": "todo",
-      "deps": [],
+      "deps": [
+        {
+          "on": "O2b",
+          "hard": true,
+          "why": "owner ruling 2026-12-05 (decision 0007): buy the certificates after the watched smoke run passes"
+        },
+        {
+          "on": "O2d",
+          "hard": true,
+          "why": "the same ruling: the smoke run covers macOS and Linux too"
+        }
+      ],
       "issue": 58,
       "done_when": "Apple Developer ID and Windows Authenticode credentials exist and are set under the secret names in docs/release/signing-and-updates.md",
       "open": [
-        "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)"
+        "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)",
+        "Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).",
+        "Ready for the owner's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass."
       ]
     },
     {
@@ -1752,7 +1794,9 @@
       "issue": 58,
       "done_when": "The owner says to tag the first release",
       "open": [
-        "Release now, and at which version?"
+        "Release now, and at which version?",
+        "Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, the owner names it.",
+        "Ready for the owner's go: tag the first public signed release, at the version the owner names."
       ]
     },
     {
@@ -1806,7 +1850,9 @@
       "deps": [],
       "done_when": "The owner explicitly says to rewrite, with no other branches open, and states what is to be removed and how to check that it is gone",
       "open": [
-        "Run the rewrite at all, and after which branches close?"
+        "Run the rewrite at all, and after which branches close?",
+        "Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.",
+        "Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open)."
       ]
     },
     {
@@ -1857,14 +1903,16 @@
       "deps": [
         {
           "on": "History",
-          "hard": false,
-          "why": "a rewrite leaves more unreachable objects; one request could cover both"
+          "hard": true,
+          "why": "owner ruling 2026-12-05 (decision 0006): ask Support after the rewrite, in one request covering both"
         }
       ],
       "issue": 52,
       "done_when": "The support ticket is answered and the objects named in #52 are no longer served",
       "open": [
-        "File the ticket now, or together with the history rewrite?"
+        "File the ticket now, or together with the history rewrite?",
+        "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.",
+        "Ready for the owner's go: send the GitHub Support request (draft it after the rewrite)."
       ]
     }
   ]

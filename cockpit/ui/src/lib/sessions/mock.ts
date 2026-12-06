@@ -27,6 +27,7 @@ import type {
   PtyExitEvent,
   PtyInfo,
   PtySpawnRequest,
+  SessionMetrics,
   SessionSummary,
   TranscriptEntry,
 } from './types';
@@ -188,6 +189,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
   /** Open chats. The mock has no agent behind them: nothing ever answers. */
   const chats = new Map<string, ChatSnapshot>();
+  const chatProfiles = new Map<string, string>();
   const chatHandlers = new Set<(e: ChatEnvelope) => void>();
   let picked = 0;
 
@@ -561,6 +563,29 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return mockAgents(s, endings.get(id) ?? 'finished', now());
     },
 
+    // Figures made up from the session's context size: the session's own model, and a cheap one
+    // for its agents.
+    async sessionMetrics(storeKey, id): Promise<SessionMetrics> {
+      if (!storeKey) throw `invalid store key: ""`;
+      const s = sessions.get(id);
+      if (!s || s.storeKey === 'mock-new') return { models: [], agentFiles: 0 };
+      const context = s.contextTokens ?? 20_000;
+      const usage = (model: string, requests: number, scale: number) => ({
+        model,
+        fast: false,
+        requests,
+        inputTokens: Math.round(40 * requests * scale),
+        outputTokens: Math.round(900 * requests * scale),
+        cacheReadTokens: Math.round(context * requests * 0.9 * scale),
+        cacheWriteTokens: Math.round(context * 0.4 * scale),
+        cacheWrite5mTokens: Math.round(context * 0.4 * scale),
+        cacheWrite1hTokens: 0,
+      });
+      const own = s.model ?? '';
+      const agents = own === 'claude-haiku-4-5' ? 'claude-sonnet-4-6' : 'claude-haiku-4-5';
+      return { models: [usage(own, 24, 1), usage(agents, 6, 0.2)], agentFiles: 2 };
+    },
+
     async ptySpawn(req: PtySpawnRequest) {
       if (req.cwd === MISSING_FOLDER) throw `The folder does not exist: ${req.cwd}`;
       const pty: MockPty = {
@@ -702,8 +727,10 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return () => exitHandlers.delete(handler);
     },
 
-    async chatOpen({ channelId, sessionId, permissionMode }) {
-      if (!chats.has(channelId)) chats.set(channelId, { seq: 0, sessionId, status: 'idle', mode: permissionMode, pending: [] });
+    async chatOpen({ channelId, sessionId, permissionMode, profileId }) {
+      if (chats.has(channelId)) return;
+      chats.set(channelId, { seq: 0, sessionId, status: 'idle', mode: permissionMode, pending: [] });
+      chatProfiles.set(channelId, profileId);
     },
     async chatSend(channelId) {
       chat(channelId);
@@ -727,12 +754,13 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     },
     async chatClose(channelId) {
       chats.delete(channelId);
+      chatProfiles.delete(channelId);
     },
     async chatAttach(channelId) {
       return structuredClone(chat(channelId));
     },
     async chatsList() {
-      return [...chats].map(([channelId, { sessionId, status }]) => ({ channelId, sessionId, status }));
+      return [...chats].map(([channelId, { sessionId, status }]) => ({ channelId, sessionId, status, profileId: chatProfiles.get(channelId) ?? '' }));
     },
     onChatEvent(handler) {
       chatHandlers.add(handler);

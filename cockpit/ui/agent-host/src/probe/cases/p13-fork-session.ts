@@ -1,4 +1,4 @@
-import { openSession, scratchFolder, isResult, readTranscript, type CaseFn, type Recorder } from '../lib.js';
+import { openSession, closing, scratchFolder, isResult, readTranscript, type CaseFn, type Recorder } from '../lib.js';
 import { forkSession } from '@anthropic-ai/claude-agent-sdk';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 
@@ -10,22 +10,24 @@ const ASK = 'What was the secret word? Reply with just the word.';
 /** Resume `id` (optionally with extra options), ask for the secret word, report the session id the CLI ran as. */
 async function askIn(rec: Recorder, cwd: string, id: string, extra: Partial<Options> = {}) {
   const s = await openSession({ cwd, rec, resume: id, permissionMode: 'default', canUseTool: allow, extra: { model: MODEL, ...extra } });
-  s.send(ASK);
-  const init = (await s.waitFor((m) => m.type === 'system' && m.subtype === 'init')) as any;
-  const res = (await s.waitFor(isResult, 120_000)) as any;
-  s.close();
-  await s.pump;
+  const { init, res } = await closing(s, async () => {
+    s.send(ASK);
+    const init = (await s.waitFor((m) => m.type === 'system' && m.subtype === 'init')) as any;
+    const res = (await s.waitFor(isResult, 120_000)) as any;
+    return { init, res };
+  });
   return { ranAs: init.session_id as string, resultSessionId: res.session_id as string, answer: s.messages.filter((m: any) => m.type === 'assistant').map(text).join(' ').trim() };
 }
 
 export const run: CaseFn = async ({ rec }) => {
   const cwd = await scratchFolder('p13');
   const s = await openSession({ cwd, rec, permissionMode: 'default', canUseTool: allow, extra: { model: MODEL } });
-  s.send('p13 probe: remember the secret word MANGO. Reply with the single word ok.');
-  const init0 = (await s.waitFor((m) => m.type === 'system' && m.subtype === 'init')) as any;
-  await s.waitFor(isResult, 120_000);
-  s.close();
-  await s.pump;
+  const init0 = await closing(s, async () => {
+    s.send('p13 probe: remember the secret word MANGO. Reply with the single word ok.');
+    const init0 = (await s.waitFor((m) => m.type === 'system' && m.subtype === 'init')) as any;
+    await s.waitFor(isResult, 120_000);
+    return init0;
+  });
   const sid = s.sessionId;
   const len = async (id: string) => (await readTranscript(cwd, id).catch(() => [])).length;
   const origEntries0 = await len(sid);

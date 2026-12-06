@@ -4,7 +4,7 @@
 
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import type { SessionsApi } from './api';
-import type { AnswerOutcome, ChatEnvelope, ChatEvent, ChatOpenRequest, ChatSnapshot } from './chat-types';
+import type { AnswerOutcome, ChatEnvelope, ChatEvent, ChatListing, ChatOpenRequest, ChatSnapshot } from './chat-types';
 import { encodeBase64 } from './format';
 import type { Clock } from './store.svelte';
 import type { FindResult, TerminalAdapter, TerminalFactory, TerminalHooks, TerminalSize, TerminalTheme } from './terminal';
@@ -20,7 +20,7 @@ import type {
   PtyInfo,
   PtySnapshot,
   PtySpawnRequest,
-  SessionAgent, SessionSummary,
+  SessionAgent, SessionMetrics, SessionSummary,
   TranscriptEntry,
   WorkGraphFile,
 } from './types';
@@ -159,6 +159,10 @@ export interface FakeApi extends SessionsApi {
   live: LiveSession[];
   transcripts: Record<string, TranscriptEntry[]>;
   agents: Record<string, SessionAgent[]>;
+  /** What session_metrics finds, by session id; one not here has no usage. */
+  metrics: Record<string, SessionMetrics>;
+  /** Replace to control session_metrics. */
+  metricsImpl: (storeKey: string, id: string) => Promise<SessionMetrics>;
   snapshots: Record<string, string>;
   /** What `handoffs_scan` finds, whatever folders it is given. */
   handoffs: Handoff[];
@@ -184,6 +188,7 @@ export interface FakeApi extends SessionsApi {
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
   openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
   chatOpenImpl: (req: ChatOpenRequest) => Promise<void>;
+  chatsListImpl: () => Promise<ChatListing[]>;
   chatSendImpl: (channelId: string, uuid: string, text: string) => Promise<void>;
   chatAnswerImpl: () => Promise<AnswerOutcome>;
   attachImpl: (channelId: string) => Promise<ChatSnapshot>;
@@ -213,6 +218,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     live: [],
     transcripts: {},
     agents: {},
+    metrics: {},
+    metricsImpl: async (_storeKey, id) => structuredClone(api.metrics[id] ?? { models: [], agentFiles: 0 }),
     snapshots: {},
     handoffs: [],
     briefs: {},
@@ -249,6 +256,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     },
     openImpl: async () => ({ with: 'editor', note: null }),
     chatOpenImpl: async () => {},
+    chatsListImpl: async () => [],
     chatSendImpl: async () => {},
     chatAnswerImpl: async () => 'ok',
     attachImpl: async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] }),
@@ -283,6 +291,11 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
       if (!storeKey) throw `invalid store key: ""`;
       return api.agents[id] ?? [];
+    },
+    async sessionMetrics(storeKey, id) {
+      api.calls.push({ name: 'sessionMetrics', args: [storeKey, id] });
+      if (!storeKey) throw `invalid store key: ""`;
+      return api.metricsImpl(storeKey, id);
     },
     ptySpawn(req) {
       api.calls.push({ name: 'ptySpawn', args: [req] });
@@ -383,7 +396,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     },
     async chatsList() {
       chatCall('chatsList');
-      return [];
+      return api.chatsListImpl();
     },
     onChatEvent(handler) {
       chatHandlers.add(handler);

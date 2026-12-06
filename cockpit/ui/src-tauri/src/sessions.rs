@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::agents::{read_agents, SessionAgent};
+use crate::metrics::{read_metrics, SessionMetrics};
 
 /// The `source` of every session [`ClaudeCodeSource`] returns.
 pub const CLAUDE_CODE: &str = "claude-code";
@@ -65,6 +66,8 @@ const SHALLOW_MAX_VALUES: usize = 20_000;
 
 const TITLE_MAX_CHARS: usize = 120;
 const PREVIEW_MAX_CHARS: usize = 2000;
+/// The input of an `Edit`, which its change is drawn from: as much as a text block may hold.
+const EDIT_INPUT_MAX_CHARS: usize = TEXT_MAX_CHARS;
 /// One text or thinking block, marker included.
 pub(crate) const TEXT_MAX_CHARS: usize = 64 * 1024;
 /// How a cut text or thinking block ends.
@@ -268,6 +271,8 @@ pub trait SessionSource: Send + Sync {
     fn last_turn(&self, store_key: &str, id: &str) -> Result<Vec<TranscriptEntry>, String>;
     /// The agents that one session's own agent started, and theirs.
     fn agents(&self, store_key: &str, id: &str) -> Result<Vec<SessionAgent>, String>;
+    /// What one session used, in tokens per model, read from the whole of its transcripts.
+    fn metrics(&self, store_key: &str, id: &str) -> Result<SessionMetrics, String>;
 }
 
 /// Tauri-managed: the sources the commands read from.
@@ -380,6 +385,19 @@ pub async fn session_agents(
     tauri::async_runtime::spawn_blocking(move || index.only_source()?.agents(&store_key, &id))
         .await
         .map_err(|e| format!("agents read failed: {e}"))?
+}
+
+/// `session_metrics { storeKey, id } -> SessionMetrics`. Reads whole files, so only on request.
+#[tauri::command]
+pub async fn session_metrics(
+    index: tauri::State<'_, Arc<SessionIndex>>,
+    store_key: String,
+    id: String,
+) -> Result<SessionMetrics, String> {
+    let index = Arc::clone(index.inner());
+    tauri::async_runtime::spawn_blocking(move || index.only_source()?.metrics(&store_key, &id))
+        .await
+        .map_err(|e| format!("metrics read failed: {e}"))?
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -582,6 +600,10 @@ impl SessionSource for ClaudeCodeSource {
         let transcript = self.transcript_path(store_key, id)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         read_agents(&transcript.with_extension(""), now.map_or(0, date_ms))
+    }
+
+    fn metrics(&self, store_key: &str, id: &str) -> Result<SessionMetrics, String> {
+        read_metrics(&self.transcript_path(store_key, id)?)
     }
 }
 
@@ -2064,7 +2086,11 @@ fn transcript_blocks(content: &Value) -> Vec<TranscriptBlock> {
                                     .get("input")
                                     .map(|input| input.to_string())
                                     .unwrap_or_default(),
-                                PREVIEW_MAX_CHARS,
+                                // Only an `Edit` is drawn as a change; the others' inputs are text.
+                                match name {
+                                    "Edit" => EDIT_INPUT_MAX_CHARS,
+                                    _ => PREVIEW_MAX_CHARS,
+                                },
                             ),
                             tool,
                             target: tool_target(name, tool, input),
@@ -3930,6 +3956,35 @@ mod tests {
             assert!(text.ends_with("\n[… truncated]"), "the cut must be visible");
         }
         assert_eq!(text_of(&all[1].blocks[2]), fits, "exactly the cap is kept");
+    }
+
+    #[test]
+    fn an_edit_keeps_far_more_of_its_input_than_other_tools() {
+        let preview = |name: &str, input: Value| {
+            let blocks = transcript_blocks(&serde_json::json!([
+                {"type": "tool_use", "id": "t1", "name": name, "input": input}
+            ]));
+            match &blocks[..] {
+                [TranscriptBlock::ToolUse { input_preview, .. }] => input_preview.clone(),
+                other => panic!("expected one tool_use block, got {other:?}"),
+            }
+        };
+        // A real edit of some size: whole, where it used to be cut at 2000 characters.
+        let old = "    let line = 1;\n".repeat(400);
+        let new = "    let line = 2;\n".repeat(400);
+        let edit =
+            serde_json::json!({"file_path": "C:/w/a.rs", "old_string": old, "new_string": new});
+        assert_eq!(preview("Edit", edit.clone()), edit.to_string());
+        // A bigger one is cut at its own cap, which the UI sees by the closing ellipsis.
+        let huge = serde_json::json!({"file_path": "C:/w/a.rs", "old_string": "x".repeat(100_000), "new_string": ""});
+        let cut = preview("Edit", huge);
+        assert_eq!(cut.chars().count(), EDIT_INPUT_MAX_CHARS);
+        assert!(cut.ends_with('…'));
+        // Other tools keep the short preview, other edits too: only an Edit is drawn as a change.
+        let command = preview("Bash", serde_json::json!({"command": "y".repeat(10_000)}));
+        assert_eq!(command.chars().count(), PREVIEW_MAX_CHARS);
+        let write = preview("Write", serde_json::json!({"content": "w".repeat(10_000)}));
+        assert_eq!(write.chars().count(), PREVIEW_MAX_CHARS);
     }
 
     #[test]

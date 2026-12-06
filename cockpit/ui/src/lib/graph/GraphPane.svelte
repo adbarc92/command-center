@@ -8,6 +8,7 @@
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import { tick } from 'svelte';
   import { displayText } from '../sessions/format';
   import { byPointer } from '../sessions/guard';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
@@ -55,6 +56,14 @@
     const seen = new Set(graph?.nodes.map(mark) ?? []);
     return (Object.keys(MARK_WORDS) as Mark[]).filter((m) => seen.has(m));
   });
+  // Folding or opening the pane swaps its toggle for the other one: the keyboard moves with it.
+  let toggle = $state<HTMLButtonElement>();
+  async function flip(next: boolean) {
+    const before = toggle;
+    ontoggle(next);
+    await tick();
+    if (toggle && toggle !== before) toggle.focus();
+  }
   const empty = $derived(
     !view.folder
       ? 'Open a session to see the work graph of its repository.'
@@ -87,7 +96,8 @@
         aria-expanded="true"
         title="Fold to a strip"
         data-testid="graph-toggle"
-        onclick={() => ontoggle(false)}
+        bind:this={toggle}
+        onclick={() => flip(false)}
       >
         <PanelRightClose size={15} aria-hidden="true" />
       </button>
@@ -137,7 +147,8 @@
       aria-expanded="false"
       title="Open the work graph"
       data-testid="graph-toggle"
-      onclick={() => ontoggle(true)}
+      bind:this={toggle}
+      onclick={() => flip(true)}
     >
       <PanelRightOpen size={15} aria-hidden="true" />
     </button>

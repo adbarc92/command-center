@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Option A, "Field of view": one point (the operator) with a wide cone of view; the amber dot is the session waiting on you. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#32365a"/>
+      <stop offset="1" stop-color="#191a28"/>
+    </linearGradient>
+    <linearGradient id="cone" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#c9c2ff"/>
+      <stop offset="1" stop-color="#8f80ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="8"/>
+  <path d="M512 740 L175 457 A440 440 0 0 1 849 457 Z" fill="url(#cone)" stroke="url(#cone)" stroke-width="40" stroke-linejoin="round"/>
+  <circle cx="512" cy="450" r="124" fill="#191a28"/>
+  <circle cx="512" cy="450" r="98" fill="#f2c06c"/>
+</svg>
