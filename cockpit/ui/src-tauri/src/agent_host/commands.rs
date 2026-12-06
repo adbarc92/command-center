@@ -288,6 +288,12 @@ pub async fn chat_open(
     let config = config::load(&app, &store)?;
     let chats = Arc::clone(chats.inner());
     let keys = Arc::clone(&app.state::<Arc<providers::Providers>>().keys);
+    let keyed = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id && providers::is_keyed(p))
+        .cloned()
+        .map(|p| (p, cwd.clone()));
     let args = OpenArgs {
         channel_id,
         session_id,
@@ -301,7 +307,12 @@ pub async fn chat_open(
         open_chat(&chats, &config, args, &find_claude, &*keys)
     })
     .await
-    .map_err(|e| format!("could not open the chat: {e}"))?
+    .map_err(|e| format!("could not open the chat: {e}"))??;
+    // After the folder is checked: reading one on another computer connects to it.
+    if let Some((profile, cwd)) = keyed {
+        providers::warn_project_redirects(&app, &profile, &cwd);
+    }
+    Ok(())
 }
 
 /// `chat_send {channelId, uuid, text}`

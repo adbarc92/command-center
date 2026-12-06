@@ -1457,6 +1457,7 @@ fn keyed_request(
         },
         &*providers.keys,
     )?;
+    crate::providers::warn_project_redirects(app, profile, &req.cwd);
     req.program = keyed.program;
     req.args = keyed.args;
     req.env = Some(keyed.env);
