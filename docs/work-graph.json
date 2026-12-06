@@ -1,7 +1,7 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "057fdb7",
+  "built_from": "160fe7e",
   "updated": "2026-12-06",
   "constraints": [
     {
@@ -650,7 +650,7 @@
       "title": "Steering: build it in the chat view",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O13b",
@@ -672,7 +672,8 @@
       "done_when": "In the chat view a message sent while a tool runs is read by the agent after the current step and shown as a steer, and a queued one waits for the end of the turn; tests drive both with recorded probe samples",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; agent-host and UI tests for steer and queue",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "branch": "feat/o13c-steering"
     },
     {
       "id": "O14-q",
@@ -1011,7 +1012,7 @@
       "title": "Session daemon: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#O4",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -1039,7 +1040,7 @@
       "title": "Owner's go-ahead for the session daemon design",
       "kind": "gate",
       "source": "ROADMAP.md#O4",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O4a",
@@ -1058,7 +1059,7 @@
       "title": "Session daemon: build it",
       "kind": "task",
       "source": "ROADMAP.md#O4",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "G-O4",
@@ -1102,7 +1103,8 @@
         "Split into PR-sized nodes once the spec exists",
         "Where the daemon crate lives (cockpit/sessiond/ or a second binary in src-tauri/) follows the approved O4a spec; agent-host only if the helper is told its folder.",
         "Held items (requeued steering texts, reports back) are O4b work, built on O13c Mechanisms 3 and 6 as written; see the section on them in session-daemon-design.md."
-      ]
+      ],
+      "branch": "feat/o4b-sessiond"
     },
     {
       "id": "O5a",
@@ -1139,7 +1141,7 @@
       "title": "External-source contract: implement and document",
       "kind": "task",
       "source": "ROADMAP.md#O5",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "O5a",
@@ -1169,7 +1171,8 @@
       "size": "M",
       "open": [
         "If a source can act or run code, add an owner gate"
-      ]
+      ],
+      "branch": "feat/o5b-external-sources"
     },
     {
       "id": "O6a",
@@ -1233,7 +1236,7 @@
       "title": "Remote Control: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O4a",
@@ -1269,7 +1272,7 @@
       "title": "Owner's go-ahead for the Remote Control design",
       "kind": "gate",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "R-spec",
@@ -1423,7 +1426,7 @@
       "title": "Model providers: design settings and key storage",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O6a",
@@ -1446,7 +1449,7 @@
       "title": "Owner's go-ahead for provider key handling",
       "kind": "gate",
       "source": "ROADMAP.md#O9",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O9a",
@@ -1465,7 +1468,7 @@
       "title": "Model providers: build the settings",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "G-O9",
@@ -1496,7 +1499,8 @@
       "done_when": "A configured provider, hosted or local, takes effect on a launched agent, and no key appears in config.json or logs",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that scans written config and logs for the key",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "branch": "feat/o9b-providers"
     },
     {
       "id": "O10-q",
