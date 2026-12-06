@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Option B, "Panes": the cockpit itself; a sidebar of sessions (the top one amber: waiting on you) beside the main view. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#32365a"/>
+      <stop offset="1" stop-color="#191a28"/>
+    </linearGradient>
+    <linearGradient id="pane" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bdb5ff"/>
+      <stop offset="1" stop-color="#9688ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="8"/>
+  <rect x="220" y="220" width="200" height="150" rx="44" fill="#f2c06c"/>
+  <rect x="220" y="416" width="200" height="150" rx="44" fill="#4b4f70"/>
+  <rect x="220" y="612" width="200" height="192" rx="44" fill="#4b4f70"/>
+  <rect x="466" y="220" width="338" height="584" rx="56" fill="url(#pane)"/>
+  <rect x="530" y="300" width="210" height="44" rx="22" fill="#1a1440" fill-opacity="0.32"/>
+  <rect x="530" y="380" width="150" height="44" rx="22" fill="#1a1440" fill-opacity="0.32"/>
+  <rect x="530" y="690" width="210" height="56" rx="28" fill="#1a1440" fill-opacity="0.5"/>
+</svg>
