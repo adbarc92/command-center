@@ -775,11 +775,16 @@
     },
     {
       "id": "O17b",
-      "title": "Spawn sessions into new tabs: build it",
+      "title": "Spinoff, Start now: spawn a session into a new tab (build)",
       "kind": "task",
       "source": "ROADMAP.md#O17",
       "status": "todo",
       "deps": [
+        {
+          "on": "O17-q",
+          "hard": true,
+          "why": "builds what the owner's answers settle"
+        },
         {
           "on": "O17a",
           "hard": true,
@@ -866,7 +871,7 @@
     },
     {
       "id": "O21",
-      "title": "Queued work: \"in utero\" sessions from handoffs",
+      "title": "Spinoff, Start later: queued sessions the owner starts later (build)",
       "kind": "task",
       "source": "ROADMAP.md#O21",
       "status": "todo",
@@ -880,6 +885,11 @@
           "on": "O20",
           "hard": false,
           "why": "one order for shared sidebar and session files"
+        },
+        {
+          "on": "O17b",
+          "hard": true,
+          "why": "decision 0010: Start later is the second half of the Spinoff feature and reuses its start path"
         }
       ],
       "writes": [
@@ -892,7 +902,8 @@
       "undo": "wide",
       "size": "M",
       "open": [
-        "Needs a short design first; how does Queued work differ from Ready to resume (O19)?"
+        "Designed with O17 (decision 0010), not apart: the O17 spec needs a Start later section first",
+        "Where a Start later item is kept: a handoff brief on disk, which Ready to resume already shows, or the app's config"
       ]
     },
     {
@@ -1929,6 +1940,25 @@
         "File the ticket now, or together with the history rewrite?",
         "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.",
         "Ready for the owner's go: send the GitHub Support request (draft it after the rewrite)."
+      ]
+    },
+    {
+      "id": "O17-q",
+      "title": "Spinoff: the owner answers the O17 spec's open questions",
+      "kind": "decision",
+      "source": "ROADMAP.md#O17",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O17a",
+          "hard": true,
+          "why": "the questions are the spec's \"Open questions for the owner\""
+        }
+      ],
+      "done_when": "The owner has answered the eight questions in the O17 spec (who spawns, what the child is told, tab focus, reports back, parent status, folder, limits, terminals), and the answers are recorded in decision 0010",
+      "verify": "owner smoke: each of the eight questions has an answer quoted in docs/decisions/0010-spinoff-start-now-or-later.md",
+      "open": [
+        "The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation"
       ]
     }
   ]
