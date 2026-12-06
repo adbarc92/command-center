@@ -3951,7 +3951,8 @@ mod tests {
         // A real edit of some size: whole, where it used to be cut at 2000 characters.
         let old = "    let line = 1;\n".repeat(400);
         let new = "    let line = 2;\n".repeat(400);
-        let edit = serde_json::json!({"file_path": "C:/w/a.rs", "old_string": old, "new_string": new});
+        let edit =
+            serde_json::json!({"file_path": "C:/w/a.rs", "old_string": old, "new_string": new});
         assert_eq!(preview("Edit", edit.clone()), edit.to_string());
         // A bigger one is cut at its own cap, which the UI sees by the closing ellipsis.
         let huge = serde_json::json!({"file_path": "C:/w/a.rs", "old_string": "x".repeat(100_000), "new_string": ""});
