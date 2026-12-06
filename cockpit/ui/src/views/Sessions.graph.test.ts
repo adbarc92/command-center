@@ -74,18 +74,20 @@ describe('the graph pane', () => {
   it('reads and drags each divider from the width shown while the panes yield, and saves what is seen', async () => {
     // jsdom lays nothing out: the widths the panes are shown at are given here.
     const shown: Record<string, number> = { 'sidebar-col': 484, main: 360, 'graph-col': 596 };
-    const fire: (() => void)[] = [];
+    const fire = new Set<() => void>();
     vi.stubGlobal(
       'ResizeObserver',
       class {
-        #cb: () => void;
+        #run = () => {};
         constructor(cb: () => void) {
-          this.#cb = cb;
+          this.#run = () => cb();
         }
         observe(el: Element) {
-          if (el.classList.contains('main')) fire.push(() => this.#cb());
+          if (el.classList.contains('main')) fire.add(this.#run);
         }
-        disconnect() {}
+        disconnect() {
+          fire.delete(this.#run);
+        }
       },
     );
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -115,6 +117,17 @@ describe('the graph pane', () => {
       await fireEvent.keyDown(list(), { key: 'ArrowLeft' });
       await settle();
       expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([474, 596]);
+      // Again before the next measure: it moves on from where it went.
+      await fireEvent.keyDown(list(), { key: 'ArrowLeft' });
+      await settle();
+      expect(read(list())).toEqual(['464', '484']);
+      expect(workbench.store!.sidebarWidth).toBe(464);
+
+      // The graph's divider has the 20px the list gave up, no more; the list, not squeezed, is left as it is.
+      expect(read(graph())).toEqual(['596', '616']);
+      await fireEvent.keyDown(graph(), { key: 'End' });
+      await settle();
+      expect([workbench.store!.sidebarWidth, savedGraph()]).toEqual([464, 616]);
     } finally {
       rect.mockRestore();
       vi.unstubAllGlobals();

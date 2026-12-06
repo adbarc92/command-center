@@ -165,13 +165,16 @@
   $effect(() => {
     const cols = [sidebarCol, mainCol, graphCol];
     const main = mainCol;
+    const graphOpen = graphLayout.open;
     if (!main || typeof ResizeObserver === 'undefined') return;
     const width = (el: HTMLElement | undefined) => el?.getBoundingClientRect().width ?? 0;
     const observer = new ResizeObserver(() => {
+      const mainWidth = width(main);
+      if (!(mainWidth > 0)) return; // hidden: nothing is laid out
       measured = {
         sidebar: width(sidebarCol),
-        graph: graphLayout.open ? width(graphCol) : 0,
-        slack: width(main) - (parseFloat(getComputedStyle(main).minWidth) || 0),
+        graph: graphOpen ? width(graphCol) : 0,
+        slack: mainWidth - (parseFloat(getComputedStyle(main).minWidth) || 0),
       };
     });
     for (const col of cols) if (col) observer.observe(col);
@@ -179,14 +182,22 @@
   });
   const sidebarFit = $derived(fitSide(store?.sidebarWidth ?? SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX, measured.sidebar, measured.slack));
   const graphFit = $derived(fitSide(graphLayout.width, GRAPH_MIN, GRAPH_MAX, measured.graph, measured.slack));
-  /** A divider let go: its pane takes the width, and the other, if squeezed, keeps the width it is shown at. */
+  /**
+   * A divider let go: its pane takes the width, and the other, if squeezed, keeps the width it is shown
+   * at. The widths then fit, so they are what the next measure finds; until it comes, they stand for it,
+   * so a key pressed again before the next frame moves on from them.
+   */
   function setSide(side: 'sidebar' | 'graph', width: number) {
+    const m = measured;
     if (side === 'sidebar') {
-      store?.setSidebarWidth(width);
-      if (graphLayout.open && squeezed(graphLayout.width, measured.graph)) graphLayout.setWidth(measured.graph);
+      if (!store) return;
+      store.setSidebarWidth(width);
+      if (graphLayout.open && squeezed(graphLayout.width, m.graph, m.slack)) graphLayout.setWidth(m.graph);
+      if (m.sidebar > 0) measured = { ...m, sidebar: store.sidebarWidth, slack: m.slack - (store.sidebarWidth - m.sidebar) };
     } else {
       graphLayout.setWidth(width);
-      if (store?.explorerOpen && squeezed(store.sidebarWidth, measured.sidebar)) store.setSidebarWidth(measured.sidebar);
+      if (store?.explorerOpen && squeezed(store.sidebarWidth, m.sidebar, m.slack)) store.setSidebarWidth(m.sidebar);
+      if (m.graph > 0) measured = { ...m, graph: graphLayout.width, slack: m.slack - (graphLayout.width - m.graph) };
     }
   }
 
@@ -613,13 +624,13 @@
           label="Resize the session list"
           upright
           value={sidebarFit.width}
-          min={SIDEBAR_MIN}
+          min={sidebarFit.min}
           max={sidebarFit.max}
           step={10}
           valueAt={(px) => px - root.getBoundingClientRect().left}
           placeOf={(width) => root.getBoundingClientRect().left + width}
           onset={(width) => setSide('sidebar', width)}
-          onreset={() => store?.setSidebarWidth(SIDEBAR_DEFAULT)}
+          onreset={() => setSide('sidebar', SIDEBAR_DEFAULT)}
         />
       </div>
     {/if}
@@ -789,13 +800,13 @@
           upright
           reversed
           value={graphFit.width}
-          min={GRAPH_MIN}
+          min={graphFit.min}
           max={graphFit.max}
           step={10}
           valueAt={(px) => root.getBoundingClientRect().right - px}
           placeOf={(width) => root.getBoundingClientRect().right - width}
           onset={(width) => setSide('graph', width)}
-          onreset={() => graphLayout.setWidth(GRAPH_DEFAULT)}
+          onreset={() => setSide('graph', GRAPH_DEFAULT)}
         />
       </div>
     {/if}

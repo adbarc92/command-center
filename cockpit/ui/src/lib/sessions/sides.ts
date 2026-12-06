@@ -6,6 +6,8 @@
 export interface SideFit {
   /** The width shown; the saved one before anything is measured. */
   width: number;
+  /** As narrow as it may be dragged: its own least, or the width shown when squeezed under that. */
+  min: number;
   /** As wide as it may be dragged: its own most, or what the sheet can give up; never under its least. */
   max: number;
 }
@@ -15,10 +17,12 @@ export interface SideFit {
  * `shown` when nothing is laid out (the saved width stands).
  */
 export function fitSide(saved: number, min: number, max: number, shown: number, slack: number): SideFit {
-  if (!(shown > 0)) return { width: saved, max };
+  if (!(shown > 0)) return { width: saved, min, max };
   const width = Math.round(shown);
-  return { width, max: Math.max(min, Math.min(max, Math.floor(width + Math.max(0, slack)))) };
+  const least = Math.min(min, width);
+  return { width, min: least, max: Math.max(least, Math.min(max, Math.floor(width + Math.max(0, slack)))) };
 }
 
-/** The pane is shown narrower than it is saved: the sheet's floor squeezes it. */
-export const squeezed = (saved: number, shown: number): boolean => shown > 0 && Math.round(shown) < saved;
+/** The pane is shown narrower than it is saved, with the sheet at its floor: the floor squeezes it. */
+export const squeezed = (saved: number, shown: number, slack: number): boolean =>
+  shown > 0 && slack < 1 && Math.round(shown) < saved;
