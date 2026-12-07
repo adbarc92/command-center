@@ -15,10 +15,16 @@ export type OpenCommand = {
   permissionMode: PermissionMode; claudePath: string; env: Record<string, string>; model?: string;
 };
 
+/**
+ * How a message sent while the agent works reaches it: `steer` is read after the current step, in
+ * the same turn (`priority: 'next'`); `queue` waits for the end of the turn (`'later'`).
+ */
+export type Delivery = 'steer' | 'queue';
+
 export type HostCommand =
   | { type: 'go' }
   | OpenCommand
-  | { type: 'send'; channelId: string; uuid: string; text: string }
+  | { type: 'send'; channelId: string; uuid: string; text: string; delivery?: Delivery }
   | { type: 'interrupt'; channelId: string }
   | { type: 'setMode'; channelId: string; mode: PermissionMode }
   | { type: 'setModel'; channelId: string; model: string }
