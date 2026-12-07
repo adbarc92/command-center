@@ -6,6 +6,7 @@
   import type { Delivery, PermissionMode } from '../chat-types';
   import { platformOf } from '../keys';
   import ModeChip from './ModeChip.svelte';
+  import ModelPicker from './ModelPicker.svelte';
   import SlashPanel from './SlashPanel.svelte';
   import {
     buildMenu,
@@ -27,9 +28,28 @@
     startMode?: PermissionMode;
     /** While the agent works, Ctrl+Enter (Cmd+Enter on macOS) and Queue hold a message for the end of the turn. */
     steering?: boolean;
+    /** Display name of the agent in status hints ("Claude", "Neon", etc.). */
+    agentName?: string;
+    /** Session source id (`claude-code`, `antigravity`, ...) for the inline model picker. */
+    providerSource?: string | null;
+    /** Active or pre-selected model id for the inline model picker. */
+    model?: string | null;
+    /** Shows the inline model picker when provided. */
+    onselectmodel?: (model: string) => void;
     text?: string;
   }
-  let { channel, cwd, onsend, startMode = 'auto', steering = true, text = $bindable('') }: Props = $props();
+  let {
+    channel,
+    cwd,
+    onsend,
+    startMode = 'auto',
+    steering = true,
+    agentName = 'Claude',
+    providerSource = null,
+    model = null,
+    onselectmodel,
+    text = $bindable(''),
+  }: Props = $props();
 
   const uid = $props.id();
   let field = $state<HTMLTextAreaElement | null>(null);
@@ -243,6 +263,15 @@
       oninput={(e) => oninput(e.currentTarget.value)}
       {onkeydown}
     ></textarea>
+    {#if onselectmodel}
+      <ModelPicker
+        {channel}
+        {providerSource}
+        {model}
+        onselect={onselectmodel}
+        onerror={(message) => (note = `The model was not changed: ${message}`)}
+      />
+    {/if}
     <ModeChip mode={channel?.mode ?? startMode} disabled={!channel} onchange={setMode} />
     {#if queues}
       <button
@@ -261,9 +290,9 @@
   <p class="hint" role="status">
     {note ??
       (queues
-        ? `Enter: Claude reads it after its current step · ${queueKey}: after this turn · Esc: stop`
+        ? `Enter: ${agentName} reads it after its current step · ${queueKey}: after this turn · Esc: stop`
         : busy
-          ? 'Claude will read this after its current step'
+          ? `${agentName} will read this after its current step`
           : '')}
   </p>
 </div>

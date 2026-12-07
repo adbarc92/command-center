@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::convert::{convert, Converted, KeyedEntry, Usage};
 use super::protocol::{
-    ClosedReason, Delivery, HostCommand, HostEvent, PermissionMode, QueryMethod,
+    AdapterKind, ClosedReason, Delivery, HostCommand, HostEvent, PermissionMode, QueryMethod,
 };
 use super::requests::{PendingRequest, Requests};
 use super::HelperEvent;
@@ -206,6 +206,12 @@ pub struct ChatSnapshot {
     pub pending: Vec<PendingRequest>,
     /// Sent from here and not read yet, in send order.
     pub unread: Vec<UnreadMessage>,
+    /// The model chosen or last reported on this channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Which adapter runs this channel (`claude` or `acp`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AdapterKind>,
 }
 
 /// One of `chats_list`.
@@ -242,6 +248,12 @@ pub struct OpenRequest {
     /// MODEL PROVIDERS: the profile holds a key, so each reopen is built again from the saved
     /// profile and the key store ([`Channels::set_keyed_reopen`]).
     pub keyed: bool,
+    /// Which runtime protocol this channel speaks.
+    pub adapter: AdapterKind,
+    /// Extra arguments passed to the adapter CLI (e.g. `["acp", "--stdio"]`).
+    pub args: Vec<String>,
+    /// Optional model selected before the first turn.
+    pub model: Option<String>,
 }
 
 /// MODEL PROVIDERS: a keyed chat's `claude` and environment, built again from the saved profile
@@ -273,6 +285,8 @@ struct Channel {
     env: RedactedEnv,
     keyed: bool,
     profile_id: String,
+    adapter: AdapterKind,
+    args: Vec<String>,
     mode: PermissionMode,
     model: Option<String>,
     requests: Requests,
@@ -351,8 +365,10 @@ impl Channel {
             },
             keyed: req.keyed,
             profile_id: req.profile_id,
+            adapter: req.adapter,
+            args: req.args,
             mode: req.permission_mode,
-            model: None,
+            model: req.model.clone(),
             requests: Requests::default(),
             running: false,
             sdk_status: None,
@@ -389,6 +405,8 @@ impl Channel {
             claude_path: self.claude_path.clone(),
             env,
             model: self.model.clone(),
+            adapter: self.adapter,
+            args: self.args.clone(),
         }
     }
 
@@ -602,11 +620,22 @@ impl Channel {
             }
             Converted::TurnEnded => self.running = false,
             Converted::Task(task) => self.emit(emit, ChatEvent::Task { task }),
-            // Every turn starts with one.
+            // Every turn starts with one (for ACP, emitted once on session boot as well).
             Converted::SessionChanged(session_id) => {
-                self.running = true;
+                if self.adapter == AdapterKind::Claude || !self.sent.is_empty() {
+                    self.running = true;
+                }
                 self.awaiting_init = false;
                 self.started = true;
+                if let Some(m) = msg
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty())
+                {
+                    if self.model_seen.is_none() {
+                        self.model_seen = Some(m.to_owned());
+                    }
+                }
                 if session_id != self.session_id {
                     self.session_id = session_id.clone();
                     self.emit(emit, ChatEvent::SessionChanged { session_id });
@@ -938,6 +967,8 @@ impl Channels {
             mode: channel.mode,
             pending: channel.requests.pending().cloned().collect(),
             unread: channel.unread(),
+            model: channel.model_seen.clone().or_else(|| channel.model.clone()),
+            adapter: Some(channel.adapter),
         })
     }
 
@@ -1502,6 +1533,9 @@ mod tests {
             env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
             profile_id: "claude".into(),
             keyed: false,
+            adapter: AdapterKind::Claude,
+            args: Vec::new(),
+            model: None,
         }
     }
 
@@ -1598,6 +1632,8 @@ mod tests {
                 cwd: "C:/work".into(),
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/claude.exe".into(),
+                adapter: AdapterKind::Claude,
+                args: Vec::new(),
                 env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
                 model: None,
             }
@@ -2312,6 +2348,8 @@ mod tests {
                     cwd: "C:/work".into(),
                     permission_mode: PermissionMode::AcceptEdits,
                     claude_path: "C:/claude.exe".into(),
+                    adapter: AdapterKind::Claude,
+                    args: Vec::new(),
                     env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
                     model: Some("opus".into()),
                 },

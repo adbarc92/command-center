@@ -69,8 +69,14 @@
   const quiet = $derived(standing !== null && !standing.burning && standing.phase !== 'cold');
   const cold = $derived(standing !== null && standing.phase === 'cold' && standing.section !== null);
   const resends = $derived(standing?.atStake == null ? 'everything' : `${formatTokens(standing.atStake)} tokens`);
+  const activeModel = $derived(tab.kind === 'session' ? store.activeModelOf(tab.sessionId) : null);
   const about = $derived(
-    [summary?.model && `Model: ${displayText(summary.model)}`, profile && `Profile: ${displayText(profile.label)}`].filter(Boolean).join('\n'),
+    [
+      (activeModel ?? summary?.model) && `Model: ${displayText(activeModel ?? summary?.model ?? '')}`,
+      profile && `Profile: ${displayText(profile.label)}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
   );
   const ttl = $derived(standing?.ttlSeconds ? lifetimeLabel(standing.ttlSeconds) : null);
 </script>

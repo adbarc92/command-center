@@ -4,6 +4,14 @@
   import Folder from '@lucide/svelte/icons/folder';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import { onDestroy, onMount, tick } from 'svelte';
+  import {
+    antigravityProfileTemplate,
+    discoverProviders,
+    fetchProviderModels,
+    modelFromProfile,
+    providerMeta,
+    type ModelOption,
+  } from '../model-catalog';
   import { badgeFor } from './badges';
   import { displayText } from './display';
   import { errorText, folderName, normalizePath, projectKey } from './format';
@@ -62,16 +70,48 @@
 
   // svelte-ignore state_referenced_locally
   let profileId = $state(store.profile(store.config.defaultProfileId)?.id ?? store.profiles[0]?.id ?? '');
+  let selectedModel = $state('');
+  let liveModels = $state.raw<ModelOption[] | null>(null);
+  let agyAvailable = $state(false);
   let starting = $state(false);
   let error = $state<string | null>(null);
   let input: HTMLInputElement;
 
   let gone = false;
-  onMount(() => input.select());
+  onMount(() => {
+    input.select();
+    void discoverProviders().then((list) => {
+      if (gone) return;
+      agyAvailable = list.some((p) => p.id === 'antigravity' && p.available);
+    });
+  });
   onDestroy(() => (gone = true));
 
   const chosenProfile = $derived(store.profile(profileId));
+  const chosenSource = $derived(chosenProfile?.source ?? null);
+  const modelOptions = $derived<readonly ModelOption[]>(
+    liveModels ?? providerMeta(chosenSource)?.fallbackModels ?? [],
+  );
+  const hasAntigravity = $derived(store.profiles.some((p) => p.source === 'antigravity'));
   const shownName = $derived(typed ?? (folder ? (options[at]?.name ?? folderName(folder)) : ''));
+
+  $effect(() => {
+    const src = chosenSource;
+    selectedModel = modelFromProfile(chosenProfile) ?? '';
+    liveModels = null;
+    if (!src || !providerMeta(src)) return;
+    let active = true;
+    void fetchProviderModels(src).then((list) => {
+      if (active && list.length > 0) liveModels = list;
+    });
+    return () => {
+      active = false;
+    };
+  });
+
+  function enableAntigravity() {
+    profileId = store.ensureProfile(antigravityProfileTemplate());
+  }
 
   function oninput(event: Event & { currentTarget: HTMLInputElement }) {
     typed = event.currentTarget.value;
@@ -128,14 +168,20 @@
     }
   }
 
-  async function start(event: SubmitEvent) {
-    event.preventDefault();
+  async function launch(side = false) {
     if (!folder || !profileId || starting) return;
     starting = true;
     error = null;
     const cwd = folder;
+    const model = selectedModel.trim() || undefined;
     try {
-      await store.startSession({ cwd, profileId, picked: browsed.includes(cwd) });
+      await store.startSession({
+        cwd,
+        profileId,
+        picked: browsed.includes(cwd),
+        ...(model ? { model } : {}),
+        ...(side ? { side: true } : {}),
+      });
       if (!gone) onclose();
     } catch (err) {
       if (gone) onlatefailure?.(`Could not start a session in ${displayText(cwd)}: ${displayText(errorText(err))}`);
@@ -143,6 +189,11 @@
     } finally {
       starting = false;
     }
+  }
+
+  async function start(event: SubmitEvent) {
+    event.preventDefault();
+    await launch(false);
   }
 </script>
 
@@ -215,8 +266,24 @@
             {#if badge}<span aria-hidden="true"><ProfileBadge {badge} name={p.label} /></span>{/if}
           </label>
         {/each}
+        {#if agyAvailable && !hasAntigravity}
+          <button type="button" class="profile quick-add" data-testid="add-antigravity" onclick={enableAntigravity}>
+            + Antigravity (Neon)
+          </button>
+        {/if}
       </div>
     </fieldset>
+    {#if modelOptions.length > 0}
+      <div class="model-row">
+        <label class="ui-label" for="{uid}-model">Model</label>
+        <select id="{uid}-model" class="ui-select" data-testid="new-session-model" bind:value={selectedModel}>
+          <option value="">Profile default</option>
+          {#each modelOptions as m (m.value)}
+            <option value={m.value}>{m.displayName}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
     <p class="note">
       {#if chosenProfile && !chosenProfile.source}
         A plain terminal: no session is recorded, so there is no cache or status to show.
@@ -233,6 +300,17 @@
 
     <div class="buttons">
       <button type="button" class="ui-btn ghost" onclick={onclose}>Cancel</button>
+      {#if store.tabs.length > 0}
+        <button
+          type="button"
+          class="ui-btn"
+          data-testid="start-to-side"
+          disabled={!folder || !profileId || starting}
+          onclick={() => void launch(true)}
+        >
+          Start to the side
+        </button>
+      {/if}
       <button type="submit" class="ui-btn primary" disabled={!folder || !profileId || starting}>
         {starting ? 'Starting…' : 'Start'}
       </button>
@@ -336,6 +414,21 @@
   .profile input {
     margin: 0;
     accent-color: var(--accent);
+  }
+  .quick-add {
+    border-style: dashed;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-sm);
+  }
+  .model-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+  }
+  .model-row .ui-select {
+    max-width: 100%;
   }
   .problem {
     margin: 0 0 var(--sp-3);

@@ -40,6 +40,7 @@
 //             chat of this app runs a session.
 
 import { appConfig } from '../config.svelte';
+import { modelFromProfile } from '../model-catalog';
 import { Preferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import { keyedStart } from '../providers';
@@ -122,6 +123,10 @@ interface StartOptions {
   profileId: string;
   /** The operator chose the folder in the system's own dialog. */
   picked?: boolean;
+  /** Model override selected when starting the session. */
+  model?: string;
+  /** Open the new session beside the active tab when a tab is already open. */
+  side?: boolean;
   /** Tells this start from others in the same folder with the same profile. */
   tag?: string;
   /** The arguments, instead of the profile's own for a new session. */
@@ -245,11 +250,13 @@ export interface SessionHost {
   alive: boolean;
 }
 
-/** A Claude session shown as a chat. It has a channel from its first send on. */
+/** A session shown as a chat (Claude Code or Antigravity). It has a channel from its first send on. */
 interface ChatHost {
   channel: ChatChannel | null;
   cwd: string;
   profileId: string;
+  /** Model selected before opening the channel (or pinned by the profile). */
+  model?: string | null;
   /** Started here and not sent to yet: there is no transcript to resume. */
   fresh: boolean;
   /** When it was started or opened, and when its channel last told its status. */
@@ -607,8 +614,10 @@ export class SessionsStore {
   #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
   readonly #windows: boolean;
-  /** Claude sessions shown as chats, by session id. */
+  /** Sessions shown as chats, by session id. */
   #chatHosts = $state.raw<ReadonlyMap<string, ChatHost>>(new Map());
+  /** Model overrides chosen for past chat sessions before their channel opens, by session id. */
+  #pendingModels = $state.raw<ReadonlyMap<string, string>>(new Map());
   /** Sessions whose chat could not be opened, and why. They are terminals until the app restarts. */
   #noChat = $state.raw<ReadonlyMap<string, string>>(new Map());
   /** Sessions the operator switched to their terminal. */
@@ -1123,17 +1132,67 @@ export class SessionsStore {
 
   /** Sessions of this profile are to be chats, as far as the operator and the platform go. */
   #wantsChat(profile: LaunchProfile | null): boolean {
-    return this.#windows && this.prefs.showAs === 'chat' && profile?.source === 'claude-code';
+    return (
+      this.#windows &&
+      this.prefs.showAs === 'chat' &&
+      (profile?.source === 'claude-code' || profile?.source === 'antigravity')
+    );
   }
 
   /** Why a chat cannot be opened with this profile in this folder; null when nothing here says so. */
   #chatRefusal(profile: LaunchProfile, cwd: string): string | null {
-    // As the backend's `chat_args`: the chat sets the session's id itself, and takes no other argument.
-    const own = ['--session-id', '--resume', '{sessionId}'];
-    const other = [...profile.newArgs, ...(profile.resumeArgs ?? [])].find((arg) => !own.includes(arg));
-    if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    if (profile.source === 'antigravity') {
+      const other = extraAcpArg(profile.newArgs) ?? extraAcpArg(profile.resumeArgs ?? []);
+      if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    } else {
+      // As the backend's `chat_args`: the chat sets the session's id itself, and takes no other argument.
+      const own = ['--session-id', '--resume', '{sessionId}'];
+      const other = [...profile.newArgs, ...(profile.resumeArgs ?? [])].find((arg) => !own.includes(arg));
+      if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    }
     if (networkHost(cwd) !== null) return 'This folder is on another computer, so it opens in the terminal.';
     return null;
+  }
+
+  /** Model currently active or pre-selected for a session. */
+  activeModelOf(sessionId: string): string | null {
+    const chat = this.#chatHosts.get(sessionId);
+    if (chat?.channel?.activeModel) return chat.channel.activeModel;
+    if (chat?.model) return chat.model;
+    const pending = this.#pendingModels.get(sessionId);
+    if (pending) return pending;
+    const summary = this.byId.get(sessionId);
+    if (summary?.model) return summary.model;
+    return modelFromProfile(this.profileOf(sessionId));
+  }
+
+  /** Sets a model before the chat channel opens (or updates it live if already open). */
+  setPendingModel(sessionId: string, model: string): void {
+    const channel = this.chatFor(sessionId);
+    if (channel) {
+      void channel.setModel(model);
+      return;
+    }
+    const chat = this.#chatHosts.get(sessionId);
+    if (chat) {
+      this.#setChat(sessionId, { ...chat, model });
+    } else {
+      this.#pendingModels = new Map([...this.#pendingModels, [sessionId, model]]);
+    }
+  }
+
+  /** Ensures a built-in provider profile exists in config, adding it once if missing, and returns its id. */
+  ensureProfile(template: LaunchProfile): string {
+    const existing = this.profiles.find(
+      (p) => p.id === template.id || (template.source !== null && p.source === template.source),
+    );
+    if (existing) return existing.id;
+    this.#config.update((draft) => {
+      if (!draft.profiles.some((p) => p.id === template.id)) {
+        draft.profiles.push(structuredClone(template));
+      }
+    });
+    return template.id;
   }
 
   profile(id: string | null | undefined): LaunchProfile | null {
@@ -1825,7 +1884,7 @@ export class SessionsStore {
    * again while that is still under way, it starts nothing more and shares the outcome.
    * `picked` says the operator chose the folder in the system's own dialog.
    */
-  startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
+  startSession(opts: { cwd: string; profileId: string; picked?: boolean; model?: string; side?: boolean }): Promise<void> {
     return this.#startOnce(opts).then(() => undefined);
   }
 
@@ -1850,9 +1909,12 @@ export class SessionsStore {
       // A chat: nothing starts until its first message.
       const sessionId = this.#newId();
       const now = this.#clock.now();
-      this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, fresh: true, startedAtMs: now, statusSinceMs: now });
+      const model = opts.model ?? modelFromProfile(profile);
+      this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, model, fresh: true, startedAtMs: now, statusSinceMs: now });
       this.#unhide(cwd);
-      this.#openStarted(sessionTab(sessionId), at);
+      const tabKey = sessionTab(sessionId);
+      if (opts.side && this.tabs.length > 0) this.openToSide(tabKey);
+      else this.#openStarted(tabKey, at);
       return sessionId;
     }
     if (!opts.picked && !(await this.#mayUseFolder(cwd))) {
@@ -1860,6 +1922,7 @@ export class SessionsStore {
     }
     const sessionId = profile.source ? this.#newId() : null;
     const info = await this.#spawnNew(profile, cwd, sessionId, opts.args, at);
+    if (opts.side && this.tabs.length > 1) this.openToSide(this.#tabOf(info));
     if (refused !== null) this.tabErrors = { ...this.tabErrors, [this.#tabOf(info)]: refused };
     return sessionId;
   }
@@ -1919,17 +1982,27 @@ export class SessionsStore {
     }
     const fresh = !!chat?.fresh;
     const channelId = this.#newId();
+    const chosenModel = chat?.model ?? this.#pendingModels.get(sessionId) ?? modelFromProfile(profile) ?? undefined;
     try {
       const permissionMode = this.prefs.startMode;
       await this.#config.settled?.();
-      await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
+      await this.api.chatOpen({
+        channelId,
+        sessionId,
+        resume: !fresh,
+        cwd,
+        profileId: profile.id,
+        permissionMode,
+        ...(chosenModel ? { model: chosenModel } : {}),
+      });
     } catch (err) {
       if (this.#stopped) throw new Error(CLOSING);
       return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
     }
     // Stopped while it opened: nothing more starts, and an open channel is the next page's to take back.
     if (this.#stopped) throw new Error(CLOSING);
-    const channel = new ChatChannel(this.api, sessionId, channelId);
+    const adapter = profile.source === 'antigravity' ? 'acp' : 'claude';
+    const channel = new ChatChannel(this.api, sessionId, channelId, { adapter, model: chosenModel ?? null });
     try {
       await channel.attach();
     } catch (err) {
@@ -1942,7 +2015,12 @@ export class SessionsStore {
     }
     if (this.#stopped) throw new Error(CLOSING);
     const now = this.#clock.now();
-    this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
+    this.#setChat(sessionId, { channel, cwd, profileId: profile.id, model: chosenModel ?? null, fresh: false, startedAtMs: now, statusSinceMs: now });
+    if (this.#pendingModels.has(sessionId)) {
+      const next = new Map(this.#pendingModels);
+      next.delete(sessionId);
+      this.#pendingModels = next;
+    }
     this.#keepArchived(sessionId, null);
     await channel.send(text);
   }
@@ -2863,4 +2941,29 @@ export class SessionsStore {
       // Only a reload of the window would have used it.
     }
   }
+}
+
+/** First argument in an Antigravity profile that cannot be passed through the ACP chat adapter. */
+function extraAcpArg(args: readonly string[]): string | undefined {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === '--model' || arg === '-m') {
+      if (args[i + 1] === undefined) return arg;
+      i += 2;
+      continue;
+    }
+    if (
+      arg.startsWith('--model=') ||
+      arg === '--conversation' ||
+      arg === '-r' ||
+      arg === '--resume' ||
+      arg === '{sessionId}'
+    ) {
+      i += 1;
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
 }

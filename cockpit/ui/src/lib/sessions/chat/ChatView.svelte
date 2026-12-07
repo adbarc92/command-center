@@ -2,6 +2,7 @@
   // A session as a chat: its conversation, with what the channel has heard that the transcript does
   // not hold yet; under it what failed, the cards that wait, the composer and the status line. It
   // opens no channel: `onsend` does, where there is none.
+  import { agentDisplayName } from '../../model-catalog';
   import { runningTool, type ChatChannel } from '../chat.svelte';
   import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
   import Conversation from '../Conversation.svelte';
@@ -40,6 +41,11 @@
     problem = null;
   });
 
+  const profile = $derived(store.profileOf(summary.id));
+  const providerSource = $derived(profile?.source ?? summary.source ?? null);
+  const agentName = $derived(agentDisplayName(profile, providerSource));
+  const activeModel = $derived(store.activeModelOf(summary.id));
+
   const extra = $derived.by(() => {
     const from = channel;
     if (!from) return undefined;
@@ -48,6 +54,7 @@
       partials: from.partials,
       tasks: () => taskAgents(from.tasks, from.subagents),
       status: () => from.status,
+      liveSinceMs: () => from.liveSinceMs,
     };
   });
 
@@ -115,7 +122,7 @@
                   ? 'Queued · runs after this turn'
                   : tool
                     ? `Steer · waiting for ${tool} to finish`
-                    : "Steer · waiting for Claude's next step"}
+                    : `Steer · waiting for ${agentName}'s next step`}
               </span>
             </li>
           {/each}
@@ -130,6 +137,10 @@
       onsend={send}
       {startMode}
       steering={store.prefs.steering}
+      {agentName}
+      {providerSource}
+      model={activeModel}
+      onselectmodel={(chosen) => store.setPendingModel(summary.id, chosen)}
     />
     {#if channel}
       <StatusLine usage={channel.usage} onmodel={() => composer?.openPanel('/model')} />

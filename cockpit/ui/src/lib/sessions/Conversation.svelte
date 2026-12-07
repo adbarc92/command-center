@@ -48,6 +48,7 @@
       partials: Map<string, string>;
       tasks?: () => SessionAgent[];
       status?: () => ChatStatus;
+      liveSinceMs?: () => number | null;
     };
     /** What is written in, in place of the reply box. */
     composer?: Snippet;
@@ -86,10 +87,14 @@
   const chatStatus = $derived(extra?.status?.() ?? null);
   const allAgents = $derived(withTasks(agents, extra?.tasks?.() ?? []));
   // Null without a chat, and then nothing here reads anything anew.
-  const heard = $derived(extra ? { live: extra.live(), partial: partialEntries(extra.partials) } : null);
+  const heard = $derived(
+    extra ? { live: extra.live(), partial: partialEntries(extra.partials), liveSinceMs: extra.liveSinceMs?.() ?? null } : null,
+  );
   const grouped = $derived.by((): { turns: Turn[]; count: number; error: string | null } => {
     try {
-      const all = heard ? [...mergeLive(entries ?? [], heard.live), ...heard.partial] : (entries ?? []);
+      const all = heard
+        ? [...mergeLive(entries ?? [], heard.live, { liveSinceMs: heard.liveSinceMs }), ...heard.partial]
+        : (entries ?? []);
       return { turns: groupTurns(all, allAgents, running), count: all.length, error: null };
     } catch (err) {
       return { turns: [], count: entries?.length ?? 0, error: reason(err) };
@@ -291,9 +296,12 @@
   async function ask(number: number | null): Promise<TranscriptEntry[]> {
     // A session started here that no scan has returned: it has no file yet, so nothing to read.
     if (!summary.storeKey) return [];
-    const list: unknown = await (number === null
-      ? store.api.sessionTranscript(summary.storeKey, summary.id)
-      : store.api.sessionTranscript(summary.storeKey, summary.id, number));
+    const src = summary.source && summary.source !== 'claude-code' ? summary.source : undefined;
+    const list: unknown = await (src
+      ? store.api.sessionTranscript(summary.storeKey, summary.id, number ?? undefined, src)
+      : number === null
+        ? store.api.sessionTranscript(summary.storeKey, summary.id)
+        : store.api.sessionTranscript(summary.storeKey, summary.id, number));
     if (!Array.isArray(list)) throw new Error('The answer was not a list of entries.');
     return list;
   }
@@ -397,7 +405,12 @@
     const started = performance.now();
     const read = identity;
     try {
-      const list: unknown = summary.storeKey ? await store.api.sessionAgents(summary.storeKey, summary.id) : [];
+      const src = summary.source && summary.source !== 'claude-code' ? summary.source : undefined;
+      const list: unknown = summary.storeKey
+        ? src
+          ? await store.api.sessionAgents(summary.storeKey, summary.id, src)
+          : await store.api.sessionAgents(summary.storeKey, summary.id)
+        : [];
       // What is being put on screen is put in its place first.
       await showing;
       if (gone || !Array.isArray(list) || read !== identity) return;

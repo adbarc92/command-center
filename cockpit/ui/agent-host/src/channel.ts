@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { query, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentChannel } from './adapter.js';
 import { InputQueue } from './input-queue.js';
 import { QUERY_METHODS } from './protocol.js';
 import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
@@ -8,7 +9,7 @@ import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } fr
 type Emit = (e: HostEvent) => void;
 
 /** One open chat: one SDK `query()`, its input queue and its pending permission requests. */
-export class Channel {
+export class Channel implements AgentChannel {
   private input = new InputQueue();
   private q: any;
   private pending = new Map<string, (r: PermissionResult) => void>();

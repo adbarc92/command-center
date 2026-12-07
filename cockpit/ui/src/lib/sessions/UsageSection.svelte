@@ -24,22 +24,26 @@
     store: SessionsStore;
     storeKey: string;
     sessionId: string;
+    source?: string;
   }
-  let { store, storeKey, sessionId }: Props = $props();
+  let { store, storeKey, sessionId, source }: Props = $props();
 
-  const key = $derived(`${storeKey}\n${sessionId}`);
+  const src = $derived(source && source !== 'claude-code' ? source : undefined);
+  const key = $derived(`${src ?? ''}\n${storeKey}\n${sessionId}`);
   let shown = $state.raw<{ key: string; metrics: SessionMetrics; atMs: number } | null>(null);
   let reading = $state<string | null>(null);
   let failed = $state<{ key: string; message: string } | null>(null);
   /** The last read asked for. Only its answer is used: an earlier one may come back after it. */
   let ticket = 0;
 
-  async function read(which: string, store_key: string, id: string) {
+  async function read(which: string, store_key: string, id: string, sessionSource?: string) {
     const mine = ++ticket;
     reading = which;
     failed = null;
     try {
-      const metrics = await store.api.sessionMetrics(store_key, id);
+      const metrics = sessionSource
+        ? await store.api.sessionMetrics(store_key, id, sessionSource)
+        : await store.api.sessionMetrics(store_key, id);
       if (mine !== ticket) return;
       const atMs = store.now;
       known.set(which, { metrics, atMs });
@@ -63,7 +67,7 @@
       return;
     }
     shown = null;
-    void read(which, storeKey, sessionId);
+    void read(which, storeKey, sessionId, src);
   });
 
   const current = $derived(shown && shown.key === key ? shown : null);
@@ -134,7 +138,7 @@
     <span class="ui-subtle">
       List prices as of {PRICES_AS_OF}{#if current}; read <span title={absoluteTime(current.atMs)}>{relativeTime(current.atMs, store.now)}</span>{/if}
     </span>
-    <button type="button" class="ui-btn small" disabled={reading === key} onclick={() => read(key, storeKey, sessionId)}>
+    <button type="button" class="ui-btn small" disabled={reading === key} onclick={() => read(key, storeKey, sessionId, src)}>
       {failed && failed.key === key ? 'Try again' : 'Refresh'}
     </button>
   </div>

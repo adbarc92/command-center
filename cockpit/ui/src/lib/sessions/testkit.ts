@@ -284,19 +284,28 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'sessionsLive', args: [] });
       return api.liveImpl();
     },
-    async sessionTranscript(storeKey, id, maxEntries) {
-      api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
+    async sessionTranscript(storeKey, id, maxEntries, source) {
+      api.calls.push({
+        name: 'sessionTranscript',
+        args: source === undefined ? [storeKey, id, maxEntries] : [storeKey, id, maxEntries, source],
+      });
       // As Rust's validate_component does.
       if (!storeKey) throw `invalid store key: ""`;
       return api.transcripts[id] ?? [];
     },
-    async sessionAgents(storeKey, id) {
-      api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
+    async sessionAgents(storeKey, id, source) {
+      api.calls.push({
+        name: 'sessionAgents',
+        args: source === undefined ? [storeKey, id] : [storeKey, id, source],
+      });
       if (!storeKey) throw `invalid store key: ""`;
       return api.agents[id] ?? [];
     },
-    async sessionMetrics(storeKey, id) {
-      api.calls.push({ name: 'sessionMetrics', args: [storeKey, id] });
+    async sessionMetrics(storeKey, id, source) {
+      api.calls.push({
+        name: 'sessionMetrics',
+        args: source === undefined ? [storeKey, id] : [storeKey, id, source],
+      });
       if (!storeKey) throw `invalid store key: ""`;
       return api.metricsImpl(storeKey, id);
     },

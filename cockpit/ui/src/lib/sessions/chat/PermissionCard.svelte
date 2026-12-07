@@ -41,9 +41,20 @@
   /** The command, path or URL; failing those, the whole input. */
   const wanted = $derived.by(() => {
     const input = (request.input ?? {}) as Record<string, unknown>;
-    const main = [input.command, input.file_path, input.notebook_path, input.url, input.path, request.blockedPath].find(
-      (v) => typeof v === 'string' && v !== '',
-    );
+    const main = [
+      input.command,
+      input.CommandLine,
+      input.file_path,
+      input.Path,
+      input.TargetFile,
+      input.AbsolutePath,
+      input.notebook_path,
+      input.url,
+      input.Url,
+      input.path,
+      input.Query,
+      request.blockedPath,
+    ].find((v) => typeof v === 'string' && v !== '');
     return shown(typeof main === 'string' ? main : JSON.stringify(input, null, 2));
   });
 
