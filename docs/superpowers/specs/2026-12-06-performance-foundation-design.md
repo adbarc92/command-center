@@ -1,6 +1,6 @@
 # Performance foundation: measure the real app, fix the chat-view hot path, make speed a tested budget
 
-Status: proposed 2026-12-06 (step 1 approach chosen by Alex: measure the running daily copy).
+Status: proposed; approved provisionally 2026-12-06 by Alex ("Yes to both provisionally"); step 1 measures the running daily copy.
 Decision: [0013](../../decisions/0013-performance-foundation-fix-in-place.md) (option A, decided by Alex 2026-12-06).
 
 ## Intent
@@ -87,9 +87,10 @@ tools/perf/monitor.mjs:1.
    to match it? Recommend the running copy (most faithful). Answered 2026-12-06: "Let's do the running
    copy".
 2. Should a failed soak run stop `vantage-daily.ps1 build` from promoting the build? Recommend yes:
-   that is what makes the budget bite; `-SkipSoak` for emergencies.
+   that is what makes the budget bite; `-SkipSoak` for emergencies. Answered 2026-12-06: yes,
+   provisionally ("Yes to both provisionally").
 3. How many hidden chat views stay mounted? Recommend the 3 most recently shown, so switching back is
-   instant and the rest cost nothing.
+   instant and the rest cost nothing. Answered 2026-12-06: yes, provisionally.
 
 ## Left to the builder
 
