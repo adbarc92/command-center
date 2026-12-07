@@ -124,6 +124,11 @@ async function dump() {
 }
 
 log(`monitor started: port ${port}, every ${everyMs / 60_000} min`);
+// Started together with the app: wait up to two minutes for its page.
+for (let i = 0; i < 60 && ![...attached.values()].some((t) => t.kind === 'page'); i++) {
+  await attachAll();
+  if (![...attached.values()].some((t) => t.kind === 'page')) await new Promise((r) => setTimeout(r, 2_000));
+}
 await sample();
 setInterval(() => void sample().catch((e) => log(`sample failed: ${e.message}`)), everyMs);
 let dumping = false;
