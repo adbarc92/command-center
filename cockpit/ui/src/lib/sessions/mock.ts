@@ -735,6 +735,9 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     async chatSend(channelId) {
       chat(channelId);
     },
+    async chatCancel(channelId) {
+      chat(channelId);
+    },
     async chatInterrupt(channelId) {
       chat(channelId);
     },

@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { settle } from '../lib/sessions/testkit';
-import { mountView, rowButton, setupSessionsTests, world } from './testing/sessions-world';
+import { settle, summary } from '../lib/sessions/testkit';
+import { workbench } from '../lib/shell/workbench.svelte';
+import { mountView, rowButton, setupSessionsTests, tabs, world } from './testing/sessions-world';
 
 // The tab body on Windows: a Claude session that no terminal here runs shows as a chat.
 
@@ -29,5 +30,30 @@ describe('a chat tab', () => {
     await settle();
     await screen.findByRole('textbox', { name: /message/i });
     expect(screen.getByTestId('context-strip').textContent).not.toContain('Resume');
+  });
+
+  it('caps mounted hidden chat views to the 3 most recently shown plus visible split tabs', async () => {
+    const sessions = Array.from({ length: 10 }, (_, i) => summary({ id: `c${i}`, title: `Chat ${i}` }));
+    await mountView({
+      sessions,
+      views: {},
+      config: { ui: { sessions: { openTabs: sessions.map((s) => `s:${s.id}`), selectedTab: 's:c0' } } },
+    });
+    for (const tab of tabs()) await fireEvent.click(within(tab).getByRole('tab'));
+    await settle();
+
+    const mounted = document.querySelectorAll<HTMLElement>('[data-conversation]');
+    const shown = document.querySelectorAll<HTMLElement>('[data-conversation][data-shown="true"]');
+    const hidden = document.querySelectorAll<HTMLElement>('[data-conversation][data-shown="false"]');
+    expect(shown).toHaveLength(1);
+    expect(hidden).toHaveLength(3);
+    expect(mounted).toHaveLength(4);
+
+    // Splitting keeps all visible split tabs mounted in addition to up to 3 hidden ones.
+    workbench.store!.setStage(2000, 900, 8);
+    workbench.store!.openToSide('s:c0', { pointer: true });
+    await settle();
+    expect(document.querySelectorAll('[data-conversation][data-shown="true"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-conversation][data-shown="false"]').length).toBeLessThanOrEqual(3);
   });
 });

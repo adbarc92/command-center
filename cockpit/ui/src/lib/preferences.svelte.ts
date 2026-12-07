@@ -159,3 +159,18 @@ export class Preferences {
     });
   }
 }
+
+const shared = new WeakMap<PreferencesPort, Preferences>();
+
+/** Returns the shared `Preferences` instance for `config`, creating it in a detached root on first use. */
+export function sharedPreferences(config: PreferencesPort): Preferences {
+  const platform = platformOf();
+  let prefs = shared.get(config);
+  if (!prefs || prefs.platform !== platform) {
+    $effect.root(() => {
+      prefs = new Preferences(config, platform);
+    });
+    shared.set(config, prefs!);
+  }
+  return prefs!;
+}

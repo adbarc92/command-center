@@ -2,6 +2,7 @@
   // A session as a chat: its conversation, with what the channel has heard that the transcript does
   // not hold yet; under it what failed, the cards that wait, the composer and the status line. It
   // opens no channel: `onsend` does, where there is none.
+  import X from '@lucide/svelte/icons/x';
   import { agentDisplayName } from '../../model-catalog';
   import { runningTool, type ChatChannel } from '../chat.svelte';
   import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
@@ -9,7 +10,7 @@
   import type { SessionsStore } from '../store.svelte';
   import { reason, taskAgents } from '../talk';
   import type { TranscriptPlace } from '../transcript-place';
-  import type { SessionSummary } from '../types';
+  import type { SessionSummary, TranscriptEntry } from '../types';
   import Composer from './Composer.svelte';
   import FailureBand from './FailureBand.svelte';
   import PermissionCard from './PermissionCard.svelte';
@@ -55,6 +56,7 @@
       tasks: () => taskAgents(from.tasks, from.subagents),
       status: () => from.status,
       liveSinceMs: () => from.liveSinceMs,
+      onSettledRead: (list: readonly TranscriptEntry[]) => from.trimSettled(list),
     };
   });
 
@@ -124,6 +126,19 @@
                     ? `Steer · waiting for ${tool} to finish`
                     : `Steer · waiting for ${agentName}'s next step`}
               </span>
+              <button
+                type="button"
+                class="ui-icon-btn cancel"
+                aria-label="Cancel message"
+                title="Cancel message"
+                data-testid="cancel-unread"
+                onclick={() => {
+                  problem = null;
+                  void attempt(from.cancel(message.uuid), 'Not cancelled');
+                }}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
             </li>
           {/each}
         </ul>
@@ -179,16 +194,26 @@
   }
   .unread li {
     display: flex;
+    align-items: center;
     gap: var(--sp-2);
-    justify-content: space-between;
     min-width: 0;
     padding: var(--sp-1) var(--sp-2);
     border: 1px dashed var(--border-strong);
     border-radius: var(--radius);
   }
+  .unread .ui-truncate {
+    flex: 1;
+    min-width: 0;
+  }
   .tag {
     flex: none;
     color: var(--fg-muted);
+  }
+  .cancel {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
   }
   .problem {
     margin: 0;
