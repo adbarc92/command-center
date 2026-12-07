@@ -2812,7 +2812,30 @@ mod tests {
             command.env("HOME", &home);
             let pair = native_pty_system().openpty(pty_size(80, 24)).unwrap();
             let mut child = pair.slave.spawn_command(command).unwrap();
-            assert_eq!(child.wait().unwrap().exit_code(), expected);
+            drop(pair.slave);
+            // Read what the shell writes: on macOS a terminal nobody reads soon stops the
+            // shell's writes, and with them the shell.
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut reader = pair.master.try_clone_reader().unwrap();
+            let sink = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => sink.lock().unwrap().extend_from_slice(&buf[..n]),
+                    }
+                }
+            });
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(child.wait().map(|status| status.exit_code()));
+            });
+            let code = rx.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+                let seen = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+                panic!("login {login}: the shell did not end; it wrote {seen:?}")
+            });
+            assert_eq!(code.unwrap(), expected);
         }
     }
 
