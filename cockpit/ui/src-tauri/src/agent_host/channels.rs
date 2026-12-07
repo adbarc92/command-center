@@ -277,6 +277,9 @@ struct Channel {
     started: bool,
     /// Sent from here and not yet completed, in send order.
     sent: Vec<Sent>,
+    /// Its CLI has said where a message is (`command_lifecycle`). One that never does (older
+    /// versions) finishes every message at each turn's end, so none can keep the chat running.
+    lifecycle_seen: bool,
     last_activity: Instant,
     last_sent_text: Option<String>,
     /// Its `claude` processes.
@@ -339,6 +342,7 @@ impl Channel {
             awaiting_init: true,
             started: req.resume,
             sent: Vec::new(),
+            lifecycle_seen: false,
             last_activity: Instant::now(),
             last_sent_text: None,
             pids: Vec::new(),
@@ -500,10 +504,11 @@ impl Channel {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
+            let lifecycle_seen = self.lifecycle_seen;
             done.extend(
                 self.sent
                     .iter()
-                    .filter(|sent| sent.started)
+                    .filter(|sent| sent.started || (!lifecycle_seen && !sent.cancelled))
                     .map(|sent| sent.uuid.clone()),
             );
             for uuid in done {
@@ -578,6 +583,7 @@ impl Channel {
                 }
             }
             Converted::Lifecycle { uuid, state } => {
+                self.lifecycle_seen = true;
                 if let Some(state) = DeliveryState::parse(&state) {
                     self.on_lifecycle(emit, &uuid, state);
                 }
@@ -722,6 +728,7 @@ impl Channels {
                 delivery,
             },
         )?;
+        channel.flush_requeue(&*self.emit);
         channel.sent.push(Sent {
             uuid: uuid.to_owned(),
             text: text.to_owned(),
@@ -730,7 +737,7 @@ impl Channels {
             cancelled: false,
         });
         channel.last_sent_text = Some(text.to_owned());
-        channel.running = true;
+        // Running from here on, as long as it is unfinished (`status`); the turn sets `running`.
         channel.last_activity = Instant::now();
         channel.sync_status(&*self.emit);
         Ok(())
@@ -953,6 +960,8 @@ impl Channels {
             if !idle {
                 continue;
             }
+            // A message cancelled unread whose frame was the last one heard goes back now.
+            channel.flush_requeue(&*self.emit);
             let close = HostCommand::Close {
                 channel_id: channel.id.clone(),
             };
@@ -1068,7 +1077,7 @@ impl Channels {
         state.closing.clear();
         fail_queries(&mut state.queries, None, STOPPED);
         for channel in state.channels.values_mut() {
-            let mid_turn = channel.running;
+            let mid_turn = channel.status() != ChatStatus::Idle;
             let waiting = !channel.requests.is_empty();
             channel.withdraw_all(&*self.emit, WithdrawReason::HelperRestarted);
             if mid_turn {
@@ -1959,6 +1968,52 @@ mod tests {
                 texts: vec!["second".into(), "third".into()]
             }]
         );
+    }
+
+    #[test]
+    fn a_send_cancelled_before_its_turn_starts_leaves_the_chat_idle() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Steer).unwrap();
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Running);
+        fake.feed(
+            &chats,
+            [event(HostEvent::StillQueued {
+                channel_id: "a".into(),
+                uuids: vec!["u1".into()],
+            })],
+        );
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+    }
+
+    #[test]
+    fn a_cli_without_lifecycle_frames_finishes_its_messages_at_the_turns_end() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Steer).unwrap();
+        fake.feed(
+            &chats,
+            [
+                init("a", "s"),
+                sdk("a", json!({"type": "result", "subtype": "success"})),
+            ],
+        );
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+    }
+
+    #[test]
+    fn a_cancelled_frame_heard_last_still_requeues_before_an_idle_close() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Queue).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "cancelled")]);
+        fake.forget_events();
+        let later = Instant::now() + Duration::from_millis(IDLE_CLOSE_MS) + Duration::from_secs(1);
+        chats.sweep_idle(later);
+        assert!(fake.events("a").contains(&ChatEvent::Requeue {
+            uuids: vec!["u1".into()],
+            texts: vec!["one".into()]
+        }));
     }
 
     #[test]

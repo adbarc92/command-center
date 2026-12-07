@@ -60,8 +60,12 @@ export class ChatChannel {
 
   readonly channelId: string;
   readonly #api: SessionsApi;
-  /** The texts sent from here, by uuid. */
+  /** The texts sent from here, by uuid, until they are read. */
   readonly #sent = new Map<string, string>();
+  /** How many turns had ended when each unread message was sent. */
+  readonly #sentAtTurn = new Map<string, number>();
+  /** Turns ended since attaching. */
+  #turnsEnded = 0;
   #lastText: string | null = null;
   /** The context window the session reports for a model. */
   #window: { model: string; max: number } | null = null;
@@ -122,7 +126,10 @@ export class ChatChannel {
     this.#lastText = text;
     this.failure = null;
     if (this.status === 'idle') this.live.push(sentEntry(uuid, text, 'operator'));
-    else this.unread.push({ uuid, text, delivery });
+    else {
+      this.unread.push({ uuid, text, delivery });
+      this.#sentAtTurn.set(uuid, this.#turnsEnded);
+    }
     try {
       await this.#api.chatSend(this.channelId, uuid, text, delivery);
       this.closed = false;
@@ -232,6 +239,7 @@ export class ChatChannel {
         if (event.status === 'idle') this.partials.clear();
         break;
       case 'usage': {
+        this.#turnsEnded++;
         // A turn that asked no model, such as /clear or /compact, reports nothing used: how full the
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
@@ -249,6 +257,7 @@ export class ChatChannel {
         break;
       }
       case 'turnFailed':
+        this.#turnsEnded++;
         this.failure = { text: event.text, subtype: event.subtype };
         break;
       case 'requeue':
@@ -264,10 +273,14 @@ export class ChatChannel {
         // Read: it takes its place in the conversation, inside the turn that read it, or as a
         // turn of its own when it waited for the end of one.
         if (event.state !== 'started' && event.state !== 'completed') break;
+        this.#sent.delete(event.uuid);
         const message = this.unread.find(({ uuid }) => uuid === event.uuid);
         if (!message) break;
         this.unread = this.unread.filter(({ uuid }) => uuid !== event.uuid);
-        this.live.push(sentEntry(message.uuid, message.text, message.delivery === 'queue' ? 'operator' : 'queued'));
+        // A steer that the turn it was sent in ended before reading starts a turn, as a queued one does.
+        const turnEnded = (this.#sentAtTurn.get(message.uuid) ?? this.#turnsEnded) < this.#turnsEnded;
+        this.#sentAtTurn.delete(message.uuid);
+        this.live.push(sentEntry(message.uuid, message.text, message.delivery === 'queue' || turnEnded ? 'operator' : 'queued'));
         break;
       }
       case 'task':
@@ -356,10 +369,12 @@ function sentEntry(uuid: string, text: string, userKind: 'operator' | 'queued'):
   };
 }
 
-/** The tool call the main agent is running, by name: the newest call of `live` with no result yet. */
+/** The tool call the main agent is running, by name: the newest call of the current turn in `live` with no result yet. */
 export function runningTool(live: readonly TranscriptEntry[]): string | null {
   const answered = new Set<string>();
   for (let at = live.length - 1; at >= 0; at--) {
+    // What the operator said began this turn: calls before it are of turns that are over.
+    if (live[at].role === 'user' && live[at].userKind === 'operator') break;
     const blocks = live[at].blocks;
     for (let b = blocks.length - 1; b >= 0; b--) {
       const block = blocks[b];

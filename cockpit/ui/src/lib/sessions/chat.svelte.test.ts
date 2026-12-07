@@ -205,6 +205,23 @@ describe('ChatChannel', () => {
     expect(chat.live.find((e) => e.key === '477db77d-a9eb-4417-a244-5046730d18a8')?.userKind).toBe('operator');
   });
 
+  it('the running tool is of the current turn only', () => {
+    const call = (id: string, name: string): KeyedEntry => ({ uuid: id, key: id, timestampMs: 1, role: 'assistant', model: null, blocks: [{ kind: 'tool_use', name, inputPreview: '', id }] });
+    expect(runningTool([call('t1', 'Bash'), line('k2', 'next')])).toBeNull();
+    expect(runningTool([call('t1', 'Bash'), line('k2', 'next'), call('t2', 'Read')])).toBe('Read');
+  });
+
+  it('a steer that its turn ended before reading starts a turn of its own', async () => {
+    const { chat, play } = await attached({ status: 'running' });
+    uuids('s1');
+    await chat.send('late steer');
+    play([
+      { type: 'usage', model: null, contextUsed: null, contextMax: null },
+      { type: 'delivery', uuid: 's1', state: 'started' },
+    ]);
+    expect(chat.live.find((e) => e.key === 's1')?.userKind).toBe('operator');
+  });
+
   it('unread messages come back from the snapshot after a reload, and a requeue with texts returns them', async () => {
     const { chat, play } = await attached({
       status: 'running',

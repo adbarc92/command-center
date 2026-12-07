@@ -340,7 +340,7 @@ pub async fn chat_close(
     Ok(())
 }
 
-/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending}`
+/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending, unread}`
 #[tauri::command]
 pub async fn chat_attach(
     chats: tauri::State<'_, Arc<Channels>>,

@@ -185,7 +185,14 @@
         if (item) choose(item);
         else submit();
       }
-    } else if (steering && event.key === 'Enter' && (mac ? event.metaKey : event.ctrlKey) && !event.shiftKey && !event.altKey) {
+    } else if (
+      steering &&
+      !menu &&
+      event.key === 'Enter' &&
+      (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
       // While the agent works it waits for the end of the turn; while it is idle it is sent.
       if (!event.repeat) submit(queues ? 'queue' : undefined);
     } else return;
