@@ -96,6 +96,8 @@ export interface ChatSnapshot {
   pending: PendingRequest[];
   /** Sent from here and not read yet, in send order. */
   unread?: UnreadMessage[];
+  /** Texts of sent messages that did not run while disconnected, for the composer to take back. */
+  requeued?: string[];
   /** Current model chosen for the channel, if known. */
   model?: string | null;
   /** Which wire adapter runs this channel (`claude` by default). */

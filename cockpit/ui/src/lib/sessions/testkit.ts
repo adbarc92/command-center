@@ -190,6 +190,7 @@ export interface FakeApi extends SessionsApi {
   chatOpenImpl: (req: ChatOpenRequest) => Promise<void>;
   chatsListImpl: () => Promise<ChatListing[]>;
   chatSendImpl: (channelId: string, uuid: string, text: string) => Promise<void>;
+  chatCancelImpl: (channelId: string, uuid: string) => Promise<void>;
   chatAnswerImpl: () => Promise<AnswerOutcome>;
   attachImpl: (channelId: string) => Promise<ChatSnapshot>;
   queryImpl: () => Promise<unknown>;
@@ -261,6 +262,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     chatOpenImpl: async () => {},
     chatsListImpl: async () => [],
     chatSendImpl: async () => {},
+    chatCancelImpl: async () => {},
     chatAnswerImpl: async () => 'ok',
     attachImpl: async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] }),
     queryImpl: async () => null,
@@ -381,6 +383,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     chatSend(channelId, uuid, text, delivery) {
       chatCall('chatSend', channelId, uuid, text, ...(delivery === undefined ? [] : [delivery]));
       return api.chatSendImpl(channelId, uuid, text);
+    },
+    chatCancel(channelId, uuid) {
+      chatCall('chatCancel', channelId, uuid);
+      return api.chatCancelImpl(channelId, uuid);
     },
     async chatInterrupt(channelId) {
       chatCall('chatInterrupt', channelId);

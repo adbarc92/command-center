@@ -35,7 +35,7 @@ export interface ChatFailure {
 
 export class ChatChannel {
   /** Entries from the stream, and those sent from here, in the order they came. */
-  live = $state<KeyedEntry[]>([]);
+  live = $state.raw<KeyedEntry[]>([]);
   /** Text still arriving, by `${messageId}:${blockIndex}`. */
   readonly partials = new SvelteMap<string, string>();
   pending = $state<PendingRequest[]>([]);
@@ -65,6 +65,8 @@ export class ChatChannel {
 
   readonly channelId: string;
   readonly #api: SessionsApi;
+  /** O(1) index of `this.live` by non-empty `entry.key`. */
+  readonly #liveIndex = new Map<string, number>();
   /** When this ACP channel became live, so disk polling suppresses duplicate live turns. */
   #liveSinceMs: number | null = null;
   /** The texts sent from here, by uuid, until they are read. */
@@ -136,6 +138,7 @@ export class ChatChannel {
         this.#sent.set(message.uuid, message.text);
         if (!this.unread.some(({ uuid }) => uuid === message.uuid)) this.unread.push(message);
       }
+      if (snapshot.requeued?.length) this.requeued.push(...snapshot.requeued);
     } catch (error) {
       this.#stopListening();
       throw error;
@@ -155,7 +158,7 @@ export class ChatChannel {
     this.#sent.set(uuid, text);
     this.#lastText = text;
     this.failure = null;
-    if (this.status === 'idle') this.live.push(sentEntry(uuid, text, 'operator'));
+    if (this.status === 'idle') this.#appendLive(sentEntry(uuid, text, 'operator'));
     else {
       this.unread.push({ uuid, text, delivery });
       this.#sentAtTurn.set(uuid, this.#turnsEnded);
@@ -177,6 +180,11 @@ export class ChatChannel {
 
   interrupt(): Promise<void> {
     return this.#api.chatInterrupt(this.channelId);
+  }
+
+  /** Cancels a steer/queued message before the agent reads it. */
+  async cancel(uuid: string): Promise<void> {
+    await this.#api.chatCancel?.(this.channelId, uuid);
   }
 
   async answer(requestId: string, result: PermissionResult): Promise<void> {
@@ -216,11 +224,37 @@ export class ChatChannel {
     return this.#api.chatQuery(this.channelId, method, args);
   }
 
-  async close(): Promise<void> {
+  /** Stops listening and clears pending timers without closing the backend channel. */
+  detach(): void {
     this.#stopListening();
     for (const timer of this.#timers) clearTimeout(timer);
     this.#timers.clear();
+  }
+
+  async close(): Promise<void> {
+    this.detach();
     await this.#api.chatClose(this.channelId);
+  }
+
+  /**
+   * Prunes entries from `this.live` that are already covered by `transcript` (including merged
+   * interrupted-queue batches). Skips trimming while `#liveSinceMs !== null` so ACP live turns
+   * are never dropped while disk polling is suppressed.
+   */
+  trimSettled(transcript: readonly TranscriptEntry[]): void {
+    if (this.#liveSinceMs !== null || this.live.length === 0 || transcript.length === 0) return;
+    const { filed, from } = indexDisk(transcript);
+    const batched = batchedKeys(
+      transcript,
+      this.live.filter((entry) => entry.pending),
+    );
+    const isBehind = ({ timestampMs }: TranscriptEntry) => from != null && timestampMs !== null && timestampMs < from;
+    const keepTool = this.status !== 'idle' ? unansweredToolEntries(this.live, transcript) : null;
+    const kept = this.live.filter((entry) => {
+      if (keepTool?.has(entry)) return true;
+      return !filed.has(entry.key) && !batched.has(entry.key) && !isBehind(entry);
+    });
+    if (kept.length !== this.live.length) this.#replaceLive(kept);
   }
 
   /** The transcript, then what it does not hold yet. The transcript's version of an entry wins. */
@@ -246,7 +280,7 @@ export class ChatChannel {
           }
         }
         // A subagent's lines are not in the session's transcript, so they would never be replaced.
-        if (event.parentToolUseId === null) for (const entry of event.entries) this.#show(entry);
+        if (event.parentToolUseId === null) this.#showMany(event.entries);
         else {
           for (const entry of event.entries) {
             const said = entry.role === 'assistant' ? textOf(entry) : '';
@@ -318,7 +352,7 @@ export class ChatChannel {
         // A steer that the turn it was sent in ended before reading starts a turn, as a queued one does.
         const turnEnded = (this.#sentAtTurn.get(message.uuid) ?? this.#turnsEnded) < this.#turnsEnded;
         this.#sentAtTurn.delete(message.uuid);
-        this.live.push(sentEntry(message.uuid, message.text, message.delivery === 'queue' || turnEnded ? 'operator' : 'queued'));
+        this.#appendLive(sentEntry(message.uuid, message.text, message.delivery === 'queue' || turnEnded ? 'operator' : 'queued'));
         break;
       }
       case 'task':
@@ -376,16 +410,42 @@ export class ChatChannel {
     this.#unanswered.clear();
   }
 
-  #show(entry: KeyedEntry): void {
-    const at = entry.key ? this.live.findIndex((shown) => shown.key === entry.key) : -1;
-    if (at < 0) this.live.push(entry);
-    else this.live[at] = entry;
+  #appendLive(entry: KeyedEntry): void {
+    const index = this.live.length;
+    if (entry.key && !this.#liveIndex.has(entry.key)) this.#liveIndex.set(entry.key, index);
+    this.live = [...this.live, entry];
+  }
+
+  #showMany(entries: readonly KeyedEntry[]): void {
+    if (entries.length === 0) return;
+    const next = this.live.slice();
+    for (const entry of entries) {
+      const at = entry.key ? (this.#liveIndex.get(entry.key) ?? -1) : -1;
+      if (at < 0) {
+        if (entry.key) this.#liveIndex.set(entry.key, next.length);
+        next.push(entry);
+      } else {
+        next[at] = entry;
+      }
+    }
+    this.live = next;
+  }
+
+  #replaceLive(next: KeyedEntry[]): void {
+    this.#liveIndex.clear();
+    for (let i = 0; i < next.length; i++) {
+      const key = next[i].key;
+      if (key && !this.#liveIndex.has(key)) this.#liveIndex.set(key, i);
+    }
+    this.live = next;
   }
 
   /** Remove messages sent from here. */
   #unshow(uuids: string[]): void {
-    this.live = this.live.filter((entry) => !(entry.pending && uuids.includes(entry.key)));
-    this.unread = this.unread.filter(({ uuid }) => !uuids.includes(uuid));
+    const drop = new Set(uuids);
+    const kept = this.live.filter((entry) => !(entry.pending && drop.has(entry.key)));
+    if (kept.length !== this.live.length) this.#replaceLive(kept);
+    this.unread = this.unread.filter(({ uuid }) => !drop.has(uuid));
   }
 
   #dropRequest(requestId: string): void {
@@ -425,29 +485,109 @@ export function runningTool(live: readonly TranscriptEntry[]): string | null {
   return null;
 }
 
-/** The transcript, then those of `live` that it does not hold and has not left behind. */
-export function mergeLive(
+interface DiskIndex {
+  filed: ReadonlySet<string>;
+  from: number | undefined;
+}
+const diskIndexCache = new WeakMap<readonly TranscriptEntry[], DiskIndex>();
+const acpDiskCache = new WeakMap<readonly TranscriptEntry[], { cutoff: number; disk: readonly TranscriptEntry[] }>();
+const EMPTY_LIVE: TranscriptEntry[] = [];
+
+function indexDisk(disk: readonly TranscriptEntry[]): DiskIndex {
+  let index = diskIndexCache.get(disk);
+  if (!index) {
+    const filed = new Set<string>();
+    for (const entry of disk) {
+      if (entry.key) filed.add(entry.key);
+    }
+    let from: number | undefined;
+    for (let i = disk.lastIndexOf(GAP) + 1; i < disk.length; i++) {
+      if (typeof disk[i].timestampMs === 'number') {
+        from = disk[i].timestampMs as number;
+        break;
+      }
+    }
+    index = { filed, from };
+    diskIndexCache.set(disk, index);
+  }
+  return index;
+}
+
+/** Entries in the current turn of `live` holding a tool call that has no result yet (so `runningTool` stays accurate). */
+function unansweredToolEntries(live: readonly KeyedEntry[], transcript: readonly TranscriptEntry[]): Set<KeyedEntry> {
+  const keep = new Set<KeyedEntry>();
+  const answered = new Set<string>();
+  const collectResults = (entry: TranscriptEntry) => {
+    for (const block of entry.blocks) {
+      if (block.kind === 'tool_result' && block.toolUseId) answered.add(block.toolUseId);
+    }
+  };
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const entry = transcript[i];
+    if (entry === GAP) break;
+    collectResults(entry);
+    if (entry.role === 'user' && entry.userKind === 'operator') break;
+  }
+  for (let i = live.length - 1; i >= 0; i--) {
+    const entry = live[i];
+    if (entry.role === 'user' && entry.userKind === 'operator') break;
+    collectResults(entry);
+    if (entry.role !== 'assistant') continue;
+    for (const block of entry.blocks) {
+      if (block.kind === 'tool_use' && (!block.id || !answered.has(block.id))) {
+        keep.add(entry);
+        break;
+      }
+    }
+  }
+  return keep;
+}
+
+/** Splits `mergeLive` into the settled transcript portion and the unsaved live tail. */
+export function mergeLiveParts(
   transcript: readonly TranscriptEntry[],
   live: readonly TranscriptEntry[],
   opts?: { liveSinceMs?: number | null },
-): TranscriptEntry[] {
+): { settled: readonly TranscriptEntry[]; live: TranscriptEntry[] } {
   // ACP transcripts use sequential step indices rather than shared stream UUIDs; while live
   // entries are streaming on the channel, suppress disk entries written at or after attach time.
   const cutoff = opts?.liveSinceMs != null && live.length > 0 ? opts.liveSinceMs - 1000 : null;
-  const disk =
-    cutoff === null
-      ? transcript
-      : transcript.filter((entry) => entry === GAP || entry.timestampMs === null || entry.timestampMs < cutoff);
-  const filed = new Set(disk.map((entry) => entry.key).filter(Boolean));
+  let disk: readonly TranscriptEntry[];
+  if (cutoff === null) {
+    disk = transcript;
+  } else {
+    const cached = acpDiskCache.get(transcript);
+    if (cached && cached.cutoff === cutoff) {
+      disk = cached.disk;
+    } else {
+      const filtered = transcript.filter((entry) => entry === GAP || entry.timestampMs === null || entry.timestampMs < cutoff);
+      disk = filtered.length === transcript.length ? transcript : filtered;
+      acpDiskCache.set(transcript, { cutoff, disk });
+    }
+  }
+  if (live.length === 0) return { settled: disk, live: EMPTY_LIVE };
+  const { filed, from } = indexDisk(disk);
   const batched = batchedKeys(
     disk,
     live.filter((entry) => (entry as KeyedEntry).pending),
   );
   // A read may hold only the end of the session. What is older than where it is unbroken from is
   // before what was read, or in a gap of it: it would come back at the end.
-  const from = disk.slice(disk.lastIndexOf(GAP) + 1).find((entry) => typeof entry.timestampMs === 'number')?.timestampMs;
   const isBehind = ({ timestampMs }: TranscriptEntry) => from != null && timestampMs !== null && timestampMs < from;
-  return [...disk, ...live.filter((entry) => !filed.has(entry.key) && !batched.has(entry.key!) && !isBehind(entry))];
+  return {
+    settled: disk,
+    live: live.filter((entry) => !filed.has(entry.key ?? '') && !batched.has(entry.key!) && !isBehind(entry)),
+  };
+}
+
+/** The transcript, then those of `live` that it does not hold and has not left behind. */
+export function mergeLive(
+  transcript: readonly TranscriptEntry[],
+  live: readonly TranscriptEntry[],
+  opts?: { liveSinceMs?: number | null },
+): TranscriptEntry[] {
+  const { settled, live: tail } = mergeLiveParts(transcript, live, opts);
+  return [...settled, ...tail];
 }
 
 /** The text still arriving, as one entry of the agent's for each message of it. */

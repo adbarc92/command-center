@@ -2681,4 +2681,33 @@ describe('chats', () => {
     expect(store.runningElsewhere('a')).toBe(false);
     expect(store.standing('a').elsewhere).toBe(false);
   });
+
+  it('stop() detaches active chat channels without closing them on the backend', async () => {
+    const { store, api } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    const channel = store.chatFor('a')!;
+    store.stop();
+    expect(api.callsTo('chatClose')).toEqual([]);
+    api.emitChat('id-1', 1, { type: 'task', task: 'after-stop' });
+    api.emitChat('id-1', 2, { type: 'status', status: 'running', mode: 'auto' });
+    expect(channel.tasks).toEqual([]);
+    expect(channel.status).toBe('idle');
+  });
+
+  it('follows status and sessionChanged via O(1) channel index even after /clear', async () => {
+    const { store, api, clock } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    // Partial events are ignored by store's #onChat without mutating statusSinceMs or tabs.
+    api.emitChat('id-1', 1, { type: 'partial', messageId: 'm1', blockIndex: 0, text: 'tok' });
+    clock.advance(5000);
+    api.emitChat('id-1', 2, { type: 'sessionChanged', sessionId: 'c' });
+    await settle();
+    expect(store.tabs).toEqual(['s:c']);
+    // Status event after sessionChanged resolves via the updated channel index.
+    api.emitChat('id-1', 3, { type: 'status', status: 'running', mode: 'auto' });
+    await settle();
+    expect(store.standing('c').status).toBe('working');
+  });
 });

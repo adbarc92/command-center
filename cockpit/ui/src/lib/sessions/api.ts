@@ -69,6 +69,8 @@ export interface SessionsApi {
   chatOpen(req: ChatOpenRequest): Promise<void>;
   /** With no delivery, `steer`. */
   chatSend(channelId: string, uuid: string, text: string, delivery?: Delivery): Promise<void>;
+  /** Cancels a steer/queued message before the agent reads it. */
+  chatCancel?(channelId: string, uuid: string): Promise<void>;
   chatInterrupt(channelId: string): Promise<void>;
   chatSetMode(channelId: string, mode: PermissionMode): Promise<void>;
   chatSetModel(channelId: string, model: string): Promise<void>;
@@ -135,6 +137,7 @@ export function createTauriApi(): SessionsApi {
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
     chatOpen: (req) => invoke<void>('chat_open', { ...req }),
     chatSend: (channelId, uuid, text, delivery) => invoke<void>('chat_send', { channelId, uuid, text, delivery }),
+    chatCancel: (channelId, uuid) => invoke<void>('chat_cancel', { channelId, uuid }),
     chatInterrupt: (channelId) => invoke<void>('chat_interrupt', { channelId }),
     chatSetMode: (channelId, mode) => invoke<void>('chat_set_mode', { channelId, mode }),
     chatSetModel: (channelId, model) => invoke<void>('chat_set_model', { channelId, model }),

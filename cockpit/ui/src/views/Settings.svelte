@@ -7,7 +7,7 @@
   import { version } from '../../package.json';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from '../lib/config.svelte';
-  import { Preferences } from '../lib/preferences.svelte';
+  import { sharedPreferences } from '../lib/preferences.svelte';
   import { workbench } from '../lib/shell/workbench.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import EditorSettings from './settings/EditorSettings.svelte';
@@ -18,7 +18,7 @@
   import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
 
-  const prefs = new Preferences(appConfig);
+  const prefs = sharedPreferences(appConfig);
 
   const SECTIONS = [
     { id: 'set-profiles', label: 'Launch profiles' },

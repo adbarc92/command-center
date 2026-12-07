@@ -289,4 +289,25 @@ describe('the chat view', () => {
     await mount([operator('Ping')], { seq: 7, status: 'waiting', pending: [request] });
     expect(screen.getByTestId('chat-card').textContent).toContain('ping -n 16 127.0.0.1');
   });
+
+  it('cancel button on unread items calls chatCancel and surfaces errors', async () => {
+    const { api, channel } = await mount([operator('Hi')], { status: 'running' });
+    await channel.send('steer one');
+    await channel.send('queue two', 'queue');
+    await flush();
+
+    const buttons = screen.getAllByTestId('cancel-unread');
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].getAttribute('aria-label')).toBe('Cancel message');
+    await fireEvent.click(buttons[1]);
+    await flush();
+    expect(api.callsTo('chatCancel')).toEqual([[CH, channel.unread[1].uuid]]);
+
+    api.chatCancelImpl = async () => {
+      throw new Error('Already read by the agent.');
+    };
+    await fireEvent.click(buttons[0]);
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Already read by the agent.');
+  });
 });
