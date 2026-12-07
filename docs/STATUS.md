@@ -20,14 +20,16 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 - **Updated:** 2026-12-06 (evening)
 - **Branch:** `main`
-- **Focus:** fan-out under the speed policy (decision 0011): landed O5b (#152), O13c (#155) and R-probe (#160);
-  Remote Control is being built (R1 lane); O9b, O4b, the O2b checklist and the installer packaging fix are in
-  flight in other lanes.
-- **In flight:** R1 listener, pairing and sign-in (`feat/r1-remote-listener`, security: the owner merges);
-  `fix/read-while-hidden-in-tray` (the probe found `document.hidden` stays false in the tray, so chat text was
-  marked read unseen); O9b #153, O4b, #154 O2b checklist, o2c-pkg packaging fix (session 8da77011's lanes).
+- **Focus:** fan-out under the speed policy (decision 0011): landed O5b (#152), O13c (#155), O9b (#153), R-probe
+  (#160) and the read-while-hidden fix (#163); Remote Control is being built (R1 lane).
+- **Active handoff:** [`handoffs/31fabd3c-e361-43f1-a4ff-81322e0da77a.md`](handoffs/31fabd3c-e361-43f1-a4ff-81322e0da77a.md)
+  (R1, closing pass 3). Perf work (decision 0013, `feat/perf-foundation`, worktree `vantage-wt/perf`): its handoff
+  is outside git at `%TEMP%\vantage-lanes\perf\HANDOFF.md`.
+- **In flight:** R1 listener, pairing and sign-in (`feat/r1-remote-listener`; decision 0011 item 7 lets agents
+  merge clean off-by-default security builds, to be confirmed by the owner directly); #156 O4b, #154 O2b checklist,
+  o2c-pkg packaging fix (session 8da77011's lanes); perf foundation (decision 0013).
 - **Next steps:**
-  - Review R1's PR (one Opus review); the owner merges it; then R2, R3, R4, and the owner's phone smoke (R-build).
+  - Finish R1, Gemini + Opus security review, merge per 0011 item 7; then R2, R3, R4, and the owner's phone smoke.
   - O2b watched Windows run once the packaging fix lands (decision 0012: fix packaging first).
   - Agent-runnable after that: O13d (steering follow-ups), queued behind O9b, O8b and O10.
 - **Open questions:** see `node tools/owner-inbox.mjs inbox`. New: LEDGER-q (two low-stakes ledger follow-ups);
