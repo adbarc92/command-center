@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { query, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentChannel } from './adapter.js';
+import { buildChildEnv, type AgentChannel } from './adapter.js';
 import { InputQueue } from './input-queue.js';
 import { QUERY_METHODS } from './protocol.js';
 import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
@@ -34,7 +34,7 @@ export class Channel implements AgentChannel {
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
       pathToClaudeCodeExecutable: c.claudePath,
-      env: { ...process.env, ...c.env, NoDefaultCurrentDirectoryInExePath: '1' },
+      env: buildChildEnv(process.env, c.env, c.removeEnv),
       canUseTool: (toolName: string, input: Record<string, unknown>, o: any) => this.canUseTool(toolName, input, o),
       spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
     };
@@ -118,6 +118,23 @@ export class Channel implements AgentChannel {
       origin: { kind: 'human' },
     } as SDKUserMessage;
     this.input.push(msg);
+  }
+
+  async cancel(uuid: string): Promise<void> {
+    const fn = (this.q as any)?.cancelAsyncMessage;
+    if (typeof fn !== 'function') return;
+    try {
+      const res = await fn.call(this.q, uuid);
+      if (res?.cancelled === true) {
+        this.emit({ type: 'stillQueued', channelId: this.id, uuids: [uuid] });
+      }
+    } catch (err) {
+      this.emit({
+        type: 'error',
+        channelId: this.id,
+        message: `cancel failed: ${err instanceof Error ? err.message : err}`,
+      });
+    }
   }
 
   async interrupt(): Promise<void> {

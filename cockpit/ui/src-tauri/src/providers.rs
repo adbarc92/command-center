@@ -10,7 +10,7 @@
 //!   ([`provider_key_set`]); nothing returns one.
 //! - **A profile that holds a key runs what is saved in it.** Its program, arguments and
 //!   environment come from the saved profile, not from the request ([`keyed_terminal`],
-//!   [`keyed_chat_env`]), and change only after a native confirmation ([`profile_keyed_set`]).
+//!   [`keyed_chat_secrets`]), and change only after a native confirmation ([`profile_keyed_set`]).
 //!   `config_set` keeps them as saved ([`keep_keyed_fields`]).
 //!
 //! Only Claude Code profiles may hold a key: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` keeps it from the
@@ -527,23 +527,21 @@ pub fn keyed_terminal(
     })
 }
 
-/// The environment a keyed chat is opened with: the profile's variables, an empty value for each
-/// inherited one it removes (the helper lays these over its own environment, which it got from
-/// this process, and Claude Code reads an empty value as unset), then the keys and the scrub.
-pub fn keyed_chat_env(
+/// The environment and explicit removals a keyed chat is opened with: the profile's variables,
+/// the keys and the scrub in `env`, and every inherited outranking variable the profile does not
+/// set itself in `remove_env` (the helper deletes those from the child environment instead of
+/// sending empty strings).
+pub fn keyed_chat_secrets(
     profile: &LaunchProfile,
     keys: &dyn KeyStore,
     inherited: impl IntoIterator<Item = String>,
-) -> Result<RedactedEnv, String> {
+) -> Result<(RedactedEnv, Vec<String>), String> {
     may_hold_keys(profile)?;
     let inherited: Vec<String> = inherited.into_iter().collect();
-    let inherited_copy = inherited.clone();
+    let remove_env = to_remove(profile, inherited.iter().cloned());
     let mut env = RedactedEnv::default();
     for (k, v) in profile.env.iter().flatten() {
         env.insert(k.clone(), v.clone());
-    }
-    for name in to_remove(profile, inherited) {
-        env.insert(name, "");
     }
     let set = resolve_keys(profile, keys)?;
     for (k, v) in set.iter() {
@@ -561,22 +559,22 @@ pub fn keyed_chat_env(
     // The helper lays these over its own environment, which keeps an inherited name in another
     // case beside ours: that copy gets our value too.
     let ours: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for name in inherited_copy {
+    for name in inherited {
         if let Some((_, value)) = ours.iter().find(|(k, _)| *k != name && same_name(k, &name)) {
             if env.get(&name).is_none() {
                 env.insert(name, value.clone());
             }
         }
     }
-    Ok(env)
+    Ok((env, remove_env))
 }
 
-/// [`keyed_chat_env`] with this process's environment as the inherited one.
-pub fn keyed_chat_env_here(
+/// [`keyed_chat_secrets`] with this process's environment as the inherited one.
+pub fn keyed_chat_secrets_here(
     profile: &LaunchProfile,
     keys: &dyn KeyStore,
-) -> Result<RedactedEnv, String> {
-    keyed_chat_env(profile, keys, inherited_names())
+) -> Result<(RedactedEnv, Vec<String>), String> {
+    keyed_chat_secrets(profile, keys, inherited_names())
 }
 
 /// [`keyed_terminal`] with this process's environment as the inherited one.
@@ -1855,16 +1853,16 @@ mod tests {
                 && err.contains("not saved on this computer"),
             "{err}"
         );
-        let err = keyed_chat_env(profile, &*providers.keys, Vec::new()).unwrap_err();
+        let err = keyed_chat_secrets(profile, &*providers.keys, Vec::new()).unwrap_err();
         assert!(err.contains("not saved on this computer"), "{err}");
     }
 
     #[test]
-    fn a_keyed_chat_env_empties_what_outranks_its_key() {
+    fn a_keyed_chat_secrets_removes_what_outranks_its_key() {
         let (access, providers, _, _) = keyed();
         let config = access.load().unwrap();
         let profile = find(&config, "claude-gateway").unwrap();
-        let env = keyed_chat_env(
+        let (env, remove_env) = keyed_chat_secrets(
             profile,
             &*providers.keys,
             [
@@ -1874,8 +1872,9 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(env.get("ANTHROPIC_API_KEY"), Some(""));
-        assert_eq!(env.get("CLAUDE_CODE_USE_VERTEX"), Some(""));
+        assert_eq!(remove_env, ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_VERTEX"]);
+        assert_eq!(env.get("ANTHROPIC_API_KEY"), None);
+        assert_eq!(env.get("CLAUDE_CODE_USE_VERTEX"), None);
         assert_eq!(env.get("HOME"), None);
         assert_eq!(
             env.get("ANTHROPIC_BASE_URL"),
@@ -2002,13 +2001,14 @@ mod tests {
         let (access, providers, _, _) = keyed();
         let config = access.load().unwrap();
         let profile = find(&config, "claude-gateway").unwrap();
-        let env = keyed_chat_env(
+        let (env, remove_env) = keyed_chat_secrets(
             profile,
             &*providers.keys,
             ["CLAUDE_CODE_API_BASE_URL".to_owned()],
         )
         .unwrap();
-        assert_eq!(env.get("CLAUDE_CODE_API_BASE_URL"), Some(""));
+        assert_eq!(remove_env, ["CLAUDE_CODE_API_BASE_URL"]);
+        assert_eq!(env.get("CLAUDE_CODE_API_BASE_URL"), None);
 
         let dir =
             std::env::temp_dir().join(format!("cc-providers-api-base-{}", std::process::id()));
@@ -2055,7 +2055,7 @@ mod tests {
             .env
             .get_or_insert_with(HashMap::new)
             .insert("claude_code_subprocess_env_scrub".into(), "0".into());
-        let env = keyed_chat_env(
+        let (env, _remove_env) = keyed_chat_secrets(
             &profile,
             &*providers.keys,
             [
@@ -2082,7 +2082,7 @@ mod tests {
             .env
             .get_or_insert_with(HashMap::new)
             .insert(SCRUB.into(), "0".into());
-        let env = keyed_chat_env(profile, &*providers.keys, Vec::new()).unwrap();
+        let (env, _remove_env) = keyed_chat_secrets(profile, &*providers.keys, Vec::new()).unwrap();
         assert_eq!(env.get(SCRUB), Some("1"));
     }
 

@@ -250,6 +250,63 @@ describe('AcpChannel', () => {
     await ch.close();
   });
 
+  it('cancel removes only the targeted queued message and emits lifecycle + stillQueued', async () => {
+    const fake = makeFakeAcpChild({
+      'session/prompt': () => undefined, // keeps u1 active
+    });
+    const events: HostEvent[] = [];
+    const ch = new AcpChannel(acpOpenCmd(), (e) => events.push(e), (() => fake.child) as any);
+    ch.start();
+    ch.send('u1', 'first');
+    await tick();
+    ch.send('u2', 'second', 'queue');
+    ch.send('u3', 'third', 'queue');
+    await tick();
+
+    await ch.cancel('u2');
+    expect(events).toContainEqual({
+      type: 'sdk',
+      channelId: 'acp-1',
+      message: { type: 'command_lifecycle', command_uuid: 'u2', state: 'cancelled' },
+    });
+    expect(events).toContainEqual({ type: 'stillQueued', channelId: 'acp-1', uuids: ['u2'] });
+
+    // Cancelling the active prompt or unknown uuid is a no-op; u3 remains queued for interrupt.
+    const countBefore = events.length;
+    await ch.cancel('u1');
+    await ch.cancel('does-not-exist');
+    expect(events.length).toBe(countBefore);
+
+    await ch.interrupt();
+    expect(events).toContainEqual({ type: 'stillQueued', channelId: 'acp-1', uuids: ['u3'] });
+    await ch.close();
+  });
+
+  it('start removes inherited env vars listed in removeEnv when spawning ACP child', async () => {
+    const prev = process.env.VANTAGE_ACP_REMOVE_ME;
+    process.env.VANTAGE_ACP_REMOVE_ME = 'stale';
+    try {
+      const fake = makeFakeAcpChild();
+      let capturedEnv: NodeJS.ProcessEnv | undefined;
+      const ch = new AcpChannel(
+        acpOpenCmd({ removeEnv: ['VANTAGE_ACP_REMOVE_ME'] }),
+        () => {},
+        ((_cmd: string, _args: string[], opts: any) => {
+          capturedEnv = opts.env;
+          return fake.child;
+        }) as any,
+      );
+      ch.start();
+      await tick();
+      expect(capturedEnv).toBeDefined();
+      expect('VANTAGE_ACP_REMOVE_ME' in (capturedEnv ?? {})).toBe(false);
+      await ch.close();
+    } finally {
+      if (prev === undefined) delete process.env.VANTAGE_ACP_REMOVE_ME;
+      else process.env.VANTAGE_ACP_REMOVE_ME = prev;
+    }
+  });
+
   it('runs a Claude channel and an ACP Neon channel simultaneously in main()', async () => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
