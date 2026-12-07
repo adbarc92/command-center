@@ -10,6 +10,8 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+# The agent helper as the installer ships it (agent-host/scripts/stage.mjs)
+agent-host/stage
 *.local
 
 # Editor directories and files
