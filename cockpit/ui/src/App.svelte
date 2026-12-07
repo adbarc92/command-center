@@ -10,7 +10,7 @@
   import { appConfig } from './lib/config.svelte';
   import { linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
   import { externalSources } from './lib/external/store.svelte';
-  import { Preferences } from './lib/preferences.svelte';
+  import { sharedPreferences } from './lib/preferences.svelte';
   import { waiterOf } from './lib/sessions/alerts';
   import { errorText } from './lib/sessions/format';
   import { defaultAlertPort } from './lib/shell/alert-port';
@@ -24,7 +24,7 @@
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
-  const prefs = new Preferences(appConfig);
+  const prefs = sharedPreferences(appConfig);
   workbench.show('sessions');
   const view = $derived(workbench.view);
   /** Tells the operator, outside the window, that a session has started waiting for them. */

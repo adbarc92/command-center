@@ -462,4 +462,119 @@ describe('ChatChannel', () => {
       ['chatClose', CH],
     ]);
   });
+
+  it('trimSettled prunes entries covered by transcript, including interrupted multi-message queues', async () => {
+    const { chat, play } = await attached();
+    const [u1, u2, u3] = ['u1', 'u2', 'u3'];
+    uuids(u1, u2, u3);
+    await chat.send('first separate');
+    await chat.send('queued alpha');
+    await chat.send('queued beta');
+    play([
+      {
+        type: 'message',
+        entries: [{ ...line('a1', 'reply'), role: 'assistant' }],
+        parentToolUseId: null,
+        messageId: 'm1',
+      },
+    ]);
+    expect(chat.live.map((e) => e.key)).toEqual([u1, u2, u3, 'a1']);
+
+    // Disk writes the merged batch (keyed by u3) and the reply, but not u1 yet.
+    const file = [line(u3, 'queued alpha\nqueued beta'), { ...line('a1', 'reply'), role: 'assistant' as const }];
+    chat.trimSettled(file);
+    expect(chat.live.map((e) => e.key)).toEqual([u1]);
+    expect(chat.merge(file).map((e) => e.key)).toEqual([u3, 'a1', u1]);
+
+    // Once u1 is filed too, live becomes empty.
+    const full = [line(u1, 'first separate'), ...file];
+    chat.trimSettled(full);
+    expect(chat.live).toEqual([]);
+  });
+
+  it('trimSettled respects truncated merged batches and skips ACP channels while liveSinceMs is set', async () => {
+    const { chat } = await attached();
+    uuids('b1', 'b2', 'b3');
+    const long = 'z'.repeat(80);
+    await chat.send(long);
+    await chat.send('second');
+    await chat.send('third');
+    chat.trimSettled([line('b3', `${long.slice(0, 50)}\n[… truncated]`)]);
+    expect(chat.live).toEqual([]);
+
+    // ACP channel: liveSinceMs !== null must skip trimming so live turns are never dropped.
+    const api = fakeApi();
+    api.attachImpl = async () => ({ seq: 0, sessionId: 'acp-1', status: 'running', mode: 'auto', pending: [], adapter: 'acp' });
+    const acp = new ChatChannel(api, 'acp-1', 'ch-acp', { adapter: 'acp' });
+    await acp.attach();
+    expect(acp.liveSinceMs).not.toBeNull();
+    api.emitChat('ch-acp', 1, { type: 'message', entries: [line('k1', 'live acp')], parentToolUseId: null, messageId: null });
+    acp.trimSettled([line('k1', 'live acp')]);
+    expect(acp.live.map((e) => e.key)).toEqual(['k1']);
+  });
+
+  it('trimSettled preserves an unanswered tool call while running so runningTool stays accurate', async () => {
+    const { chat, play } = await attached({ status: 'running' });
+    const toolUse: KeyedEntry = {
+      uuid: 'tu-1',
+      key: 'tu-1',
+      timestampMs: 10,
+      role: 'assistant',
+      model: null,
+      blocks: [{ kind: 'tool_use', name: 'Bash', inputPreview: '{}', id: 'tu-1' }],
+    };
+    const toolRes: KeyedEntry = {
+      uuid: 'tr-1',
+      key: 'tr-1',
+      timestampMs: 20,
+      role: 'user',
+      model: null,
+      userKind: 'other',
+      blocks: [{ kind: 'tool_result', toolUseId: 'tu-1', preview: 'ok', isError: false }],
+    };
+    play([{ type: 'message', entries: [toolUse], parentToolUseId: null, messageId: 'm1' }]);
+    chat.trimSettled([toolUse]);
+    expect(runningTool(chat.live)).toBe('Bash');
+
+    // Once the result is on disk, trimming clears it.
+    chat.trimSettled([toolUse, toolRes]);
+    expect(chat.live).toEqual([]);
+  });
+
+  it('replaces existing live entries in place via O(1) key index and updates reactivity', async () => {
+    const { chat, play } = await attached();
+    const first = line('k1', 'v1');
+    const second = line('k2', 'v2');
+    const updated = line('k1', 'v1-updated');
+    play([{ type: 'message', entries: [first, second], parentToolUseId: null, messageId: null }]);
+    const refBefore = chat.live;
+    play([{ type: 'message', entries: [updated], parentToolUseId: null, messageId: null }]);
+    expect(chat.live).not.toBe(refBefore);
+    expect(chat.live.map((e) => [e.key, (e.blocks[0] as { text: string }).text])).toEqual([
+      ['k1', 'v1-updated'],
+      ['k2', 'v2'],
+    ]);
+  });
+
+  it('detach stops listening and clears stale timers without calling chatClose', async () => {
+    vi.useFakeTimers();
+    const { api, chat, play } = await attached();
+    play(P02);
+    api.chatAnswerImpl = async () => 'stale';
+    await chat.answer(chat.pending[0].requestId, { behavior: 'allow' });
+    chat.detach();
+    expect(api.callsTo('chatClose')).toEqual([]);
+    api.emitChat(CH, 99, { type: 'task', task: 42 });
+    expect(chat.tasks).toEqual([]);
+    vi.advanceTimersByTime(STALE_SHOWN_MS * 2);
+    // Timer was cleared, so pending card was not mutated after detach.
+    expect(chat.pending).toHaveLength(1);
+  });
+
+  it('cancel forwards to chatCancel and attach restores snapshot.requeued', async () => {
+    const { api, chat } = await attached({ requeued: ['missed one', 'missed two'] });
+    expect(chat.requeued).toEqual(['missed one', 'missed two']);
+    await chat.cancel('msg-uuid-1');
+    expect(api.callsTo('chatCancel')).toEqual([[CH, 'msg-uuid-1']]);
+  });
 });

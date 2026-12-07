@@ -23,6 +23,8 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agent_host::channels::{ChatStatus, ManagedChatLive};
+use crate::agent_host::protocol::AdapterKind;
 use crate::agent_host::Channels;
 use crate::pty::Terminals;
 use crate::sessions;
@@ -80,6 +82,12 @@ pub struct LiveSession {
     pub pty_id: Option<String>,
     /// What of this app runs it: one of its terminals, or one of its chats.
     pub host_kind: Option<HostKind>,
+    /// The chat channel of this app hosting it, when `host_kind` is `Some(HostKind::Chat)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// Session source (`"claude-code"`, `"antigravity"`, etc.) when reported by a managed channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,21 +334,81 @@ fn live_sessions(
         {
             continue;
         }
+        let host_kind = host.as_ref().map(Host::kind);
+        let (pty_id, channel_id) = match host {
+            Some(Host::Pty(id)) => (Some(id), None),
+            Some(Host::Chat(id)) => (None, Some(id)),
+            None => (None, None),
+        };
         let session = LiveSession {
             session_id: record.session_id.clone(),
             status: record.status,
             status_since_ms: record.status_since_ms,
             cwd: record.cwd,
             entrypoint: record.entrypoint,
-            host_kind: host.as_ref().map(Host::kind),
-            pty_id: match host {
-                Some(Host::Pty(id)) => Some(id),
-                _ => None,
-            },
+            host_kind,
+            pty_id,
+            channel_id,
+            source: None,
         };
         found.insert(record.session_id, (rank, session));
     }
     let mut sessions: Vec<LiveSession> = found.into_values().map(|(_, s)| s).collect();
+    sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    sessions
+}
+
+fn chat_to_live_status(status: ChatStatus) -> LiveStatus {
+    match status {
+        ChatStatus::Running => LiveStatus::Busy,
+        ChatStatus::Waiting => LiveStatus::Waiting,
+        ChatStatus::Idle => LiveStatus::Idle,
+    }
+}
+
+/// Merge active managed chat channels (including ACP/Antigravity/Neon channels that do not write
+/// `~/.claude/sessions/<pid>.json`) into the discovered live sessions list.
+fn merge_managed_chats(
+    mut sessions: Vec<LiveSession>,
+    managed: &[ManagedChatLive],
+) -> Vec<LiveSession> {
+    if managed.is_empty() {
+        return sessions;
+    }
+    for chat in managed {
+        let status = chat_to_live_status(chat.status);
+        if let Some(existing) = sessions
+            .iter_mut()
+            .find(|s| s.session_id == chat.session_id)
+        {
+            existing.host_kind = Some(HostKind::Chat);
+            existing.pty_id = None;
+            existing.channel_id = Some(chat.channel_id.clone());
+            existing.source = Some(chat.source.clone());
+            existing.status = status;
+            if existing.status_since_ms.is_none() {
+                existing.status_since_ms = chat.status_since_ms;
+            }
+            if existing.cwd.is_empty() {
+                existing.cwd.clone_from(&chat.cwd);
+            }
+        } else {
+            sessions.push(LiveSession {
+                session_id: chat.session_id.clone(),
+                status,
+                status_since_ms: chat.status_since_ms,
+                cwd: chat.cwd.clone(),
+                entrypoint: Some(match chat.adapter {
+                    AdapterKind::Claude => "vantage-chat".to_owned(),
+                    AdapterKind::Acp => "vantage-acp".to_owned(),
+                }),
+                pty_id: None,
+                host_kind: Some(HostKind::Chat),
+                channel_id: Some(chat.channel_id.clone()),
+                source: Some(chat.source.clone()),
+            });
+        }
+    }
     sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     sessions
 }
@@ -367,7 +435,8 @@ pub async fn sessions_live(
     let chats = Arc::clone(chats.inner());
     let sessions = tauri::async_runtime::spawn_blocking(move || {
         let dir = sessions::default_claude_projects_dir().with_file_name("sessions");
-        scan(&dir, &hosts(host.live_pids(), chats.live_pids()))
+        let disk = scan(&dir, &hosts(host.live_pids(), chats.live_pids()));
+        merge_managed_chats(disk, &chats.live_sessions())
     })
     .await;
     // An empty answer would mean no agent is running, so a failed read must not look like one.
@@ -937,6 +1006,13 @@ mod tests {
             serde_json::to_value(&live[0]).unwrap()["hostKind"],
             json!("chat")
         );
+        assert_eq!(live[0].channel_id.as_deref(), Some("chat-1"));
+        assert_eq!(
+            serde_json::to_value(&live[0]).unwrap()["channelId"],
+            json!("chat-1")
+        );
+        assert_eq!(live[1].channel_id, None);
+        assert_eq!(live[2].channel_id, None);
 
         // Resumed in VS Code as well: the chat's is the one shown, however quiet it has been.
         record(
@@ -1162,5 +1238,63 @@ mod tests {
             let gone = !left.iter().any(|s| s.0 == "shell" || s.0 == "agent");
             (gone && host.live_pids().is_empty()).then_some(())
         });
+    }
+
+    #[test]
+    fn managed_acp_neon_chats_appear_in_live_sessions_and_deduplicate_with_disk() {
+        let dir = tmp_dir("managed-acp");
+        record(&dir, 100, full(100, "claude-sess"));
+        let table = Table::new(&[(100, 1, T0 - 4000)]);
+        let hosted = hosts(Vec::new(), vec![(100, "ch-claude".into())]);
+        let disk = live_sessions(&record_files(&dir), &table, &hosted);
+
+        let managed = vec![
+            ManagedChatLive {
+                channel_id: "ch-claude".into(),
+                session_id: "claude-sess".into(),
+                status: ChatStatus::Waiting,
+                status_since_ms: Some(T0 + 12_000),
+                cwd: "D:/work/a b".into(),
+                adapter: AdapterKind::Claude,
+                source: crate::sessions::CLAUDE_CODE.into(),
+            },
+            ManagedChatLive {
+                channel_id: "ch-neon".into(),
+                session_id: "neon-sess-1".into(),
+                status: ChatStatus::Running,
+                status_since_ms: Some(T0 + 15_000),
+                cwd: "C:/work/alpha".into(),
+                adapter: AdapterKind::Acp,
+                source: crate::antigravity::ANTIGRAVITY.into(),
+            },
+        ];
+
+        let merged = merge_managed_chats(disk, &managed);
+        assert_eq!(merged.len(), 2);
+
+        // Claude session deduplicated with disk record and enriched with channel_id + source + live status.
+        assert_eq!(merged[0].session_id, "claude-sess");
+        assert_eq!(merged[0].host_kind, Some(HostKind::Chat));
+        assert_eq!(merged[0].channel_id.as_deref(), Some("ch-claude"));
+        assert_eq!(merged[0].source.as_deref(), Some("claude-code"));
+        assert_eq!(merged[0].status, LiveStatus::Waiting);
+        assert_eq!(merged[0].pty_id, None);
+
+        // ACP / Neon session appears even with no ~/.claude/sessions/<pid>.json file!
+        assert_eq!(merged[1].session_id, "neon-sess-1");
+        assert_eq!(merged[1].host_kind, Some(HostKind::Chat));
+        assert_eq!(merged[1].channel_id.as_deref(), Some("ch-neon"));
+        assert_eq!(merged[1].source.as_deref(), Some("antigravity"));
+        assert_eq!(merged[1].status, LiveStatus::Busy);
+        assert_eq!(merged[1].cwd, "C:/work/alpha");
+        let neon_json = serde_json::to_value(&merged[1]).unwrap();
+        assert_eq!(neon_json["hostKind"], json!("chat"));
+        assert_eq!(neon_json["channelId"], json!("ch-neon"));
+        assert_eq!(neon_json["source"], json!("antigravity"));
+
+        // Works when disk has zero PID files too (pure ACP/Neon machine).
+        let neon_only = merge_managed_chats(Vec::new(), &managed[1..]);
+        assert_eq!(neon_only.len(), 1);
+        assert_eq!(neon_only[0].session_id, "neon-sess-1");
     }
 }

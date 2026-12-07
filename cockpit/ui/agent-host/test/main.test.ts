@@ -152,4 +152,16 @@ describe('main', () => {
     h.stdin.end();
     await h.done;
   });
+
+  it('routes cancel to the channel', async () => {
+    const h = harness();
+    h.send({ type: 'go' });
+    h.send(openCmd());
+    h.send({ type: 'cancel', channelId: 'c1', uuid: 'u-drop' });
+    await tick();
+    expect(h.fake.calls[0].query.cancelArgs).toEqual(['u-drop']);
+    expect(h.lines).toContainEqual({ type: 'stillQueued', channelId: 'c1', uuids: ['u-drop'] });
+    h.stdin.end();
+    await h.done;
+  });
 });

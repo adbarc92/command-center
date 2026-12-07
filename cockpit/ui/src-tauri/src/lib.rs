@@ -60,6 +60,7 @@ mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
 mod recovery;
+mod runtime_bus;
 mod sessions;
 mod tray;
 
@@ -215,6 +216,7 @@ pub fn run() {
             // CHAT VIEW (contract: the chat view's wire contract; events on `chat://event`).
             agent_host::commands::chat_open,
             agent_host::commands::chat_send,
+            agent_host::commands::chat_cancel,
             agent_host::commands::chat_interrupt,
             agent_host::commands::chat_set_mode,
             agent_host::commands::chat_set_model,
@@ -236,6 +238,15 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             recovery::start(app.handle());
+
+            // RUNTIME BUS: internal lifecycle events across Rust subsystems. Managed before chats
+            // so `agent_host::commands::manage` binds to it and tray updates follow chat state.
+            let bus = runtime_bus::RuntimeBus::new();
+            {
+                let tray_app = app.handle().clone();
+                bus.subscribe(move |_| tray::refresh(&tray_app));
+            }
+            app.manage(bus);
 
             // MODEL PROVIDERS: the credential store, named after this build's identifier, and
             // the native confirmation. Before the chats, which read keys through it.

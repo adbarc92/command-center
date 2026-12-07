@@ -1,6 +1,7 @@
 <script lang="ts">
   // Where a chat is written to. It always takes input, and starts nothing by itself: `onsend` opens
   // the channel where there is none. What is written here stays until it has been sent.
+  import Square from '@lucide/svelte/icons/square';
   import { untrack } from 'svelte';
   import type { ChatChannel } from '../chat.svelte';
   import type { Delivery, PermissionMode } from '../chat-types';
@@ -273,6 +274,18 @@
       />
     {/if}
     <ModeChip mode={channel?.mode ?? startMode} disabled={!channel} onchange={setMode} />
+    {#if busy}
+      <button
+        type="button"
+        class="ui-btn danger stop"
+        data-testid="stop"
+        aria-label="Stop"
+        title="Stop this turn (Esc)"
+        onclick={() => (interrupt(), field?.focus())}
+      >
+        <Square size={12} aria-hidden="true" />Stop
+      </button>
+    {/if}
     {#if queues}
       <button
         type="button"
@@ -400,5 +413,11 @@
   }
   .hint:empty {
     padding: 0;
+  }
+  .stop {
+    flex: none;
+  }
+  .stop :global(svg) {
+    fill: currentColor;
   }
 </style>

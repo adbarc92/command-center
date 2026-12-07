@@ -13,7 +13,10 @@ export const QUERY_METHODS: readonly QueryMethod[] = [
 
 export type OpenCommand = {
   type: 'open'; channelId: string; sessionId: string; resume: boolean; cwd: string;
-  permissionMode: PermissionMode; claudePath: string; env: Record<string, string>; model?: string;
+  permissionMode: PermissionMode; claudePath: string; env: Record<string, string>;
+  /** Inherited environment variables to remove before applying `env`. */
+  removeEnv?: string[];
+  model?: string;
   /** Which agent protocol this channel speaks. Defaults to `'claude'`. */
   adapter?: AdapterKind;
   /** Arguments for adapters that spawn a CLI directly (e.g. `['acp', '--stdio']`). */
@@ -30,6 +33,7 @@ export type HostCommand =
   | { type: 'go' }
   | OpenCommand
   | { type: 'send'; channelId: string; uuid: string; text: string; delivery?: Delivery }
+  | { type: 'cancel'; channelId: string; uuid: string }
   | { type: 'interrupt'; channelId: string }
   | { type: 'setMode'; channelId: string; mode: PermissionMode }
   | { type: 'setModel'; channelId: string; model: string }

@@ -2,6 +2,7 @@
   // One turn: what the operator said, what the agent wrote and did, and what it ended with. An
   // earlier one is a single line until it is opened.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import CopyButton from './CopyButton.svelte';
   import { displayText } from './display';
   import { absoluteTime } from './format';
   import MarkdownBlock from './MarkdownBlock.svelte';
@@ -110,7 +111,10 @@
     {#each items as item (item.key)}
       <svelte:boundary onerror={(err, reset) => view.failed(item.key, err, reset)}>
         {#if item.kind === 'prose'}
-          <div class="prose md" data-testid="prose" data-anchor={item.key}><MarkdownBlock text={item.text} {whenNear} {keepPlace} /></div>
+          <div class="prose-wrap" data-anchor={item.key}>
+            <div class="prose md" data-testid="prose"><MarkdownBlock text={item.text} {whenNear} {keepPlace} /></div>
+            <CopyButton value={item.text} what="message" multiline />
+          </div>
         {:else if item.kind === 'work'}
           <div data-anchor={item.key}><WorkFold {item} {view} going={last && view.working} open={last && turn.ending === null} /></div>
         {:else if item.kind === 'said'}
@@ -224,9 +228,25 @@
     font-size: var(--fs-sm);
     color: var(--fg-subtle);
   }
-  .prose {
+  .prose-wrap {
+    position: relative;
     max-width: var(--measure);
+    min-width: 0;
+  }
+  .prose {
     overflow-wrap: anywhere;
+  }
+  .prose-wrap > :global(.ui-icon-btn) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    opacity: 0;
+    transition: opacity 0.12s;
+    background: var(--read-bg);
+  }
+  .prose-wrap:hover > :global(.ui-icon-btn),
+  .prose-wrap:focus-within > :global(.ui-icon-btn) {
+    opacity: 1;
   }
   .note,
   .quiet,

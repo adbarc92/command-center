@@ -340,9 +340,10 @@
 
   // ── conversations ──────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
-  // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
-  // each stays with the summary it was last seen with, so it reads nothing while out of sight.
-  const TRANSCRIPTS_KEPT = 8;
+  // open folds. They keep their layout (scrolling depends on it), so at most a few hidden ones
+  // stay mounted (in addition to every visible tab in active split groups), and each stays with
+  // the summary it was last seen with, so it reads nothing while out of sight.
+  const HIDDEN_TRANSCRIPTS_KEPT = 3;
   // Those that are dropped open again where they were left.
   const transcriptPlaces = new Map<string, TranscriptPlace>();
   function placeOf(sessionId: string): TranscriptPlace {
@@ -364,8 +365,8 @@
       if (summary && (!t.pty || store!.canConverse(t.key))) open.set(t.key, summary);
     }
     const fronts = [...byTab.keys()].filter((key) => open.has(key) && store!.shownView(key) === 'conversation');
-    recent = recent.filter((key) => !fronts.includes(key) && open.has(key));
-    recent = [...recent, ...fronts].slice(-TRANSCRIPTS_KEPT);
+    const hidden = recent.filter((key) => !fronts.includes(key) && open.has(key)).slice(-HIDDEN_TRANSCRIPTS_KEPT);
+    recent = [...hidden, ...fronts];
     for (const key of [...seenSummary.keys()]) if (!recent.includes(key)) seenSummary.delete(key);
     for (const key of fronts) seenSummary.set(key, open.get(key)!);
     // In an order of their own: moving an element in the page would lose its scroll position.

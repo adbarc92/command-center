@@ -1,5 +1,6 @@
 <script lang="ts">
   // What the agent ended its turn with: the one raised card, and the largest text.
+  import CopyButton from './CopyButton.svelte';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import StateGlyph from './StateGlyph.svelte';
   import { splitSummary, type TalkView } from './talk';
@@ -23,6 +24,9 @@
 </script>
 
 <section class="card" class:last aria-label="Summary" data-testid="summary" data-anchor={summary.key} data-landing={last ? '' : undefined}>
+  <div class="copy-wrap">
+    <CopyButton value={summary.text} what="summary" multiline />
+  </div>
   {#if parts.lead !== null}
     <div class="lead md"><MarkdownBlock text={parts.lead} {whenNear} {keepPlace} /></div>
   {/if}
@@ -41,6 +45,7 @@
 
 <style>
   .card {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 0.75em;
@@ -49,6 +54,22 @@
     border: 1px solid var(--card-border);
     border-radius: var(--card-radius);
     overflow-wrap: anywhere;
+  }
+  .copy-wrap {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-2);
+    opacity: 0;
+    transition: opacity 0.12s;
+    border-radius: var(--radius-sm);
+    background: var(--read-bg);
+  }
+  .card.last .copy-wrap {
+    background: var(--card-bg);
+  }
+  .card:hover .copy-wrap,
+  .card:focus-within .copy-wrap {
+    opacity: 1;
   }
   .card.last {
     background: var(--card-bg);

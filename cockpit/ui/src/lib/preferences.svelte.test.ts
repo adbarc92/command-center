@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Preferences } from './preferences.svelte';
+import { Preferences, sharedPreferences } from './preferences.svelte';
 import { readTerminalTheme } from './sessions/terminal';
 import { memoryConfig } from './sessions/testkit';
 import { theme } from './shell/theme.svelte';
@@ -123,6 +123,24 @@ describe('preferences', () => {
     prefs.setTheme('dark');
     expect(other.theme).toBe('dark');
     expect([prefs.chord('next'), other.chord('next')]).toEqual(['Ctrl+Shift+J', 'Cmd+J']);
+  });
+
+  it('sharedPreferences returns one instance per config store and stays reactive after a caller effect tears down', async () => {
+    const first = await prefsOver();
+    const second = await prefsOver();
+    let a!: Preferences;
+    const stop = $effect.root(() => {
+      a = sharedPreferences(first.store);
+    });
+    const b = sharedPreferences(first.store);
+    const c = sharedPreferences(second.store);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    stop();
+    first.store.update((draft) => {
+      draft.ui = { ...draft.ui, workbench: { theme: 'dark' } };
+    });
+    expect(a.theme).toBe('dark');
   });
 });
 

@@ -25,7 +25,7 @@ export interface MainDeps {
   shutdownMs?: number;
 }
 
-const KNOWN = new Set(['go', 'open', 'send', 'interrupt', 'setMode', 'setModel', 'answer', 'query', 'close']);
+const KNOWN = new Set(['go', 'open', 'send', 'cancel', 'interrupt', 'setMode', 'setModel', 'answer', 'query', 'close']);
 
 const SDK_NAME = '@anthropic-ai/claude-agent-sdk';
 
@@ -108,6 +108,7 @@ export async function main(deps: MainDeps = {}): Promise<void> {
     }
     switch (cmd.type) {
       case 'send': ch.send(cmd.uuid, cmd.text, cmd.delivery); break;
+      case 'cancel': await ch.cancel(cmd.uuid); break;
       case 'interrupt': await ch.interrupt(); break;
       case 'setMode': await ch.setMode(cmd.mode); break;
       case 'setModel': await ch.setModel(cmd.model); break;

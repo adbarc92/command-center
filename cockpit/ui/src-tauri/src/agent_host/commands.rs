@@ -15,7 +15,9 @@ use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
 use crate::providers::{self, KeyStore, RedactedEnv};
 use crate::reach;
 
-const WINDOWS_ONLY: &str = "Chat runs on Windows only for now";
+/// Tauri event name carrying [`super::channels::ChatEnvelope`] payloads to the active page.
+pub const CHAT_EVENT: &str = "chat://event";
+const UNSUPPORTED_PLATFORM: &str = "Chat is not supported on this platform";
 /// How long quitting waits for the helper to close its chats.
 pub const QUIT_GRACE: Duration = Duration::from_millis(2500);
 const CHANNEL_ID_MAX_CHARS: usize = 128;
@@ -86,16 +88,19 @@ pub fn plan_open(
 
     let program = find_claude(profile, &dir)?;
     let keyed = providers::is_keyed(profile);
-    let env = if keyed {
-        providers::keyed_chat_env_here(profile, keys)?
+    let (env, remove_env) = if keyed {
+        providers::keyed_chat_secrets_here(profile, keys)?
     } else {
-        profile
-            .env
-            .iter()
-            .flatten()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<std::collections::BTreeMap<_, _>>()
-            .into()
+        (
+            profile
+                .env
+                .iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into(),
+            Vec::new(),
+        )
     };
     let chosen_model = model
         .map(|m| m.trim().to_owned())
@@ -110,6 +115,7 @@ pub fn plan_open(
         permission_mode,
         claude_path: program.to_string_lossy().into_owned(),
         env,
+        remove_env,
         profile_id,
         keyed,
         adapter,
@@ -152,14 +158,15 @@ fn acp_profile_model(profile: &LaunchProfile) -> Result<Option<String>, String> 
     Ok(default_model)
 }
 
-/// MODEL PROVIDERS: a keyed chat's `claude` and environment, from the saved profile now.
+/// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, from the saved profile
+/// now.
 pub fn plan_keyed_reopen(
     config: &AppConfig,
     profile_id: &str,
     cwd: &str,
     find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
     keys: &dyn KeyStore,
-) -> Result<(String, RedactedEnv), String> {
+) -> Result<(String, RedactedEnv, Vec<String>), String> {
     let profile = config
         .profiles
         .iter()
@@ -173,8 +180,8 @@ pub fn plan_keyed_reopen(
     }
     chat_args(profile)?;
     let claude = find_claude(profile, &check_cwd(cwd)?)?;
-    let env = providers::keyed_chat_env_here(profile, keys)?;
-    Ok((claude.to_string_lossy().into_owned(), env))
+    let (env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
+    Ok((claude.to_string_lossy().into_owned(), env, remove_env))
 }
 
 /// [`plan_open`], then open it.
@@ -307,8 +314,9 @@ pub fn follow_cmd_shim(shim: &Path) -> Option<PathBuf> {
     target.is_file().then_some(target)
 }
 
-/// The app's chats: nothing runs until the first one opens. Events go to the UI as
-/// `chat://event`; the helper's log is `agent-host.log` in the app's log folder.
+/// The app's chats: nothing runs until the first one opens. Events go to the active page as
+/// `chat://event` (respecting WebView2 page recovery isolation); the helper's log is
+/// `agent-host.log` in the app's log folder.
 pub fn manage(app: &AppHandle) -> Arc<Channels> {
     let log_dir = app
         .path()
@@ -319,9 +327,12 @@ pub fn manage(app: &AppHandle) -> Arc<Channels> {
     let chats = Channels::new(
         super::helper_spawner(helper_dir, log_dir.join("agent-host.log"), None),
         Box::new(move |envelope| {
-            let _ = emitter.emit("chat://event", envelope);
+            let _ = emitter.emit_to(crate::recovery::page(&emitter), CHAT_EVENT, &envelope);
         }),
     );
+    if let Some(bus) = app.try_state::<Arc<crate::runtime_bus::RuntimeBus>>() {
+        chats.set_bus(Arc::clone(bus.inner()));
+    }
     let reopener = app.clone();
     chats.set_keyed_reopen(Box::new(move |profile_id, cwd| {
         let store = reopener.state::<ConfigStore>();
@@ -347,8 +358,8 @@ pub async fn chat_open(
     permission_mode: PermissionMode,
     model: Option<String>,
 ) -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err(WINDOWS_ONLY.into());
+    if !cfg!(any(windows, unix)) {
+        return Err(UNSUPPORTED_PLATFORM.into());
     }
     let config = config::load(&app, &store)?;
     let chats = Arc::clone(chats.inner());
@@ -396,6 +407,19 @@ pub async fn chat_send(
     tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text, delivery))
         .await
         .map_err(|e| format!("could not send: {e}"))?
+}
+
+/// `chat_cancel {channelId, uuid}` — cancel a single unread queued or steering message.
+#[tauri::command]
+pub async fn chat_cancel(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    uuid: String,
+) -> Result<(), String> {
+    let chats = Arc::clone(chats.inner());
+    tauri::async_runtime::spawn_blocking(move || chats.cancel(&channel_id, &uuid))
+        .await
+        .map_err(|e| format!("could not cancel message: {e}"))?
 }
 
 /// `chat_interrupt {channelId}`
@@ -602,6 +626,7 @@ mod tests {
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/tools/claude.exe".into(),
                 env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]).into(),
+                remove_env: Vec::new(),
                 profile_id: "claude".into(),
                 keyed: false,
                 adapter: AdapterKind::Claude,
@@ -680,7 +705,8 @@ mod tests {
         );
         assert_eq!(planned.env.get(SCRUB), Some("1"));
         assert!(!format!("{planned:?}").contains(CANARY));
-        let (path, env) = plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap();
+        let (path, env, _remove_env) =
+            plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap();
         assert_eq!(path, "C:/tools/claude.exe");
         assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
 

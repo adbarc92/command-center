@@ -55,6 +55,23 @@ interface Open {
   answered: boolean;
 }
 
+/** Diagnostic counts reported to `onGroupTurns` when a hook is registered. */
+export interface GroupTurnsMetrics {
+  /** Number of entries scanned in this call (excluding cached settled turns). */
+  entriesProcessed: number;
+  /** Total entries across settled, live, and partial inputs. */
+  totalEntries: number;
+  /** True when a cached settled prefix was reused. */
+  usedCache: boolean;
+}
+
+let metricsHook: ((metrics: GroupTurnsMetrics) => void) | null = null;
+
+/** Test/diagnostic hook notified whenever turns are grouped. Pass null to clear. */
+export function onGroupTurns(hook: ((metrics: GroupTurnsMetrics) => void) | null): void {
+  metricsHook = hook;
+}
+
 /** Stands for entries that were not read, between two that were. Known by itself, and not by what is in it. */
 export const GAP: TranscriptEntry = Object.freeze({ uuid: '', timestampMs: null, role: 'system', model: null, blocks: [] }) as TranscriptEntry;
 
@@ -66,20 +83,39 @@ const MAX_QUESTIONS = 10;
 const MAX_CHOICES = 10;
 /** The last moment that a date can hold. */
 const MAX_DATE_MS = 8.64e15;
+const EMPTY_ENTRIES: readonly TranscriptEntry[] = [];
+const EMPTY_AGENTS: readonly SessionAgent[] = [];
 
-/** One pass over the entries, oldest first. `live`: some process runs the session, or may. */
-export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly SessionAgent[] = [], live = true): Turn[] {
+interface RunOptions {
+  agentIdOf: (notice: string) => string | null;
+  hasEarlier: boolean;
+  baseSeen?: (uuid: string) => number;
+}
+
+interface RunResult {
+  opened: Open[];
+  turnStarts: number[];
+  calls: Map<string, Called[]>;
+  seen: Map<string, number>;
+  parted: boolean;
+  sawGap: boolean;
+}
+
+function runEntries(entries: readonly unknown[], { agentIdOf, hasEarlier, baseSeen }: RunOptions): RunResult {
   const opened: Open[] = [];
-  const agentIdOf = agentFinder(agents);
+  const turnStarts: number[] = [];
   /** Calls by id, the newest last. An id may be there more than once. */
   const calls = new Map<string, Called[]>();
   const seen = new Map<string, number>();
   /** What comes next does not adjoin what there is. */
   let parted = false;
+  let sawGap = false;
 
-  for (const raw of listOf(entries)) {
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+    const raw = entries[entryIndex];
     if (raw === GAP) {
       parted = opened.length > 0;
+      sawGap = true;
       calls.clear();
       continue;
     }
@@ -88,17 +124,19 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
     // Uuids may repeat or be missing, so each is numbered among its equals. The uuid comes last, so that
     // nothing in it can make one key look like another.
     const uuid = stringOf(entry.uuid).slice(0, MAX_KEY_ID);
-    const count = seen.get(uuid) ?? 0;
-    seen.set(uuid, count + 1);
+    const local = seen.get(uuid) ?? 0;
+    const count = (baseSeen ? baseSeen(uuid) : 0) + local;
+    seen.set(uuid, local + 1);
     const key = (part: number | 'turn') => `${count}:${part}:${uuid}`;
 
     const start = (said: Turn['said']): Open => {
       // Where the first one begins changes from read to read, and it is the same turn all the same.
-      const first = said === null && opened.length === 0;
+      const first = said === null && !hasEarlier && opened.length === 0;
       const turn: Turn = { key: first ? 'cut' : key('turn'), said, items: [], ending: null, summary: null, startCut: said === null };
       const open: Open = { turn, work: null, withId: { list: [], at: 0 }, withoutId: { list: [], at: 0 }, closing: [], answered: false };
       if (parted) opened.at(-1)!.turn.items.push({ kind: 'note', key: `gap:${turn.key}`, text: 'What came after this is not shown', agentId: null });
       parted = false;
+      turnStarts.push(entryIndex);
       opened.push(open);
       return open;
     };
@@ -180,7 +218,7 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
         const text = typedOf(words);
         if (!text) break;
         // A skill or a prompt of the operator's own: nothing else begins the turn.
-        if (opened.length === 0) start({ key: key(0), text, atMs: timeOf(entry.timestampMs) });
+        if (!hasEarlier && opened.length === 0) start({ key: key(0), text, atMs: timeOf(entry.timestampMs) });
         else show({ kind: 'said', key: key(0), text });
         break;
       }
@@ -196,9 +234,334 @@ export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly
     }
   }
 
+  return { opened, turnStarts, calls, seen, parted, sawGap };
+}
+
+function closeOpened(opened: readonly Open[], live: boolean): Turn[] {
   // How far the agent has got: what is before that, it has gone on past.
   const answered = opened.findLastIndex((open) => open.answered);
   return opened.map((open, i) => close(open, i < answered || (!live && i < opened.length - 1)));
+}
+
+/** One pass over the entries, oldest first. `live`: some process runs the session, or may. */
+export function groupTurns(entries: readonly TranscriptEntry[], agents: readonly SessionAgent[] = [], live = true): Turn[] {
+  const list = listOf(entries);
+  const { opened } = runEntries(list, { agentIdOf: agentFinder(agents), hasEarlier: false });
+  metricsHook?.({ entriesProcessed: list.length, totalEntries: list.length, usedCache: false });
+  return closeOpened(opened, live);
+}
+
+/** Memoized prefix state so streaming partials/live updates only regroup from the open tail turn. */
+interface SettledPrefix {
+  readonly allTurns: readonly Turn[];
+  readonly frozenTurns: readonly Turn[];
+  /** Entries of `settled` from the open tail turn boundary onward. */
+  readonly tailEntries: readonly unknown[];
+  readonly lastEnded: boolean;
+  readonly allSafeToFreeze: boolean;
+  readonly openCallIdsInFrozen: ReadonlySet<string>;
+  readonly openCallIdsInAll: ReadonlySet<string>;
+  readonly seenAtTail: (uuid: string) => number;
+  readonly seenAtEnd: (uuid: string) => number;
+}
+
+interface PrefixCacheEntry {
+  agents: readonly SessionAgent[];
+  live: boolean;
+  prefix: SettledPrefix;
+  lastLive?: {
+    entries: readonly TranscriptEntry[];
+    prefix: SettledPrefix | null;
+  };
+}
+
+const prefixCache = new WeakMap<readonly TranscriptEntry[], PrefixCacheEntry>();
+
+function sameAgents(a: readonly SessionAgent[], b: readonly SessionAgent[]): boolean {
+  return a === b || (a.length === 0 && b.length === 0);
+}
+
+function hasPending(open: Open): boolean {
+  for (const item of open.turn.items) {
+    if (item.kind !== 'work') continue;
+    if (item.calls.some(({ result }) => result === null)) return true;
+  }
+  return false;
+}
+
+/** True when `raw` starts a brand-new turn without touching or reading the previous turn. */
+function strictlyStartsNewTurn(raw: unknown, lastEnded: boolean): boolean {
+  if (raw === GAP) return false;
+  const entry = fieldsOf(raw);
+  if (entry.role === 'assistant') return false;
+  const blocks = listOf(entry.blocks).map(fieldsOf);
+  let hasText = false;
+  for (const block of blocks) {
+    if (block.kind === 'tool_result') return false;
+    if (block.kind === 'text' && stringOf(block.text).trim()) hasText = true;
+  }
+  if (entry.userKind === 'operator') return true;
+  if (entry.userKind === 'queued') return lastEnded && hasText;
+  return false;
+}
+
+function hasMatchingToolResult(entries: readonly unknown[], openIds: ReadonlySet<string>): boolean {
+  if (openIds.size === 0) return false;
+  for (const raw of entries) {
+    if (raw === GAP) break;
+    const entry = fieldsOf(raw);
+    if (entry.role === 'assistant') continue;
+    for (const block of listOf(entry.blocks)) {
+      const b = fieldsOf(block);
+      if (b.kind !== 'tool_result') continue;
+      const id = idOf(b.toolUseId);
+      if (id !== null && openIds.has(id)) return true;
+    }
+  }
+  return false;
+}
+
+function makePrefix(
+  keptFrozen: readonly Turn[],
+  baseOpenIds: ReadonlySet<string>,
+  baseSeen: ((uuid: string) => number) | undefined,
+  entries: readonly unknown[],
+  agents: readonly SessionAgent[],
+  live: boolean,
+): SettledPrefix {
+  const result = runEntries(entries, {
+    agentIdOf: agentFinder(agents),
+    hasEarlier: keptFrozen.length > 0,
+    baseSeen,
+  });
+  const { opened, turnStarts, calls, seen, parted, sawGap } = result;
+  const count = opened.length;
+  const answered = opened.findLastIndex((open) => open.answered);
+
+  // Freeze every turn before the last one, backing off if a turn with pending calls and
+  // ending === 'finished' could still flip to `past = true` when a later turn gets an answer.
+  let freezeCount = Math.max(0, count - 1);
+  if (live) {
+    for (let k = freezeCount - 1; k >= 0; k--) {
+      if (k < answered) break;
+      if (opened[k].turn.ending === 'finished' && hasPending(opened[k])) freezeCount = k;
+    }
+  }
+
+  const lastOpen = count > 0 ? opened[count - 1] : null;
+  const lastEnded = lastOpen !== null && lastOpen.turn.ending !== null;
+  let allSafeToFreeze = !parted && count > 0;
+  if (allSafeToFreeze) {
+    for (let k = freezeCount; k < count; k++) {
+      if (opened[k].turn.ending === 'finished' && hasPending(opened[k])) {
+        if (!live ? k === count - 1 : k >= answered) {
+          allSafeToFreeze = false;
+          break;
+        }
+      }
+    }
+  }
+
+  const tailFrom = freezeCount < count ? turnStarts[freezeCount] : entries.length;
+  const tailEntries = tailFrom === 0 ? entries : entries.slice(tailFrom);
+  const tailUuidCounts = new Map<string, number>();
+  for (let i = tailFrom; i < entries.length; i++) {
+    const raw = entries[i];
+    if (raw === GAP) continue;
+    const uuid = stringOf(fieldsOf(raw).uuid).slice(0, MAX_KEY_ID);
+    tailUuidCounts.set(uuid, (tailUuidCounts.get(uuid) ?? 0) + 1);
+  }
+
+  const openCallIdsInFrozen = new Set<string>(sawGap ? [] : baseOpenIds);
+  const openCallIdsInAll = new Set<string>(sawGap ? [] : baseOpenIds);
+  const activeUnanswered = new Set<Called>();
+  for (const [id, list] of calls) {
+    for (const called of list) {
+      if (called.call.result !== null) continue;
+      openCallIdsInAll.add(id);
+      activeUnanswered.add(called);
+    }
+  }
+  if (activeUnanswered.size > 0) {
+    for (let t = 0; t < freezeCount; t++) {
+      for (const called of opened[t].withId.list) {
+        if (called.call.id !== null && activeUnanswered.has(called)) openCallIdsInFrozen.add(called.call.id);
+      }
+    }
+  }
+
+  const localTurns = closeOpened(opened, live);
+  const allTurns = keptFrozen.length > 0 ? [...keptFrozen, ...localTurns] : localTurns;
+  const frozenTurns =
+    freezeCount === 0
+      ? keptFrozen
+      : keptFrozen.length > 0
+        ? [...keptFrozen, ...localTurns.slice(0, freezeCount)]
+        : localTurns.slice(0, freezeCount);
+
+  const seenAtEnd = (uuid: string): number => (baseSeen ? baseSeen(uuid) : 0) + (seen.get(uuid) ?? 0);
+  const seenAtTail = (uuid: string): number => seenAtEnd(uuid) - (tailUuidCounts.get(uuid) ?? 0);
+
+  return {
+    allTurns,
+    frozenTurns,
+    tailEntries,
+    lastEnded,
+    allSafeToFreeze,
+    openCallIdsInFrozen,
+    openCallIdsInAll,
+    seenAtTail,
+    seenAtEnd,
+  };
+}
+
+function getOrBuildPrefix(
+  entries: readonly TranscriptEntry[],
+  agents: readonly SessionAgent[],
+  live: boolean,
+): { entry: PrefixCacheEntry; hit: boolean } {
+  const cached = prefixCache.get(entries);
+  if (cached && cached.live === live && sameAgents(cached.agents, agents)) {
+    return { entry: cached, hit: true };
+  }
+  const prefix = makePrefix([], new Set(), undefined, entries, agents, live);
+  const entry: PrefixCacheEntry = { agents, live, prefix };
+  prefixCache.set(entries, entry);
+  return { entry, hit: false };
+}
+
+function extendPrefix(
+  base: SettledPrefix,
+  extra: readonly unknown[],
+  agents: readonly SessionAgent[],
+  live: boolean,
+): { prefix: SettledPrefix; entriesProcessed: number } | null {
+  const useAll = base.allSafeToFreeze && extra.length > 0 && strictlyStartsNewTurn(extra[0], base.lastEnded);
+  const openIds = useAll ? base.openCallIdsInAll : base.openCallIdsInFrozen;
+  if (hasMatchingToolResult(extra, openIds)) return null;
+  const keptFrozen = useAll ? base.allTurns : base.frozenTurns;
+  const baseSeen = useAll ? base.seenAtEnd : base.seenAtTail;
+  const replay = useAll ? extra : base.tailEntries.length === 0 ? extra : [...base.tailEntries, ...extra];
+  const prefix = makePrefix(keptFrozen, openIds, baseSeen, replay, agents, live);
+  return { prefix, entriesProcessed: replay.length };
+}
+
+function replayTail(
+  base: SettledPrefix,
+  tail: readonly unknown[],
+  agents: readonly SessionAgent[],
+  live: boolean,
+): { turns: Turn[]; entriesProcessed: number } | null {
+  if (tail.length === 0) return { turns: base.allTurns.slice(), entriesProcessed: 0 };
+  const useAll = base.allSafeToFreeze && strictlyStartsNewTurn(tail[0], base.lastEnded);
+  const openIds = useAll ? base.openCallIdsInAll : base.openCallIdsInFrozen;
+  if (hasMatchingToolResult(tail, openIds)) return null;
+  const keptFrozen = useAll ? base.allTurns : base.frozenTurns;
+  const baseSeen = useAll ? base.seenAtEnd : base.seenAtTail;
+  const replay = useAll ? tail : base.tailEntries.length === 0 ? tail : [...base.tailEntries, ...tail];
+  const { opened } = runEntries(replay, {
+    agentIdOf: agentFinder(agents),
+    hasEarlier: keptFrozen.length > 0,
+    baseSeen,
+  });
+  const tailTurns = closeOpened(opened, live);
+  const turns = keptFrozen.length > 0 ? [...keptFrozen, ...tailTurns] : tailTurns;
+  return { turns, entriesProcessed: replay.length };
+}
+
+/**
+ * Groups `settledEntries`, `liveEntries`, and `partials` identically to
+ * `groupTurns([...settledEntries, ...liveEntries, ...partials], agents, live)`,
+ * caching the settled turns before the open tail so streaming updates process only the open turn.
+ */
+export function groupTurnsWithTail(
+  settledEntries: readonly TranscriptEntry[],
+  liveEntries: readonly TranscriptEntry[] = EMPTY_ENTRIES,
+  partials: readonly TranscriptEntry[] = EMPTY_ENTRIES,
+  agents: readonly SessionAgent[] = EMPTY_AGENTS,
+  live = true,
+): Turn[] {
+  const settled = Array.isArray(settledEntries) ? settledEntries : EMPTY_ENTRIES;
+  const liveList = Array.isArray(liveEntries) ? liveEntries : EMPTY_ENTRIES;
+  const partialList = Array.isArray(partials) ? partials : EMPTY_ENTRIES;
+  const agentList = Array.isArray(agents) ? agents : EMPTY_AGENTS;
+  const totalEntries = settled.length + liveList.length + partialList.length;
+
+  if (settled.length === 0) {
+    if (liveList.length === 0) {
+      return groupTurns(partialList, agentList, live);
+    }
+    const { entry, hit } = getOrBuildPrefix(liveList, agentList, live);
+    if (partialList.length === 0) {
+      metricsHook?.({ entriesProcessed: hit ? 0 : liveList.length, totalEntries, usedCache: hit });
+      return entry.prefix.allTurns.slice();
+    }
+    const replayed = replayTail(entry.prefix, partialList, agentList, live);
+    if (!replayed) return groupTurns([...liveList, ...partialList], agentList, live);
+    metricsHook?.({
+      entriesProcessed: (hit ? 0 : liveList.length) + replayed.entriesProcessed,
+      totalEntries,
+      usedCache: hit,
+    });
+    return replayed.turns;
+  }
+
+  const { entry: settledCache, hit: settledHit } = getOrBuildPrefix(settled, agentList, live);
+  const settledCost = settledHit ? 0 : settled.length;
+
+  if (liveList.length === 0) {
+    if (partialList.length === 0) {
+      metricsHook?.({ entriesProcessed: settledCost, totalEntries, usedCache: settledHit });
+      return settledCache.prefix.allTurns.slice();
+    }
+    const replayed = replayTail(settledCache.prefix, partialList, agentList, live);
+    if (!replayed) return groupTurns([...settled, ...partialList], agentList, live);
+    metricsHook?.({
+      entriesProcessed: settledCost + replayed.entriesProcessed,
+      totalEntries,
+      usedCache: settledHit,
+    });
+    return replayed.turns;
+  }
+
+  // Both settledEntries and liveEntries are non-empty: reuse a cached prefix over
+  // [settledEntries, liveEntries] when liveEntries is stable while partials stream.
+  let livePrefix: SettledPrefix | null;
+  let extendCost = 0;
+  let usedCache = settledHit;
+
+  if (settledCache.lastLive && settledCache.lastLive.entries === liveList) {
+    livePrefix = settledCache.lastLive.prefix;
+    usedCache = true;
+  } else {
+    const extended = extendPrefix(settledCache.prefix, liveList, agentList, live);
+    if (extended) {
+      livePrefix = extended.prefix;
+      extendCost = extended.entriesProcessed;
+      settledCache.lastLive = { entries: liveList, prefix: livePrefix };
+    } else {
+      livePrefix = null;
+      settledCache.lastLive = { entries: liveList, prefix: null };
+    }
+  }
+
+  if (!livePrefix) {
+    return groupTurns([...settled, ...liveList, ...partialList], agentList, live);
+  }
+
+  if (partialList.length === 0) {
+    metricsHook?.({ entriesProcessed: settledCost + extendCost, totalEntries, usedCache });
+    return livePrefix.allTurns.slice();
+  }
+
+  const replayed = replayTail(livePrefix, partialList, agentList, live);
+  if (!replayed) return groupTurns([...settled, ...liveList, ...partialList], agentList, live);
+  metricsHook?.({
+    entriesProcessed: settledCost + extendCost + replayed.entriesProcessed,
+    totalEntries,
+    usedCache,
+  });
+  return replayed.turns;
 }
 
 function end(open: Open, ending: Ending, prose: Prose[] = []) {

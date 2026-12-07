@@ -41,7 +41,7 @@
 
 import { appConfig } from '../config.svelte';
 import { modelFromProfile } from '../model-catalog';
-import { Preferences } from '../preferences.svelte';
+import { Preferences, sharedPreferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
 import { keyedStart } from '../providers';
 import type { SessionsApi } from './api';
@@ -117,6 +117,9 @@ import type {
   Workspace,
 } from './types';
 import { advance, nextTarget, renameOrigin, type Place, type Walk } from './walk';
+import { UI_PERSIST_DELAY_MS, UiPersistence, type SessionView, type SessionsUiState } from './ui-persistence';
+
+export type { SessionView } from './ui-persistence';
 
 interface StartOptions {
   cwd: string;
@@ -200,23 +203,8 @@ export interface SessionsStoreOptions {
   newId?: () => string;
   /** Chats run on Windows only. Defaults to what the browser says it runs on. */
   windows?: boolean;
-}
-
-/** What this view keeps under `config.ui.sessions`. */
-interface SessionsUiState {
-  sidebarWidth: number;
-  explorerOpen: boolean;
-  /** Folders, by project key. */
-  collapsed: string[];
-  collapsedSections: string[];
-  /** When each session was archived. */
-  archived: Record<string, number>;
-  /** What was chosen by hand to be shown of each session. */
-  views: Record<string, SessionView>;
-  layout: Layout;
-  /** What is in `layout`, as versions without groups read it. */
-  openTabs: string[];
-  selectedTab: string | null;
+  /** Debounce window for transient UI persistence; defaults to 500ms on appConfig, 0 in tests. */
+  persistDelayMs?: number;
 }
 
 /** `parsed`, when given, is to be called once these bytes have been processed. */
@@ -400,9 +388,6 @@ export interface ChangesTarget {
 
 const NOT_AGREED = 'This folder is on another computer, and connecting to it was not allowed.';
 
-/** What a session with a terminal here shows of itself. */
-export type SessionView = 'conversation' | 'terminal';
-
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
 
@@ -494,6 +479,7 @@ export class SessionsStore {
   readonly prefs: Preferences;
   #clock: Clock;
   #config: ConfigPort;
+  #uiPersistence: UiPersistence;
   #newId: () => string;
 
   /** Every session the scans have returned, in no particular order. */
@@ -616,6 +602,8 @@ export class SessionsStore {
   readonly #windows: boolean;
   /** Sessions shown as chats, by session id. */
   #chatHosts = $state.raw<ReadonlyMap<string, ChatHost>>(new Map());
+  /** O(1) index from active chat channelId to sessionId. */
+  #channelToSession = new Map<string, string>();
   /** Model overrides chosen for past chat sessions before their channel opens, by session id. */
   #pendingModels = $state.raw<ReadonlyMap<string, string>>(new Map());
   /** Sessions whose chat could not be opened, and why. They are terminals until the app restarts. */
@@ -630,7 +618,9 @@ export class SessionsStore {
     this.#config = options.config ?? appConfig;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#windows = options.windows ?? (typeof navigator !== 'undefined' && /\bWindows\b/.test(navigator.userAgent));
-    this.prefs = new Preferences(this.#config);
+    this.prefs = this.#config === appConfig ? sharedPreferences(this.#config) : new Preferences(this.#config);
+    const persistDelayMs = options.persistDelayMs ?? (this.#config === appConfig ? UI_PERSIST_DELAY_MS : 0);
+    this.#uiPersistence = new UiPersistence(this.#config, persistDelayMs);
     this.now = this.#clock.now();
     this.dataNow = this.now;
   }
@@ -1293,11 +1283,13 @@ export class SessionsStore {
 
   stop(): void {
     this.#stopped = true;
+    this.#uiPersistence.stop();
     if (this.#pollHandle !== null) this.#clock.clearInterval(this.#pollHandle);
     if (this.#tickHandle !== null) this.#clock.clearInterval(this.#tickHandle);
     this.#pollHandle = this.#tickHandle = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
+    for (const chat of this.#chatHosts.values()) chat.channel?.detach();
     for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts, ...this.#switchPrompts]) prompt.answer(false);
   }
 
@@ -2013,7 +2005,10 @@ export class SessionsStore {
       if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
     }
-    if (this.#stopped) throw new Error(CLOSING);
+    if (this.#stopped) {
+      channel.detach();
+      throw new Error(CLOSING);
+    }
     const now = this.#clock.now();
     this.#setChat(sessionId, { channel, cwd, profileId: profile.id, model: chosenModel ?? null, fresh: false, startedAtMs: now, statusSinceMs: now });
     if (this.#pendingModels.has(sessionId)) {
@@ -2106,11 +2101,17 @@ export class SessionsStore {
   }
 
   #setChat(sessionId: string, chat: ChatHost): void {
+    const prev = this.#chatHosts.get(sessionId)?.channel?.channelId;
+    const next = chat.channel?.channelId;
+    if (prev && prev !== next) this.#channelToSession.delete(prev);
+    if (next) this.#channelToSession.set(next, sessionId);
     this.#chatHosts = new Map([...this.#chatHosts, [sessionId, chat]]);
   }
 
   #dropChat(sessionId: string): void {
-    if (!this.#chatHosts.has(sessionId)) return;
+    const existing = this.#chatHosts.get(sessionId);
+    if (!existing) return;
+    if (existing.channel) this.#channelToSession.delete(existing.channel.channelId);
     const hosts = new Map(this.#chatHosts);
     hosts.delete(sessionId);
     this.#chatHosts = hosts;
@@ -2118,11 +2119,16 @@ export class SessionsStore {
 
   /** What the store follows of a chat's events: since when its status is, and the session it is on. */
   #onChat({ channelId, event }: ChatEnvelope): void {
-    const found = [...this.#chatHosts].find(([, chat]) => chat.channel?.channelId === channelId);
-    if (!found) return;
-    const [sessionId, chat] = found;
-    if (event.type === 'status') this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
-    if (event.type !== 'sessionChanged' || event.sessionId === sessionId) return;
+    if (event.type !== 'status' && event.type !== 'sessionChanged') return;
+    const sessionId = this.#channelToSession.get(channelId);
+    if (!sessionId) return;
+    const chat = this.#chatHosts.get(sessionId);
+    if (!chat) return;
+    if (event.type === 'status') {
+      this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
+      return;
+    }
+    if (event.sessionId === sessionId) return;
     // After /clear the chat goes on in a new session; its tab goes with it. The one it left ended
     // here now: what was written to it before does not make it seem to run in another window.
     this.#endedAt = new Map(this.#endedAt).set(sessionId, this.#clock.now());
@@ -2139,6 +2145,10 @@ export class SessionsStore {
         if (this.#chatHosts.has(sessionId)) continue;
         const channel = new ChatChannel(this.api, sessionId, channelId);
         await channel.attach();
+        if (this.#stopped) {
+          channel.detach();
+          return;
+        }
         const now = this.#clock.now();
         this.#setChat(sessionId, { channel, cwd: '', profileId, fresh: false, startedAtMs: now, statusSinceMs: now });
       }
@@ -2866,6 +2876,7 @@ export class SessionsStore {
   // ── persistence ────────────────────────────────────────────────────────────
 
   #restoreUi(): void {
+    this.#uiPersistence.cancel();
     const saved = (this.#config.value.ui?.sessions ?? {}) as Partial<Record<keyof SessionsUiState, unknown>>;
     // A reload can come before the last change was saved. The tabs then still are as remembered.
     const remembered = this.#restored ? null : this.#remembered;
@@ -2920,9 +2931,7 @@ export class SessionsStore {
       openTabs: this.tabs,
       selectedTab: this.selectedTab,
     };
-    this.#config.update((draft) => {
-      draft.ui = { ...draft.ui, sessions: ui };
-    });
+    this.#uiPersistence.save(ui);
     this.#remember();
   }
 
