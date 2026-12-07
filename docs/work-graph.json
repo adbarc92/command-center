@@ -721,6 +721,16 @@
           "on": "O10",
           "hard": false,
           "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "O9c",
+          "hard": false,
+          "why": "came after O9b; O9c finishes O9b; shares app files"
         }
       ],
       "writes": [
@@ -1734,7 +1744,7 @@
       "title": "Model providers: build the settings",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "G-O9",
@@ -1772,6 +1782,47 @@
       "undo": "wide",
       "size": "M",
       "branch": "feat/o9b-providers"
+    },
+    {
+      "id": "O9c",
+      "title": "Model providers: the O9b review follow-ups",
+      "kind": "task",
+      "source": "ROADMAP.md#O9",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O9b",
+          "hard": true,
+          "why": "extends what O9b built"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/agent-host/"
+      ],
+      "done_when": "The chat path removes inherited provider variables instead of sending them empty; a canary test proves no key reaches agent-host.log, the debug log or Tauri events; a real agent ran against a stub provider on a hidden desktop",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the canary test",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "From the O9b review (#153): the folder-settings warning comes after start and does not cover HTTPS_PROXY or NODE_OPTIONS (as spec question 5 accepted); decide whether to widen it."
+      ]
     },
     {
       "id": "O10-q",
@@ -1837,6 +1888,16 @@
           "on": "N1",
           "hard": false,
           "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "O9c",
+          "hard": false,
+          "why": "came after O9b; O9c finishes O9b; shares app files"
         }
       ],
       "writes": [

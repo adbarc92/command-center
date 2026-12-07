@@ -10,7 +10,6 @@ _No agent-ready tasks._
 
 - **O4b** Session daemon: build it `feat/o4b-sessiond`
 - **R1** Remote Control: the listener, pairing and sign-in `feat/r1-remote-listener`
-- **O9b** Model providers: build the settings `feat/o9b-providers`
 
 ## Owner queue
 
@@ -31,7 +30,7 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13d, O14-q, O18, O20, N1, C7b, O4b, R1, O8b, O9b, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q
+- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13d, O14-q, O18, O20, N1, C7b, O4b, R1, O8b, O9c, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q
 - Wave 2: O2c, O2e, O14b, O17b, O22, O6b, R2, S3, S6B, HB-pub, Certs, History
 - Wave 3: O21, R3, R4, HB-inst, G-release, P-gc
 - Wave 4: R-build, P-release
@@ -73,7 +72,7 @@ flowchart LR
   R4["R4: Remote Control: push"]:::blocked
   R_build{{"R-build: Remote Control: the owner's smoke from a phone"}}:::blocked
   O8b["O8b: Benchmark runner that asks before spending"]:::blocked
-  O9b["O9b: Model providers: build the settings"]:::doing
+  O9c["O9c: Model providers: the O9b review follow-ups"]:::blocked
   O10["O10: Build the chosen session hooks into the system"]:::blocked
   S3_conn["S3-conn: claude.ai connector reliably available"]:::ready
   S3["S3: Context offload Tier 2: project knowledge synced from the repo"]:::blocked
@@ -97,6 +96,7 @@ flowchart LR
   O11a["O11a: Graph view: parser and node-state rules for docs/work-graph.json"]:::done
   O11c["O11c: Graph view: selecting a node opens its session in the conversation"]:::done
   O13c["O13c: Steering: build it in the chat view"]:::done
+  O9b["O9b: Model providers: build the settings"]:::done
   O14a["O14a: Project mode pilot: run log and morning packet"]:::done
   O17a["O17a: Spawn sessions into new tabs: design"]:::done
   O12["O12: Chat view through adapters (Windows)"]:::done
@@ -110,8 +110,6 @@ flowchart LR
   R_probe["R-probe: Remote Control: the spec's probes an agent can run"]:::done
   O8_q{{"O8-q: Metrics and benchmarks: settle the questions they answer"}}:::done
   O8a["O8a: Metrics view over saved transcripts"]:::done
-  G_O9{{"G-O9: Owner's go-ahead for provider key handling"}}:::done
-  O9a["O9a: Model providers: design settings and key storage"]:::done
   O10_q{{"O10-q: Session hooks: choose which to build in"}}:::done
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
@@ -139,6 +137,8 @@ flowchart LR
   O9b -.-> O13d
   O8b -.-> O13d
   O10 -.-> O13d
+  O2b -.-> O13d
+  O9c -.-> O13d
   O14_q --> O14b
   O11c --> O14b
   O14a -.-> O14b
@@ -196,11 +196,10 @@ flowchart LR
   O2b -.-> O8b
   O6b -.-> O8b
   N1 -.-> O8b
-  G_O9 --> O9b
-  O9a --> O9b
-  O2b -.-> O9b
-  O8b -.-> O9b
-  N1 -.-> O9b
+  O9b --> O9c
+  O2b -.-> O9c
+  O8b -.-> O9c
+  N1 -.-> O9c
   O10_q --> O10
   O2b -.-> O10
   O9b -.-> O10
@@ -210,6 +209,8 @@ flowchart LR
   R4 -.-> O10
   O21 -.-> O10
   N1 -.-> O10
+  O8b -.-> O10
+  O9c -.-> O10
   S3_conn --> S3
   G_S3 --> S3
   S6B_ext --> S6B
@@ -237,6 +238,9 @@ flowchart LR
   C8 -.-> P_rename
   O7 -.-> C8
   O21 -.-> O13c
+  O2b -.-> O9b
+  O8b -.-> O9b
+  N1 -.-> O9b
   O11c -.-> O14a
   O2b -.-> C7a
   O4a --> G_O4
@@ -253,8 +257,6 @@ flowchart LR
   O8_q --> O8a
   O2b -.-> O8a
   O6b -.-> O8a
-  O9a --> G_O9
-  O6a -.-> O9a
   classDef done fill:#d9f2d9,stroke:#3a7d3a
   classDef ready fill:#dbe9ff,stroke:#2f5fb3
   classDef doing fill:#fff1c2,stroke:#a07800
@@ -520,6 +522,8 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O9b (soft): a follow-up: it waits in the app-file queue rather than hold these
   - O8b (soft): a follow-up: it waits in the app-file queue rather than hold these
   - O10 (soft): a follow-up: it waits in the app-file queue rather than hold these
+  - O2b (soft): K10: moved from done O9b
+  - O9c (soft): came after O9b; O9c finishes O9b; shares app files
 - **Writes:** cockpit/ui/src/lib/sessions/, cockpit/ui/src-tauri/src/agent_host/, cockpit/ui/src-tauri/src/lib.rs
 - **Done when:** A queued or steering message can be cancelled one at a time; a Requeue with no window attached is kept, not lost; after a reload an unread idle-sent message shows as the operator's message, not a steer
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a sample covering /clear and /compact under lifecycle frames`
@@ -920,7 +924,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O9b — Model providers: build the settings
 
-- **Kind / status:** task · doing · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O9
 - **Depends on:**
   - G-O9 (hard): security-sensitive: secrets
@@ -932,6 +936,21 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Done when:** A configured provider, hosted or local, takes effect on a launched agent, and no key appears in config.json or logs
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a test that scans written config and logs for the key`
 - **Undo:** wide
+
+### O9c — Model providers: the O9b review follow-ups
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#O9
+- **Depends on:**
+  - O9b (hard): extends what O9b built
+  - O2b (soft): K10: moved from done O9b
+  - O8b (soft): K10: moved from done O9b
+  - N1 (soft): K10: moved from done O9b
+- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/agent-host/
+- **Done when:** The chat path removes inherited provider variables instead of sending them empty; a canary test proves no key reaches agent-host.log, the debug log or Tauri events; a real agent ran against a stub provider on a hidden desktop
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; the canary test`
+- **Undo:** wide
+- **Open:** From the O9b review (#153): the folder-settings warning comes after start and does not cover HTTPS_PROXY or NODE_OPTIONS (as spec question 5 accepted); decide whether to widen it.
 
 ### O10-q — Session hooks: choose which to build in
 
@@ -953,6 +972,8 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - R4 (soft): decision 0012: R is built first; shares app files
   - O21 (soft): K10: the order done nodes used to give; shares files
   - N1 (soft): K10: the order done nodes used to give; shares files
+  - O8b (soft): K10: moved from done O9b
+  - O9c (soft): came after O9b; O9c finishes O9b; shares app files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, plugins/session-state/, tools/, ~/.claude/settings.json, cockpit/ui/package*.json
 - **Done when:** On a clean user profile the chosen hooks run without hand-edited settings, and a deliberately broken one is reported if that was chosen
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; plugin tests; owner smoke on one machine`
