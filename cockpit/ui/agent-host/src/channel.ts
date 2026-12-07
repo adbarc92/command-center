@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { query, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { InputQueue } from './input-queue.js';
 import { QUERY_METHODS } from './protocol.js';
-import type { HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
+import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
 
 type Emit = (e: HostEvent) => void;
 
@@ -105,10 +105,16 @@ export class Channel {
     return true;
   }
 
-  send(uuid: string, text: string): void {
-    const msg: SDKUserMessage = {
+  /**
+   * Typed by the operator, so it carries the human origin (the SDK asks a host wrapping keyboard
+   * input to say so). A steer is read after the current step; a queued one after the turn.
+   */
+  send(uuid: string, text: string, delivery: Delivery = 'steer'): void {
+    const msg = {
       type: 'user', uuid: uuid as SDKUserMessage['uuid'], parent_tool_use_id: null,
       message: { role: 'user', content: text },
+      priority: delivery === 'queue' ? 'later' : 'next',
+      origin: { kind: 'human' },
     } as SDKUserMessage;
     this.input.push(msg);
   }

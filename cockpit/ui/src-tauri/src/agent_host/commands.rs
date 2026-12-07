@@ -9,8 +9,9 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::channels::{AnswerOutcome, Channels, ChatListing, ChatSnapshot, OpenRequest};
-use super::protocol::{PermissionMode, QueryMethod};
+use super::protocol::{Delivery, PermissionMode, QueryMethod};
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
+use crate::providers::{self, KeyStore, RedactedEnv};
 use crate::reach;
 
 const WINDOWS_ONLY: &str = "Chat runs on Windows only for now";
@@ -29,11 +30,13 @@ pub struct OpenArgs {
     pub permission_mode: PermissionMode,
 }
 
-/// The chat `args` asks for, checked: the folder, the profile and the `claude` it runs.
+/// The chat `args` asks for, checked: the folder, the profile and the `claude` it runs. A profile
+/// that holds a key has it resolved from `keys`; one that cannot be stops the open.
 pub fn plan_open(
     config: &AppConfig,
     args: OpenArgs,
     find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+    keys: &dyn KeyStore,
 ) -> Result<OpenRequest, String> {
     let OpenArgs {
         channel_id,
@@ -61,6 +64,18 @@ pub fn plan_open(
     }
     chat_args(profile)?;
     let claude = find_claude(profile, &dir)?;
+    let keyed = providers::is_keyed(profile);
+    let env = if keyed {
+        providers::keyed_chat_env_here(profile, keys)?
+    } else {
+        profile
+            .env
+            .iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into()
+    };
     Ok(OpenRequest {
         channel_id,
         session_id,
@@ -68,14 +83,35 @@ pub fn plan_open(
         cwd,
         permission_mode,
         claude_path: claude.to_string_lossy().into_owned(),
-        env: profile
-            .env
-            .iter()
-            .flatten()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
+        env,
         profile_id,
+        keyed,
     })
+}
+
+/// MODEL PROVIDERS: a keyed chat's `claude` and environment, from the saved profile now.
+pub fn plan_keyed_reopen(
+    config: &AppConfig,
+    profile_id: &str,
+    cwd: &str,
+    find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+    keys: &dyn KeyStore,
+) -> Result<(String, RedactedEnv), String> {
+    let profile = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .ok_or("That launch profile no longer exists.")?;
+    if !providers::is_keyed(profile) {
+        return Err(format!(
+            "{} no longer holds a key: start a new chat with it.",
+            profile.label
+        ));
+    }
+    chat_args(profile)?;
+    let claude = find_claude(profile, &check_cwd(cwd)?)?;
+    let env = providers::keyed_chat_env_here(profile, keys)?;
+    Ok((claude.to_string_lossy().into_owned(), env))
 }
 
 /// [`plan_open`], then open it.
@@ -84,8 +120,9 @@ pub fn open_chat(
     config: &AppConfig,
     args: OpenArgs,
     find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+    keys: &dyn KeyStore,
 ) -> Result<(), String> {
-    chats.open(plan_open(config, args, find_claude)?)
+    chats.open(plan_open(config, args, find_claude, keys)?)
 }
 
 /// A profile's arguments, as a chat has them. The session id and resuming are the chat's own
@@ -215,12 +252,20 @@ pub fn manage(app: &AppHandle) -> Arc<Channels> {
         .app_log_dir()
         .unwrap_or_else(|_| std::env::temp_dir());
     let emitter = app.clone();
-    Channels::new(
+    let chats = Channels::new(
         super::helper_spawner(super::helper_dir(), log_dir.join("agent-host.log"), None),
         Box::new(move |envelope| {
             let _ = emitter.emit("chat://event", envelope);
         }),
-    )
+    );
+    let reopener = app.clone();
+    chats.set_keyed_reopen(Box::new(move |profile_id, cwd| {
+        let store = reopener.state::<ConfigStore>();
+        let config = config::load(&reopener, &store)?;
+        let providers = reopener.state::<Arc<providers::Providers>>();
+        plan_keyed_reopen(&config, profile_id, cwd, &find_claude, &*providers.keys)
+    }));
+    chats
 }
 
 /// `chat_open {channelId, sessionId, resume, cwd, profileId, permissionMode}`
@@ -242,6 +287,13 @@ pub async fn chat_open(
     }
     let config = config::load(&app, &store)?;
     let chats = Arc::clone(chats.inner());
+    let keys = Arc::clone(&app.state::<Arc<providers::Providers>>().keys);
+    let keyed = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id && providers::is_keyed(p))
+        .cloned()
+        .map(|p| (p, cwd.clone()));
     let args = OpenArgs {
         channel_id,
         session_id,
@@ -251,22 +303,31 @@ pub async fn chat_open(
         permission_mode,
     };
     // It looks at the disk and starts a process.
-    tauri::async_runtime::spawn_blocking(move || open_chat(&chats, &config, args, &find_claude))
-        .await
-        .map_err(|e| format!("could not open the chat: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        open_chat(&chats, &config, args, &find_claude, &*keys)
+    })
+    .await
+    .map_err(|e| format!("could not open the chat: {e}"))??;
+    // After the folder is checked: reading one on another computer connects to it.
+    if let Some((profile, cwd)) = keyed {
+        providers::warn_project_redirects(&app, &profile, &cwd);
+    }
+    Ok(())
 }
 
-/// `chat_send {channelId, uuid, text}`
+/// `chat_send {channelId, uuid, text, delivery?}`; with no delivery, `steer`.
 #[tauri::command]
 pub async fn chat_send(
     chats: tauri::State<'_, Arc<Channels>>,
     channel_id: String,
     uuid: String,
     text: String,
+    delivery: Option<Delivery>,
 ) -> Result<(), String> {
     let chats = Arc::clone(chats.inner());
+    let delivery = delivery.unwrap_or_default();
     // A channel that has to reopen starts the helper again.
-    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text))
+    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text, delivery))
         .await
         .map_err(|e| format!("could not send: {e}"))?
 }
@@ -338,7 +399,7 @@ pub async fn chat_close(
     Ok(())
 }
 
-/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending}`
+/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending, unread}`
 #[tauri::command]
 pub async fn chat_attach(
     chats: tauri::State<'_, Arc<Channels>>,
@@ -395,6 +456,10 @@ mod tests {
         }
     }
 
+    fn no_keys() -> crate::providers::FakeKeyStore {
+        crate::providers::FakeKeyStore::default()
+    }
+
     fn claude_at(_: &LaunchProfile, _: &Path) -> Result<PathBuf, String> {
         Ok(PathBuf::from("C:/tools/claude.exe"))
     }
@@ -438,7 +503,7 @@ mod tests {
             &[]
         };
         for cwd in unc {
-            let err = open_chat(&chats, &config, args(cwd), &claude_at).unwrap_err();
+            let err = open_chat(&chats, &config, args(cwd), &claude_at, &no_keys()).unwrap_err();
             assert!(err.contains("another computer"), "{cwd}: {err}");
         }
         assert_eq!(started.load(Ordering::SeqCst), 0, "nothing was started");
@@ -447,7 +512,7 @@ mod tests {
         // A folder on this machine opens.
         let dir = tmp_dir("local");
         let cwd = dir.to_string_lossy().replace('\\', "/");
-        open_chat(&chats, &config, args(&cwd), &claude_at).unwrap();
+        open_chat(&chats, &config, args(&cwd), &claude_at, &no_keys()).unwrap();
         assert_eq!(started.load(Ordering::SeqCst), 1);
         assert_eq!(chats.list().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -459,7 +524,7 @@ mod tests {
         let cwd = dir.to_string_lossy().replace('\\', "/");
         let mut config = AppConfig::default();
         config.profiles[0].env = Some([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())].into());
-        let planned = plan_open(&config, args(&cwd), &claude_at).unwrap();
+        let planned = plan_open(&config, args(&cwd), &claude_at, &no_keys()).unwrap();
         assert_eq!(
             planned,
             OpenRequest {
@@ -469,12 +534,14 @@ mod tests {
                 cwd: cwd.clone(),
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/tools/claude.exe".into(),
-                env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]),
+                env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]).into(),
                 profile_id: "claude".into(),
+                keyed: false,
             }
         );
 
-        let refused = |args: OpenArgs, config: &AppConfig| plan_open(config, args, &claude_at);
+        let refused =
+            |args: OpenArgs, config: &AppConfig| plan_open(config, args, &claude_at, &no_keys());
         // Not a profile, not Claude Code, no such folder, no session id fit for a command line.
         let mut other = args(&cwd);
         other.profile_id = "nope".into();
@@ -493,11 +560,63 @@ mod tests {
         bad.channel_id = String::new();
         assert!(refused(bad, &config).is_err());
         // `claude` not found is the reason given.
-        let err = plan_open(&config, args(&cwd), &|_: &LaunchProfile, _: &Path| {
-            Err("`claude` was not found on PATH.".to_owned())
-        })
+        let err = plan_open(
+            &config,
+            args(&cwd),
+            &|_: &LaunchProfile, _: &Path| Err("`claude` was not found on PATH.".to_owned()),
+            &no_keys(),
+        )
         .unwrap_err();
         assert!(err.contains("not found"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MODEL PROVIDERS: a keyed profile's key reaches the open command, and nothing that prints.
+    #[test]
+    fn a_keyed_chat_is_planned_with_its_key_and_the_scrub() {
+        use crate::providers::{FakeKeyStore, KeyRef, KeyStore, Secret, SCRUB};
+        const CANARY: &str = "sk-ant-FAKE-chat-canary-0123";
+        let dir = tmp_dir("keyed");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles[0].env = Some(
+            [(
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "http://127.0.0.1:9".to_owned(),
+            )]
+            .into(),
+        );
+        config.profiles[0].secret_env = Some(
+            [(
+                "ANTHROPIC_AUTH_TOKEN".to_owned(),
+                KeyRef {
+                    keychain: "k1".into(),
+                },
+            )]
+            .into(),
+        );
+        let keys = FakeKeyStore::default();
+        // Not saved on this computer: no start.
+        let err = plan_open(&config, args(&cwd), &claude_at, &keys).unwrap_err();
+        assert!(err.contains("not saved on this computer"), "{err}");
+
+        keys.set("k1", &Secret::new(CANARY.into())).unwrap();
+        let planned = plan_open(&config, args(&cwd), &claude_at, &keys).unwrap();
+        assert!(planned.keyed);
+        assert_eq!(planned.env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
+        assert_eq!(
+            planned.env.get("ANTHROPIC_BASE_URL"),
+            Some("http://127.0.0.1:9")
+        );
+        assert_eq!(planned.env.get(SCRUB), Some("1"));
+        assert!(!format!("{planned:?}").contains(CANARY));
+        let (path, env) = plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap();
+        assert_eq!(path, "C:/tools/claude.exe");
+        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
+
+        // A profile that no longer holds a key does not reopen as a keyed chat.
+        config.profiles[0].secret_env = None;
+        assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -523,7 +642,7 @@ mod tests {
         let cwd = dir.to_string_lossy().replace('\\', "/");
         let mut config = AppConfig::default();
         config.profiles[0] = profile;
-        assert!(plan_open(&config, args(&cwd), &claude_at).is_err());
+        assert!(plan_open(&config, args(&cwd), &claude_at, &no_keys()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

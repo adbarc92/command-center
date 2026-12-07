@@ -35,7 +35,7 @@ the same days. Kept here so nothing from that branch is lost. The living file is
 - worktree D:/MajorProjects/INFRASTRUCTURE/command-center-wt/chat-view
 - npm test 2269/2269
 - hidden-tested
-- not pushed). Design draft + decision 0005 + roadmap O20-O22 + STATUS in PR #108 (branch docs/project-mode-design). Global rule changed in C:/Users/barclay/repos/claude-kit/AGENTS.global.md (uncommitted
+- not pushed). Design draft + decision 0005 + roadmap O20-O22 + STATUS in PR #108 (branch docs/project-mode-design). Global rule changed in ~/repos/claude-kit/AGENTS.global.md (uncommitted
 - that repo is on feat/cross-provider-agent-kit with an unrelated dirty bin/repo-state.mjs).
 - **Handoff:** [`handoffs/2026-12-05-pilot-start.md`](handoffs/2026-12-05-pilot-start.md) (then `latest.md`)
 

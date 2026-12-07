@@ -11,6 +11,7 @@ import type {
   ChatListing,
   ChatOpenRequest,
   ChatSnapshot,
+  Delivery,
   PermissionMode,
   PermissionResult,
   QueryMethod,
@@ -66,7 +67,8 @@ export interface SessionsApi {
   /** Subscribes to `pty://exit` for every pty. Returns the unsubscribe function. */
   onPtyExit(handler: (event: PtyExitEvent) => void): () => void;
   chatOpen(req: ChatOpenRequest): Promise<void>;
-  chatSend(channelId: string, uuid: string, text: string): Promise<void>;
+  /** With no delivery, `steer`. */
+  chatSend(channelId: string, uuid: string, text: string, delivery?: Delivery): Promise<void>;
   chatInterrupt(channelId: string): Promise<void>;
   chatSetMode(channelId: string, mode: PermissionMode): Promise<void>;
   chatSetModel(channelId: string, model: string): Promise<void>;
@@ -78,6 +80,13 @@ export interface SessionsApi {
   chatsList(): Promise<ChatListing[]>;
   /** Subscribes to `chat://event` for every chat. Returns the unsubscribe function. */
   onChatEvent(handler: (envelope: ChatEnvelope) => void): () => void;
+  /**
+   * Calls back with whether the app window is shown: once, and on `window-shown` whenever it is
+   * hidden to the tray, shown, minimised or restored. WebView2 is not told of those, so
+   * `document.hidden` stays false. Without this the window is taken to be shown. Returns the
+   * unsubscribe function.
+   */
+  onWindowShown?(handler: (shown: boolean) => void): () => void;
   /** Resolves once the subscriptions made so far are live, so no event is missed after it. */
   ready(): Promise<void>;
 }
@@ -123,7 +132,7 @@ export function createTauriApi(): SessionsApi {
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),
     chatOpen: (req) => invoke<void>('chat_open', { ...req }),
-    chatSend: (channelId, uuid, text) => invoke<void>('chat_send', { channelId, uuid, text }),
+    chatSend: (channelId, uuid, text, delivery) => invoke<void>('chat_send', { channelId, uuid, text, delivery }),
     chatInterrupt: (channelId) => invoke<void>('chat_interrupt', { channelId }),
     chatSetMode: (channelId, mode) => invoke<void>('chat_set_mode', { channelId, mode }),
     chatSetModel: (channelId, model) => invoke<void>('chat_set_model', { channelId, model }),
@@ -133,6 +142,25 @@ export function createTauriApi(): SessionsApi {
     chatAttach: (channelId) => invoke<ChatSnapshot>('chat_attach', { channelId }),
     chatsList: () => invoke<ChatListing[]>('chats_list'),
     onChatEvent: (handler) => subscribe<ChatEnvelope>('chat://event', handler),
+    onWindowShown: (handler) => {
+      let heard = false;
+      let off = false;
+      const stop = subscribe<boolean>('window-shown', (shown) => {
+        heard = true;
+        handler(shown);
+      });
+      // Asked once the event is listened to, so no change falls between the answer and the event.
+      void pending[pending.length - 1]
+        .then(() => invoke<boolean>('window_is_shown'))
+        .then((shown) => {
+          if (!heard && !off) handler(shown);
+        })
+        .catch(() => undefined);
+      return () => {
+        off = true;
+        stop();
+      };
+    },
     ready: async () => {
       await Promise.all(pending);
     },

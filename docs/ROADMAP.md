@@ -223,7 +223,7 @@ have the app reconnect to it on start. It must work on Windows, macOS and Linux.
 brainstorm→spec, which the owner approves before building ([decision 0008](decisions/0008-owner-approves-each-security-design.md)). Reference designs from the 2026-09-27 research pass: Herdr (a server owns the
 terminals) and Orca's `orca serve` (a headless server owns the agents; other programs are clients).
 
-### O5. External-source contract  ·  💡 not designed
+### O5. External-source contract  ·  ✅ built 2026-12-06 (#152, behind the setting "Show external sources"); contract v1 in [external-sources.md](external-sources.md); OS notifications for external items and the macOS/Linux network-mount check still open
 
 A documented way for a source outside this repository to supply sessions and work items to the app.
 The adapter always lives on the other side, for example in the orchestrator. If fleet units are ever
@@ -301,7 +301,7 @@ same `claude` program in its structured mode, as the VS Code extension itself do
 transcripts stay shared with VS Code and the CLI. This reverses the vision's "terminal, not a chat view"
 decision (owner, 2026-12-02). Design: [`superpowers/specs/2026-12-03-chat-view-adapters-design.md`](superpowers/specs/2026-12-03-chat-view-adapters-design.md).
 
-### O13. Steering a running agent, not only queueing  ·  💡 requested by the owner 2026-12-03, not designed  ·  lane: product
+### O13. Steering a running agent, not only queueing  ·  ✅ steer and queue built 2026-12-06 (#155); per-message cancel and "Send now" still open (O13d)  ·  lane: product
 
 Claude Code only queues a message sent while it works; the message is read at the next turn boundary. The
 owner wants to steer: to change what the agent is doing mid-turn. Likely needs the second-layer harness of
@@ -513,7 +513,7 @@ practice. Concrete mechanisms:
 
 ---
 
-## R. Remote Control  ·  💡 last in the build order — needs its own spec  ·  lane: product
+## R. Remote Control  ·  🛠️ spec approved 2026-12-06 (decision 0012, gate G-R), probes done (#160), building R1 to R4  ·  lane: product
 
 See which sessions need the operator, and act on them, **from away-from-desk**, without being at the
 machine running the app.

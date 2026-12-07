@@ -1,7 +1,7 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "057fdb7",
+  "built_from": "160fe7e",
   "updated": "2026-12-06",
   "constraints": [
     {
@@ -650,7 +650,7 @@
       "title": "Steering: build it in the chat view",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O13b",
@@ -672,7 +672,81 @@
       "done_when": "In the chat view a message sent while a tool runs is read by the agent after the current step and shown as a steer, and a queued one waits for the end of the turn; tests drive both with recorded probe samples",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; agent-host and UI tests for steer and queue",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "branch": "feat/o13c-steering"
+    },
+    {
+      "id": "O13d",
+      "title": "Steering: per-message cancel and the O13c review's follow-ups",
+      "kind": "task",
+      "source": "ROADMAP.md#O13",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O13c",
+          "hard": true,
+          "why": "extends what O13c built"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "one order for shared app files (R goes first, decision 0012)"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "K10: moved from done O13c, which O21 came before"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "O9b",
+          "hard": false,
+          "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        },
+        {
+          "on": "O10",
+          "hard": false,
+          "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "O9c",
+          "hard": false,
+          "why": "came after O9b; O9c finishes O9b; shares app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/sessions/",
+        "cockpit/ui/src-tauri/src/agent_host/",
+        "cockpit/ui/src-tauri/src/lib.rs"
+      ],
+      "done_when": "A queued or steering message can be cancelled one at a time; a Requeue with no window attached is kept, not lost; after a reload an unread idle-sent message shows as the operator's message, not a steer",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a sample covering /clear and /compact under lifecycle frames",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Per-message cancel needs a lib.rs command.",
+        "\"Send now\" waits on its probe (O13b question 2) and is not in this node.",
+        "From the O13c review: Requeue with no window attached is lost (channels.rs:424); cosmetic steer-vs-message after reload."
+      ]
     },
     {
       "id": "O14-q",
@@ -738,6 +812,16 @@
           "on": "O13c",
           "hard": false,
           "why": "zooming into a node steers it; one order for shared session files"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "K10: moved from done O13c, which O21 came before"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -774,11 +858,16 @@
     },
     {
       "id": "O17b",
-      "title": "Spawn sessions into new tabs: build it",
+      "title": "Spinoff, Start now: spawn a session into a new tab (build)",
       "kind": "task",
       "source": "ROADMAP.md#O17",
       "status": "todo",
       "deps": [
+        {
+          "on": "O17-q",
+          "hard": true,
+          "why": "builds what the owner's answers settle"
+        },
         {
           "on": "O17a",
           "hard": true,
@@ -798,6 +887,16 @@
           "on": "O2c",
           "hard": false,
           "why": "both write the shell and the sessions store; trial fixes land first"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "decision 0012: R starts once O13c and O5b land, so it goes before Spinoff; shares app files"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -826,6 +925,11 @@
           "on": "O14b",
           "hard": false,
           "why": "lower priority (owner, 2026-12-03); one order for shared app files"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -849,6 +953,11 @@
           "on": "O17b",
           "hard": false,
           "why": "owner priority: O17 right after O12; both edit session status and chat code"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -865,7 +974,7 @@
     },
     {
       "id": "O21",
-      "title": "Queued work: \"in utero\" sessions from handoffs",
+      "title": "Spinoff, Start later: queued sessions the owner starts later (build)",
       "kind": "task",
       "source": "ROADMAP.md#O21",
       "status": "todo",
@@ -879,6 +988,16 @@
           "on": "O20",
           "hard": false,
           "why": "one order for shared sidebar and session files"
+        },
+        {
+          "on": "O17b",
+          "hard": true,
+          "why": "decision 0010: Start later is the second half of the Spinoff feature and reuses its start path"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -891,7 +1010,8 @@
       "undo": "wide",
       "size": "M",
       "open": [
-        "Needs a short design first; how does Queued work differ from Ready to resume (O19)?"
+        "Designed with O17 (decision 0010), not apart: the O17 spec needs a Start later section first",
+        "Where a Start later item is kept: a handoff brief on disk, which Ready to resume already shows, or the app's config"
       ]
     },
     {
@@ -994,6 +1114,11 @@
           "on": "O2e",
           "hard": false,
           "why": "shares app files"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1011,7 +1136,7 @@
       "title": "Session daemon: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#O4",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -1039,7 +1164,7 @@
       "title": "Owner's go-ahead for the session daemon design",
       "kind": "gate",
       "source": "ROADMAP.md#O4",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O4a",
@@ -1058,7 +1183,7 @@
       "title": "Session daemon: build it",
       "kind": "task",
       "source": "ROADMAP.md#O4",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "G-O4",
@@ -1102,7 +1227,8 @@
         "Split into PR-sized nodes once the spec exists",
         "Where the daemon crate lives (cockpit/sessiond/ or a second binary in src-tauri/) follows the approved O4a spec; agent-host only if the helper is told its folder.",
         "Held items (requeued steering texts, reports back) are O4b work, built on O13c Mechanisms 3 and 6 as written; see the section on them in session-daemon-design.md."
-      ]
+      ],
+      "branch": "feat/o4b-sessiond"
     },
     {
       "id": "O5a",
@@ -1139,7 +1265,7 @@
       "title": "External-source contract: implement and document",
       "kind": "task",
       "source": "ROADMAP.md#O5",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O5a",
@@ -1168,8 +1294,10 @@
       "undo": "wide",
       "size": "M",
       "open": [
-        "If a source can act or run code, add an owner gate"
-      ]
+        "If a source can act or run code, add an owner gate",
+        "Merged #152 (5460fd9). Not built: OS notifications for external waiting items (the spec's C8 event; only the tray count is wired), and the network-mount check on macOS and Linux (a stub)."
+      ],
+      "branch": "feat/o5b-external-sources"
     },
     {
       "id": "O6a",
@@ -1213,6 +1341,21 @@
           "on": "O5b",
           "hard": false,
           "why": "build order; shares app files"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "decision 0012: R is built first; shares app files"
+        },
+        {
+          "on": "O4b",
+          "hard": false,
+          "why": "K10: moved from done O5b"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1233,7 +1376,7 @@
       "title": "Remote Control: brainstorm and spec",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O4a",
@@ -1269,7 +1412,7 @@
       "title": "Owner's go-ahead for the Remote Control design",
       "kind": "gate",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "R-spec",
@@ -1284,11 +1427,37 @@
       ]
     },
     {
-      "id": "R-build",
-      "title": "Remote Control: build it",
+      "id": "R-probe",
+      "title": "Remote Control: the spec's probes an agent can run",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "done",
+      "deps": [
+        {
+          "on": "G-R",
+          "hard": true,
+          "why": "security-sensitive: remote access to sessions"
+        },
+        {
+          "on": "R-spec",
+          "hard": true,
+          "why": "the probes are listed in the spec (Tests, Probes first)"
+        }
+      ],
+      "writes": [
+        "docs/runs/remote-control-probes.md"
+      ],
+      "done_when": "Each agent-runnable probe in the spec (webview timers while hidden, disableRemoteControl over remoteControlAtStartup, ! and # text through the SDK, idle and lock per OS reachable here) has a recorded result; the probes that need a phone or a tailnet are listed for the owner",
+      "verify": "fresh-context review of the results file against the spec's probe list",
+      "undo": "cheap",
+      "size": "S"
+    },
+    {
+      "id": "R1",
+      "title": "Remote Control: the listener, pairing and sign-in",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "doing",
       "deps": [
         {
           "on": "G-R",
@@ -1301,34 +1470,139 @@
           "why": "implements the spec"
         },
         {
+          "on": "R-probe",
+          "hard": true,
+          "why": "the probe results settle what the listener and sign-in rely on"
+        },
+        {
+          "on": "O13c",
+          "hard": false,
+          "why": "decision 0012: R starts after O13c lands; shares app files"
+        },
+        {
+          "on": "O5b",
+          "hard": false,
+          "why": "decision 0012: R starts after O5b lands; shares app files"
+        },
+        {
           "on": "O4b",
           "hard": false,
-          "why": "expected dependency; the spec may reject it"
-        },
-        {
-          "on": "O6b",
-          "hard": false,
-          "why": "build order: R is last; shares app files"
-        },
-        {
-          "on": "O10",
-          "hard": false,
-          "why": "build order: R is last; shares app files"
+          "why": "spec: R does not need O4, but is built after O4b when both are built"
         }
       ],
       "writes": [
         "cockpit/ui/src/",
         "cockpit/ui/src-tauri/",
-        "outside:remote access endpoint",
         "cockpit/ui/package*.json"
       ],
-      "done_when": "From a second device a paired user sees which sessions wait and can do only the permitted actions; an unpaired one is refused",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; automated tests that unauthenticated access is refused; owner smoke from a phone",
+      "done_when": "The app listens only on the private network's address when Remote Control is on; a phone pairs once at the desk and signs in with its passkey; an unpaired device, a wrong token, a wrong Host or Origin and a public bind are refused",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's Rust refusal tests (cargo test), including a software authenticator",
       "undo": "wide",
-      "size": "L",
+      "size": "M",
+      "branch": "feat/r1-remote-listener"
+    },
+    {
+      "id": "R2",
+      "title": "Remote Control: the phone page",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R1",
+          "hard": true,
+          "why": "the page talks to its API and signs in through it"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json",
+        "cockpit/ui/vite.config.ts",
+        "cockpit/ui/src-tauri/tauri.conf.json"
+      ],
+      "done_when": "A signed-in phone sees which sessions wait and reads their chats; the remote bundle imports nothing from @tauri-apps or answers.ts and renders agent text as text",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's UI tests (npx vitest run)",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "R3",
+      "title": "Remote Control: remote actions and re-checks",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R2",
+          "hard": true,
+          "why": "the actions are buttons on the phone page"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "The phone can do exactly the spec's action table, each at its level, with a re-check where the table asks; everything else is refused",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the action table as a test (every row at its level), and the hidden-desktop run with a virtual authenticator",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "R4",
+      "title": "Remote Control: push",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R2",
+          "hard": true,
+          "why": "push is received by the phone page as a PWA"
+        },
+        {
+          "on": "R3",
+          "hard": false,
+          "why": "one order for shared app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "A wait unanswered for 2 minutes while the desk is idle or locked sends one Web Push in Vantage's own words; agent text never appears in a push",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; push timing and the canary test from the spec",
+      "undo": "wide",
+      "size": "S"
+    },
+    {
+      "id": "R-build",
+      "title": "Remote Control: the owner's smoke from a phone",
+      "kind": "gate",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R3",
+          "hard": true,
+          "why": "the smoke exercises the actions"
+        },
+        {
+          "on": "R4",
+          "hard": true,
+          "why": "and push"
+        }
+      ],
+      "writes": [
+        "outside:remote access endpoint"
+      ],
+      "done_when": "From a second device a paired user sees which sessions wait and can do only the permitted actions; an unpaired one is refused",
+      "verify": "owner smoke from a phone, plus the probes that need a phone or a tailnet (listed by R-probe)",
+      "undo": "wide",
       "open": [
-        "Split into PR-sized nodes once the spec exists",
-        "The R spec (#140) says R-build also writes cockpit/ui/vite.config.ts and src-tauri/tauri.conf.json; adding them makes R-build overlap most app nodes, so order it when G-R passes."
+        "Issue #57 is rewritten in place to \"build per the approved spec\" (spec question 12, approved in decision 0012); close it when this passes"
       ]
     },
     {
@@ -1406,6 +1680,11 @@
           "on": "O6b",
           "hard": false,
           "why": "one order for shared app files (carried over from O8a when it finished)"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1423,7 +1702,7 @@
       "title": "Model providers: design settings and key storage",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O6a",
@@ -1446,7 +1725,7 @@
       "title": "Owner's go-ahead for provider key handling",
       "kind": "gate",
       "source": "ROADMAP.md#O9",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O9a",
@@ -1465,7 +1744,7 @@
       "title": "Model providers: build the settings",
       "kind": "task",
       "source": "ROADMAP.md#O9",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "G-O9",
@@ -1486,6 +1765,11 @@
           "on": "O8b",
           "hard": false,
           "why": "one order for shared app files"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1496,7 +1780,49 @@
       "done_when": "A configured provider, hosted or local, takes effect on a launched agent, and no key appears in config.json or logs",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a test that scans written config and logs for the key",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "branch": "feat/o9b-providers"
+    },
+    {
+      "id": "O9c",
+      "title": "Model providers: the O9b review follow-ups",
+      "kind": "task",
+      "source": "ROADMAP.md#O9",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O9b",
+          "hard": true,
+          "why": "extends what O9b built"
+        },
+        {
+          "on": "O2b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/agent-host/"
+      ],
+      "done_when": "The chat path removes inherited provider variables instead of sending them empty; a canary test proves no key reaches agent-host.log, the debug log or Tauri events; a real agent ran against a stub provider on a hidden desktop",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the canary test",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "From the O9b review (#153): the folder-settings warning comes after start and does not cover HTTPS_PROXY or NODE_OPTIONS (as spec question 5 accepted); decide whether to widen it."
+      ]
     },
     {
       "id": "O10-q",
@@ -1547,6 +1873,31 @@
           "on": "HB-pub",
           "hard": false,
           "why": "both edit the session-state plugin"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "decision 0012: R is built first; shares app files"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "K10: moved from done O9b"
+        },
+        {
+          "on": "O9c",
+          "hard": false,
+          "why": "came after O9b; O9c finishes O9b; shares app files"
         }
       ],
       "writes": [
@@ -1925,6 +2276,38 @@
         "File the ticket now, or together with the history rewrite?",
         "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.",
         "Ready for the owner's go: send the GitHub Support request (draft it after the rewrite)."
+      ]
+    },
+    {
+      "id": "O17-q",
+      "title": "Spinoff: the owner answers the O17 spec's open questions",
+      "kind": "decision",
+      "source": "ROADMAP.md#O17",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O17a",
+          "hard": true,
+          "why": "the questions are the spec's \"Open questions for the owner\""
+        }
+      ],
+      "done_when": "The owner has answered the eight questions in the O17 spec (who spawns, what the child is told, tab focus, reports back, parent status, folder, limits, terminals), and the answers are recorded in decision 0010",
+      "verify": "owner smoke: each of the eight questions has an answer quoted in docs/decisions/0010-spinoff-start-now-or-later.md",
+      "open": [
+        "The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation"
+      ]
+    },
+    {
+      "id": "LEDGER-q",
+      "title": "Token ledger: two low-stakes follow-ups (decision 0011)",
+      "kind": "decision",
+      "source": "ROADMAP.md#O8",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner has seen both questions in the inbox; agents then apply the recommendations, recorded proposed-applied (decision 0011, item 3)",
+      "open": [
+        "Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.",
+        "Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read."
       ]
     }
   ]

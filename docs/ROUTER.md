@@ -14,6 +14,8 @@ Full list: [index](index.md). Carried-over facts: [state](state.md).
 - [superpowers/specs/](superpowers/specs/): design specs of the session-state plugin; plans sit in [superpowers/plans/](superpowers/plans/).
 - [testing/PLAN.md](testing/PLAN.md): test-gap register.
 - [owner-inbox.md](owner-inbox.md): what waits on the owner, and the digest of an unattended run.
+- [external-sources.md](external-sources.md): the external-source feed contract (v1), for programs that show items in the sidebar.
+- [runs/](runs/): run logs and evaluations of agent fan-outs, the token ledger ([runs/ledger.md](runs/ledger.md)) and probe results.
 - [handoff/](handoff/): June-July 2026 handoffs, most marked superseded 2026-06-25; [handoffs/](handoffs/): August 2026 session handoffs. Both are frozen history and mostly about removed parts; current state is in [STATUS.md](STATUS.md).
 
 ## Read first, by task

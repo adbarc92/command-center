@@ -40,6 +40,8 @@ mod config;
 mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// Feeds written by programs outside Vantage, shown in the sidebar (O5).
+mod external_sources;
 // A repository's work graph, docs/work-graph.json, read for the graph pane.
 mod graph;
 // Handoff briefs in the known folders that are ready to be picked up.
@@ -48,6 +50,7 @@ mod handoffs;
 mod live;
 // What a session used, in tokens per model, read from its saved transcripts (the metrics view).
 mod metrics;
+mod providers;
 mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
@@ -136,6 +139,7 @@ pub fn run() {
         .manage(Arc::new(pty::PtyHost::default()))
         .manage(Arc::new(handoffs::HandoffIndex::default()))
         .manage(config::ConfigStore::default())
+        .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
@@ -165,10 +169,20 @@ pub fn run() {
             config::config_get,
             config::config_set,
             config::pick_folder,
+            providers::provider_key_set,
+            providers::provider_key_status,
+            providers::provider_key_delete,
+            providers::profile_keyed_set,
             external::open_external,
+            external_sources::external_sources_list,
+            external_sources::external_source_add,
+            external_sources::external_source_set,
+            external_sources::external_source_remove,
+            external_sources::external_sources_read,
             changes::git_changes,
             changes::git_diff,
             tray::tray_set_waiting,
+            tray::window_is_shown,
             editor::open_in_editor,
             // CHAT VIEW (contract: the chat view's wire contract; events on `chat://event`).
             agent_host::commands::chat_open,
@@ -194,6 +208,10 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             recovery::start(app.handle());
+
+            // MODEL PROVIDERS: the credential store, named after this build's identifier, and
+            // the native confirmation. Before the chats, which read keys through it.
+            app.manage(providers::manage(app.handle()));
 
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.

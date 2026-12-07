@@ -1,0 +1,212 @@
+[
+  {
+    "type": "status",
+    "status": "idle",
+    "mode": "auto"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto"
+  },
+  {
+    "type": "delivery",
+    "uuid": "88c58a09-285d-4aab-a1a7-52ae7d1efbf8",
+    "state": "queued"
+  },
+  {
+    "type": "delivery",
+    "uuid": "88c58a09-285d-4aab-a1a7-52ae7d1efbf8",
+    "state": "started"
+  },
+  {
+    "type": "sessionChanged",
+    "sessionId": "5f98b563-f25e-4805-9c55-c766f047bcf9"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "3dd811e1-b2d5-4054-95f0-4245c702d942",
+        "timestampMs": 1796513728657,
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "blocks": [
+          {
+            "kind": "tool_use",
+            "id": "toolu_01AbQncXeqrP6Jtm5WLZLji5",
+            "name": "Bash",
+            "inputPreview": "{\"command\":\"ping -n 10 127.0.0.1\",\"description\":\"Run ping for 10 echoes to loopback in foreground\"}",
+            "tool": "command",
+            "target": "ping -n 10 127.0.0.1",
+            "questions": []
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "3dd811e1-b2d5-4054-95f0-4245c702d942"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChjTQ11PMAZi8bhc7mJHw"
+  },
+  {
+    "type": "permission",
+    "request": {
+      "requestId": "f450866f-d544-41d3-a8ab-4007813f3611",
+      "kind": "permission",
+      "toolUseId": "toolu_01AbQncXeqrP6Jtm5WLZLji5",
+      "toolName": "Bash",
+      "input": {
+        "command": "ping -n 10 127.0.0.1",
+        "description": "Run ping for 10 echoes to loopback in foreground"
+      },
+      "reason": "This command requires approval",
+      "suggestions": [
+        {
+          "behavior": "allow",
+          "destination": "localSettings",
+          "rules": [
+            {
+              "ruleContent": "ping -n 10 127.0.0.1",
+              "toolName": "Bash"
+            }
+          ],
+          "type": "addRules"
+        }
+      ]
+    }
+  },
+  {
+    "type": "status",
+    "status": "waiting",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "delivery",
+    "uuid": "513eb5df-fd78-463d-9b2a-2ad26553286f",
+    "state": "queued"
+  },
+  {
+    "type": "task",
+    "task": {
+      "description": "Run ping for 10 echoes to loopback in foreground",
+      "is_backgrounded": false,
+      "run_id": "0mxb1wc2p-5e7cd883",
+      "session_id": "5f98b563-f25e-4805-9c55-c766f047bcf9",
+      "subtype": "task_started",
+      "task_id": "bmzugtb5x",
+      "task_type": "local_bash",
+      "tool_use_id": "toolu_01AbQncXeqrP6Jtm5WLZLji5",
+      "type": "system",
+      "uuid": "3b5ac61a-fb40-4943-ab17-d3da74674bbc",
+      "written_at": "2026-12-05T23:35:43.394Z"
+    }
+  },
+  {
+    "type": "task",
+    "task": {
+      "duration_ms": 18372,
+      "output_file": "",
+      "run_id": "0mxb1wc2p-5e7cd883",
+      "session_id": "5f98b563-f25e-4805-9c55-c766f047bcf9",
+      "status": "completed",
+      "subtype": "task_notification",
+      "summary": "Run ping for 10 echoes to loopback in foreground",
+      "task_id": "bmzugtb5x",
+      "tool_use_id": "toolu_01AbQncXeqrP6Jtm5WLZLji5",
+      "type": "system",
+      "uuid": "47a0ddcb-6427-4e1a-a893-b254865a3463",
+      "written_at": "2026-12-05T23:35:58.565Z"
+    }
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "2ea02966-1e00-49aa-a544-61cbae94932d",
+        "timestampMs": 1796513759330,
+        "role": "user",
+        "model": null,
+        "blocks": [
+          {
+            "kind": "tool_result",
+            "toolUseId": "toolu_01AbQncXeqrP6Jtm5WLZLji5",
+            "preview": "Pinging 127.0.0.1 with 32 bytes of data:\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\n\r\nPing statistics for 127.0.0.1:\r\n    Packets: Sent = 10, Received = 10, Lost = 0 (0% loss),\r\nApproximate round trip times in milli-seconds:\r\n    Minimum = 0ms, Maximum = 0ms, Average = 0ms",
+            "isError": false
+          }
+        ],
+        "stopReason": null,
+        "userKind": "other",
+        "apiError": false,
+        "key": "toolu_01AbQncXeqrP6Jtm5WLZLji5"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": null
+  },
+  {
+    "type": "delivery",
+    "uuid": "513eb5df-fd78-463d-9b2a-2ad26553286f",
+    "state": "started"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "ef3c8899-1f7f-457a-9986-e80759a8717a",
+        "timestampMs": 1796513760372,
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "blocks": [
+          {
+            "kind": "text",
+            "text": "MARKNEXT"
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "ef3c8899-1f7f-457a-9986-e80759a8717a"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChjTSRfm3wQ6Gs9S4cYDC"
+  },
+  {
+    "type": "delivery",
+    "uuid": "513eb5df-fd78-463d-9b2a-2ad26553286f",
+    "state": "completed"
+  },
+  {
+    "type": "delivery",
+    "uuid": "88c58a09-285d-4aab-a1a7-52ae7d1efbf8",
+    "state": "completed"
+  },
+  {
+    "type": "usage",
+    "model": "claude-haiku-5-5",
+    "contextUsed": 52154,
+    "contextMax": 1000000
+  },
+  {
+    "type": "status",
+    "status": "idle",
+    "mode": "auto",
+    "sdk": "requesting"
+  }
+]

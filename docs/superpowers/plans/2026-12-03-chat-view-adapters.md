@@ -34,10 +34,10 @@ wherever they disagree. Record the disagreement in the task's commit message.
   - Never use identifier `com.command-center.fleet` in a test build. Use `com.vantage.chattest`.
   - Never touch the owner's running Vantage.
   - Run GUI tests only on the hidden desktop
-    (`C:\Users\barclay\.claude\handoffs\command-center-assets\hidden-desktop.ps1`, `Start-Hidden`).
+    (`%USERPROFILE%\.claude\handoffs\command-center-assets\hidden-desktop.ps1`, `Start-Hidden`).
   - Never type `/model` into any real session.
 - **Probes and live tests** use the owner's real account and `~/.claude`, in scratch folders under
-  `C:\Users\barclay\AppData\Local\Temp\claude\s\338252137522\scratchpad\chat-probe\`. Delete their
+  `%USERPROFILE%\AppData\Local\Temp\claude\s\338252137522\scratchpad\chat-probe\`. Delete their
   transcripts afterwards: the `~/.claude/projects/<encoded scratch path>/` folders.
 - **Same Claude Code.** Every `query()` sets:
   - `settingSources: ['user','project','local']`
@@ -695,7 +695,7 @@ interface KeyedEntry extends TranscriptEntry { key: string }
 **Files:**
 - Create `docs/testing/chat-view-e2e.md`: the written checks, with their results.
 - Create `scripts/chat-e2e/`, adapted from `smoke6-run.ps1` and `smoke6-drive.mjs` in
-  `C:\Users\barclay\.claude\handoffs\command-center-assets\`.
+  `%USERPROFILE%\.claude\handoffs\command-center-assets\`.
 
 - [ ] **Step 1:** Build a test copy with the identifier override:
 
