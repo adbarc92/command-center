@@ -393,7 +393,13 @@ impl Drop for Reservation<'_> {
         if !self.held {
             return;
         }
-        let given_up = self.host.ptys.lock().unwrap().starting.remove(self.pty_id);
+        let given_up = self
+            .host
+            .ptys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .starting
+            .remove(self.pty_id);
         // Whoever was shown it is not waiting for the spawn's answer, so tell them.
         if !self.started && given_up.is_some_and(|starting| starting.listed) {
             self.events.exit(self.pty_id, None);
@@ -3296,5 +3302,60 @@ mod tests {
             assert!(json.get(key).is_some(), "missing {key}");
         }
         assert_eq!(json.as_object().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn dropping_a_reservation_recovers_from_a_poisoned_registry_mutex() {
+        let host = Arc::new(PtyHost::default());
+        {
+            let mut ptys = host.ptys.lock().unwrap();
+            ptys.starting.insert(
+                "p-poison".into(),
+                Starting {
+                    info: PtyInfo {
+                        pty_id: "p-poison".into(),
+                        cwd: String::new(),
+                        program: String::new(),
+                        args: vec![],
+                        session_id: None,
+                        profile_id: None,
+                        title: None,
+                        started_at_ms: 0,
+                        alive: true,
+                        exit_code: None,
+                    },
+                    listed: true,
+                    resized: None,
+                    kill_requested: false,
+                    ending: false,
+                },
+            );
+        }
+        let poisoner = Arc::clone(&host);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.ptys.lock().unwrap();
+            panic!("poison ptys mutex");
+        })
+        .join();
+        assert!(host.ptys.is_poisoned());
+
+        let (tx, rx) = mpsc::channel();
+        let events = Channel(Mutex::new(tx));
+        {
+            let _reservation = Reservation {
+                host: &host,
+                pty_id: "p-poison",
+                events: &events,
+                held: true,
+                started: false,
+            };
+        }
+        // Reservation dropped without double-panicking, cleaned up the entry, and emitted exit.
+        let ptys = host.ptys.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!ptys.starting.contains_key("p-poison"));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok((id, Event::Exit(None))) if id == "p-poison"
+        ));
     }
 }

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
+import { buildChildEnv } from '../src/adapter.js';
 import { Channel } from '../src/channel.js';
 import { makeFake, openCmd, sampleMessages } from './fake.js';
 
@@ -188,5 +189,67 @@ describe('Channel', () => {
     expect(calls[0][2]).toMatchObject({ windowsHide: true });
     expect(events).toContainEqual({ type: 'pid', channelId: 'c1', pid: 4242 });
     expect(typeof params.options.spawnClaudeCodeProcess).toBe('function');
+  });
+
+  it('removeEnv deletes inherited keys case-insensitively on Windows and exact on Unix', () => {
+    const base = {
+      ANTHROPIC_API_KEY: 'secret-old',
+      anthropic_base_url: 'https://old.example',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      KEEP: 'yes',
+    };
+    const winEnv = buildChildEnv(
+      base,
+      { ANTHROPIC_BASE_URL: 'https://new.example', ANTHROPIC_AUTH_TOKEN: 'tok' },
+      ['anthropic_api_key', 'CLAUDE_CODE_USE_BEDROCK'],
+      'win32',
+    );
+    expect(winEnv.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(winEnv.CLAUDE_CODE_USE_BEDROCK).toBeUndefined();
+    expect(winEnv.anthropic_base_url).toBeUndefined();
+    expect(winEnv.ANTHROPIC_BASE_URL).toBe('https://new.example');
+    expect(winEnv.ANTHROPIC_AUTH_TOKEN).toBe('tok');
+    expect(winEnv.KEEP).toBe('yes');
+    expect(winEnv.NoDefaultCurrentDirectoryInExePath).toBe('1');
+
+    const unixEnv = buildChildEnv(
+      base,
+      { ANTHROPIC_AUTH_TOKEN: 'tok' },
+      ['ANTHROPIC_API_KEY', 'claude_code_use_bedrock'],
+      'linux',
+    );
+    expect(unixEnv.ANTHROPIC_API_KEY).toBeUndefined();
+    // Exact match on Unix: wrong case is not deleted.
+    expect(unixEnv.CLAUDE_CODE_USE_BEDROCK).toBe('1');
+  });
+
+  it('start removes inherited env vars listed in removeEnv from query options.env', () => {
+    const prev = process.env.VANTAGE_TEST_REMOVE_ME;
+    process.env.VANTAGE_TEST_REMOVE_ME = 'stale';
+    try {
+      const { params } = setup([], openCmd({ removeEnv: ['VANTAGE_TEST_REMOVE_ME'] }));
+      expect('VANTAGE_TEST_REMOVE_ME' in params.options.env).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.VANTAGE_TEST_REMOVE_ME;
+      else process.env.VANTAGE_TEST_REMOVE_ME = prev;
+    }
+  });
+
+  it('cancel forwards uuid to cancelAsyncMessage and emits stillQueued when cancelled', async () => {
+    const { events, ch, q } = setup();
+    q.cancelResult = { cancelled: true };
+    await ch.cancel('u-cancel');
+    expect(q.cancelArgs).toEqual(['u-cancel']);
+    expect(events).toContainEqual({ type: 'stillQueued', channelId: 'c1', uuids: ['u-cancel'] });
+
+    // No-op when SDK reports not cancelled (already started).
+    const before = events.length;
+    q.cancelResult = { cancelled: false };
+    await ch.cancel('u-started');
+    expect(events.length).toBe(before);
+
+    // Safe no-op when SDK query object lacks cancelAsyncMessage.
+    delete (q as any).cancelAsyncMessage;
+    await expect(ch.cancel('u-none')).resolves.toBeUndefined();
   });
 });

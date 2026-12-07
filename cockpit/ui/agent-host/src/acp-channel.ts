@@ -2,7 +2,7 @@ import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentChannel } from './adapter.js';
+import { buildChildEnv, type AgentChannel } from './adapter.js';
 import { QUERY_METHODS } from './protocol.js';
 import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
 
@@ -119,7 +119,7 @@ export class AcpChannel implements AgentChannel {
   start(): void {
     const c = this.cmd;
     const args = c.args && c.args.length > 0 ? c.args : ['acp', '--stdio'];
-    const env: NodeJS.ProcessEnv = { ...process.env, ...c.env, NoDefaultCurrentDirectoryInExePath: '1' };
+    const env = buildChildEnv(process.env, c.env, c.removeEnv);
 
     let child: ChildProcess;
     try {
@@ -675,6 +675,18 @@ export class AcpChannel implements AgentChannel {
       this.activePrompt = null;
       this.drainQueue();
     }
+  }
+
+  async cancel(uuid: string): Promise<void> {
+    const idx = this.queue.findIndex((q) => q.uuid === uuid);
+    if (idx < 0) return;
+    this.queue.splice(idx, 1);
+    this.emit({
+      type: 'sdk',
+      channelId: this.id,
+      message: { type: 'command_lifecycle', command_uuid: uuid, state: 'cancelled' },
+    });
+    this.emit({ type: 'stillQueued', channelId: this.id, uuids: [uuid] });
   }
 
   async interrupt(): Promise<void> {

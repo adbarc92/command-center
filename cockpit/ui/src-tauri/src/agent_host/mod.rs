@@ -1,9 +1,10 @@
 //! The chat view's side of the Agent SDK: the helper process that runs it (`agent-host/`), what
 //! that helper says, and that turned into what the UI draws.
 //!
-//! The helper starts `claude`, which starts MCP servers and shells, which start whatever they
-//! run. All of it lives in one kill-on-close [`job::Job`] owned by the [`HelperProcess`], so all of
-//! it ends with the app, a hard kill included. Windows only for now.
+//! The helper starts `claude` (or an ACP agent), which starts MCP servers and shells, which start
+//! whatever they run. On Windows all of it lives in one kill-on-close `job::Job`; on Unix it
+//! runs in its own process group ended on drop by `UnixProcessGroup`, so everything ends with
+//! the app.
 //!
 //! - [`channels`]: the chats, what they are doing, and the helper they run in.
 //! - [`requests`]: the cards a chat puts to the operator, and what became of each.
@@ -12,8 +13,8 @@
 pub mod channels;
 pub mod commands;
 pub mod convert;
-// Only the Windows `spawn` reads the helper's stdout and writes its stdin.
-#[cfg_attr(not(windows), allow(dead_code))]
+// Only platforms with `AgentHost::spawn` read the helper's stdout and write its stdin.
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
 pub mod framing;
 #[cfg(windows)]
 mod job;
@@ -52,18 +53,75 @@ pub struct HelperProcess {
     /// Declared last, so dropped last: closing it kills the tree.
     #[cfg(windows)]
     _job: job::Job,
+    /// Declared last, so dropped last: dropping it signals `-pgid` to end the tree.
+    #[cfg(unix)]
+    _pgroup: UnixProcessGroup,
+}
+
+/// Owns a Unix process group (`pgid == child.id()` created with `CommandExt::process_group(0)`).
+/// Dropping it sends `SIGTERM` to `-pgid`, waits briefly, then escalates to `SIGKILL`.
+#[cfg(unix)]
+struct UnixProcessGroup {
+    pgid: libc::pid_t,
+}
+
+#[cfg(unix)]
+impl UnixProcessGroup {
+    fn new(pid: u32) -> io::Result<Self> {
+        let pgid = libc::pid_t::try_from(pid).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid pid: {pid}"))
+        })?;
+        if pgid <= 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing to target process group {pgid}"),
+            ));
+        }
+        Ok(Self { pgid })
+    }
+
+    fn group_exists(&self) -> bool {
+        // SAFETY: `kill` with signal 0 only probes whether any process remains in `-pgid`.
+        let sent = unsafe { libc::kill(-self.pgid, 0) } == 0;
+        sent || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixProcessGroup {
+    fn drop(&mut self) {
+        /// Brief window for processes in the group to exit cleanly on SIGTERM before SIGKILL.
+        const TERM_GRACE: Duration = Duration::from_millis(200);
+        const POLL: Duration = Duration::from_millis(10);
+
+        // SAFETY: `self.pgid > 1` was verified in `UnixProcessGroup::new`; `-pgid` targets only
+        // the helper's process group created via `process_group(0)`.
+        unsafe {
+            let _ = libc::kill(-self.pgid, libc::SIGTERM);
+        }
+        let deadline = std::time::Instant::now() + TERM_GRACE;
+        while std::time::Instant::now() < deadline {
+            if !self.group_exists() {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+        // SAFETY: as above; force-kill anything still left in the process group.
+        unsafe {
+            let _ = libc::kill(-self.pgid, libc::SIGKILL);
+        }
+    }
 }
 
 /// Set once the helper process has exited.
-// Only the Windows `spawn` makes one.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
 #[derive(Default)]
 struct ExitFlag {
     exited: Mutex<bool>,
     changed: Condvar,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, unix)), allow(dead_code))]
 impl ExitFlag {
     fn set(&self) {
         *self.exited.lock().unwrap_or_else(|e| e.into_inner()) = true;
@@ -82,24 +140,21 @@ impl ExitFlag {
 }
 
 impl AgentHost {
-    /// Start `node <helper_dir>/dist/main.js` inside a kill-on-close job, then tell it to go.
-    /// Its stderr, and any stdout line that is not an event, is appended to `log_path`.
+    /// Start `node <helper_dir>/dist/main.js` inside a kill-on-close job (Windows) or dedicated
+    /// process group (Unix), then tell it to go. Its stderr, and any stdout line that is not an
+    /// event, is appended to `log_path` (rotated to `.1` above 5 MiB on open).
     ///
     /// What it says comes on the receiver, then [`HelperEvent::Exited`] once its process has
     /// ended, however its stdout fares.
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     pub fn spawn(
         helper_dir: &Path,
         node: &Path,
         log_path: &Path,
     ) -> io::Result<(HelperProcess, mpsc::Receiver<HelperEvent>)> {
         use std::io::BufReader;
-        use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         use std::sync::Arc;
-
-        /// Do not flash a console window for the helper process.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let script = helper_dir.join("dist").join("main.js");
         if !script.is_file() {
@@ -108,22 +163,55 @@ impl AgentHost {
                 format!("the agent helper is not built: {}", script.display()),
             ));
         }
-        let job = job::Job::new()?;
-        let mut child = Command::new(node)
-            .arg(&script)
-            .current_dir(helper_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        // The helper starts nothing before `go`, so nothing it starts can be outside the job.
-        if let Err(err) = job.assign(&child) {
-            // Never run a helper the job does not hold.
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(err);
-        }
+
+        #[cfg(windows)]
+        let (mut child, job) = {
+            use std::os::windows::process::CommandExt;
+
+            /// Do not flash a console window for the helper process.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let job = job::Job::new()?;
+            let mut child = Command::new(node)
+                .arg(&script)
+                .current_dir(helper_dir)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            // The helper starts nothing before `go`, so nothing it starts can be outside the job.
+            if let Err(err) = job.assign(&child) {
+                // Never run a helper the job does not hold.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+            (child, job)
+        };
+
+        #[cfg(unix)]
+        let (mut child, pgroup) = {
+            use std::os::unix::process::CommandExt;
+
+            let mut child = Command::new(node)
+                .arg(&script)
+                .current_dir(helper_dir)
+                .process_group(0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let pgroup = match UnixProcessGroup::new(child.id()) {
+                Ok(pgroup) => pgroup,
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err);
+                }
+            };
+            (child, pgroup)
+        };
 
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -183,13 +271,16 @@ impl AgentHost {
             commands,
             exit,
             pid,
+            #[cfg(windows)]
             _job: job,
+            #[cfg(unix)]
+            _pgroup: pgroup,
         };
         helper.send(&HostCommand::Go)?;
         Ok((helper, events))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     pub fn spawn(
         helper_dir: &Path,
         node: &Path,
@@ -198,7 +289,7 @@ impl AgentHost {
         let _ = (helper_dir, node, log_path);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Chat runs on Windows only for now",
+            "Chat is not supported on this platform",
         ))
     }
 }
@@ -258,13 +349,46 @@ pub fn helper_spawner(
     })
 }
 
-/// The log file, appended to; `None` (and a warning) if it cannot be opened.
-#[cfg(windows)]
+/// Rotate `agent-host.log` to `agent-host.log.1` when it grows beyond this size.
+#[cfg(any(windows, unix, test))]
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+#[cfg(any(windows, unix, test))]
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".1");
+    PathBuf::from(os)
+}
+
+#[cfg(any(windows, unix, test))]
+fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() <= max_bytes {
+        return;
+    }
+    let backup = rotated_log_path(path);
+    // On Windows `rename` fails if the destination exists; remove any older `.1` first.
+    let _ = std::fs::remove_file(&backup);
+    if let Err(err) = std::fs::rename(path, &backup) {
+        log::warn!(
+            "cannot rotate the agent helper's log {} -> {}: {err}",
+            path.display(),
+            backup.display()
+        );
+    }
+}
+
+/// The log file, rotated if larger than [`LOG_MAX_BYTES`] and then opened in append mode; `None`
+/// (and a warning) if it cannot be opened.
+#[cfg(any(windows, unix, test))]
 fn open_log(path: &Path) -> Option<std::fs::File> {
     let opened = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| {
+            rotate_log_if_needed(path, LOG_MAX_BYTES);
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -282,7 +406,7 @@ fn open_log(path: &Path) -> Option<std::fs::File> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn log_line(log: &mut std::fs::File, line: &str) {
     use std::io::Write;
     let _ = writeln!(log, "{line}");
@@ -290,7 +414,7 @@ fn log_line(log: &mut std::fs::File, line: &str) {
 
 /// Read the helper's stderr to its end, into the log if there is one. It is read either way: a
 /// full pipe would block the helper.
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn copy_stderr(stderr: std::process::ChildStderr, mut log: Option<std::fs::File>) {
     use std::io::BufRead;
     let mut reader = std::io::BufReader::new(stderr);
@@ -647,5 +771,332 @@ mod bundle_tests {
         } else {
             assert_eq!(found, bundled);
         }
+    }
+}
+
+#[cfg(test)]
+mod log_and_canary_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "vantage-agent-log-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn open_log_rotates_past_five_mib_and_overwrites_previous_backup() {
+        let dir = tmp_dir("rotate");
+        let log = dir.join("agent-host.log");
+        let backup = rotated_log_path(&log);
+
+        // At or below 5 MiB: appends without rotating.
+        std::fs::write(&log, b"small-initial\n").unwrap();
+        {
+            let mut file = open_log(&log).expect("open small log");
+            writeln!(file, "second-line").unwrap();
+        }
+        assert!(!backup.exists(), "small log must not rotate");
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("small-initial"));
+
+        // Exceeds 5 MiB: rotates to `.1` and starts a fresh log.
+        let big = vec![b'A'; (LOG_MAX_BYTES + 1) as usize];
+        std::fs::write(&log, &big).unwrap();
+        {
+            let mut file = open_log(&log).expect("open rotated log");
+            writeln!(file, "fresh-after-first-rotation").unwrap();
+        }
+        assert_eq!(std::fs::metadata(&backup).unwrap().len(), LOG_MAX_BYTES + 1);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "fresh-after-first-rotation\n"
+        );
+
+        // Exceeds 5 MiB again: overwrites the older `.1`.
+        let big2 = vec![b'B'; (LOG_MAX_BYTES + 128) as usize];
+        std::fs::write(&log, &big2).unwrap();
+        {
+            let mut file = open_log(&log).expect("open second rotated log");
+            writeln!(file, "fresh-after-second-rotation").unwrap();
+        }
+        let backup_bytes = std::fs::read(&backup).unwrap();
+        assert_eq!(backup_bytes.len() as u64, LOG_MAX_BYTES + 128);
+        assert!(backup_bytes.iter().all(|&b| b == b'B'));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "fresh-after-second-rotation\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O9c canary test: a secret API key passed through `HostCommand::Open` must never appear in
+    /// `Debug` formatting, serialized `HostEvent` JSON, or `agent-host.log` helper output.
+    #[test]
+    fn secret_canary_never_appears_in_debug_events_or_helper_log() {
+        const CANARY: &str = "sk-ant-CANARY-9876543210-never-leak";
+        let mut env = crate::providers::RedactedEnv::default();
+        env.insert("ANTHROPIC_AUTH_TOKEN", CANARY);
+        env.insert(crate::providers::SCRUB, "1");
+
+        let open = HostCommand::Open {
+            channel_id: "canary-ch".into(),
+            session_id: "3c65e413-4448-41b2-bec4-d6b28ee32e1d".into(),
+            resume: false,
+            cwd: "C:/work/alpha".into(),
+            permission_mode: protocol::PermissionMode::Auto,
+            claude_path: "C:/tools/claude.exe".into(),
+            env,
+            remove_env: vec!["ANTHROPIC_API_KEY".into()],
+            model: None,
+            adapter: protocol::AdapterKind::Claude,
+            args: Vec::new(),
+        };
+
+        // 1. Debug output never reveals the secret value.
+        let debug_compact = format!("{open:?}");
+        let debug_pretty = format!("{open:#?}");
+        assert!(
+            !debug_compact.contains(CANARY) && !debug_pretty.contains(CANARY),
+            "canary leaked into HostCommand Debug output"
+        );
+        assert!(debug_compact.contains("ANTHROPIC_AUTH_TOKEN"));
+        assert!(debug_compact.contains("<redacted>"));
+
+        // 2. End-to-end helper spawn (when node is present): stdin carries the secret to the
+        //    helper, while agent-host.log and all serialized HostEvent JSON stay canary-free.
+        #[cfg(any(windows, unix))]
+        if let Some(node) = find_node() {
+            let dir = tmp_dir("canary-helper");
+            std::fs::create_dir_all(dir.join("dist")).unwrap();
+            std::fs::write(dir.join("package.json"), r#"{"type":"commonjs"}"#).unwrap();
+            std::fs::write(
+                dir.join("dist").join("main.js"),
+                r#"
+                const fs = require('fs'), path = require('path');
+                const emit = (e) => process.stdout.write(JSON.stringify(e) + '\n');
+                require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+                  const cmd = JSON.parse(line);
+                  if (cmd.type === 'go') {
+                    process.stderr.write('helper booting\n');
+                    emit({ type: 'ready', sdkVersion: '0.3.336', claudeVersion: null });
+                  } else if (cmd.type === 'open') {
+                    // Record only booleans to prove the secret and removeEnv arrived without logging values.
+                    const ok = Boolean(cmd.env && cmd.env.ANTHROPIC_AUTH_TOKEN && Array.isArray(cmd.removeEnv) && cmd.removeEnv.includes('ANTHROPIC_API_KEY'));
+                    fs.writeFileSync(path.join(__dirname, '..', 'verified.txt'), String(ok));
+                    process.stdout.write('stray startup line\n');
+                    process.stderr.write('channel opened: ' + cmd.channelId + '\n');
+                    emit({ type: 'pid', channelId: cmd.channelId, pid: process.pid });
+                    emit({ type: 'closed', channelId: cmd.channelId, reason: 'ended' });
+                    process.stdin.destroy();
+                  }
+                });
+                "#,
+            )
+            .unwrap();
+            let log_path = dir.join("agent-host.log");
+            let (helper, events) = AgentHost::spawn(&dir, &node, &log_path).unwrap();
+            helper.send(&open).unwrap();
+
+            let mut serialized_events = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let wait = deadline.saturating_duration_since(std::time::Instant::now());
+                match events.recv_timeout(wait) {
+                    Ok(HelperEvent::Event(ev)) => {
+                        serialized_events.push(serde_json::to_string(&ev).unwrap());
+                    }
+                    Ok(HelperEvent::Exited) => break,
+                    Err(_) => panic!("timed out waiting for canary helper exit"),
+                }
+            }
+            drop(helper);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("verified.txt"))
+                    .unwrap_or_default()
+                    .trim(),
+                "true",
+                "helper must have received env + removeEnv over stdin"
+            );
+            assert!(
+                !serialized_events.is_empty(),
+                "expected at least one HostEvent"
+            );
+            for ev_json in &serialized_events {
+                assert!(
+                    !ev_json.contains(CANARY),
+                    "canary leaked into HostEvent JSON: {ev_json}"
+                );
+            }
+            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            assert!(
+                !log_text.contains(CANARY),
+                "canary leaked into agent-host.log: {log_text}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    fn fake_helper(tag: &str, script: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "vantage-agent-host-unix-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"type":"commonjs"}"#).unwrap();
+        std::fs::write(dir.join("dist").join("main.js"), script).unwrap();
+        dir
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only probes whether the process exists.
+        let exists = unsafe { libc::kill(pid, 0) } == 0;
+        exists || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    fn ends_within(pid: u32, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !pid_alive(pid)
+    }
+
+    #[test]
+    fn unix_process_group_kills_orphaned_grandchild() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let guard = UnixProcessGroup::new(child.id()).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: u32 = line.trim().parse().expect("grandchild pid");
+        let _ = child.wait();
+        assert!(
+            pid_alive(grandchild),
+            "grandchild {grandchild} should still run after parent exited"
+        );
+
+        drop(guard);
+        assert!(
+            ends_within(grandchild, Duration::from_secs(3)),
+            "grandchild {grandchild} outlived UnixProcessGroup"
+        );
+    }
+
+    #[test]
+    fn unix_process_group_escalates_to_sigkill_when_sigterm_is_ignored() {
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "trap '' TERM; echo ready; while true; do sleep 1; done",
+            ])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "ready");
+
+        let guard = UnixProcessGroup::new(child.id()).unwrap();
+        drop(guard);
+        let status = child.wait().unwrap();
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGKILL),
+            "expected SIGKILL after ignoring SIGTERM, got {status}"
+        );
+    }
+
+    #[test]
+    fn dropping_the_helper_kills_its_unix_process_group_and_grandchildren() {
+        let Some(node) = find_node() else {
+            eprintln!("node is not on PATH; skipped");
+            return;
+        };
+        let dir = fake_helper(
+            "pgroup",
+            r#"
+            const { spawn } = require('child_process');
+            process.stdin.once('data', () => {
+              const sleeper = spawn('sh', ['-c', 'sleep 60 </dev/null >/dev/null 2>&1 & echo $!; wait'], {
+                stdio: ['ignore', 'pipe', 'ignore'],
+              });
+              let buf = '';
+              sleeper.stdout.on('data', (d) => {
+                buf += d.toString();
+                const nl = buf.indexOf('\n');
+                if (nl >= 0) {
+                  const pid = parseInt(buf.slice(0, nl).trim(), 10);
+                  if (!Number.isNaN(pid)) {
+                    process.stdout.write(JSON.stringify({ type: 'pid', channelId: 'c', pid }) + '\n');
+                  }
+                }
+              });
+            });
+            setInterval(() => {}, 1000);
+            "#,
+        );
+        let (helper, events) = AgentHost::spawn(&dir, &node, &dir.join("agent-host.log")).unwrap();
+        let helper_pid = helper.pid();
+        let grandchild_pid = match events.recv_timeout(Duration::from_secs(10)) {
+            Ok(HelperEvent::Event(HostEvent::Pid { pid, .. })) => pid,
+            other => panic!("expected grandchild pid event, got {other:?}"),
+        };
+        assert!(pid_alive(helper_pid), "helper should be running");
+        assert!(pid_alive(grandchild_pid), "grandchild should be running");
+
+        drop(helper);
+
+        assert!(
+            ends_within(helper_pid, Duration::from_secs(3)),
+            "helper {helper_pid} outlived its process group"
+        );
+        assert!(
+            ends_within(grandchild_pid, Duration::from_secs(3)),
+            "grandchild {grandchild_pid} outlived its process group"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

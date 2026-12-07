@@ -43,6 +43,7 @@ fn main() {
         adapter: Default::default(),
         args: Vec::new(),
         env: Default::default(),
+        remove_env: Vec::new(),
         model: None,
     });
     send(HostCommand::Send {
