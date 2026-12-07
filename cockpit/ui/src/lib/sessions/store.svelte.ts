@@ -582,7 +582,7 @@ export class SessionsStore {
   #tickHandle: unknown = null;
   #active = $state(true);
   /** What the backend last said of the window (`onWindowShown`). See `windowShown`. */
-  #windowShown = true;
+  #windowShown = $state(true);
   #started = false;
   #stopped = false;
   #restored = false;

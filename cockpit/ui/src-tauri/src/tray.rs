@@ -21,7 +21,7 @@
 //! The page is also told whether the window is shown (`SHOWN_EVENT`, `window_is_shown`). Hiding or
 //! minimising the window does not tell WebView2: `document.hidden` stays `false` in the tray.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
@@ -47,13 +47,15 @@ const APP_NAME: &str = "Vantage";
 const TRAY_IS_CERTAIN: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Tauri-managed: the tray's Quit item, kept so its label can follow the live-session count, the
-/// waiting item and count likewise, and whether the quit question is open.
+/// waiting item and count likewise, whether the quit question is open, and what the page was last
+/// told of the window.
 #[derive(Default)]
 pub struct TrayState {
     quit_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     waiting_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     waiting: AtomicUsize,
     asking: Asking,
+    told: Told,
 }
 
 /// The Quit item's label: it says what quitting will cost.
@@ -409,9 +411,8 @@ fn may_change_what_is_shown(event: &WindowEvent) -> bool {
 }
 
 /// Whether the main window is shown. Taken to be, where that cannot be told.
-#[tauri::command]
-pub fn window_is_shown(app: AppHandle) -> bool {
-    main_window(&app).map_or(true, |window| {
+fn shown_now(app: &AppHandle) -> bool {
+    main_window(app).map_or(true, |window| {
         is_shown(
             window.is_visible().unwrap_or(true),
             window.is_minimized().unwrap_or(false),
@@ -419,10 +420,32 @@ pub fn window_is_shown(app: AppHandle) -> bool {
     })
 }
 
-/// Tell the page whether the main window is shown.
+/// What the page was last told of the window: nothing yet, hidden, or shown.
+#[derive(Default)]
+struct Told(AtomicU8);
+
+impl Told {
+    /// Records that the page is told `shown`, and says whether that is news to it.
+    fn news(&self, shown: bool) -> bool {
+        let now = if shown { 2 } else { 1 };
+        self.0.swap(now, Ordering::SeqCst) != now
+    }
+}
+
+/// Whether the main window is shown, for the page's first answer; later ones are `SHOWN_EVENT`.
+#[tauri::command]
+pub async fn window_is_shown(app: AppHandle) -> bool {
+    let shown = shown_now(&app);
+    app.state::<TrayState>().told.news(shown);
+    shown
+}
+
+/// Tell the page whether the main window is shown, if that has changed since it was last told.
 fn tell_page(app: &AppHandle) {
-    let shown = window_is_shown(app.clone());
-    let _ = app.emit_to(recovery::page(app), SHOWN_EVENT, shown);
+    let shown = shown_now(app);
+    if app.state::<TrayState>().told.news(shown) {
+        let _ = app.emit_to(recovery::page(app), SHOWN_EVENT, shown);
+    }
 }
 
 /// Bring the Quit label, the waiting item and the tooltip up to date. Called whenever a session
@@ -460,6 +483,17 @@ mod tests {
         assert!(!is_shown(false, false));
         assert!(!is_shown(true, true));
         assert!(!is_shown(false, true));
+    }
+
+    #[test]
+    fn the_page_is_told_only_what_is_news_to_it() {
+        let told = Told::default();
+        assert!(told.news(true));
+        assert!(!told.news(true));
+        assert!(told.news(false));
+        assert!(!told.news(false));
+        assert!(told.news(true));
+        assert!(Told::default().news(false));
     }
 
     #[test]

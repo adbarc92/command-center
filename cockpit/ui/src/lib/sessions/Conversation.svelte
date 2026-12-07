@@ -357,12 +357,20 @@
       // A turn that has grown past what was asked for: its start is worth the rest.
       count = MAX_ENTRIES;
       want.entries = true;
-    } else if (first && asked === null) lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+    } else if (first && asked === null) {
+      if (lookBack) clearTimeout(lookBack);
+      lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+    }
   }
 
   /** The first read ends where the last turn begins. Whether the session does too is to be known. */
   function wantBack() {
-    if (gone || lookedBack || !canAsk || !isVisible()) return;
+    if (gone || lookedBack || !canAsk) return;
+    if (!isVisible()) {
+      // Out of sight, in the tray or minimised, it looks once it can be seen.
+      lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+      return;
+    }
     lookedBack = true;
     want.back = true;
     void pump();
