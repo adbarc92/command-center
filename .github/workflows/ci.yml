@@ -149,6 +149,44 @@ jobs:
         working-directory: cockpit/ui/src-tauri
 
   # ---------------------------------------------------------------------------
+  # The session daemon's crate (cockpit/sessiond): the terminal host, the daemon,
+  # its client and the access checks, on all three OSes, since the endpoint and
+  # peer checks are different code on each. No Tauri, so no system deps.
+  # ---------------------------------------------------------------------------
+  sessiond:
+    name: sessiond (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: cockpit/sessiond
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cockpit/sessiond
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run the session daemon's tests
+        timeout-minutes: 20
+        run: cargo test
+
+  # ---------------------------------------------------------------------------
   # Cross-platform Tauri build matrix. Builds the frontend, then the desktop bundle
   # for each OS. Unsigned in CI (no certs present) — this validates the "builds on
   # Win/macOS/Linux" constraint.

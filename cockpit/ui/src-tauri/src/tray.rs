@@ -30,13 +30,14 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::agent_host::channels::Channels;
-use crate::pty::PtyHost;
+use crate::pty::Terminals;
 use crate::recovery;
 
 const TRAY_ID: &str = "command-center";
 const SHOW_ID: &str = "tray-show";
 const WAITING_ID: &str = "tray-waiting";
 const QUIT_ID: &str = "tray-quit";
+const END_ID: &str = "tray-end-sessions";
 /// Sent to the page when the tray's "waiting for you" is chosen. See `alert-port.ts`.
 const WAITING_EVENT: &str = "tray-waiting";
 /// Sent to the page, with whether the main window is shown, whenever that may have changed. See `api.ts`.
@@ -65,6 +66,32 @@ pub fn quit_label(live_sessions: usize) -> String {
         1 => "Quit (ends 1 live session)".to_owned(),
         n => format!("Quit (ends {n} live sessions)"),
     }
+}
+
+/// The Quit item's label when the session daemon keeps the sessions running.
+pub fn keep_label(live_sessions: usize) -> String {
+    match live_sessions {
+        0 => "Quit".to_owned(),
+        1 => "Quit (1 session keeps running)".to_owned(),
+        n => format!("Quit ({n} sessions keep running)"),
+    }
+}
+
+/// The Quit item's label, as this app hosts its sessions. With the session daemon, the count is
+/// of its terminals: chats still end with the app.
+fn quit_text(app: &AppHandle, live_sessions: usize) -> String {
+    match app
+        .try_state::<Arc<Terminals>>()
+        .filter(|terminals| terminals.keeps_sessions())
+    {
+        Some(terminals) => keep_label(terminals.live_count()),
+        None => quit_label(live_sessions),
+    }
+}
+
+fn keeps_sessions(app: &AppHandle) -> bool {
+    app.try_state::<Arc<Terminals>>()
+        .is_some_and(|terminals| terminals.keeps_sessions())
 }
 
 /// The waiting item's label. It brings the window back, so it is only offered with something there.
@@ -106,7 +133,10 @@ fn live_sessions(app: &AppHandle) -> usize {
     let chats = app
         .try_state::<Arc<Channels>>()
         .map_or(0, |chats| chats.busy_count());
-    app.state::<Arc<PtyHost>>().live_count() + chats
+    let terminals = app
+        .try_state::<Arc<Terminals>>()
+        .map_or(0, |terminals| terminals.live_count());
+    terminals + chats
 }
 
 /// Builder hook: keep the app alive behind a tray icon when the main window is closed while
@@ -342,8 +372,14 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
         None::<&str>,
     )?;
     let show = MenuItem::with_id(app, SHOW_ID, format!("Show {APP_NAME}"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT_ID, quit_label(live), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&waiting_item, &show, &quit])?;
+    let quit = MenuItem::with_id(app, QUIT_ID, quit_text(app, live), true, None::<&str>)?;
+    // SESSION DAEMON: Quit leaves the sessions running; this ends them.
+    let end = MenuItem::with_id(app, END_ID, "End sessions and quit", true, None::<&str>)?;
+    let menu = if keeps_sessions(app) {
+        Menu::with_items(app, &[&waiting_item, &show, &quit, &end])?
+    } else {
+        Menu::with_items(app, &[&waiting_item, &show, &quit])?
+    };
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(tooltip(live, waiting))
@@ -356,8 +392,15 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
                 show_main_window(app);
                 let _ = app.emit_to(recovery::page(app), WAITING_EVENT, ());
             }
-            // Runs the ordinary `ExitRequested` teardown, which ends the live sessions.
+            // Runs the ordinary `ExitRequested` teardown, which ends the live sessions (those
+            // the session daemon keeps, only after End sessions and quit).
             QUIT_ID => app.exit(0),
+            END_ID => {
+                if let Some(terminals) = app.try_state::<Arc<Terminals>>() {
+                    terminals.end_sessions_at_quit();
+                }
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -464,7 +507,7 @@ pub fn refresh(app: &AppHandle) {
     let quit = state.quit_item.lock().unwrap().clone();
     let waiting_item = state.waiting_item.lock().unwrap().clone();
     if let Some(quit) = quit {
-        let _ = quit.set_text(quit_label(live));
+        let _ = quit.set_text(quit_text(app, live));
     }
     if let Some(item) = waiting_item {
         let _ = item.set_text(waiting_label(waiting));
