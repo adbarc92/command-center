@@ -37,8 +37,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned like ci.yml's build job: the bundle has resources, which the locked
+      # tauri-build 2.6.2 stages in the wrong directory from Cargo 1.100.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
 
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2

@@ -304,22 +304,26 @@ fn copy_stderr(stderr: std::process::ChildStderr, mut log: Option<std::fs::File>
     }
 }
 
-/// The `agent-host` folder: beside the executable once installed, the source tree's in a debug
-/// build run from it.
-pub fn helper_dir() -> PathBuf {
+/// The `agent-host` folder. A debug build uses the source tree's while it is built. Otherwise it
+/// is the one in `resource_dir`, where the installer puts it (`bundle.resources` in
+/// `tauri.conf.json`; beside the exe on Windows), or else the one beside the exe.
+pub fn helper_dir(resource_dir: Option<&Path>) -> PathBuf {
+    if cfg!(debug_assertions) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("agent-host");
+        if source.join("dist").join("main.js").is_file() {
+            return source;
+        }
+    }
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("agent-host")))
         .unwrap_or_else(|| PathBuf::from("agent-host"));
-    if !beside.is_dir() && cfg!(debug_assertions) {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("agent-host");
-        if source.is_dir() {
-            return source;
-        }
+    match resource_dir.map(|dir| dir.join("agent-host")) {
+        Some(bundled) if bundled.is_dir() || !beside.is_dir() => bundled,
+        _ => beside,
     }
-    beside
 }
 
 /// `node` on the app's own `PATH`, found as the terminal path finds programs.
@@ -590,5 +594,52 @@ mod tests {
         drop(helper);
         assert!(ping.ends_within(2000), "ping outlived the job");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+
+    /// The installed app runs the helper the installer ships. GAP-132: only the dev path ran it.
+    #[test]
+    fn the_installer_ships_the_staged_helper() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["bundle"]["resources"]["../agent-host/stage/"], "agent-host/",
+            "bundle.resources must ship the staged helper as `agent-host/`"
+        );
+        let before = conf["build"]["beforeBuildCommand"].as_str().unwrap();
+        assert!(
+            before.contains("npm run build:agent-host"),
+            "`tauri build` must stage the helper first: {before}"
+        );
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../../package.json")).unwrap();
+        assert_eq!(
+            package["scripts"]["build:agent-host"],
+            "node agent-host/scripts/stage.mjs"
+        );
+        let stage = include_str!("../../../agent-host/scripts/stage.mjs");
+        assert!(stage.contains("path.join(root, 'stage')"));
+    }
+
+    #[test]
+    fn the_helper_is_found_in_the_resource_folder() {
+        let dir = std::env::temp_dir().join(format!("vantage-helper-dir-{}", std::process::id()));
+        let bundled = dir.join("agent-host");
+        std::fs::create_dir_all(&bundled).unwrap();
+        let found = helper_dir(Some(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A debug build prefers the source tree's helper when that one is built.
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("agent-host");
+        if !source.join("dist").join("main.js").is_file() {
+            assert_eq!(found, bundled);
+        } else {
+            assert_eq!(found, source);
+        }
     }
 }
