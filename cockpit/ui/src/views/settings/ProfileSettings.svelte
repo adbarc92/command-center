@@ -11,7 +11,9 @@
   import { appConfig } from '../../lib/config.svelte';
   import { BADGE_SHAPES, badgeFor, badgeText, initials, type Badge } from '../../lib/sessions/badges';
   import ProfileBadge from '../../lib/sessions/ProfileBadge.svelte';
-  import { addProfile, applyDraft, badgeTwin, draftOf, emptyDraft, joinArgs, removeProfile, type ProfileDraft } from '../../lib/shell/settings';
+  import { addProfile, applyDraft, badgeTwin, draftOf, draftProblem, emptyDraft, joinArgs, removeProfile, type ProfileDraft } from '../../lib/shell/settings';
+  import { isKeyed, keyedFieldsChanged, mayHoldKeys, plainHttpWarning, presetOf, providerKeys, PRESETS } from '../../lib/providers';
+  import KeyField from './KeyField.svelte';
 
   const config = $derived(appConfig.value);
 
@@ -20,6 +22,8 @@
   let adding = $state(false);
   let confirmingDelete = $state<string | null>(null);
   let draft = $state<ProfileDraft>(emptyDraft());
+  /** Why the open form's last change was not saved, or null. */
+  let problem = $state<string | null>(null);
   let root: HTMLElement;
 
   // Until then, the profiles were the built-in ones: a form filled from one of those, or a question
@@ -49,6 +53,7 @@
       return;
     }
     draft = draftOf(profile);
+    problem = null;
     editingId = id;
   }
 
@@ -58,10 +63,41 @@
   }
 
   /** Saves the open form's fields onto the profile being edited. */
-  function commitEdit(): void {
+  async function commitEdit(): Promise<void> {
     const id = editingId;
     if (!id) return;
     const next = $state.snapshot(draft);
+    problem = draftProblem(next);
+    if (problem) return;
+    // A profile that holds a key runs only what is saved in it: its program, arguments,
+    // variables and source change through the backend, after a native confirmation.
+    const current = appConfig.value.profiles.find((p) => p.id === id);
+    if (current && isKeyed(current)) {
+      // A key the chosen provider does not use would still be given to the agent: it is removed
+      // first, on purpose, with its own button.
+      const keep = presetOf(next.provider).keyVar;
+      const stale = Object.keys(current.secretEnv ?? {}).filter((v) => v !== keep);
+      if (stale.length > 0) {
+        problem = `Remove the saved key (${stale.join(', ')}) before choosing ${presetOf(next.provider).label}.`;
+        draft.provider = presetOf(current.provider).id;
+        return;
+      }
+    }
+    if (current && isKeyed(current)) {
+      const changed = structuredClone(current);
+      applyDraft(changed, next);
+      if (keyedFieldsChanged(current, changed)) {
+        try {
+          await appConfig.settled();
+          appConfig.adopt(await providerKeys.setKeyedProfile(changed));
+        } catch (err) {
+          problem = err instanceof Error ? err.message : String(err);
+          const saved = appConfig.value.profiles.find((p) => p.id === id);
+          if (saved && editingId === id) draft = draftOf(saved);
+        }
+        return;
+      }
+    }
     appConfig.update((d) => {
       const profile = d.profiles.find((p) => p.id === id);
       if (profile) applyDraft(profile, next);
@@ -69,6 +105,7 @@
     // A blank name is not saved; put the stored one back in the field. Of a badge, what is kept.
     const saved = appConfig.value.profiles.find((p) => p.id === id);
     if (saved && !draft.label.trim()) draft.label = saved.label;
+    if (saved && next.provider === 'codex-local') draft.newArgs = joinArgs(saved.newArgs);
     draft.badgeText = badgeText(draft.badgeText);
   }
 
@@ -76,6 +113,7 @@
     editingId = null;
     confirmingDelete = null;
     draft = emptyDraft();
+    problem = null;
     adding = true;
     void focus('profile-name');
   }
@@ -88,6 +126,8 @@
   function finishAdd(): void {
     if (!draft.label.trim()) return;
     const next = $state.snapshot(draft);
+    problem = draftProblem(next);
+    if (problem) return;
     let id = '';
     appConfig.update((d) => void (id = addProfile(d, next)));
     adding = false;
@@ -128,6 +168,12 @@
     return { text: initials(draft.label), shape: 'outline' };
   });
   const twin = $derived(badgeTwin(config, formId, drafted));
+
+  // ── the provider of the open form ────────────────────────────────────────
+  const preset = $derived(presetOf(draft.provider));
+  const httpWarning = $derived(preset.asks.includes('baseUrl') ? plainHttpWarning(draft.baseUrl) : null);
+  /** The profile as saved, which is what a key is saved for. */
+  const savedForm = $derived(formId ? (config.profiles.find((p) => p.id === formId) ?? null) : null);
 </script>
 
 {#snippet profileFields(prefix: string, oncommit: (() => void) | undefined)}
@@ -225,6 +271,79 @@
     </select>
     <p class="hint">Whose saved sessions this profile can resume.</p>
   </div>
+  <div class="field">
+    <label class="ui-label" for="{prefix}-provider">Provider</label>
+    <select id="{prefix}-provider" class="ui-select" data-testid="profile-provider" bind:value={draft.provider} onchange={oncommit}>
+      {#each PRESETS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
+    </select>
+    <p class="hint">
+      Which service runs the model this profile's agent talks to. <em>Own login</em> leaves it to the agent's own sign-in. For
+      Claude Code, a variable in your Claude settings file wins over the profile's; <span class="mono">/status</span> shows what
+      it uses.
+    </p>
+  </div>
+  {#if preset.asks.includes('baseUrl')}
+    <div class="field">
+      <label class="ui-label" for="{prefix}-base-url">Address</label>
+      <input
+        id="{prefix}-base-url"
+        class="ui-input mono"
+        data-testid="profile-base-url"
+        placeholder={preset.id === 'network' ? 'http://192.168.1.20:11434' : 'https://gateway.example'}
+        spellcheck="false"
+        bind:value={draft.baseUrl}
+        onchange={oncommit}
+      />
+      {#if httpWarning}<p class="hint warn" data-testid="profile-http-warning">{httpWarning}</p>{/if}
+    </div>
+  {/if}
+  {#if preset.asks.includes('localProvider')}
+    <div class="field">
+      <label class="ui-label" for="{prefix}-local">Local server</label>
+      <select id="{prefix}-local" class="ui-select" data-testid="profile-local-provider" bind:value={draft.localProvider} onchange={oncommit}>
+        <option value="ollama">Ollama</option>
+        <option value="lmstudio">LM Studio</option>
+      </select>
+    </div>
+  {/if}
+  {#if preset.asks.includes('model')}
+    <div class="field">
+      <label class="ui-label" for="{prefix}-model">Model</label>
+      <input
+        id="{prefix}-model"
+        class="ui-input mono"
+        data-testid="profile-model"
+        placeholder="The agent's default"
+        spellcheck="false"
+        bind:value={draft.model}
+        onchange={oncommit}
+      />
+    </div>
+  {/if}
+  {#if preset.keyVar}
+    {#if savedForm && mayHoldKeys(savedForm) && savedForm.provider === preset.id}
+      <KeyField profileId={savedForm.id} variable={preset.keyVar} optional={preset.keyOptional} />
+    {:else}
+      <p class="hint" data-testid="provider-key-later">
+        {savedForm ? 'Its key can be saved once the provider and a Claude Code program are saved.' : 'Add the profile first, then save its key.'}
+      </p>
+    {/if}
+  {/if}
+  <div class="field">
+    <label class="ui-label" for="{prefix}-vars">Variables</label>
+    <textarea
+      id="{prefix}-vars"
+      class="ui-input mono vars"
+      data-testid="profile-vars"
+      rows="3"
+      spellcheck="false"
+      placeholder="NAME=value"
+      bind:value={draft.vars}
+      onchange={oncommit}
+    ></textarea>
+    <p class="hint">One <span class="mono">NAME=value</span> a line, given to the program. Not for keys.</p>
+  </div>
+  {#if problem}<p class="hint warn" role="alert" data-testid="profile-problem">{problem}</p>{/if}
 {/snippet}
 
 <section aria-labelledby="set-profiles" bind:this={root}>
@@ -424,6 +543,13 @@
     display: flex;
     align-items: center;
     min-height: var(--control-h);
+  }
+  .vars {
+    min-height: calc(var(--control-h) * 2);
+    resize: vertical;
+  }
+  .warn {
+    color: var(--fg);
   }
   .form-actions {
     display: flex;

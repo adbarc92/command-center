@@ -3,6 +3,18 @@
 
 import { badgeFor, badgeText, savedBadge, type Badge, type BadgeShape } from '../sessions/badges';
 import type { AppConfig, LaunchProfile } from '../sessions/types';
+import {
+  codexLocalArgs,
+  fieldsOf,
+  formatVars,
+  mayHoldKeys,
+  parseVars,
+  PRESET_VARS,
+  presetOf,
+  secretVarProblem,
+  type PresetFields,
+  type PresetId,
+} from '../providers';
 
 /**
  * Splits one line of arguments the way a shell would, into the array a launch profile
@@ -89,14 +101,43 @@ export interface ProfileDraft {
   /** '' means none of its own. */
   badgeText: string;
   badgeShape: BadgeShape;
+  /** The provider preset; 'login' is the agent's own login. */
+  provider: PresetId;
+  baseUrl: string;
+  model: string;
+  localProvider: PresetFields['localProvider'];
+  /** Variables the preset does not write, one `NAME=value` a line. */
+  vars: string;
 }
 
 export function emptyDraft(): ProfileDraft {
-  return { label: '', program: '', newArgs: '', resumeArgs: '', source: '', badgeText: '', badgeShape: 'outline' };
+  return {
+    label: '',
+    program: '',
+    newArgs: '',
+    resumeArgs: '',
+    source: '',
+    badgeText: '',
+    badgeShape: 'outline',
+    provider: 'login',
+    baseUrl: '',
+    model: '',
+    localProvider: 'ollama',
+    vars: '',
+  };
+}
+
+/** The variables a profile's preset wrote, which its form shows as the preset's fields instead. */
+function presetWrote(profile: LaunchProfile): Set<string> {
+  const preset = presetOf(profile.provider);
+  return new Set(preset.id === 'login' ? [] : Object.keys(preset.env(fieldsOf(profile))));
 }
 
 export function draftOf(profile: LaunchProfile): ProfileDraft {
   const badge = savedBadge(profile);
+  const fields = fieldsOf(profile);
+  const wrote = presetWrote(profile);
+  const vars = Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k]) => !wrote.has(k)));
   return {
     label: profile.label,
     program: profile.program,
@@ -105,7 +146,27 @@ export function draftOf(profile: LaunchProfile): ProfileDraft {
     source: profile.source ?? '',
     badgeText: badge?.text ?? '',
     badgeShape: badge?.shape ?? 'outline',
+    provider: presetOf(profile.provider).id,
+    baseUrl: fields.baseUrl,
+    model: fields.model,
+    localProvider: fields.localProvider,
+    vars: formatVars(vars),
   };
+}
+
+/** Why a draft cannot be saved, or null. A key is never saved as a plain variable. */
+export function draftProblem(draft: ProfileDraft): string | null {
+  const { vars, problem } = parseVars(draft.vars);
+  if (problem) return problem;
+  const claude = mayHoldKeys({ program: draft.program.trim(), source: draft.source || null });
+  const secret = secretVarProblem(vars, claude);
+  if (secret) return secret;
+  const preset = presetOf(draft.provider);
+  if (preset.agent === 'claude' && !claude) return `${preset.label} is for Claude Code profiles.`;
+  if (preset.asks.includes('baseUrl') && !/^https?:\/\/\S+$/i.test(draft.baseUrl.trim())) {
+    return 'Enter the address, starting with http:// or https://.';
+  }
+  return null;
 }
 
 /** Writes a draft's fields onto a profile. A blank resume line means it cannot resume. */
@@ -115,6 +176,18 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
   profile.newArgs = splitArgs(draft.newArgs);
   profile.resumeArgs = draft.resumeArgs.trim() ? splitArgs(draft.resumeArgs) : null;
   profile.source = draft.source || null;
+  const preset = presetOf(draft.provider);
+  const fields: PresetFields = { baseUrl: draft.baseUrl, model: draft.model, localProvider: draft.localProvider };
+  const env: Record<string, string> = { ...parseVars(draft.vars).vars };
+  if (preset.id !== 'login') {
+    for (const name of PRESET_VARS) delete env[name];
+    Object.assign(env, preset.env(fields));
+  }
+  if (Object.keys(env).length > 0) profile.env = env;
+  else delete profile.env;
+  if (preset.id === 'codex-local') profile.newArgs = codexLocalArgs(profile.newArgs, fields);
+  if (preset.id === 'login') delete profile.provider;
+  else profile.provider = preset.id;
   const before = draftOf(profile);
   const text = badgeText(draft.badgeText);
   // Left alone unless it was changed: a later version may have saved a shape this one does not know.

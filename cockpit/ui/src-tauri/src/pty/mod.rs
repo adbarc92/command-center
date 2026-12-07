@@ -34,6 +34,8 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::providers::LaunchSecrets;
+
 pub const DATA_EVENT: &str = "pty://data";
 pub const EXIT_EVENT: &str = "pty://exit";
 
@@ -80,6 +82,13 @@ pub struct PtySpawnRequest {
     pub profile_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    /// MODEL PROVIDERS: for a profile that holds a key, whether to resume (its `resumeArgs`) or
+    /// start new (`newArgs`). Such a start ignores `program`, `args` and `env`.
+    #[serde(default)]
+    pub resume: bool,
+    /// MODEL PROVIDERS: for a profile that holds a key, the one trailing argument after its own.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -418,7 +427,20 @@ impl PtyHost {
         req: PtySpawnRequest,
         events: Arc<dyn PtyEvents>,
     ) -> Result<PtyInfo, String> {
-        self.spawn_with(req, &*Arc::clone(&events), |req| start(req, events))
+        self.spawn_keyed(req, LaunchSecrets::default(), events)
+    }
+
+    /// [`Self::spawn`], with `secrets` set last in the process's environment and the variables
+    /// they name removed from it. They are never part of the request, its record or its info.
+    pub fn spawn_keyed(
+        &self,
+        req: PtySpawnRequest,
+        secrets: LaunchSecrets,
+        events: Arc<dyn PtyEvents>,
+    ) -> Result<PtyInfo, String> {
+        self.spawn_with(req, &*Arc::clone(&events), |req| {
+            start(req, &secrets, events)
+        })
     }
 
     /// [`Self::spawn`], with the step that starts the process passed in.
@@ -738,7 +760,11 @@ fn path_with(path: Option<OsString>, dirs: &[String]) -> OsString {
 }
 
 /// Open a pty, start the process in it and start its threads.
-fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRecord>, String> {
+fn start(
+    req: &PtySpawnRequest,
+    secrets: &LaunchSecrets,
+    events: Arc<dyn PtyEvents>,
+) -> Result<Arc<PtyRecord>, String> {
     let cwd = resolve_cwd(&req.cwd)?;
     let request_env = req.env.clone().unwrap_or_default();
 
@@ -802,6 +828,13 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
     }
     if !launch.path_dirs.is_empty() {
         command.env("PATH", path_with(lookup_os("PATH"), &launch.path_dirs));
+    }
+    // MODEL PROVIDERS: last, so nothing above outranks a key or sends it elsewhere.
+    for name in &secrets.remove {
+        command.env_remove(name);
+    }
+    for (key, value) in secrets.set.iter() {
+        command.env(key, value);
     }
 
     let size = pty_size(dimension(req.cols, 80), dimension(req.rows, 24));
@@ -1387,6 +1420,49 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| format!("pty task failed: {e}"))?
 }
 
+/// MODEL PROVIDERS: a request for a profile that holds a key, rebuilt from the saved profile:
+/// its program, arguments and environment, never the request's. `None` for any other start.
+fn keyed_request(
+    app: &AppHandle,
+    req: &mut PtySpawnRequest,
+) -> Result<Option<(LaunchSecrets, crate::config::LaunchProfile)>, String> {
+    use tauri::Manager;
+    let Some(profile_id) = req.profile_id.as_deref() else {
+        return Ok(None);
+    };
+    // A plain terminal starts with nothing resolved, whatever profile it names.
+    if req.program.is_empty() && req.args.is_empty() {
+        return Ok(None);
+    }
+    let store = app.state::<crate::config::ConfigStore>();
+    let config = crate::config::load(app, &store).map_err(|_| {
+        "The settings file cannot be read, so Vantage cannot tell which keys this profile needs."
+            .to_owned()
+    })?;
+    let Some(profile) = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id && crate::providers::is_keyed(p))
+    else {
+        return Ok(None);
+    };
+    let providers = app.state::<Arc<crate::providers::Providers>>();
+    let keyed = crate::providers::keyed_terminal_here(
+        profile,
+        &crate::providers::TerminalAsk {
+            resume: req.resume,
+            session_id: req.session_id.as_deref(),
+            cwd: &req.cwd,
+            prompt: req.prompt.as_deref(),
+        },
+        &*providers.keys,
+    )?;
+    req.program = keyed.program;
+    req.args = keyed.args;
+    req.env = Some(keyed.env);
+    Ok(Some((keyed.secrets, profile.clone())))
+}
+
 /// `pty_spawn { req } -> PtyInfo`
 #[tauri::command]
 pub async fn pty_spawn(
@@ -1396,7 +1472,23 @@ pub async fn pty_spawn(
 ) -> Result<PtyInfo, String> {
     let (host, spawner) = (host.inner(), Arc::clone(host.inner()));
     let events: Arc<dyn PtyEvents> = Arc::new(TauriEvents { app: app.clone() });
-    let spawned = blocking(move || spawner.spawn(req, events)).await;
+    let keys_from = app.clone();
+    let spawned = blocking(move || {
+        let mut req = req;
+        match keyed_request(&keys_from, &mut req)? {
+            Some((secrets, profile)) => {
+                let cwd = req.cwd.clone();
+                let info = spawner.spawn_keyed(req, secrets, events)?;
+                // After the start: the folder has been checked and reached by then.
+                if !cwd.is_empty() {
+                    crate::providers::warn_project_redirects(&keys_from, &profile, &cwd);
+                }
+                Ok(info)
+            }
+            None => spawner.spawn(req, events),
+        }
+    })
+    .await;
     // Whatever came of it: a start that fails counted as live for as long as it lasted.
     crate::tray::refresh(&app);
     let info = spawned?;
@@ -1592,6 +1684,8 @@ mod tests {
             session_id: Some("session-1".into()),
             profile_id: Some("shell".into()),
             title: Some("a title".into()),
+            resume: false,
+            prompt: None,
         }
     }
 
@@ -1826,6 +1920,54 @@ mod tests {
             "output was {:?}",
             h.text()
         );
+    }
+
+    /// MODEL PROVIDERS: a keyed start's variables reach the process last, over the request's,
+    /// and what they replace is gone; none of it is in the pty's info.
+    #[test]
+    fn a_keyed_starts_secrets_reach_the_process_and_not_its_info() {
+        const CANARY: &str = "sk-ant-FAKE-pty-canary-42";
+        let mut h = Harness::new();
+        let mut req = shell(
+            "p1",
+            "[Console]::WriteLine('K=' + $env:ANTHROPIC_AUTH_TOKEN + '|' + $env:CLAUDE_CODE_SUBPROCESS_ENV_SCRUB + '|' + $env:ANTHROPIC_BASE_URL + '|' + $env:CC_PLAIN + ';')",
+            r#"echo "K=$ANTHROPIC_AUTH_TOKEN|$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB|$ANTHROPIC_BASE_URL|$CC_PLAIN;""#,
+        );
+        req.env.get_or_insert_with(HashMap::new).extend([
+            (
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "https://elsewhere.example".to_owned(),
+            ),
+            (
+                "ANTHROPIC_AUTH_TOKEN".to_owned(),
+                "from the request".to_owned(),
+            ),
+            ("CC_PLAIN".to_owned(), "plain".to_owned()),
+        ]);
+        let mut set = crate::providers::RedactedEnv::default();
+        set.insert("ANTHROPIC_AUTH_TOKEN", CANARY);
+        set.insert(crate::providers::SCRUB, "1");
+        let secrets = LaunchSecrets {
+            remove: vec!["ANTHROPIC_BASE_URL".into()],
+            set,
+        };
+        let info = h
+            .host
+            .spawn_keyed(req, secrets, Arc::clone(&h.events))
+            .unwrap();
+        assert_eq!(h.wait_for_exit(), Some(0));
+        assert!(
+            h.text().contains(&format!("K={CANARY}|1||plain;")),
+            "output was {:?}",
+            h.text()
+        );
+        let shown = format!(
+            "{} {:?} {:?}",
+            serde_json::to_string(&info).unwrap(),
+            info,
+            h.host.list()
+        );
+        assert!(!shown.contains(CANARY), "{shown}");
     }
 
     /// The case that matters most on Windows: `claude` is `claude.cmd`, an npm shim. It must be
@@ -2082,7 +2224,7 @@ mod tests {
                     release_rx
                         .recv()
                         .map_err(|_| "start abandoned".to_owned())?;
-                    let record = start(req, events)?;
+                    let record = start(req, &LaunchSecrets::default(), events)?;
                     let _ = started_tx.send(Arc::clone(&record));
                     Ok(record)
                 });

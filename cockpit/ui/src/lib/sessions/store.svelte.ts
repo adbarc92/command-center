@@ -42,6 +42,7 @@
 import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
+import { keyedStart } from '../providers';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysArchived, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
@@ -182,6 +183,8 @@ export interface ConfigPort {
   update(change: (draft: AppConfig) => void): void;
   /** Calls `fn` when the saved config is read after all, following a failure. */
   onRecovered?(fn: () => void): () => void;
+  /** Resolves once every change is saved: the backend reads the saved profile at a start. */
+  settled?(): Promise<void>;
 }
 
 export interface SessionsStoreOptions {
@@ -1754,6 +1757,7 @@ export class SessionsStore {
     // The channel exists before the process does, so its first output has somewhere to go.
     this.#channel(ptyId).unseen = true;
     try {
+      await this.#config.settled?.();
       const info = this.#withExit(await this.api.ptySpawn({ ...req, ptyId, ...this.#lastSize }));
       this.ptys = [...this.ptys.filter((p) => p.ptyId !== info.ptyId), info];
       return info;
@@ -1851,14 +1855,17 @@ export class SessionsStore {
     let info: PtyInfo;
     this.#markUses(at);
     try {
+      const vars = { sessionId: sessionId ?? '', cwd };
+      const argv = (args ?? ((p, v) => substituteArgs(p.newArgs, v)))(profile, vars);
       info = await this.#spawn({
         cwd,
         program: profile.program,
-        args: (args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
+        args: argv,
         env: profile.env,
         sessionId,
         profileId: profile.id,
         title: sessionId ? 'New session' : profile.label,
+        ...keyedStart(profile, false, argv, substituteArgs(profile.newArgs, vars)),
       });
     } finally {
       if (sessionId) this.#launching.delete(sessionId);
@@ -1899,6 +1906,7 @@ export class SessionsStore {
     const channelId = this.#newId();
     try {
       const permissionMode = this.prefs.startMode;
+      await this.#config.settled?.();
       await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
     } catch (err) {
       if (this.#stopped) throw new Error(CLOSING);
@@ -2260,6 +2268,7 @@ export class SessionsStore {
         sessionId,
         profileId: profile.id,
         title: sessionTitle(summary),
+        ...keyedStart(profile, true, [], []),
       });
       for (const old of ended) void this.forget(old.ptyId);
       this.#unhide(cwd);

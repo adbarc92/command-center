@@ -18,9 +18,9 @@
 //! - **Idle channels close** after [`IDLE_CLOSE_MS`] with no turn running and no card pending, so
 //!   their `claude` and MCP servers end. The next send reopens them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -32,6 +32,7 @@ use super::protocol::{
 };
 use super::requests::{PendingRequest, Requests};
 use super::HelperEvent;
+use crate::providers::RedactedEnv;
 
 /// A channel with no turn running and no card pending for this long is closed.
 pub const IDLE_CLOSE_MS: u64 = 20 * 60 * 1000;
@@ -235,9 +236,17 @@ pub struct OpenRequest {
     pub cwd: String,
     pub permission_mode: PermissionMode,
     pub claude_path: String,
-    pub env: BTreeMap<String, String>,
+    /// For a keyed profile, resolved keys included: used for this open only, never kept.
+    pub env: RedactedEnv,
     pub profile_id: String,
+    /// MODEL PROVIDERS: the profile holds a key, so each reopen is built again from the saved
+    /// profile and the key store ([`Channels::set_keyed_reopen`]).
+    pub keyed: bool,
 }
+
+/// MODEL PROVIDERS: a keyed chat's `claude` and environment, built again from the saved profile
+/// for `(profile_id, cwd)`, keys resolved.
+pub type KeyedReopen = dyn Fn(&str, &str) -> Result<(String, RedactedEnv), String> + Send + Sync;
 
 // ---------------------------------------------------------------------------------------------
 // State
@@ -260,7 +269,9 @@ struct Channel {
     session_id: String,
     cwd: String,
     claude_path: String,
-    env: BTreeMap<String, String>,
+    /// The profile's variables; none for a keyed profile, whose are built again at each open.
+    env: RedactedEnv,
+    keyed: bool,
     profile_id: String,
     mode: PermissionMode,
     model: Option<String>,
@@ -318,6 +329,8 @@ pub struct Channels {
     spawn: Box<Spawn>,
     emit: Box<Emit>,
     sweeper: Once,
+    /// MODEL PROVIDERS: how a keyed chat is reopened. Unset, a keyed chat does not reopen.
+    keyed_reopen: OnceLock<Box<KeyedReopen>>,
     /// Helper events taken in, for tests to wait on.
     #[cfg(test)]
     handled: std::sync::atomic::AtomicUsize,
@@ -331,7 +344,12 @@ impl Channel {
             session_id: req.session_id,
             cwd: req.cwd,
             claude_path: req.claude_path,
-            env: req.env,
+            env: if req.keyed {
+                RedactedEnv::default()
+            } else {
+                req.env.clone()
+            },
+            keyed: req.keyed,
             profile_id: req.profile_id,
             mode: req.permission_mode,
             model: None,
@@ -361,7 +379,7 @@ impl Channel {
         }
     }
 
-    fn open_command(&self, resume: bool) -> HostCommand {
+    fn open_command(&self, resume: bool, env: RedactedEnv) -> HostCommand {
         HostCommand::Open {
             channel_id: self.id.clone(),
             session_id: self.session_id.clone(),
@@ -369,9 +387,21 @@ impl Channel {
             cwd: self.cwd.clone(),
             permission_mode: self.mode,
             claude_path: self.claude_path.clone(),
-            env: self.env.clone(),
+            env,
             model: self.model.clone(),
         }
+    }
+
+    /// The environment of a reopen: the kept one, or for a keyed profile, the saved profile's
+    /// with its keys as they are now.
+    fn reopen_env(&mut self, keyed: Option<&KeyedReopen>) -> Result<RedactedEnv, String> {
+        if !self.keyed {
+            return Ok(self.env.clone());
+        }
+        let reopen = keyed.ok_or("This chat's keys cannot be read here.")?;
+        let (claude_path, env) = reopen(&self.profile_id, &self.cwd)?;
+        self.claude_path = claude_path;
+        Ok(env)
     }
 
     /// No longer open in the helper; the next send opens it again.
@@ -658,12 +688,18 @@ fn fail_queries(queries: &mut HashMap<String, QueryWait>, channel_id: Option<&st
 }
 
 impl Channels {
+    /// MODEL PROVIDERS: how keyed chats are reopened. Set once, when the app starts.
+    pub fn set_keyed_reopen(&self, reopen: Box<KeyedReopen>) {
+        let _ = self.keyed_reopen.set(reopen);
+    }
+
     pub fn new(spawn: Box<Spawn>, emit: Box<Emit>) -> Arc<Self> {
         Arc::new(Channels {
             state: Mutex::new(State::default()),
             spawn,
             emit,
             sweeper: Once::new(),
+            keyed_reopen: OnceLock::new(),
             #[cfg(test)]
             handled: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -683,8 +719,8 @@ impl Channels {
         }
         self.ensure_helper(&mut state)?;
         let resume = req.resume;
-        let mut channel = Channel::new(req);
-        send_to(&state.helper, &channel.open_command(resume))?;
+        let mut channel = Channel::new(req.clone());
+        send_to(&state.helper, &channel.open_command(resume, req.env))?;
         channel.sync_status(&*self.emit);
         state.channels.insert(channel.id.clone(), channel);
         Ok(())
@@ -715,7 +751,8 @@ impl Channels {
             return Err(no_such(channel_id));
         };
         if channel.reopen_on_send {
-            send_to(helper, &channel.open_command(channel.started))?;
+            let env = channel.reopen_env(self.keyed_reopen.get().map(|f| &**f))?;
+            send_to(helper, &channel.open_command(channel.started, env))?;
             channel.reopen_on_send = false;
             channel.awaiting_init = true;
         }
@@ -1230,6 +1267,7 @@ impl Channels {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::sync::atomic::Ordering;
 
     const P01: &str = include_str!("../../../agent-host/samples/p01-queue-interrupt.ndjson");
@@ -1461,8 +1499,9 @@ mod tests {
             cwd: "C:/work".into(),
             permission_mode: PermissionMode::Auto,
             claude_path: "C:/claude.exe".into(),
-            env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+            env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
             profile_id: "claude".into(),
+            keyed: false,
         }
     }
 
@@ -1559,7 +1598,7 @@ mod tests {
                 cwd: "C:/work".into(),
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/claude.exe".into(),
-                env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+                env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
                 model: None,
             }
         );
@@ -2189,6 +2228,68 @@ mod tests {
         assert_eq!(chats.busy_count(), 0);
     }
 
+    /// MODEL PROVIDERS: a keyed chat keeps no key; each reopen is built from the saved profile,
+    /// so a replaced key is the one the next open uses.
+    #[test]
+    fn a_keyed_chat_keeps_no_key_and_reopens_with_the_key_as_it_is_now() {
+        let (chats, fake) = host();
+        let key = Arc::new(Mutex::new("sk-FAKE-first".to_owned()));
+        let now = Arc::clone(&key);
+        chats.set_keyed_reopen(Box::new(move |profile, cwd| {
+            assert_eq!((profile, cwd), ("claude", "C:/work"));
+            let mut env = RedactedEnv::default();
+            env.insert("ANTHROPIC_AUTH_TOKEN", now.lock().unwrap().clone());
+            Ok(("C:/claude2.exe".into(), env))
+        }));
+        let mut req = open_req("a", "s-a");
+        req.keyed = true;
+        req.env.insert("ANTHROPIC_AUTH_TOKEN", "sk-FAKE-first");
+        chats.open(req).unwrap();
+        let first = format!("{:?}", fake.sent(0));
+        assert!(!first.contains("sk-FAKE"), "Debug prints no key: {first}");
+        match &fake.sent(0)[0] {
+            HostCommand::Open { env, .. } => {
+                assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some("sk-FAKE-first"))
+            }
+            other => panic!("{other:?}"),
+        }
+        {
+            let state = chats.lock();
+            assert!(
+                state.channels["a"].env.is_empty(),
+                "the channel keeps no key"
+            );
+        }
+        fake.feed(&chats, [init("a", "s-a")]);
+        fake.feed(&chats, [HelperEvent::Exited]);
+        *key.lock().unwrap() = "sk-FAKE-second".into();
+        chats.send("a", "u2", "again", Delivery::Steer).unwrap();
+        match &fake.sent(1)[0] {
+            HostCommand::Open {
+                env,
+                claude_path,
+                resume,
+                ..
+            } => {
+                assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some("sk-FAKE-second"));
+                assert_eq!(claude_path, "C:/claude2.exe");
+                assert!(resume);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_keyed_chat_does_not_reopen_without_a_way_to_read_its_keys() {
+        let (chats, fake) = host();
+        let mut req = open_req("a", "s-a");
+        req.keyed = true;
+        chats.open(req).unwrap();
+        fake.feed(&chats, [init("a", "s-a"), HelperEvent::Exited]);
+        let err = chats.send("a", "u2", "again", Delivery::Steer).unwrap_err();
+        assert!(err.contains("keys"), "{err}");
+    }
+
     #[test]
     fn send_after_a_helper_exit_reopens_with_resume_and_holds_the_message_until_init() {
         let (chats, fake) = host();
@@ -2211,7 +2312,7 @@ mod tests {
                     cwd: "C:/work".into(),
                     permission_mode: PermissionMode::AcceptEdits,
                     claude_path: "C:/claude.exe".into(),
-                    env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+                    env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
                     model: Some("opus".into()),
                 },
                 HostCommand::Send {
