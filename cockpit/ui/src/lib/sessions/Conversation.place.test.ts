@@ -180,6 +180,21 @@ describe('it never moves while the operator reads', () => {
     expect(topOf('Second ending.')).toBe(50);
   });
 
+  it('but goes to the newer summary when the window was in the tray as it came, and not once it is back', async () => {
+    // WebView2 is not told when its window is hidden or minimised: `document.hidden` stays false.
+    const turn = [operator('Go', { uuid: 'o' }), ...texts('a', 'b'), done('First ending.')];
+    const { api, reread, topOf } = await mount(turn, { shown: true });
+    api.showWindow(false);
+    const second = [...turn, ...texts('c', 'd'), done('Second ending.')];
+    await reread(second);
+    expect(topOf('Second ending.')).toBe(50);
+
+    api.showWindow(true);
+    await reread([...second, ...texts('e', 'f'), done('Third ending.')]);
+    expect(topOf('Second ending.')).toBe(50);
+    expect(pill()!.textContent).toMatch(/summary/);
+  });
+
   it('but follows the operator’s own next message', async () => {
     const turn = [operator('Go', { uuid: 'o' }), ...texts('a', 'b'), done('First ending.')];
     const { reread, scroller } = await mount(turn, { shown: true });

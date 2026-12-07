@@ -182,6 +182,7 @@ pub fn run() {
             changes::git_changes,
             changes::git_diff,
             tray::tray_set_waiting,
+            tray::window_is_shown,
             editor::open_in_editor,
             // CHAT VIEW (contract: the chat view's wire contract; events on `chat://event`).
             agent_host::commands::chat_open,

@@ -86,6 +86,16 @@ describe('looking for briefs', () => {
     expect(scans(api)).toHaveLength(2);
   });
 
+  it('looks again when the window comes back from the tray, which the page is not told of', async () => {
+    const { api } = await start({ sessions: [summary()] });
+    api.showWindow(false);
+    await settle();
+    expect(scans(api)).toHaveLength(1);
+    api.showWindow(true);
+    await settle();
+    expect(scans(api)).toHaveLength(2);
+  });
+
   it('leaves out folders on another machine, unless the operator pinned one or allowed its machine', async () => {
     const { store, api } = await start({
       sessions: [
