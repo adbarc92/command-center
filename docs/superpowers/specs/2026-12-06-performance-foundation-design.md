@@ -30,6 +30,23 @@ this work keeps Tauri and Svelte and makes speed something the build checks, so 
      (`findIndex` through the proxy: 2,000 entries took 4 s to build).
   - Memory: none of these plausibly reaches 7.8 GB alone. Unexplained until measured.
 
+### Evidence added 2026-12-06 night
+
+- Counter tests (cockpit/ui/src/lib/sessions/Conversation.scaling.test.ts:1) confirm suspects 2 and
+  3: per fragment, `groupTurns` gets 5,001 entries and Markdown renders the whole message again.
+- But the soak (tools/perf/soak.ps1:1) does not reproduce the owner's symptoms. 120 minutes, 11
+  chat channels, a 5,000-entry single turn, 72,000 fragments: renderer private bytes +6.8 MB/h, JS
+  heap +0.5 MB/h, renderer CPU 12% streaming and 1.5% idle, one renderer. Suspects 1-4 together cost
+  about 5% of the main thread. Only 8 views stay mounted (`TRANSCRIPTS_KEPT`), not all.
+- The daily copy at 23:14: the 7.8 GB renderer had gone by itself (the app kept running, so it was
+  not the main page); the main renderer, up since 12-05 17:55, was at 38% of a core and 473 MB with
+  most sessions idle. Its build dates from 12-05 17:41, about 15 chat-view fixes behind main.
+- So the measured suspects are real but small. The cause of the owner's numbers is still unknown.
+  Candidates, untested: real content the fake lacks (thinking, tool calls, diffs, subagents); a
+  second page or renderer; something fixed on main since the daily's build. Next: rebuild the daily
+  from main and run it with `-DebugPort` and the monitor; profile only if the symptoms come back.
+  Make the fake's replies realistic (tool calls, thinking, subagent events) so the soak can catch it.
+
 ## Goals
 
 1. CPU per streamed fragment does not grow with session length, and hidden views cost nothing.
