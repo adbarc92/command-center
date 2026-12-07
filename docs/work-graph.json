@@ -650,7 +650,7 @@
       "title": "Steering: build it in the chat view",
       "kind": "task",
       "source": "ROADMAP.md#O13",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O13b",
@@ -674,6 +674,69 @@
       "undo": "wide",
       "size": "M",
       "branch": "feat/o13c-steering"
+    },
+    {
+      "id": "O13d",
+      "title": "Steering: per-message cancel and the O13c review's follow-ups",
+      "kind": "task",
+      "source": "ROADMAP.md#O13",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O13c",
+          "hard": true,
+          "why": "extends what O13c built"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "one order for shared app files (R goes first, decision 0012)"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "K10: moved from done O13c, which O21 came before"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "O9b",
+          "hard": false,
+          "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        },
+        {
+          "on": "O10",
+          "hard": false,
+          "why": "a follow-up: it waits in the app-file queue rather than hold these"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/sessions/",
+        "cockpit/ui/src-tauri/src/agent_host/",
+        "cockpit/ui/src-tauri/src/lib.rs"
+      ],
+      "done_when": "A queued or steering message can be cancelled one at a time; a Requeue with no window attached is kept, not lost; after a reload an unread idle-sent message shows as the operator's message, not a steer",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a sample covering /clear and /compact under lifecycle frames",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Per-message cancel needs a lib.rs command.",
+        "\"Send now\" waits on its probe (O13b question 2) and is not in this node.",
+        "From the O13c review: Requeue with no window attached is lost (channels.rs:424); cosmetic steer-vs-message after reload."
+      ]
     },
     {
       "id": "O14-q",
@@ -739,6 +802,16 @@
           "on": "O13c",
           "hard": false,
           "why": "zooming into a node steers it; one order for shared session files"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "K10: moved from done O13c, which O21 came before"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -804,6 +877,16 @@
           "on": "O2c",
           "hard": false,
           "why": "both write the shell and the sessions store; trial fixes land first"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "decision 0012: R starts once O13c and O5b land, so it goes before Spinoff; shares app files"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -832,6 +915,11 @@
           "on": "O14b",
           "hard": false,
           "why": "lower priority (owner, 2026-12-03); one order for shared app files"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -855,6 +943,11 @@
           "on": "O17b",
           "hard": false,
           "why": "owner priority: O17 right after O12; both edit session status and chat code"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -890,6 +983,11 @@
           "on": "O17b",
           "hard": true,
           "why": "decision 0010: Start later is the second half of the Spinoff feature and reuses its start path"
+        },
+        {
+          "on": "O6b",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1006,6 +1104,11 @@
           "on": "O2e",
           "hard": false,
           "why": "shares app files"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1152,7 +1255,7 @@
       "title": "External-source contract: implement and document",
       "kind": "task",
       "source": "ROADMAP.md#O5",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "O5a",
@@ -1181,7 +1284,8 @@
       "undo": "wide",
       "size": "M",
       "open": [
-        "If a source can act or run code, add an owner gate"
+        "If a source can act or run code, add an owner gate",
+        "Merged #152 (5460fd9). Not built: OS notifications for external waiting items (the spec's C8 event; only the tray count is wired), and the network-mount check on macOS and Linux (a stub)."
       ],
       "branch": "feat/o5b-external-sources"
     },
@@ -1232,6 +1336,16 @@
           "on": "R4",
           "hard": false,
           "why": "decision 0012: R is built first; shares app files"
+        },
+        {
+          "on": "O4b",
+          "hard": false,
+          "why": "K10: moved from done O5b"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1307,7 +1421,7 @@
       "title": "Remote Control: the spec's probes an agent can run",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "G-R",
@@ -1333,7 +1447,7 @@
       "title": "Remote Control: the listener, pairing and sign-in",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "G-R",
@@ -1374,7 +1488,8 @@
       "done_when": "The app listens only on the private network's address when Remote Control is on; a phone pairs once at the desk and signs in with its passkey; an unpaired device, a wrong token, a wrong Host or Origin and a public bind are refused",
       "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's Rust refusal tests (cargo test), including a software authenticator",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "branch": "feat/r1-remote-listener"
     },
     {
       "id": "R2",
@@ -1555,6 +1670,11 @@
           "on": "O6b",
           "hard": false,
           "why": "one order for shared app files (carried over from O8a when it finished)"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1635,6 +1755,11 @@
           "on": "O8b",
           "hard": false,
           "why": "one order for shared app files"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -1702,6 +1827,16 @@
           "on": "R4",
           "hard": false,
           "why": "decision 0012: R is built first; shares app files"
+        },
+        {
+          "on": "O21",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
+        },
+        {
+          "on": "N1",
+          "hard": false,
+          "why": "K10: the order done nodes used to give; shares files"
         }
       ],
       "writes": [
@@ -2099,6 +2234,19 @@
       "verify": "owner smoke: each of the eight questions has an answer quoted in docs/decisions/0010-spinoff-start-now-or-later.md",
       "open": [
         "The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation"
+      ]
+    },
+    {
+      "id": "LEDGER-q",
+      "title": "Token ledger: two low-stakes follow-ups (decision 0011)",
+      "kind": "decision",
+      "source": "ROADMAP.md#O8",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner has seen both questions in the inbox; agents then apply the recommendations, recorded proposed-applied (decision 0011, item 3)",
+      "open": [
+        "Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.",
+        "Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read."
       ]
     }
   ]
