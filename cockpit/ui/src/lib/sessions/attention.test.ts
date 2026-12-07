@@ -217,3 +217,75 @@ describe('the time, in words', () => {
     expect(cacheWords(working, T0)).toBe('3m left');
   });
 });
+
+describe('subagent-gated turn status (O20)', () => {
+  it('keeps a stopped main session in running while background subagents run', () => {
+    const two = standing({ activeSubagents: 2 });
+    expect(two).toMatchObject({
+      status: 'working',
+      reason: '2 subagents running',
+      section: 'running',
+      need: null,
+      phase: 'hold',
+      burning: false,
+    });
+    expect(glyphOf(two)).toBe('working');
+    expect(stateWords(two)).toBe('Working');
+
+    const one = standing({
+      status: { status: 'idle', reason: 'Open, quiet' },
+      activeSubagents: 1,
+    });
+    expect(one).toMatchObject({
+      status: 'working',
+      reason: '1 subagent running',
+      section: 'running',
+      need: null,
+    });
+
+    const sections = buildSections([two], []);
+    expect(sections.waiting).toEqual([]);
+    expect(sections.running.map((s) => s.id)).toEqual(['a']);
+  });
+
+  it('flips back to waiting ("Your turn") when subagents finish', () => {
+    const done = standing({ activeSubagents: 0 });
+    expect(done).toMatchObject({
+      status: 'waiting',
+      reason: 'Your turn',
+      section: 'waiting',
+      need: 'turn',
+      burning: true,
+    });
+    expect(stateWords(done)).toBe('Your turn');
+  });
+
+  it('still waits on the operator for explicit approval or question cards while subagents run', () => {
+    const ask = standing({ ...approval, activeSubagents: 2 });
+    expect(ask).toMatchObject({
+      status: 'waiting',
+      reason: 'Needs your answer',
+      section: 'waiting',
+      need: 'approval',
+    });
+
+    const question = standing({ ...approval, question: true, activeSubagents: 1 });
+    expect(question).toMatchObject({
+      status: 'waiting',
+      reason: 'Needs your answer',
+      section: 'waiting',
+      need: 'question',
+    });
+
+    const guess = standing({
+      live: null,
+      status: { status: 'waiting', reason: 'May be waiting for your approval' },
+      activeSubagents: 2,
+    });
+    expect(guess).toMatchObject({
+      status: 'waiting',
+      section: 'waiting',
+      need: 'approval',
+    });
+  });
+});

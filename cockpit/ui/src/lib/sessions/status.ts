@@ -24,6 +24,8 @@ export interface HostState {
   startedAtMs?: number;
   /** When the last process that ran the session here ended, or moved on to another one. */
   endedAtMs?: number;
+  /** Background subagents spawned by this session that are still running (O20). */
+  activeSubagents?: number;
 }
 
 /** A tool call with no result for this long is probably a permission prompt, not a slow tool. */
@@ -63,12 +65,38 @@ export function writtenElsewhere(
   return nowMs - wroteMs < EXTERNAL_ACTIVE_MS && wroteMs > (host.endedAtMs ?? -Infinity);
 }
 
+/** Why a session stays working while background subagents finish (O20). */
+export function subagentReason(count: number): string {
+  return count === 1 ? '1 subagent running' : `${count} subagents running`;
+}
+
+function isApprovalWait(info: StatusInfo, live: Pick<LiveSession, 'status'> | null): boolean {
+  if (info.status !== 'waiting') return false;
+  return live?.status === 'waiting' || info.reason.startsWith('May be waiting for your approval');
+}
+
 /** `live` is what the process running the session reports, when one does. */
 export function deriveStatus(
   summary: StatusInput | null,
   host: HostState,
   nowMs: number,
   live: Pick<LiveSession, 'status' | 'statusSinceMs'> | null = null,
+  activeSubagents?: number,
+): StatusInfo {
+  const rawCount = activeSubagents ?? host.activeSubagents ?? 0;
+  const subagents = Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+  const raw = deriveBaseStatus(summary, host, nowMs, live);
+  if (subagents > 0 && raw.status !== 'working' && !isApprovalWait(raw, live)) {
+    return { status: 'working', reason: subagentReason(subagents) };
+  }
+  return raw;
+}
+
+function deriveBaseStatus(
+  summary: StatusInput | null,
+  host: HostState,
+  nowMs: number,
+  live: Pick<LiveSession, 'status' | 'statusSinceMs'> | null,
 ): StatusInfo {
   if (live) {
     const info = fromProcess(live, summary, host, nowMs);

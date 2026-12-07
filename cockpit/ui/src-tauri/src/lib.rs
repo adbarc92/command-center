@@ -43,10 +43,14 @@ mod editor;
 mod external;
 // Feeds written by programs outside Vantage, shown in the sidebar (O5).
 mod external_sources;
+// Local project folder discovery for New session (N1).
+mod folders;
 // A repository's work graph, docs/work-graph.json, read for the graph pane.
 mod graph;
 // Handoff briefs in the known folders that are ready to be picked up.
 mod handoffs;
+// Claude Code session hook health inspection (O10).
+mod hooks_health;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 // What a session used, in tokens per model, read from its saved transcripts (the metrics view).
@@ -190,6 +194,8 @@ pub fn run() {
             config::config_get,
             config::config_set,
             config::pick_folder,
+            folders::folders_discover,
+            hooks_health::hooks_health_check,
             providers::provider_key_set,
             providers::provider_key_status,
             providers::provider_key_delete,

@@ -1,9 +1,11 @@
 <script lang="ts">
   // Pick a folder and a launch profile, then start. The folder field has the keyboard, with the
   // folder of what is in front chosen: Enter starts there, and typing searches.
+  import { invoke } from '@tauri-apps/api/core';
   import Folder from '@lucide/svelte/icons/folder';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import { onDestroy, onMount, tick } from 'svelte';
+  import { inTauri } from '../config.svelte';
   import {
     antigravityProfileTemplate,
     discoverProviders,
@@ -16,7 +18,7 @@
   import { displayText } from './display';
   import { errorText, folderName, normalizePath, projectKey } from './format';
   import Modal from './Modal.svelte';
-  import { folderOptions, type FolderOption } from './new-session';
+  import { discoveryRoots, folderOptions, type FolderOption } from './new-session';
   import ProfileBadge from './ProfileBadge.svelte';
   import type { SessionsStore } from './store.svelte';
   import { intoView } from './switcher-go';
@@ -39,6 +41,8 @@
 
   /** Folders picked with Browse in this dialog, which the project list does not know yet. */
   let browsed = $state<string[]>([]);
+  /** Unseen local folders discovered under the configured and known parent roots (N1). */
+  let discovered = $state<string[]>([]);
   const known = $derived(store.groups.filter((g) => g.path && !g.hidden).map((g) => ({ path: g.path, name: g.name })));
 
   /**
@@ -58,7 +62,7 @@
   /** What is typed to search by; null while the field shows the chosen folder. */
   let typed = $state<string | null>(null);
 
-  const source = $derived({ known, extra: [...browsed, initialFolder ?? '', lead] });
+  const source = $derived({ known, extra: [...browsed, initialFolder ?? '', lead], discovered });
   const all = $derived(folderOptions(typed, source));
   const options = $derived.by(() => {
     if (typed !== null) return all.slice(0, SHOWN);
@@ -84,6 +88,21 @@
       if (gone) return;
       agyAvailable = list.some((p) => p.id === 'antigravity' && p.available);
     });
+    if (inTauri()) {
+      const roots = discoveryRoots(store.prefs.defaultFolder, [
+        ...known.map((g) => g.path),
+        ...store.workspaces.map((w) => w.path),
+      ]);
+      if (roots.length > 0) {
+        void invoke<string[]>('folders_discover', { roots })
+          .then((list) => {
+            if (!gone && Array.isArray(list)) discovered = list;
+          })
+          .catch(() => {
+            // Discovery is best-effort: keep working with known and browsed folders.
+          });
+      }
+    }
   });
   onDestroy(() => (gone = true));
 
