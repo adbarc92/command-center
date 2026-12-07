@@ -70,10 +70,18 @@ pub fn cannot_use_daemon() -> Option<String> {
         return Some("Vantage runs elevated; a session host is never started for it".to_owned());
     }
     #[cfg(windows)]
-    if job_forbids_breakaway() {
+    if job_forbids_breakaway() && !job_is_allowed() {
         return Some("Vantage runs in a job its session host could not leave".to_owned());
     }
     None
+}
+
+/// For tests run under a harness that holds every process in a job of its own, which outlives
+/// the app: `VANTAGE_SESSIOND_IN_JOB=1` lets the daemon start in that job. The daemon then ends
+/// with the job, not with the app.
+#[cfg(windows)]
+fn job_is_allowed() -> bool {
+    std::env::var_os("VANTAGE_SESSIOND_IN_JOB").is_some_and(|v| v == "1")
 }
 
 #[cfg(windows)]
@@ -125,9 +133,12 @@ pub fn spawn_detached(exe: &Path, data: &Path) -> Result<(), String> {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        command.creation_flags(
-            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
-        );
+        let breakaway = if job_forbids_breakaway() && job_is_allowed() {
+            0
+        } else {
+            CREATE_BREAKAWAY_FROM_JOB
+        };
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | breakaway);
     }
     #[cfg(unix)]
     {
@@ -173,7 +184,10 @@ pub fn daemon_main() -> i32 {
     }
     let log = file_log(&layout.log());
     let exe = std::env::current_exe().unwrap_or_default();
-    let build_id = build_id(&exe).unwrap_or_default();
+    let Ok(build_id) = build_id(&exe) else {
+        log("cannot read this program to know its build");
+        return 7;
+    };
     let mut options = match crate::server::Options::new(layout, build_id) {
         Ok(options) => options,
         Err(e) => {

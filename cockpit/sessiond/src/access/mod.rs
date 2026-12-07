@@ -91,6 +91,9 @@ pub fn check_server(
     if me.login.is_some() && server.identity.login != me.login {
         return Err("the session host is in another login session".to_owned());
     }
+    if me.integrity.is_some() && server.identity.integrity != me.integrity {
+        return Err("the session host runs at another integrity level".to_owned());
+    }
     if !same_path(&server.exe, expected_exe) {
         return Err(format!(
             "the session host is not the expected program: {}",

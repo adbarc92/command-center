@@ -214,10 +214,6 @@ pub fn run() {
 
             recovery::start(app.handle());
 
-            // SESSIONS: who hosts the terminals, this process or the session daemon, decided
-            // once from the `sessionDaemon` setting.
-            app.manage(Arc::new(pty::Terminals::new(app.handle())));
-
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.
             app.manage(agent_host::commands::manage(app.handle()));
@@ -229,6 +225,11 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // SESSIONS: who hosts the terminals, this process or the session daemon, decided
+            // once from the `sessionDaemon` setting. After the log, which says why the app hosts
+            // them if the setting is on and it does.
+            app.manage(Arc::new(pty::Terminals::new(app.handle())));
 
             Ok(())
         })

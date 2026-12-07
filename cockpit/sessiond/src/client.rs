@@ -55,6 +55,8 @@ pub struct Client {
     stream: Stream,
     writer: Mutex<Stream>,
     pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
+    /// The `attach` calls of catch-ups under way, and their terminals.
+    catching_up: Mutex<HashMap<u64, String>>,
     next_id: AtomicU64,
     connected: AtomicBool,
     welcome: Mutex<Option<Welcome>>,
@@ -80,6 +82,12 @@ pub fn connect(
     on_close: Box<dyn FnOnce() + Send>,
 ) -> Result<Arc<Client>, ConnectError> {
     let info = read_endpoint(layout).ok_or(ConnectError::NoDaemon)?;
+    // A hash, so that where the daemon must run from stays under `builds/`.
+    if info.build_id.len() != 64 || !info.build_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ConnectError::Refused(
+            "endpoint.json names no build of the session host".to_owned(),
+        ));
+    }
     let stream = access::connect(&info.endpoint).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
             ConnectError::NoDaemon
@@ -126,6 +134,7 @@ pub fn handshake(
         stream: stream.try_clone().map_err(|e| refuse(format!("{e}")))?,
         writer: Mutex::new(writer),
         pending: Mutex::new(HashMap::new()),
+        catching_up: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(1),
         connected: AtomicBool::new(true),
         welcome: Mutex::new(None),
@@ -189,13 +198,15 @@ impl Client {
                     pid,
                     ..
                 } => {
-                    welcomed = true;
                     if let Some(answered) = answered.take() {
-                        let _ = answered.send(Ok(Welcome {
-                            protocol,
-                            build_id,
-                            pid,
-                        }));
+                        // Not if the handshake has given up waiting meanwhile.
+                        welcomed = answered
+                            .send(Ok(Welcome {
+                                protocol,
+                                build_id,
+                                pid,
+                            }))
+                            .is_ok();
                     }
                 }
                 FromDaemon::Refused { reason } => {
@@ -205,6 +216,17 @@ impl Client {
                     break;
                 }
                 FromDaemon::Reply { id, ok, err } => {
+                    // A catch-up's snapshot is handed on here, before any output that follows
+                    // it, so the page never sees later output first.
+                    let catching_up = self.catching_up.lock().unwrap().remove(&id);
+                    if let Some(pty_id) = catching_up {
+                        if let Some(attached) =
+                            ok.and_then(|ok| serde_json::from_value::<Attached>(ok).ok())
+                        {
+                            self.hand_on(&pty_id, &attached);
+                        }
+                        continue;
+                    }
                     let waiting = self.pending.lock().unwrap().remove(&id);
                     if let Some(waiting) = waiting {
                         let _ = waiting.send(match err {
@@ -226,10 +248,7 @@ impl Client {
                     self.known.lock().unwrap().insert(pty_id.clone(), false);
                     self.events.exit(&pty_id, exit_code);
                 }
-                FromDaemon::Resync { pty_id } => {
-                    let client = Arc::clone(&self);
-                    std::thread::spawn(move || client.catch_up(&pty_id));
-                }
+                FromDaemon::Resync { pty_id } => self.catch_up(&pty_id),
             }
         }
         self.connected.store(false, Ordering::SeqCst);
@@ -244,16 +263,37 @@ impl Client {
         }
     }
 
-    /// Attach a terminal again and hand on what the daemon retains of it. The page keeps what it
-    /// lacks of that and drops the rest.
+    /// Attach a terminal again and hand on what the daemon retains of it, when the answer comes.
+    /// The page keeps what it lacks of that and drops the rest. Does not wait.
     pub fn catch_up(&self, pty_id: &str) {
-        if let Ok(attached) = self.attach(pty_id) {
-            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&attached.data_b64)
-            {
-                let start = attached.end_offset.saturating_sub(bytes.len() as u64);
-                if !bytes.is_empty() {
-                    self.events.data(pty_id, start, &bytes);
-                }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.catching_up
+            .lock()
+            .unwrap()
+            .insert(id, pty_id.to_owned());
+        let request = Request {
+            id,
+            call: Call::Attach {
+                pty_id: pty_id.to_owned(),
+            },
+        };
+        if self
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(&proto::line(&request))
+            .is_err()
+        {
+            self.catching_up.lock().unwrap().remove(&id);
+            self.stream.shutdown();
+        }
+    }
+
+    fn hand_on(&self, pty_id: &str, attached: &Attached) {
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&attached.data_b64) {
+            let start = attached.end_offset.saturating_sub(bytes.len() as u64);
+            if !bytes.is_empty() {
+                self.events.data(pty_id, start, &bytes);
             }
         }
     }
@@ -273,6 +313,7 @@ impl Client {
             .write_all(&proto::line(&Request { id, call }));
         if sent.is_err() {
             self.pending.lock().unwrap().remove(&id);
+            self.stream.shutdown();
             return Err(DISCONNECTED.to_owned());
         }
         match rx.recv_timeout(CALL_TIMEOUT) {

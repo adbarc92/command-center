@@ -33,7 +33,7 @@ fn layout() -> Layout {
 }
 
 fn options(layout: &Layout) -> Options {
-    let mut options = Options::new(layout.clone(), "test-build".into()).unwrap();
+    let mut options = Options::new(layout.clone(), "ab".repeat(32)).unwrap();
     options.log = Arc::new(|line| eprintln!("daemon: {line}"));
     options
 }
@@ -573,4 +573,21 @@ fn base64_decode(text: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode(text)
         .unwrap()
+}
+
+#[test]
+fn an_endpoint_file_whose_build_is_not_a_hash_is_not_followed() {
+    let layout = layout();
+    let (_running, handle) = start(options(&layout));
+    let good = std::fs::read(layout.endpoint_file()).unwrap();
+    let mut info = client::read_endpoint(&layout).unwrap();
+    for bad in ["../../elsewhere", "/tmp/x", ""] {
+        info.build_id = bad.to_owned();
+        std::fs::write(layout.endpoint_file(), serde_json::to_vec(&info).unwrap()).unwrap();
+        let err = connect(&layout, &Events::default()).err().expect("refused");
+        assert!(err.to_string().contains("no build"), "{bad}: {err}");
+    }
+    std::fs::write(layout.endpoint_file(), good).unwrap();
+    let client = connect(&layout, &Events::default()).unwrap();
+    end(&client, handle);
 }

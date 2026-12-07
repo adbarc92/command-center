@@ -111,13 +111,14 @@ impl Terminals {
         match link.client(true) {
             Ok(Some(client)) => client.spawn(with_app_environment(req)),
             Ok(None) => unreachable!("a client is started when asked to"),
-            Err(why) if !link.ever_connected.load(Ordering::SeqCst) => {
-                // Nothing has run in a daemon: host here from now on, and say why.
+            Err(LinkError::NotStarted(why)) if !link.ever_connected.load(Ordering::SeqCst) => {
+                // No daemon runs and none could be started: host here from now on, and say why.
+                // Never when one runs and refused this app: that would be two hosts.
                 log::warn!("sessions: hosted by the app, and will end when it quits: {why}");
                 *link.gave_up.lock().unwrap() = Some(why);
                 self.local.spawn(req, events)
             }
-            Err(why) => Err(why),
+            Err(why) => Err(why.into()),
         }
     }
 
@@ -268,6 +269,23 @@ fn merged_environment(
     env
 }
 
+/// Why there is no daemon to use.
+#[derive(Debug)]
+enum LinkError {
+    /// One runs, and refused this app or failed its checks.
+    Refused(String),
+    /// None runs, and none could be started.
+    NotStarted(String),
+}
+
+impl From<LinkError> for String {
+    fn from(e: LinkError) -> String {
+        match e {
+            LinkError::Refused(why) | LinkError::NotStarted(why) => why,
+        }
+    }
+}
+
 /// The app's connection to the daemon, made when first needed.
 pub struct DaemonLink {
     events: Arc<dyn PtyEvents>,
@@ -311,7 +329,7 @@ impl DaemonLink {
     }
 
     /// The connected client; with `start`, a daemon is started if none runs.
-    fn client(&self, start: bool) -> Result<Option<Arc<Client>>, String> {
+    fn client(&self, start: bool) -> Result<Option<Arc<Client>>, LinkError> {
         if let Some(client) = self.current() {
             return Ok(Some(client));
         }
@@ -323,17 +341,23 @@ impl DaemonLink {
             Ok(client) => return Ok(Some(client)),
             Err(ConnectError::NoDaemon) if !start => return Ok(None),
             Err(ConnectError::NoDaemon) => {}
-            Err(ConnectError::Refused(why)) => return Err(why),
+            Err(ConnectError::Refused(why)) => return Err(LinkError::Refused(why)),
         }
-        let installed = launch::install(&self.source, &self.layout)?;
-        launch::spawn_detached(&installed, &self.data)?;
+        let installed =
+            launch::install(&self.source, &self.layout).map_err(LinkError::NotStarted)?;
+        launch::spawn_detached(&installed, &self.data).map_err(LinkError::NotStarted)?;
         let deadline = Instant::now() + START_WAIT;
         loop {
             std::thread::sleep(Duration::from_millis(50));
             match self.connect() {
                 Ok(client) => return Ok(Some(client)),
                 Err(ConnectError::NoDaemon) if Instant::now() < deadline => {}
-                Err(e) => return Err(format!("the session host did not start: {e}")),
+                Err(ConnectError::NoDaemon) => {
+                    return Err(LinkError::NotStarted(
+                        "the session host did not start in time".to_owned(),
+                    ))
+                }
+                Err(ConnectError::Refused(why)) => return Err(LinkError::Refused(why)),
             }
         }
     }
@@ -367,26 +391,35 @@ impl DaemonLink {
             .as_ref()
             .map(|client| client.live_ids())
             .unwrap_or_default();
-        for _ in 0..5 {
+        for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(200));
-            let _connecting = self.connecting.lock().unwrap();
-            if self.current().is_some() {
-                return;
-            }
-            if let Ok(client) = self.connect() {
-                let list = client.list().unwrap_or_default();
-                for id in &before {
-                    match list.iter().find(|info| &info.pty_id == id) {
-                        Some(info) if info.alive => client.catch_up(id),
-                        Some(info) => {
-                            client.catch_up(id);
+            // Whichever client there is now, this one or one a command made meanwhile: its
+            // daemon has none of these terminals attached yet.
+            let client = {
+                let _connecting = self.connecting.lock().unwrap();
+                match self.current() {
+                    Some(client) => client,
+                    None => match self.connect() {
+                        Ok(client) => client,
+                        Err(_) => continue,
+                    },
+                }
+            };
+            let Ok(list) = client.list() else {
+                continue;
+            };
+            for id in &before {
+                match list.iter().find(|info| &info.pty_id == id) {
+                    Some(info) => {
+                        client.catch_up(id);
+                        if !info.alive {
                             self.events.exit(id, info.exit_code);
                         }
-                        None => self.events.exit(id, None),
                     }
+                    None => self.events.exit(id, None),
                 }
-                return;
             }
+            return;
         }
         log::warn!("sessions: the session host stopped; its sessions have ended");
         for id in before {

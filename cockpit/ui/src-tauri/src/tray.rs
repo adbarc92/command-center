@@ -70,12 +70,15 @@ pub fn keep_label(live_sessions: usize) -> String {
     }
 }
 
-/// The Quit item's label, as this app hosts its sessions.
+/// The Quit item's label, as this app hosts its sessions. With the session daemon, the count is
+/// of its terminals: chats still end with the app.
 fn quit_text(app: &AppHandle, live_sessions: usize) -> String {
-    if keeps_sessions(app) {
-        keep_label(live_sessions)
-    } else {
-        quit_label(live_sessions)
+    match app
+        .try_state::<Arc<Terminals>>()
+        .filter(|terminals| terminals.keeps_sessions())
+    {
+        Some(terminals) => keep_label(terminals.live_count()),
+        None => quit_label(live_sessions),
     }
 }
 

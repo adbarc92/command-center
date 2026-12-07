@@ -584,6 +584,18 @@ impl PtyHost {
         Ok((ring.to_vec(), ring.pushed()))
     }
 
+    /// [`Self::snapshot`], handed to `then` with the ring still locked: no output is sent to the
+    /// pty's events until `then` has returned.
+    pub fn snapshot_then<T>(
+        &self,
+        pty_id: &str,
+        then: impl FnOnce(&[u8], u64) -> T,
+    ) -> Result<T, String> {
+        let record = self.get(pty_id)?;
+        let ring = record.ring.lock().unwrap();
+        Ok(then(&ring.to_vec(), ring.pushed()))
+    }
+
     /// The process of every pty that is running, and the pty's id.
     pub fn live_pids(&self) -> Vec<(u32, String)> {
         let ptys = self.ptys.lock().unwrap();

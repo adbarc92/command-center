@@ -87,20 +87,28 @@ struct Link {
     out: Mutex<Outbox>,
     ready: Condvar,
     budget: usize,
+    /// Shut down when the link closes, so that a writer stuck on a client that does not read,
+    /// and the reader, both end.
+    stream: Stream,
 }
 
 impl Link {
-    fn new(budget: usize) -> Arc<Link> {
+    fn new(budget: usize, stream: Stream) -> Arc<Link> {
         Arc::new(Link {
             out: Mutex::new(Outbox::default()),
             ready: Condvar::new(),
             budget,
+            stream,
         })
     }
 
     fn control(&self, message: &FromDaemon) {
         let line = proto::line(message);
         let mut out = self.out.lock().unwrap();
+        self.push_control(&mut out, line);
+    }
+
+    fn push_control(&self, out: &mut Outbox, line: Vec<u8>) {
         if out.closed {
             return;
         }
@@ -108,10 +116,26 @@ impl Link {
         if out.control_bytes > CONTROL_BUDGET {
             // The client is not reading. It reconnects and catches up.
             out.closed = true;
+            self.stream.shutdown();
         } else {
             out.control.push_back(line);
         }
         self.ready.notify_all();
+    }
+
+    /// The reply to `attach`, queued, and the terminal attached, in one step under the outbox's
+    /// lock. Called with the terminal's ring locked, which its output is sent under too: so the
+    /// reply carries every byte before `end_offset`, and every later chunk is queued after it.
+    fn attached(&self, id: u64, pty_id: &str, reply: Value) {
+        let mut out = self.out.lock().unwrap();
+        let line = proto::line(&FromDaemon::Reply {
+            id,
+            ok: Some(reply),
+            err: None,
+        });
+        self.push_control(&mut out, line);
+        out.queued.remove(pty_id);
+        out.attached.insert(pty_id.to_owned());
     }
 
     fn data(&self, pty_id: &str, offset: u64, bytes: &[u8]) {
@@ -128,9 +152,7 @@ impl Link {
             let line = proto::line(&FromDaemon::Resync {
                 pty_id: pty_id.to_owned(),
             });
-            out.control_bytes += line.len();
-            out.control.push_back(line);
-            self.ready.notify_all();
+            self.push_control(&mut out, line);
             return;
         }
         let line = proto::line(&FromDaemon::Data {
@@ -160,9 +182,10 @@ impl Link {
         self.ready.notify_all();
     }
 
-    fn attach(&self, pty_id: &str) {
+    /// Attach `pty_id`; whether it was attached already.
+    fn attach(&self, pty_id: &str) -> bool {
         let mut out = self.out.lock().unwrap();
-        out.attached.insert(pty_id.to_owned());
+        !out.attached.insert(pty_id.to_owned())
     }
 
     fn detach(&self, pty_id: &str) {
@@ -173,6 +196,20 @@ impl Link {
     fn close(&self) {
         self.out.lock().unwrap().closed = true;
         self.ready.notify_all();
+        self.stream.shutdown();
+    }
+
+    /// Give the writer up to `timeout` to send the replies queued, such as `shutdown`'s.
+    fn drain(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let out = self.out.lock().unwrap();
+            if out.closed || out.control.is_empty() {
+                return;
+            }
+            drop(out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// The writer: control first, then data, until the link closes or a write fails.
@@ -277,6 +314,8 @@ pub fn start(options: Options) -> Result<Option<Running>, String> {
     else {
         return Ok(None);
     };
+    // A dead daemon's, which a client must not take for this one's.
+    let _ = std::fs::remove_file(layout.endpoint_file());
     let token = access::write_token(&layout).map_err(|e| format!("token: {e}"))?;
     let listener = Listener::bind(&layout).map_err(|e| format!("endpoint: {e}"))?;
     let endpoint = listener.endpoint();
@@ -358,26 +397,33 @@ impl Running {
             if self.daemon.stopping.load(Ordering::SeqCst) {
                 break;
             }
-            let idle = *self.daemon.idle_since.lock().unwrap();
-            if let Some(since) = idle {
-                if self.daemon.host.live_count() > 0 {
-                    // Something runs: the clock starts again when it ends.
-                    *self.daemon.idle_since.lock().unwrap() = Some(Instant::now());
-                } else if since.elapsed() >= self.idle_exit {
-                    (self.daemon.log)("idle: no client and nothing running");
-                    break;
-                }
+            // Decided with the client slot held, so no client can arrive meanwhile.
+            let client = self.daemon.router.client.lock().unwrap();
+            if client.is_some() {
+                continue;
+            }
+            let mut idle = self.daemon.idle_since.lock().unwrap();
+            if self.daemon.host.live_count() > 0 {
+                // Something runs: the clock starts again when it ends.
+                *idle = Some(Instant::now());
+            } else if idle.get_or_insert_with(Instant::now).elapsed() >= self.idle_exit {
+                (self.daemon.log)("idle: no client and nothing running");
+                self.daemon.stopping.store(true, Ordering::SeqCst);
+                break;
             }
         }
         self.daemon.stopping.store(true, Ordering::SeqCst);
         self.daemon.host.kill_all();
         if let Some(link) = self.daemon.router.link() {
+            link.drain(Duration::from_secs(1));
             link.close();
         }
         // Wake the accepting thread, which then ends.
         let _ = access::connect(&self.endpoint);
         let _ = std::fs::remove_file(self.layout.endpoint_file());
         let _ = std::fs::remove_file(self.layout.token());
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(self.layout.socket());
         self.lock.lock().unwrap().take();
         (self.daemon.log)("exited");
     }
@@ -434,16 +480,23 @@ impl Daemon {
         let Some(protocol) = Range::OURS.common(hello.protocol) else {
             return self.refuse(stream, &who, "no protocol in common");
         };
-        let link = Link::new(self.data_budget);
+        let (Ok(writer_half), Ok(link_half)) = (stream.try_clone(), stream.try_clone()) else {
+            return self.refuse(stream, &who, "out of resources");
+        };
+        let link = Link::new(self.data_budget, link_half);
         {
             let mut client = self.router.client.lock().unwrap();
+            if self.stopping.load(Ordering::SeqCst) {
+                drop(client);
+                return self.refuse(stream, &who, "the session host is stopping");
+            }
             if client.is_some() {
                 drop(client);
                 return self.refuse(stream, &who, "another client is connected");
             }
             *client = Some(Arc::clone(&link));
+            *self.idle_since.lock().unwrap() = None;
         }
-        *self.idle_since.lock().unwrap() = None;
         (self.log)(&format!("connected: {who}, build {}", hello.build_id));
         link.control(&FromDaemon::Welcome {
             protocol,
@@ -454,10 +507,7 @@ impl Daemon {
         });
         let writer = {
             let link = Arc::clone(&link);
-            let Ok(out) = stream.try_clone() else {
-                return;
-            };
-            std::thread::spawn(move || link.write_loop(out))
+            std::thread::spawn(move || link.write_loop(writer_half))
         };
 
         while let Ok(Some(line)) = proto::read_line(&mut reader, proto::MAX_LINE) {
@@ -475,6 +525,17 @@ impl Daemon {
             );
             let run = move || {
                 let id = request.id;
+                if let Call::Attach { pty_id } = &request.call {
+                    if let Err(err) = daemon.attach(&link_for_call, id, pty_id) {
+                        link_for_call.control(&FromDaemon::Reply {
+                            id,
+                            ok: None,
+                            err: Some(err),
+                        });
+                    }
+                    return;
+                }
+                let shutting_down = matches!(request.call, Call::Shutdown { .. });
                 let reply = match daemon.call(&link_for_call, request.call) {
                     Ok(ok) => FromDaemon::Reply {
                         id,
@@ -487,7 +548,12 @@ impl Daemon {
                         err: Some(err),
                     },
                 };
+                let ended = shutting_down && matches!(reply, FromDaemon::Reply { err: None, .. });
                 link_for_call.control(&reply);
+                if ended {
+                    // After the reply is queued: `wait` sends it before it closes the link.
+                    daemon.stopping.store(true, Ordering::SeqCst);
+                }
             };
             if slow {
                 std::thread::spawn(run);
@@ -508,6 +574,20 @@ impl Daemon {
         (self.log)(&format!("disconnected: {who}"));
     }
 
+    /// The snapshot and the attach in one step (see [`Link::attached`]).
+    fn attach(&self, link: &Link, id: u64, pty_id: &str) -> Result<(), String> {
+        let info = self.host.info(pty_id)?;
+        self.host.snapshot_then(pty_id, |bytes, end_offset| {
+            let reply = json(&Attached {
+                data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                end_offset,
+                alive: info.alive,
+                exit_code: info.exit_code,
+            });
+            link.attached(id, pty_id, reply);
+        })
+    }
+
     fn call(&self, link: &Link, call: Call) -> Result<Value, String> {
         match call {
             Call::Ping => Ok(Value::Null),
@@ -516,12 +596,17 @@ impl Daemon {
             Call::Spawn { req } => {
                 let pty_id = req.pty_id.clone();
                 // Output from its first byte goes to the client that started it.
-                link.attach(&pty_id);
+                let was_attached = link.attach(&pty_id);
                 let events: Arc<dyn PtyEvents> = self.router.clone();
                 self.host
                     .spawn(req, events)
                     .map(|info| json(&info))
-                    .inspect_err(|_| link.detach(&pty_id))
+                    .inspect_err(|_| {
+                        // Not a terminal that is there already under that id.
+                        if !was_attached {
+                            link.detach(&pty_id)
+                        }
+                    })
             }
             Call::Write { pty_id, data_b64 } => {
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -538,25 +623,14 @@ impl Daemon {
                 link.detach(&pty_id);
                 Ok(Value::Null)
             }
-            Call::Attach { pty_id } => {
-                // Attached first, then the snapshot: output can come twice, never not at all.
-                link.attach(&pty_id);
-                let info = self.host.info(&pty_id)?;
-                let (bytes, end_offset) = self.host.snapshot(&pty_id)?;
-                Ok(json(&Attached {
-                    data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                    end_offset,
-                    alive: info.alive,
-                    exit_code: info.exit_code,
-                }))
-            }
+            // Answered by `attach`, which queues its own reply.
+            Call::Attach { .. } => Err("attach is answered elsewhere".to_owned()),
             Call::Shutdown { end_sessions } => {
                 if !end_sessions && self.host.live_count() > 0 {
                     return Err("sessions are running; shutting down ends them".to_owned());
                 }
                 (self.log)("shutdown asked for: ending every session");
                 self.host.kill_all();
-                self.stopping.store(true, Ordering::SeqCst);
                 Ok(Value::Null)
             }
         }

@@ -146,17 +146,18 @@ pub fn current_identity() -> io::Result<Identity> {
     })
 }
 
+/// Fails closed: if the system cannot say, this counts as elevated.
 pub fn elevated() -> bool {
     let mut token = std::ptr::null_mut();
     // SAFETY: our own process's token, closed by `Owned`.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
+        return true;
     }
     let token = Owned(token);
     token_info(token.0, TokenElevation)
         // SAFETY: the buffer holds a TOKEN_ELEVATION.
         .map(|buf| unsafe { (*(buf.as_ptr() as *const TOKEN_ELEVATION)).TokenIsElevated != 0 })
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// The SID of this process's integrity level, for a mandatory label.
@@ -358,33 +359,35 @@ impl Stream {
     /// The daemon's view of the client. Only after the client has written something: Windows
     /// lets a pipe's server take on its client's identity only then.
     pub fn peer_identity(&self) -> io::Result<Identity> {
-        let pipe = self.with_handle(Ok)?;
-        // SAFETY: our pipe handle. Reverted below whatever happens.
-        if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-            return Err(last_error());
-        }
-        let mut token = std::ptr::null_mut();
-        // SAFETY: the thread's impersonation token, opened as ourselves.
-        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
-        let error = (opened == 0).then(last_error);
-        // SAFETY: no arguments. A thread that cannot stop impersonating must not go on.
-        if unsafe { RevertToSelf() } == 0 {
-            std::process::abort();
-        }
-        if let Some(error) = error {
-            return Err(error);
-        }
-        let token = Owned(token);
-        let (user, level) = token_identity(token.0)?;
-        let mut session = 0u32;
-        // SAFETY: our pipe handle, plain out-parameter.
-        if unsafe { GetNamedPipeClientSessionId(pipe, &mut session) } == 0 {
-            return Err(last_error());
-        }
-        Ok(Identity {
-            user,
-            integrity: Some(level),
-            login: Some(session),
+        // With the handle held, so that a shutdown cannot close it meanwhile.
+        self.with_handle(|pipe| {
+            // SAFETY: our pipe handle. Reverted below whatever happens.
+            if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+                return Err(last_error());
+            }
+            let mut token = std::ptr::null_mut();
+            // SAFETY: the thread's impersonation token, opened as ourselves.
+            let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
+            let error = (opened == 0).then(last_error);
+            // SAFETY: no arguments. A thread that cannot stop impersonating must not go on.
+            if unsafe { RevertToSelf() } == 0 {
+                std::process::abort();
+            }
+            if let Some(error) = error {
+                return Err(error);
+            }
+            let token = Owned(token);
+            let (user, level) = token_identity(token.0)?;
+            let mut session = 0u32;
+            // SAFETY: our pipe handle, plain out-parameter.
+            if unsafe { GetNamedPipeClientSessionId(pipe, &mut session) } == 0 {
+                return Err(last_error());
+            }
+            Ok(Identity {
+                user,
+                integrity: Some(level),
+                login: Some(session),
+            })
         })
     }
 
@@ -707,20 +710,21 @@ pub mod test_support {
     /// The DACL and label of the pipe a stream is on, in SDDL.
     pub fn pipe_security(stream: &Stream) -> io::Result<String> {
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let pipe = stream.with_handle(Ok)?;
-        // SAFETY: our handle; the descriptor is freed below.
-        let err = unsafe {
-            GetSecurityInfo(
-                pipe,
-                SE_KERNEL_OBJECT,
-                DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sd,
-            )
-        };
+        let err = stream.with_handle(|pipe| {
+            // SAFETY: our handle, held; the descriptor is freed below.
+            Ok(unsafe {
+                GetSecurityInfo(
+                    pipe,
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut sd,
+                )
+            })
+        })?;
         if err != 0 {
             return Err(io::Error::from_raw_os_error(err as i32));
         }
