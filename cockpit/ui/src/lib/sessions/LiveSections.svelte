@@ -8,6 +8,7 @@
   import type { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerActions from './ExplorerActions.svelte';
   import ExplorerLiveRow from './ExplorerLiveRow.svelte';
+  import type { Snippet } from 'svelte';
   import { displayText, relativeTime, terminalTitle } from './format';
   import { byPointer } from './guard';
   import StateGlyph from './StateGlyph.svelte';
@@ -20,8 +21,10 @@
     sections: LiveSection[];
     /** Open a row's menu under one of its buttons. */
     onmenu: (key: string, under: HTMLElement) => void;
+    /** More rows under Waiting on you: the external sources' items (O5). */
+    waitingExtra?: Snippet;
   }
-  let { store, nav, sections, onmenu }: Props = $props();
+  let { store, nav, sections, onmenu, waitingExtra }: Props = $props();
 
   function openTerminal(event: MouseEvent, pty: PtyInfo) {
     const pointer = byPointer(event);
@@ -53,6 +56,7 @@
     {#if section.open}
       <ul>
         {@render rows(section.sessions)}
+        {#if section.id === 'waiting'}{@render waitingExtra?.()}{/if}
         {#if section.cold}
           <li class="cold" data-row={COLD_KEY} data-testid="cold-fold">
             {@render fold(COLD_KEY, section.cold.open, () => store.toggleSection(COLD_OPEN), 'Your turn, gone cold', section.cold.count)}

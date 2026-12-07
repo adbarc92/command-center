@@ -198,12 +198,15 @@ export interface FakeApi extends SessionsApi {
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
   emitExit(ptyId: string, exitCode: number | null): void;
+  /** Says the window has been shown, or hidden to the tray or minimised (`window-shown`). */
+  showWindow(shown: boolean): void;
 }
 
 export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; now?: () => number } = {}): FakeApi {
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
   const chatHandlers = new Set<(e: ChatEnvelope) => void>();
+  const shownHandlers = new Set<(shown: boolean) => void>();
   const now = init.now ?? (() => T0);
   const chatCall = (name: string, ...args: unknown[]) => void api.calls.push({ name, args });
   const b64 = (text: string) => encodeBase64(new TextEncoder().encode(text));
@@ -366,8 +369,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       chatCall('chatOpen', req);
       return api.chatOpenImpl(req);
     },
-    chatSend(channelId, uuid, text) {
-      chatCall('chatSend', channelId, uuid, text);
+    chatSend(channelId, uuid, text, delivery) {
+      chatCall('chatSend', channelId, uuid, text, ...(delivery === undefined ? [] : [delivery]));
       return api.chatSendImpl(channelId, uuid, text);
     },
     async chatInterrupt(channelId) {
@@ -401,6 +404,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     onChatEvent(handler) {
       chatHandlers.add(handler);
       return () => chatHandlers.delete(handler);
+    },
+    onWindowShown(handler) {
+      shownHandlers.add(handler);
+      return () => shownHandlers.delete(handler);
+    },
+    showWindow(shown) {
+      for (const h of shownHandlers) h(shown);
     },
     async ready() {},
   };

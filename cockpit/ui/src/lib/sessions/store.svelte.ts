@@ -10,7 +10,7 @@
 //             here hosts: after /clear or /resume in one, its tab and its row follow. Without it
 //             (the agent does not say, the call fails) everything goes by the transcripts.
 // Clock       One `now` for every countdown. It ticks each second while the view is in front
-//             and the document is visible; otherwise it only moves when a poll finishes.
+//             and the window is shown; otherwise it only moves when a poll finishes.
 // Terminals   `ptys` is the registry of terminals the backend holds for this app. Their
 //             output goes through a channel per pty, so bytes that arrive before the terminal
 //             widget exists are kept, and a terminal that was already running (the webview
@@ -42,6 +42,7 @@
 import { appConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
+import { keyedStart } from '../providers';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysArchived, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
@@ -182,6 +183,8 @@ export interface ConfigPort {
   update(change: (draft: AppConfig) => void): void;
   /** Calls `fn` when the saved config is read after all, following a failure. */
   onRecovered?(fn: () => void): () => void;
+  /** Resolves once every change is saved: the backend reads the saved profile at a start. */
+  settled?(): Promise<void>;
 }
 
 export interface SessionsStoreOptions {
@@ -581,6 +584,8 @@ export class SessionsStore {
   #pollHandle: unknown = null;
   #tickHandle: unknown = null;
   #active = $state(true);
+  /** What the backend last said of the window (`onWindowShown`). See `windowShown`. */
+  #windowShown = $state(true);
   #started = false;
   #stopped = false;
   #restored = false;
@@ -1180,14 +1185,20 @@ export class SessionsStore {
       this.api.onPtyExit((e) => this.#onExit(e)),
       this.api.onChatEvent((e) => this.#onChat(e)),
     );
+    const onVisibility = () => {
+      this.#syncTick();
+      if (this.windowShown) this.#lookForHandoffs(true);
+    };
     if (typeof document !== 'undefined') {
-      const onVisibility = () => {
-        this.#syncTick();
-        if (!document.hidden) this.#lookForHandoffs(true);
-      };
       document.addEventListener('visibilitychange', onVisibility);
       this.#unsubs.push(() => document.removeEventListener('visibilitychange', onVisibility));
     }
+    const offShown = this.api.onWindowShown?.((shown) => {
+      if (shown === this.#windowShown) return;
+      this.#windowShown = shown;
+      onVisibility();
+    });
+    if (offShown) this.#unsubs.push(offShown);
 
     await this.#config.load();
     if (this.#stopped) return;
@@ -1211,6 +1222,14 @@ export class SessionsStore {
     this.#syncTick();
     await this.poll();
     this.#pruneTabs();
+  }
+
+  /**
+   * Whether the operator can see the window: not hidden to the tray, not minimised, and the
+   * document not hidden. The first two the backend says; the page is not told of them.
+   */
+  get windowShown(): boolean {
+    return this.#windowShown && (typeof document === 'undefined' || !document.hidden);
   }
 
   stop(): void {
@@ -1238,8 +1257,7 @@ export class SessionsStore {
 
   #syncTick(): void {
     if (!this.#started || this.#stopped) return;
-    const visible = typeof document === 'undefined' || !document.hidden;
-    const shouldTick = this.#active && visible;
+    const shouldTick = this.#active && this.windowShown;
     if (shouldTick && this.#tickHandle === null) {
       this.now = this.#clock.now();
       this.#tickHandle = this.#clock.setInterval(() => {
@@ -1754,6 +1772,7 @@ export class SessionsStore {
     // The channel exists before the process does, so its first output has somewhere to go.
     this.#channel(ptyId).unseen = true;
     try {
+      await this.#config.settled?.();
       const info = this.#withExit(await this.api.ptySpawn({ ...req, ptyId, ...this.#lastSize }));
       this.ptys = [...this.ptys.filter((p) => p.ptyId !== info.ptyId), info];
       return info;
@@ -1851,14 +1870,17 @@ export class SessionsStore {
     let info: PtyInfo;
     this.#markUses(at);
     try {
+      const vars = { sessionId: sessionId ?? '', cwd };
+      const argv = (args ?? ((p, v) => substituteArgs(p.newArgs, v)))(profile, vars);
       info = await this.#spawn({
         cwd,
         program: profile.program,
-        args: (args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
+        args: argv,
         env: profile.env,
         sessionId,
         profileId: profile.id,
         title: sessionId ? 'New session' : profile.label,
+        ...keyedStart(profile, false, argv, substituteArgs(profile.newArgs, vars)),
       });
     } finally {
       if (sessionId) this.#launching.delete(sessionId);
@@ -1899,6 +1921,7 @@ export class SessionsStore {
     const channelId = this.#newId();
     try {
       const permissionMode = this.prefs.startMode;
+      await this.#config.settled?.();
       await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
     } catch (err) {
       if (this.#stopped) throw new Error(CLOSING);
@@ -2260,6 +2283,7 @@ export class SessionsStore {
         sessionId,
         profileId: profile.id,
         title: sessionTitle(summary),
+        ...keyedStart(profile, true, [], []),
       });
       for (const old of ended) void this.forget(old.ptyId);
       this.#unhide(cwd);

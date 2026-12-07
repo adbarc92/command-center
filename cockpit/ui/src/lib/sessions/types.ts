@@ -19,7 +19,12 @@
 //   pty_list           {}                                           -> PtyInfo[]
 //   pty_snapshot       { ptyId: string }                            -> PtySnapshot (the retained output)
 //   config_get         {}                                           -> AppConfig
-//   config_set         { config: AppConfig }                        -> void
+//   config_set         { config: AppConfig }                        -> AppConfig (as saved: a keyed
+//                      profile keeps its saved program, args, env, source and secretEnv)
+//   provider_key_set    { profileId, variable, value }              -> AppConfig (native confirmation)
+//   provider_key_status { profileId, variable }                     -> { saved: boolean, store: string }
+//   provider_key_delete { profileId, variable }                     -> AppConfig
+//   profile_keyed_set   { profile: LaunchProfile }                  -> AppConfig (native confirmation)
 //   pick_folder        { startDir? }                                -> string | null
 //   open_external      { url: string }                              -> void   (http, https, mailto only)
 //   open_in_editor     { path: string, line?: number, col?: number, cwd?: string } -> OpenedFile
@@ -212,6 +217,11 @@ export interface PtySpawnRequest {
   sessionId?: string | null;
   profileId?: string | null;
   title?: string | null;
+  /** For a profile that holds a key, which run it is; the backend then ignores `program`, `args`
+   *  and `env` and starts the saved profile. */
+  resume?: boolean;
+  /** For a profile that holds a key, the one argument the UI adds after the profile's own. */
+  prompt?: string | null;
 }
 
 export interface PtyInfo {
@@ -263,6 +273,10 @@ export interface LaunchProfile {
   /** The source whose sessions this profile can resume, or null. */
   source: SourceId | null;
   env?: Record<string, string>;
+  /** Variable name to where its key is kept, never a key. Only the backend writes it. */
+  secretEnv?: Record<string, { keychain: string }>;
+  /** The provider preset the profile was made from, for the settings form. */
+  provider?: string;
   /** The operator's mark for its sessions. Read it with `savedBadge`; the backend only keeps it. */
   badge?: { text: string; shape: string };
 }

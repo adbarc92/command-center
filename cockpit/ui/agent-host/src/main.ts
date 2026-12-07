@@ -100,7 +100,7 @@ export async function main(deps: MainDeps = {}): Promise<void> {
       return;
     }
     switch (cmd.type) {
-      case 'send': ch.send(cmd.uuid, cmd.text); break;
+      case 'send': ch.send(cmd.uuid, cmd.text, cmd.delivery); break;
       case 'interrupt': await ch.interrupt(); break;
       case 'setMode': await ch.setMode(cmd.mode); break;
       case 'setModel': await ch.setModel(cmd.model); break;
