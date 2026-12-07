@@ -2263,7 +2263,7 @@ mod tests {
         fake.feed(&chats, [init("a", "s-a")]);
         fake.feed(&chats, [HelperEvent::Exited]);
         *key.lock().unwrap() = "sk-FAKE-second".into();
-        chats.send("a", "u2", "again").unwrap();
+        chats.send("a", "u2", "again", Delivery::Steer).unwrap();
         match &fake.sent(1)[0] {
             HostCommand::Open {
                 env,
@@ -2286,7 +2286,7 @@ mod tests {
         req.keyed = true;
         chats.open(req).unwrap();
         fake.feed(&chats, [init("a", "s-a"), HelperEvent::Exited]);
-        let err = chats.send("a", "u2", "again").unwrap_err();
+        let err = chats.send("a", "u2", "again", Delivery::Steer).unwrap_err();
         assert!(err.contains("keys"), "{err}");
     }
 
