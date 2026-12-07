@@ -113,6 +113,9 @@ describe('provider presets', () => {
     expect(mayHoldKeys({ program: 'C:\\npm\\claude.cmd', source: 'claude-code' })).toBe(true);
     expect(mayHoldKeys({ program: 'codex', source: 'claude-code' })).toBe(false);
     expect(mayHoldKeys({ program: 'claude', source: null })).toBe(false);
+    expect(mayHoldKeys({ program: './claude.cmd', source: 'claude-code' })).toBe(false);
+    expect(mayHoldKeys({ program: 'tools\\claude.exe', source: 'claude-code' })).toBe(false);
+    expect(mayHoldKeys({ program: '/usr/local/bin/claude', source: 'claude-code' })).toBe(true);
   });
 
   it('a keyed start tells the backend which run it is and the prompt, and nothing for others', () => {

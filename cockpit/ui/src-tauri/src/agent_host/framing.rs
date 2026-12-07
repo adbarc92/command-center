@@ -53,9 +53,13 @@ pub fn write_commands(
         let Ok(line) = serde_json::to_vec(&cmd) else {
             continue;
         };
-        let mut line = zeroize::Zeroizing::new(line);
-        line.push(b'\n');
-        if w.write_all(&line).and_then(|()| w.flush()).is_err() {
+        // Not grown in place: a reallocation would leave the old copy behind unwiped.
+        let line = zeroize::Zeroizing::new(line);
+        if w.write_all(&line)
+            .and_then(|()| w.write_all(b"\n"))
+            .and_then(|()| w.flush())
+            .is_err()
+        {
             failed();
             return;
         }

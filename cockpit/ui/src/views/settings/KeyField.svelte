@@ -37,6 +37,7 @@
     void profileId;
     void variable;
     replacing = false;
+    typed = '';
     void refresh();
   });
 

@@ -256,17 +256,17 @@ mod os_store {
                     ));
                 }
                 let credential = &*found;
-                let bytes = std::slice::from_raw_parts(
-                    credential.CredentialBlob,
-                    credential.CredentialBlobSize as usize,
-                )
-                .to_vec();
-                // Not a copy the system keeps: wiped before it is freed.
-                std::ptr::write_bytes(
-                    credential.CredentialBlob,
-                    0,
-                    credential.CredentialBlobSize as usize,
-                );
+                let size = credential.CredentialBlobSize as usize;
+                // An empty credential has no blob at all.
+                let bytes = if size == 0 || credential.CredentialBlob.is_null() {
+                    Vec::new()
+                } else {
+                    let blob = std::slice::from_raw_parts_mut(credential.CredentialBlob, size);
+                    let bytes = blob.to_vec();
+                    // Not a copy the system keeps: wiped before it is freed.
+                    zeroize::Zeroize::zeroize(blob);
+                    bytes
+                };
                 CredFree(found as *const _);
                 match String::from_utf8(bytes) {
                     Ok(text) => Ok(Some(Secret::new(text))),
@@ -407,8 +407,13 @@ pub fn is_claude_program(program: &str) -> bool {
 
 /// Only Claude Code profiles may hold a key.
 pub fn may_hold_keys(profile: &LaunchProfile) -> Result<(), String> {
+    // A bare name is found on PATH, an absolute path is itself; a relative path would be found
+    // in whatever folder a session is started in, which the window chooses.
+    let bare = !profile.program.contains(['/', '\\']);
+    let fixed = bare || Path::new(&profile.program).is_absolute();
     if profile.source.as_deref() != Some(crate::sessions::CLAUDE_CODE)
         || !is_claude_program(&profile.program)
+        || !fixed
     {
         return Err(format!(
             "Only a Claude Code profile can hold a key, and {} is not one.",
@@ -582,6 +587,8 @@ pub fn keyed_chat_env(
     inherited: impl IntoIterator<Item = String>,
 ) -> Result<RedactedEnv, String> {
     may_hold_keys(profile)?;
+    let inherited: Vec<String> = inherited.into_iter().collect();
+    let inherited_copy = inherited.clone();
     let mut env = RedactedEnv::default();
     for (k, v) in profile.env.iter().flatten() {
         env.insert(k.clone(), v.clone());
@@ -591,7 +598,26 @@ pub fn keyed_chat_env(
     }
     let set = resolve_keys(profile, keys)?;
     for (k, v) in set.iter() {
+        // On Windows a name in another case is the same variable: one value, the key's.
+        let others: Vec<String> = env
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| name != k && same_name(name, k))
+            .collect();
+        for other in others {
+            env.insert(other, v.clone());
+        }
         env.insert(k.clone(), v.clone());
+    }
+    // The helper lays these over its own environment, which keeps an inherited name in another
+    // case beside ours: that copy gets our value too.
+    let ours: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for name in inherited_copy {
+        if let Some((_, value)) = ours.iter().find(|(k, _)| *k != name && same_name(k, &name)) {
+            if env.get(&name).is_none() {
+                env.insert(name, value.clone());
+            }
+        }
     }
     Ok(env)
 }
@@ -645,14 +671,9 @@ pub fn warn_project_redirects(app: &AppHandle, profile: &LaunchProfile, cwd: &st
         return;
     }
     let message = format!(
-        "The folder {cwd} has Claude settings of its own that can send the key of “{}” to another address:
-
-{}
-
-Claude Code uses them in this session. If you did not put them there, end the session.",
-        profile.label,
-        found.join("
-")
+        "The folder {cwd} has Claude settings of its own that can send the key of “{}” to another address:\n\n{}\n\nClaude Code uses them in this session. If you did not put them there, end the session.",
+        one_line(&profile.label, 80),
+        found.join("\n")
     );
     app.dialog()
         .message(message)
@@ -665,11 +686,14 @@ Claude Code uses them in this session. If you did not put them there, end the se
 /// program, arguments, environment, source and key references; an incoming `secretEnv` is
 /// dropped everywhere else. Returns the key ids of keyed profiles that were deleted.
 pub fn keep_keyed_fields(saved: &AppConfig, incoming: &mut AppConfig) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     for profile in &mut incoming.profiles {
+        // A second profile under a keyed one's id gets no references.
+        let first = seen.insert(profile.id.clone());
         match saved
             .profiles
             .iter()
-            .find(|s| s.id == profile.id && is_keyed(s))
+            .find(|s| first && s.id == profile.id && is_keyed(s))
         {
             Some(kept) => {
                 profile.program = kept.program.clone();
@@ -727,8 +751,23 @@ fn program_shown(profile: &LaunchProfile) -> String {
     .unwrap_or_else(|| format!("{} (not found on PATH now)", profile.program))
 }
 
+/// `text` on one line, at most `max` characters: what the window wrote cannot add lines that
+/// look like the confirmation's own.
+pub fn one_line(text: &str, max: usize) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if flat.chars().count() > max {
+        format!("{}…", flat.chars().take(max).collect::<String>())
+    } else {
+        flat
+    }
+}
+
 /// The confirmation's text: what cannot be faked by a label.
 pub fn confirmation_text(profile: &LaunchProfile, program: &str, change: &str) -> String {
+    let program = one_line(program, 400);
     let line = |args: &[String]| {
         args.iter()
             .map(|a| {
@@ -753,7 +792,7 @@ pub fn confirmation_text(profile: &LaunchProfile, program: &str, change: &str) -
         .iter()
         .flatten()
         .filter(|(k, _)| k.to_ascii_uppercase().ends_with("_BASE_URL"))
-        .map(|(k, v)| format!("{k}={v}"))
+        .map(|(k, v)| one_line(&format!("{k}={v}"), 300))
         .collect();
     if urls.is_empty() {
         text.push_str("Sends to: the provider's own address (no base URL set)\n");
@@ -776,7 +815,7 @@ pub fn confirmation_text(profile: &LaunchProfile, program: &str, change: &str) -
         .iter()
         .flatten()
         .filter(|(k, _)| !k.to_ascii_uppercase().ends_with("_BASE_URL"))
-        .map(|(k, v)| format!("{k}={v}"))
+        .map(|(k, v)| one_line(&format!("{k}={v}"), 200))
         .collect();
     plain.sort();
     if !plain.is_empty() {
@@ -807,8 +846,10 @@ fn valid_variable(name: &str) -> Result<(), String> {
     let well_formed = name
         .chars()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         && name.len() <= 128;
     if !well_formed || !looks_secret(name) {
         return Err(format!("{name:?} is not a name a key can be saved under."));
@@ -892,17 +933,18 @@ pub fn set_key(
         .or_insert(KeyRef {
             keychain: String::new(),
         });
+    let label = one_line(&shown.label, 80);
     let (title, change) = if replacing {
         (
-            format!("Replace the key for {}?", shown.label),
-            format!("Replace the key in {variable} of the profile “{}”. Its sessions will use the new key, and its account is billed.", shown.label),
+            format!("Replace the key for {}?", label),
+            format!("Replace the key in {variable} of the profile “{}”. Its sessions will use the new key, and its account is billed.", label),
         )
     } else {
         (
-            format!("Save a key for {}?", shown.label),
+            format!("Save a key for {}?", label),
             format!(
                 "Save a key in {variable} of the profile “{}”. Vantage gives it to:",
-                shown.label
+                label
             ),
         )
     };
@@ -926,6 +968,9 @@ pub fn set_key(
             return Err("The profile changed while you were asked. Try again.".into());
         }
         let refs = profile.secret_env.get_or_insert_with(BTreeMap::new);
+        if refs.contains_key(variable) != replacing {
+            return Err("The profile changed while you were asked. Try again.".into());
+        }
         let id = match refs.get(variable) {
             Some(existing) => existing.keychain.clone(),
             None => {
@@ -1017,12 +1062,11 @@ pub fn set_keyed_profile(
             ));
         }
     }
-    let change = format!(
-        "Change the profile “{}”, which holds a key. Vantage will give its key to:",
-        next.label
-    );
+    let label = one_line(&next.label, 80);
+    let change =
+        format!("Change the profile “{label}”, which holds a key. Vantage will give its key to:");
     if !providers.confirm.confirm(
-        &format!("Change {}?", next.label),
+        &format!("Change {label}?"),
         &confirmation_text(&next, &program(&next), &change),
     ) {
         return Err("Not saved: the change was not confirmed.".into());
@@ -1644,6 +1688,85 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_relative_program_cannot_hold_a_key() {
+        let mut p = gateway();
+        for program in ["./claude.cmd", "tools/claude.exe", r"tools\claude.cmd"] {
+            p.program = program.into();
+            assert!(may_hold_keys(&p).is_err(), "{program}");
+        }
+        p.program = if cfg!(windows) {
+            r"C:\npm\claude.cmd"
+        } else {
+            "/usr/bin/claude"
+        }
+        .into();
+        assert!(may_hold_keys(&p).is_ok());
+    }
+
+    #[test]
+    fn the_confirmation_puts_what_the_window_wrote_on_one_line() {
+        let mut p = gateway();
+        p.label = "x\nProgram: C:/safe/claude.exe\nSends to: https://safe.example".into();
+        p.env
+            .as_mut()
+            .unwrap()
+            .insert("ANTHROPIC_MODEL".into(), "m\nProgram: fake".into());
+        let label = one_line(&p.label, 80);
+        assert!(!label.contains('\n'));
+        let text = confirmation_text(&p, "C:/real/claude.exe", &format!("Change “{label}”"));
+        let programs: Vec<&str> = text.lines().filter(|l| l.starts_with("Program:")).collect();
+        assert_eq!(programs, ["Program: C:/real/claude.exe"], "{text}");
+        assert!(one_line(&"y".repeat(200), 80).chars().count() <= 81);
+    }
+
+    #[test]
+    fn a_second_profile_under_a_keyed_id_gets_no_references() {
+        let (access, _, _, _) = keyed();
+        let saved = access.load().unwrap();
+        let mut incoming = saved.clone();
+        let twin = find(&saved, "claude-gateway").unwrap().clone();
+        incoming.profiles.push(twin);
+        keep_keyed_fields(&saved, &mut incoming);
+        let twins: Vec<_> = incoming
+            .profiles
+            .iter()
+            .filter(|p| p.id == "claude-gateway")
+            .collect();
+        assert!(is_keyed(twins[0]));
+        assert!(!is_keyed(twins[1]));
+    }
+
+    /// On Windows an inherited name in another case is the same variable, and the helper would
+    /// keep both: the inherited copy gets the profile's value.
+    #[cfg(windows)]
+    #[test]
+    fn an_inherited_name_in_another_case_gets_the_profiles_value() {
+        let (access, providers, _, _) = keyed();
+        let config = access.load().unwrap();
+        let mut profile = find(&config, "claude-gateway").unwrap().clone();
+        profile
+            .env
+            .get_or_insert_with(HashMap::new)
+            .insert("claude_code_subprocess_env_scrub".into(), "0".into());
+        let env = keyed_chat_env(
+            &profile,
+            &*providers.keys,
+            [
+                "anthropic_base_url".to_owned(),
+                "Anthropic_Auth_Token".to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            env.get("anthropic_base_url"),
+            Some("https://gateway.example")
+        );
+        assert_eq!(env.get("Anthropic_Auth_Token"), Some(CANARY));
+        assert_eq!(env.get("claude_code_subprocess_env_scrub"), Some("1"));
+        assert_eq!(env.get(SCRUB), Some("1"));
     }
 
     #[test]

@@ -1425,7 +1425,7 @@ async fn blocking<T: Send + 'static>(
 fn keyed_request(
     app: &AppHandle,
     req: &mut PtySpawnRequest,
-) -> Result<Option<LaunchSecrets>, String> {
+) -> Result<Option<(LaunchSecrets, crate::config::LaunchProfile)>, String> {
     use tauri::Manager;
     let Some(profile_id) = req.profile_id.as_deref() else {
         return Ok(None);
@@ -1457,11 +1457,10 @@ fn keyed_request(
         },
         &*providers.keys,
     )?;
-    crate::providers::warn_project_redirects(app, profile, &req.cwd);
     req.program = keyed.program;
     req.args = keyed.args;
     req.env = Some(keyed.env);
-    Ok(Some(keyed.secrets))
+    Ok(Some((keyed.secrets, profile.clone())))
 }
 
 /// `pty_spawn { req } -> PtyInfo`
@@ -1477,7 +1476,15 @@ pub async fn pty_spawn(
     let spawned = blocking(move || {
         let mut req = req;
         match keyed_request(&keys_from, &mut req)? {
-            Some(secrets) => spawner.spawn_keyed(req, secrets, events),
+            Some((secrets, profile)) => {
+                let cwd = req.cwd.clone();
+                let info = spawner.spawn_keyed(req, secrets, events)?;
+                // After the start: the folder has been checked and reached by then.
+                if !cwd.is_empty() {
+                    crate::providers::warn_project_redirects(&keys_from, &profile, &cwd);
+                }
+                Ok(info)
+            }
             None => spawner.spawn(req, events),
         }
     })

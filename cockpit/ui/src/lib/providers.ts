@@ -203,7 +203,10 @@ export function plainHttpWarning(baseUrl: string): string | null {
 
 /** True when a profile may hold a key: Claude Code, by its source and its program's name. */
 export function mayHoldKeys(profile: Pick<LaunchProfile, 'program' | 'source'>): boolean {
-  return profile.source === 'claude-code' && isClaudeProgram(profile.program);
+  // A bare name or an absolute path: a relative one would be found in the session's folder.
+  const p = profile.program;
+  const fixed = !/[\\/]/.test(p) || /^([A-Za-z]:[\\/]|[\\/]{2}|\/)/.test(p);
+  return profile.source === 'claude-code' && isClaudeProgram(p) && fixed;
 }
 
 /** True when the profile holds a key reference. */
