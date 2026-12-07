@@ -225,7 +225,7 @@ fn follow_links(
 }
 
 /// `\\?\C:\x` as `C:\x`. What `canonicalize` returns on Windows, which editors do not all take.
-fn simplify(path: PathBuf) -> PathBuf {
+pub(crate) fn simplify(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),

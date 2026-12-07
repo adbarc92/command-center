@@ -251,9 +251,10 @@ pub fn manage(app: &AppHandle) -> Arc<Channels> {
         .path()
         .app_log_dir()
         .unwrap_or_else(|_| std::env::temp_dir());
+    let helper_dir = super::helper_dir(app.path().resource_dir().ok().as_deref());
     let emitter = app.clone();
     let chats = Channels::new(
-        super::helper_spawner(super::helper_dir(), log_dir.join("agent-host.log"), None),
+        super::helper_spawner(helper_dir, log_dir.join("agent-host.log"), None),
         Box::new(move |envelope| {
             let _ = emitter.emit("chat://event", envelope);
         }),
