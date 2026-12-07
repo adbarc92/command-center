@@ -17,6 +17,7 @@
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
+  import RemoteSettings from './settings/RemoteSettings.svelte';
 
   const prefs = new Preferences(appConfig);
 
@@ -27,6 +28,7 @@
     { id: 'set-notifications', label: 'Notifications' },
     { id: 'set-editor', label: 'Opening files' },
     { id: 'set-external', label: 'External sources' },
+    { id: 'set-remote', label: 'Remote Control' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
   ];
@@ -122,6 +124,7 @@
           <div class="group"><NotificationSettings {prefs} /></div>
           <div class="group"><EditorSettings /></div>
           <div class="group"><ExternalSourceSettings {prefs} /></div>
+          <div class="group"><RemoteSettings /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
         {/if}

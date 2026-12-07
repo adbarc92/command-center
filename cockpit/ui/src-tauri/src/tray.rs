@@ -369,7 +369,7 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
     Ok(tray)
 }
 
-fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+pub(crate) fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(&recovery::main_window(app))
 }
 

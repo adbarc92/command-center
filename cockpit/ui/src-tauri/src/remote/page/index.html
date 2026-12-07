@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Remote Control's minimal page (R1): pair this phone, sign in with its passkey, and check that
+     it works. The phone page proper comes later (R2). -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Vantage Remote Control</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Vantage Remote Control</h1>
+
+      <section id="pair" hidden>
+        <h2>Pair this phone</h2>
+        <label for="name">Name this phone</label>
+        <input id="name" maxlength="40" autocomplete="off" />
+        <button id="pair-go" type="button">Pair</button>
+        <p id="comparison-box" hidden>
+          Your desk shows a code. Pair only if it is this one:
+          <strong id="comparison"></strong>
+        </p>
+      </section>
+
+      <section id="signin" hidden>
+        <button id="signin-go" type="button">Sign in with this phone's passkey</button>
+      </section>
+
+      <section id="signed-in" hidden>
+        <p>It works: signed in as <strong id="device"></strong>.</p>
+        <p id="ends"></p>
+        <button id="signout" type="button">Sign out</button>
+      </section>
+
+      <p id="status" role="status"></p>
+    </main>
+  </body>
+</html>

@@ -54,6 +54,8 @@ mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
 mod recovery;
+// Remote Control (R1): the endpoint a paired phone signs in to over the private network.
+mod remote;
 mod sessions;
 mod tray;
 
@@ -140,6 +142,7 @@ pub fn run() {
         .manage(config::ConfigStore::default())
         .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
+        .manage(remote::RemoteControl::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
@@ -189,6 +192,13 @@ pub fn run() {
             agent_host::commands::chat_close,
             agent_host::commands::chat_attach,
             agent_host::commands::chats_list,
+            // REMOTE CONTROL (R1): the switch, pairing and paired devices, desk only.
+            remote::remote_status,
+            remote::remote_turn_on,
+            remote::remote_turn_off,
+            remote::remote_pair_start,
+            remote::remote_pair_cancel,
+            remote::remote_device_revoke,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -206,6 +216,9 @@ pub fn run() {
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.
             app.manage(agent_host::commands::manage(app.handle()));
+
+            // REMOTE CONTROL: listen again if the operator left it on.
+            remote::start_if_on(app.handle());
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -237,6 +250,8 @@ pub fn run() {
                 }
                 api.prevent_exit();
                 recovery::stop(app_handle);
+                // REMOTE CONTROL: Quit stops the endpoint, first, so no phone acts during teardown.
+                remote::stop_at_quit(app_handle);
                 // CHAT VIEW: the chat helper is told to close its chats and given up to
                 // `QUIT_GRACE` to exit, alongside the terminals' teardown rather than after it.
                 // Then its job ends whatever is left.
