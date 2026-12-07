@@ -231,9 +231,12 @@ export function blocksInView(blocks: readonly Block[], from: number, to: number,
 
 /** The row that Left goes to from one that is not open itself. */
 export function parentKey(keys: readonly string[], key: string): string | null {
-  if (key.startsWith('sec:') || key === OLDER_KEY || key === HISTORY_KEY || key === ARCHIVED_KEY) return null;
+  if (key.startsWith('sec:') || key.startsWith('xs:') || key === OLDER_KEY || key === HISTORY_KEY || key === ARCHIVED_KEY) return null;
+  // An external source's rows sit under its heading (`xs:`) or its Older fold (`xo:`).
   const isParent = (k: string) =>
-    key.startsWith('f:') ? k === OLDER_KEY || k === FOLDERS_KEY : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY || k === ARCHIVED_KEY;
+    key.startsWith('f:')
+      ? k === OLDER_KEY || k === FOLDERS_KEY
+      : k.startsWith('f:') || k.startsWith('sec:') || k === COLD_KEY || k === ARCHIVED_KEY || k.startsWith('xs:') || (k.startsWith('xo:') && !key.startsWith('xo:'));
   for (let at = keys.indexOf(key) - 1; at >= 0; at--) if (isParent(keys[at])) return keys[at];
   return null;
 }

@@ -216,7 +216,7 @@ pub fn save_to(dir: &Path, config: &AppConfig) -> Result<(), String> {
 
 /// Rename `temp` over `target`. On Windows a rename onto a file that an antivirus scanner or an
 /// indexer has open at that instant is refused; a few short retries get past it.
-fn replace_file(temp: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(temp: &Path, target: &Path) -> std::io::Result<()> {
     let mut attempt = 0;
     loop {
         match std::fs::rename(temp, target) {

@@ -165,6 +165,16 @@ describe('where Left goes', () => {
     ['s:e', 'archived'],
     ['history', null],
   ])('from %s: %s', (key, parent) => expect(parentKey(keys, key)).toBe(parent));
+
+  // An external source's section (O5): its heading, its rows, its Older fold.
+  const ext = ['sec:waiting', 's:a', 'xw:k/1', 'xs:k', 'x:k/1', 'x:k/2', 'xo:k', 'x:k/3', 'sec:folders'];
+  it.each([
+    ['xw:k/1', 'sec:waiting'],
+    ['xs:k', null],
+    ['x:k/2', 'xs:k'],
+    ['xo:k', 'xs:k'],
+    ['x:k/3', 'xo:k'],
+  ])('from %s: %s', (key, parent) => expect(parentKey(ext, key)).toBe(parent));
 });
 
 describe('words', () => {
