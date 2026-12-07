@@ -42,6 +42,8 @@ export const RETURN_MS = 60_000;
 export interface WaitingNow {
   waiting: readonly Waiter[];
   isShown: (id: string) => boolean;
+  /** Added to the tray's count: what the external sources wait on (at most 1 each). */
+  extra?: number;
 }
 
 export interface WaitingAlertsOptions {
@@ -95,9 +97,10 @@ export class WaitingAlerts {
     this.#settings = settings;
     this.#last = now;
     if (!now) return;
-    if (this.#trayCount !== now.waiting.length) {
-      this.#trayCount = now.waiting.length;
-      this.#port.setTrayWaiting(now.waiting.length);
+    const count = now.waiting.length + (now.extra ?? 0);
+    if (this.#trayCount !== count) {
+      this.#trayCount = count;
+      this.#port.setTrayWaiting(count);
     }
     this.#state = observe(this.#state, now.waiting, this.#screen(now), settings, this.#now());
     const batch = this.#state.batch;

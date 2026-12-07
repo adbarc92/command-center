@@ -47,6 +47,7 @@ fn main() {
         channel_id: CHANNEL.into(),
         uuid: "00000000-0000-4000-8000-000000000006".into(),
         text: PROMPT.into(),
+        delivery: Default::default(),
     });
 
     for event in events.iter() {

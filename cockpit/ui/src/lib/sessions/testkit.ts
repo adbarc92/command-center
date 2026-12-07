@@ -366,8 +366,8 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       chatCall('chatOpen', req);
       return api.chatOpenImpl(req);
     },
-    chatSend(channelId, uuid, text) {
-      chatCall('chatSend', channelId, uuid, text);
+    chatSend(channelId, uuid, text, delivery) {
+      chatCall('chatSend', channelId, uuid, text, ...(delivery === undefined ? [] : [delivery]));
       return api.chatSendImpl(channelId, uuid, text);
     },
     async chatInterrupt(channelId) {

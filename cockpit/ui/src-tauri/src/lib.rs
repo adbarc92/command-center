@@ -40,6 +40,8 @@ mod config;
 mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// Feeds written by programs outside Vantage, shown in the sidebar (O5).
+mod external_sources;
 // A repository's work graph, docs/work-graph.json, read for the graph pane.
 mod graph;
 // Handoff briefs in the known folders that are ready to be picked up.
@@ -137,6 +139,7 @@ pub fn run() {
         .manage(Arc::new(pty::PtyHost::default()))
         .manage(Arc::new(handoffs::HandoffIndex::default()))
         .manage(config::ConfigStore::default())
+        .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
@@ -171,6 +174,11 @@ pub fn run() {
             providers::provider_key_delete,
             providers::profile_keyed_set,
             external::open_external,
+            external_sources::external_sources_list,
+            external_sources::external_source_add,
+            external_sources::external_source_set,
+            external_sources::external_source_remove,
+            external_sources::external_sources_read,
             changes::git_changes,
             changes::git_diff,
             tray::tray_set_waiting,

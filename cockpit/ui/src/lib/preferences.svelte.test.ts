@@ -22,7 +22,7 @@ describe('preferences', () => {
       null,
       'x',
       [],
-      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', showAs: 'both', startMode: 'yolo', notifications: 'no', notifyOnlyInBackground: 0 },
+      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', showAs: 'both', startMode: 'yolo', notifications: 'no', notifyOnlyInBackground: 0, steering: 'yes' },
     ]) {
       const { prefs } = await prefsOver({ workbench });
       expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs, prefs.showAs, prefs.startMode]).toEqual([
@@ -34,7 +34,7 @@ describe('preferences', () => {
         'chat',
         'auto',
       ]);
-      expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([true, true]);
+      expect([prefs.notifications, prefs.notifyOnlyInBackground, prefs.steering]).toEqual([true, true, true]);
     }
   });
 
@@ -50,6 +50,7 @@ describe('preferences', () => {
     prefs.setKey('switcher', { chord: 'Ctrl+Shift+K' });
     prefs.setNotifications(false);
     prefs.setNotifyOnlyInBackground(false);
+    prefs.setSteering(false);
     await store.flush();
     expect(saved().ui).toEqual({
       other: 1,
@@ -64,6 +65,7 @@ describe('preferences', () => {
         keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } },
         notifications: false,
         notifyOnlyInBackground: false,
+        steering: false,
       },
     });
     expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.showAs, prefs.startMode, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual([
@@ -76,7 +78,7 @@ describe('preferences', () => {
       'Ctrl+Shift+K',
       true,
     ]);
-    expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([false, false]);
+    expect([prefs.notifications, prefs.notifyOnlyInBackground, prefs.steering]).toEqual([false, false, false]);
   });
 
   it('openIn conversation migrates to showAs chat', async () => {

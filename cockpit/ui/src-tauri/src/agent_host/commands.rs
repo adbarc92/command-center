@@ -9,7 +9,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::channels::{AnswerOutcome, Channels, ChatListing, ChatSnapshot, OpenRequest};
-use super::protocol::{PermissionMode, QueryMethod};
+use super::protocol::{Delivery, PermissionMode, QueryMethod};
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
 use crate::providers::{self, KeyStore, RedactedEnv};
 use crate::reach;
@@ -315,17 +315,19 @@ pub async fn chat_open(
     Ok(())
 }
 
-/// `chat_send {channelId, uuid, text}`
+/// `chat_send {channelId, uuid, text, delivery?}`; with no delivery, `steer`.
 #[tauri::command]
 pub async fn chat_send(
     chats: tauri::State<'_, Arc<Channels>>,
     channel_id: String,
     uuid: String,
     text: String,
+    delivery: Option<Delivery>,
 ) -> Result<(), String> {
     let chats = Arc::clone(chats.inner());
+    let delivery = delivery.unwrap_or_default();
     // A channel that has to reopen starts the helper again.
-    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text))
+    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text, delivery))
         .await
         .map_err(|e| format!("could not send: {e}"))?
 }
@@ -397,7 +399,7 @@ pub async fn chat_close(
     Ok(())
 }
 
-/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending}`
+/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending, unread}`
 #[tauri::command]
 pub async fn chat_attach(
     chats: tauri::State<'_, Arc<Channels>>,

@@ -63,7 +63,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups the form under sentence-case headings', () => {
     const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'External sources', 'Holding keys', 'Keyboard']);
   });
 });
 
@@ -71,7 +71,7 @@ describe('Settings: getting around', () => {
   it('goes to a section from the list on the left, which marks it', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
-    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'External sources', 'Holding keys', 'Keyboard']);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
