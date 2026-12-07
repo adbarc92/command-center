@@ -21,6 +21,7 @@ _No agent-ready tasks._
 - **O14-q** (decision) Project mode: answer the design's group B questions — Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)
 - **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
 - **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
+- **O17-q** (decision) Spinoff: the owner answers the O17 spec's open questions — The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -30,9 +31,9 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13c, O14-q, O17b, O18, O20, O21, N1, C7b, O4b, O5b, R-build, O8b, O9b, O10, S3-conn, S6B-ext, G-HB, G-history
-- Wave 2: O2c, O2e, O14b, O22, O6b, S3, S6B, HB-pub, Certs, History
-- Wave 3: HB-inst, G-release, P-gc
+- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13c, O14-q, O18, O20, N1, C7b, O4b, O5b, R-build, O8b, O9b, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q
+- Wave 2: O2c, O2e, O14b, O17b, O22, O6b, S3, S6B, HB-pub, Certs, History
+- Wave 3: O21, HB-inst, G-release, P-gc
 - Wave 4: P-release
 
 ## Critical path
@@ -57,10 +58,10 @@ flowchart LR
   O13c["O13c: Steering: build it in the chat view"]:::doing
   O14_q{{"O14-q: Project mode: answer the design's group B questions"}}:::ready
   O14b["O14b: Project mode in Vantage: an orchestrator working through the graph"]:::blocked
-  O17b["O17b: Spawn sessions into new tabs: build it"]:::blocked
+  O17b["O17b: Spinoff, Start now: spawn a session into a new tab (build)"]:::blocked
   O18["O18: Chat view on macOS and Linux"]:::blocked
   O20["O20: A turn is the owner's only when every subagent has finished"]:::blocked
-  O21["O21: Queued work: 'in utero' sessions from handoffs"]:::blocked
+  O21["O21: Spinoff, Start later: queued sessions the owner starts later (build)"]:::blocked
   O22["O22: A standing strategy for overnight work"]:::blocked
   N1["N1: New session finds folders it has never seen"]:::blocked
   C7b["C7b: Plan-usage panel: build it"]:::blocked
@@ -84,6 +85,7 @@ flowchart LR
   G_history{{"G-history: Owner's explicit go-ahead for the one-time history rewrite"}}:::ready
   History["History: One-time rewrite of the repository's git history"]:::blocked
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
+  O17_q{{"O17-q: Spinoff: the owner answers the O17 spec's open questions"}}:::ready
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
@@ -130,6 +132,7 @@ flowchart LR
   O11c --> O14b
   O14a -.-> O14b
   O13c -.-> O14b
+  O17_q --> O17b
   O17a --> O17b
   O12 --> O17b
   O11c -.-> O17b
@@ -139,6 +142,7 @@ flowchart LR
   O17b -.-> O20
   O19 --> O21
   O20 -.-> O21
+  O17b --> O21
   O14_q --> O22
   O14a --> O22
   O18 -.-> N1
@@ -197,6 +201,7 @@ flowchart LR
   C8 --> History
   P_rename --> History
   History --> P_gc
+  O17a --> O17_q
   O7 -.-> P_rename
   C8 -.-> P_rename
   O7 -.-> C8
@@ -512,11 +517,12 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Undo:** cheap
 - **Open:** Who triggers it (the operator, the agent, or both), and what is the new session told? The spec proposes, the owner confirms
 
-### O17b — Spawn sessions into new tabs: build it
+### O17b — Spinoff, Start now: spawn a session into a new tab (build)
 
 - **Kind / status:** task · blocked · size M
 - **Source:** ROADMAP.md#O17
 - **Depends on:**
+  - O17-q (hard): builds what the owner's answers settle
   - O17a (hard): implements the spec
   - O12 (hard): opens chat-view sessions in tabs
   - O11c (soft): the pilot (design A1) runs the graph-view nodes first; both edit the sessions code
@@ -550,18 +556,19 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Undo:** wide
 - **Open:** Needs a short design first: how the app tells that background subagents still run, for chat-view and terminal sessions
 
-### O21 — Queued work: "in utero" sessions from handoffs
+### O21 — Spinoff, Start later: queued sessions the owner starts later (build)
 
 - **Kind / status:** task · blocked · size M
 - **Source:** ROADMAP.md#O21
 - **Depends on:**
   - O19 (hard): builds on the handoff briefs and Pick up that O19 added
   - O20 (soft): one order for shared sidebar and session files
+  - O17b (hard): decision 0010: Start later is the second half of the Spinoff feature and reuses its start path
 - **Writes:** cockpit/ui/src/lib/sessions/, cockpit/ui/src-tauri/src/handoffs.rs, cockpit/ui/src-tauri/src/lib.rs
 - **Done when:** A handoff the owner triggers creates a queued session in a Queued work section of the sidebar, and starting it later opens a session with the brief as its context
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a view test for queue and start`
 - **Undo:** wide
-- **Open:** Needs a short design first; how does Queued work differ from Ready to resume (O19)?
+- **Open:** Designed with O17 (decision 0010), not apart: the O17 spec needs a Start later section first; Where a Start later item is kept: a handoff brief on disk, which Ready to resume already shows, or the app's config
 
 ### O22 — A standing strategy for overnight work
 
@@ -976,6 +983,14 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Depends on:**
   - History (hard): owner ruling 2026-12-05 (decision 0006): ask Support after the rewrite, in one request covering both
 - **Open:** File the ticket now, or together with the history rewrite?; Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.; Ready for the owner's go: send the GitHub Support request (draft it after the rewrite).
+
+### O17-q — Spinoff: the owner answers the O17 spec's open questions
+
+- **Kind / status:** decision · ready
+- **Source:** ROADMAP.md#O17
+- **Depends on:**
+  - O17a (hard): the questions are the spec's "Open questions for the owner"
+- **Open:** The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
 
 ## Learned constraints
 
