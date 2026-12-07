@@ -1227,6 +1227,11 @@
           "on": "O5b",
           "hard": false,
           "why": "build order; shares app files"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "decision 0012: R is built first; shares app files"
         }
       ],
       "writes": [
@@ -1298,8 +1303,34 @@
       ]
     },
     {
-      "id": "R-build",
-      "title": "Remote Control: build it",
+      "id": "R-probe",
+      "title": "Remote Control: the spec's probes an agent can run",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-R",
+          "hard": true,
+          "why": "security-sensitive: remote access to sessions"
+        },
+        {
+          "on": "R-spec",
+          "hard": true,
+          "why": "the probes are listed in the spec (Tests, Probes first)"
+        }
+      ],
+      "writes": [
+        "docs/runs/remote-control-probes.md"
+      ],
+      "done_when": "Each agent-runnable probe in the spec (webview timers while hidden, disableRemoteControl over remoteControlAtStartup, ! and # text through the SDK, idle and lock per OS reachable here) has a recorded result; the probes that need a phone or a tailnet are listed for the owner",
+      "verify": "fresh-context review of the results file against the spec's probe list",
+      "undo": "cheap",
+      "size": "S"
+    },
+    {
+      "id": "R1",
+      "title": "Remote Control: the listener, pairing and sign-in",
       "kind": "task",
       "source": "ROADMAP.md#R",
       "status": "todo",
@@ -1315,34 +1346,138 @@
           "why": "implements the spec"
         },
         {
+          "on": "R-probe",
+          "hard": true,
+          "why": "the probe results settle what the listener and sign-in rely on"
+        },
+        {
+          "on": "O13c",
+          "hard": false,
+          "why": "decision 0012: R starts after O13c lands; shares app files"
+        },
+        {
+          "on": "O5b",
+          "hard": false,
+          "why": "decision 0012: R starts after O5b lands; shares app files"
+        },
+        {
           "on": "O4b",
           "hard": false,
-          "why": "expected dependency; the spec may reject it"
-        },
-        {
-          "on": "O6b",
-          "hard": false,
-          "why": "build order: R is last; shares app files"
-        },
-        {
-          "on": "O10",
-          "hard": false,
-          "why": "build order: R is last; shares app files"
+          "why": "spec: R does not need O4, but is built after O4b when both are built"
         }
       ],
       "writes": [
         "cockpit/ui/src/",
         "cockpit/ui/src-tauri/",
-        "outside:remote access endpoint",
         "cockpit/ui/package*.json"
       ],
-      "done_when": "From a second device a paired user sees which sessions wait and can do only the permitted actions; an unpaired one is refused",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; automated tests that unauthenticated access is refused; owner smoke from a phone",
+      "done_when": "The app listens only on the private network's address when Remote Control is on; a phone pairs once at the desk and signs in with its passkey; an unpaired device, a wrong token, a wrong Host or Origin and a public bind are refused",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's Rust refusal tests (cargo test), including a software authenticator",
       "undo": "wide",
-      "size": "L",
+      "size": "M"
+    },
+    {
+      "id": "R2",
+      "title": "Remote Control: the phone page",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R1",
+          "hard": true,
+          "why": "the page talks to its API and signs in through it"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json",
+        "cockpit/ui/vite.config.ts",
+        "cockpit/ui/src-tauri/tauri.conf.json"
+      ],
+      "done_when": "A signed-in phone sees which sessions wait and reads their chats; the remote bundle imports nothing from @tauri-apps or answers.ts and renders agent text as text",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's UI tests (npx vitest run)",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "R3",
+      "title": "Remote Control: remote actions and re-checks",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R2",
+          "hard": true,
+          "why": "the actions are buttons on the phone page"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "The phone can do exactly the spec's action table, each at its level, with a re-check where the table asks; everything else is refused",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the action table as a test (every row at its level), and the hidden-desktop run with a virtual authenticator",
+      "undo": "wide",
+      "size": "M"
+    },
+    {
+      "id": "R4",
+      "title": "Remote Control: push",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R2",
+          "hard": true,
+          "why": "push is received by the phone page as a PWA"
+        },
+        {
+          "on": "R3",
+          "hard": false,
+          "why": "one order for shared app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "A wait unanswered for 2 minutes while the desk is idle or locked sends one Web Push in Vantage's own words; agent text never appears in a push",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; push timing and the canary test from the spec",
+      "undo": "wide",
+      "size": "S"
+    },
+    {
+      "id": "R-build",
+      "title": "Remote Control: the owner's smoke from a phone",
+      "kind": "gate",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R3",
+          "hard": true,
+          "why": "the smoke exercises the actions"
+        },
+        {
+          "on": "R4",
+          "hard": true,
+          "why": "and push"
+        }
+      ],
+      "writes": [
+        "outside:remote access endpoint"
+      ],
+      "done_when": "From a second device a paired user sees which sessions wait and can do only the permitted actions; an unpaired one is refused",
+      "verify": "owner smoke from a phone, plus the probes that need a phone or a tailnet (listed by R-probe)",
+      "undo": "wide",
       "open": [
-        "Split into PR-sized nodes once the spec exists",
-        "The R spec (#140) says R-build also writes cockpit/ui/vite.config.ts and src-tauri/tauri.conf.json; adding them makes R-build overlap most app nodes, so order it when G-R passes."
+        "Issue #57 is rewritten in place to \"build per the approved spec\" (spec question 12, approved in decision 0012); close it when this passes"
       ]
     },
     {
@@ -1562,6 +1697,11 @@
           "on": "HB-pub",
           "hard": false,
           "why": "both edit the session-state plugin"
+        },
+        {
+          "on": "R4",
+          "hard": false,
+          "why": "decision 0012: R is built first; shares app files"
         }
       ],
       "writes": [
