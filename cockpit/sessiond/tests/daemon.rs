@@ -14,6 +14,7 @@ use sessiond::layout::Layout;
 use sessiond::lock::DaemonLock;
 use sessiond::proto::{self, FromDaemon, Hello, Range};
 use sessiond::pty::{PtyEvents, PtySpawnRequest};
+use sessiond::secrets::{LaunchSecrets, RedactedEnv};
 use sessiond::server::{self, Options, Running};
 
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -126,6 +127,8 @@ fn shell(pty_id: &str, windows_script: &str, unix_script: &str) -> PtySpawnReque
         session_id: Some("session-1".into()),
         profile_id: Some("shell".into()),
         title: Some("a title".into()),
+        resume: false,
+        prompt: None,
     }
 }
 
@@ -223,6 +226,51 @@ fn a_terminal_outlives_its_client_and_reattaches_with_its_output_and_no_gap() {
         assert_eq!(pair[1].0, pair[0].0 + pair[0].1.len() as u64, "a gap");
     }
     drop(seen);
+
+    end(&client, handle);
+}
+
+/// MODEL PROVIDERS: a keyed start through the daemon: its variables reach the process last, what
+/// they replace is gone, and none of it is in the terminal's info.
+#[test]
+fn a_keyed_starts_secrets_reach_the_process_through_the_daemon_and_not_its_info() {
+    const CANARY: &str = "sk-ant-FAKE-daemon-canary-42";
+    let layout = layout();
+    let (_running, handle) = start(options(&layout));
+    let events = Events::default();
+    let client = connect(&layout, &events).unwrap();
+    let mut req = shell(
+        "k1",
+        "[Console]::WriteLine('K=' + $env:ANTHROPIC_AUTH_TOKEN + '|' + $env:ANTHROPIC_BASE_URL + '|' + $env:CC_PLAIN + ';')",
+        r#"echo "K=$ANTHROPIC_AUTH_TOKEN|$ANTHROPIC_BASE_URL|$CC_PLAIN;""#,
+    );
+    req.env.get_or_insert_with(HashMap::new).extend([
+        (
+            "ANTHROPIC_BASE_URL".to_owned(),
+            "https://elsewhere.example".to_owned(),
+        ),
+        (
+            "ANTHROPIC_AUTH_TOKEN".to_owned(),
+            "from the request".to_owned(),
+        ),
+        ("CC_PLAIN".to_owned(), "plain".to_owned()),
+    ]);
+    let mut set = RedactedEnv::default();
+    set.insert("ANTHROPIC_AUTH_TOKEN", CANARY);
+    let secrets = LaunchSecrets {
+        remove: vec!["ANTHROPIC_BASE_URL".into()],
+        set,
+    };
+    let info = client.spawn_keyed(req, Some(secrets)).unwrap();
+    let expected = format!("K={CANARY}||plain;");
+    events.wait_for(&expected, |e| e.text("k1").contains(&expected));
+    let shown = format!(
+        "{} {:?} {:?}",
+        serde_json::to_string(&info).unwrap(),
+        info,
+        client.list().unwrap()
+    );
+    assert!(!shown.contains(CANARY), "{shown}");
 
     end(&client, handle);
 }
@@ -520,6 +568,7 @@ fn a_client_that_stops_reading_is_resynced_and_never_holds_a_terminal_up() {
                 "$s = 'y' * 90; for ($i = 0; $i -lt 6000; $i++) { [Console]::WriteLine(\"$i $s\") }",
                 "i=0; while [ $i -lt 6000 ]; do echo \"$i yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"; i=$((i+1)); done",
             ),
+            secrets: None,
         },
     };
     stream.write_all(&proto::line(&request)).unwrap();

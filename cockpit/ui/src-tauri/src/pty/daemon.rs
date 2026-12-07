@@ -24,6 +24,7 @@ use sessiond::layout::Layout;
 use tauri::{AppHandle, Manager};
 
 use super::{PtyEvents, PtyHost, PtyInfo, PtySpawnRequest, TauriEvents};
+use crate::providers::LaunchSecrets;
 
 /// The setting, a field of `config.json`: `"sessionDaemon": true`.
 pub const SETTING: &str = "sessionDaemon";
@@ -105,18 +106,42 @@ impl Terminals {
         req: PtySpawnRequest,
         events: Arc<dyn PtyEvents>,
     ) -> Result<PtyInfo, String> {
+        self.start(req, None, events)
+    }
+
+    /// MODEL PROVIDERS: [`Self::spawn`], with `secrets` set last in the process's environment and
+    /// the variables they name removed from it. They are never part of the request or its info.
+    pub fn spawn_keyed(
+        &self,
+        req: PtySpawnRequest,
+        secrets: LaunchSecrets,
+        events: Arc<dyn PtyEvents>,
+    ) -> Result<PtyInfo, String> {
+        self.start(req, Some(secrets), events)
+    }
+
+    fn start(
+        &self,
+        req: PtySpawnRequest,
+        secrets: Option<LaunchSecrets>,
+        events: Arc<dyn PtyEvents>,
+    ) -> Result<PtyInfo, String> {
+        let here = |req, secrets: Option<LaunchSecrets>, events| {
+            self.local
+                .spawn_keyed(req, secrets.unwrap_or_default(), events)
+        };
         let Some(link) = self.link() else {
-            return self.local.spawn(req, events);
+            return here(req, secrets, events);
         };
         match link.client(true) {
-            Ok(Some(client)) => client.spawn(with_app_environment(req)),
+            Ok(Some(client)) => client.spawn_keyed(with_app_environment(req), secrets),
             Ok(None) => unreachable!("a client is started when asked to"),
             Err(LinkError::NotStarted(why)) if !link.ever_connected.load(Ordering::SeqCst) => {
                 // No daemon runs and none could be started: host here from now on, and say why.
                 // Never when one runs and refused this app: that would be two hosts.
                 log::warn!("sessions: hosted by the app, and will end when it quits: {why}");
                 *link.gave_up.lock().unwrap() = Some(why);
-                self.local.spawn(req, events)
+                here(req, secrets, events)
             }
             Err(why) => Err(why.into()),
         }
@@ -500,6 +525,8 @@ mod tests {
             session_id: None,
             profile_id: None,
             title: None,
+            resume: false,
+            prompt: None,
         };
         let _ = terminals.spawn(request, Arc::new(Nothing));
         assert!(!terminals.keeps_sessions(), "hosted by the app now");

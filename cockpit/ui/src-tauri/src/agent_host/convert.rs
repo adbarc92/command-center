@@ -64,6 +64,12 @@ pub enum Converted {
     TurnEnded,
     Task(Value),
     SessionChanged(String),
+    /// Where a sent message is: `queued`, `started` (the agent has read it), `completed` or
+    /// `cancelled`, by the uuid it was sent with.
+    Lifecycle {
+        uuid: String,
+        state: String,
+    },
     Ignore,
 }
 
@@ -89,6 +95,10 @@ pub fn convert(msg: &Value) -> Converted {
             _ => Converted::Ignore,
         },
         Some("result") => result(msg),
+        Some("command_lifecycle") => match (text(msg, "command_uuid"), text(msg, "state")) {
+            (Some(uuid), Some(state)) => Converted::Lifecycle { uuid, state },
+            _ => Converted::Ignore,
+        },
         _ => Converted::Ignore,
     }
 }
@@ -420,6 +430,29 @@ mod tests {
         assert!(lines(P01)
             .iter()
             .any(|(_, m)| m["type"] == "command_lifecycle"));
+    }
+
+    #[test]
+    fn lifecycle_frames_name_the_sent_uuid_and_its_state() {
+        let frames: Vec<Converted> = lines(P01)
+            .into_iter()
+            .filter(|(_, m)| m["type"] == "command_lifecycle")
+            .map(|(_, m)| convert(&m))
+            .collect();
+        assert_eq!(
+            frames[0],
+            Converted::Lifecycle {
+                uuid: "0eaf6b59-18e0-42b6-8443-a7238a3f0231".into(),
+                state: "queued".into()
+            }
+        );
+        assert!(frames
+            .iter()
+            .all(|f| matches!(f, Converted::Lifecycle { .. })));
+        assert_eq!(
+            convert(&json!({"type": "command_lifecycle", "state": "queued"})),
+            Converted::Ignore
+        );
     }
 
     #[test]

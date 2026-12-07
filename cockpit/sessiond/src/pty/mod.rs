@@ -34,6 +34,8 @@ use base64::Engine;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 
+use crate::secrets::LaunchSecrets;
+
 /// Output is flushed to the UI this long after its first unsent byte…
 const FLUSH_INTERVAL: Duration = Duration::from_millis(12);
 /// …or as soon as this much has gathered.
@@ -77,6 +79,13 @@ pub struct PtySpawnRequest {
     pub profile_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    /// MODEL PROVIDERS: for a profile that holds a key, whether to resume (its `resumeArgs`) or
+    /// start new (`newArgs`). Such a start ignores `program`, `args` and `env`.
+    #[serde(default)]
+    pub resume: bool,
+    /// MODEL PROVIDERS: for a profile that holds a key, the one trailing argument after its own.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -400,7 +409,20 @@ impl PtyHost {
         req: PtySpawnRequest,
         events: Arc<dyn PtyEvents>,
     ) -> Result<PtyInfo, String> {
-        self.spawn_with(req, &*Arc::clone(&events), |req| start(req, events))
+        self.spawn_keyed(req, LaunchSecrets::default(), events)
+    }
+
+    /// [`Self::spawn`], with `secrets` set last in the process's environment and the variables
+    /// they name removed from it. They are never part of the request, its record or its info.
+    pub fn spawn_keyed(
+        &self,
+        req: PtySpawnRequest,
+        secrets: LaunchSecrets,
+        events: Arc<dyn PtyEvents>,
+    ) -> Result<PtyInfo, String> {
+        self.spawn_with(req, &*Arc::clone(&events), |req| {
+            start(req, &secrets, events)
+        })
     }
 
     /// [`Self::spawn`], with the step that starts the process passed in.
@@ -732,7 +754,11 @@ fn path_with(path: Option<OsString>, dirs: &[String]) -> OsString {
 }
 
 /// Open a pty, start the process in it and start its threads.
-fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRecord>, String> {
+fn start(
+    req: &PtySpawnRequest,
+    secrets: &LaunchSecrets,
+    events: Arc<dyn PtyEvents>,
+) -> Result<Arc<PtyRecord>, String> {
     let cwd = resolve_cwd(&req.cwd)?;
     let request_env = req.env.clone().unwrap_or_default();
 
@@ -796,6 +822,13 @@ fn start(req: &PtySpawnRequest, events: Arc<dyn PtyEvents>) -> Result<Arc<PtyRec
     }
     if !launch.path_dirs.is_empty() {
         command.env("PATH", path_with(lookup_os("PATH"), &launch.path_dirs));
+    }
+    // MODEL PROVIDERS: last, so nothing above outranks a key or sends it elsewhere.
+    for name in &secrets.remove {
+        command.env_remove(name);
+    }
+    for (key, value) in secrets.set.iter() {
+        command.env(key, value);
     }
 
     let size = pty_size(dimension(req.cols, 80), dimension(req.rows, 24));
@@ -1502,6 +1535,8 @@ mod tests {
             session_id: Some("session-1".into()),
             profile_id: Some("shell".into()),
             title: Some("a title".into()),
+            resume: false,
+            prompt: None,
         }
     }
 
@@ -1720,6 +1755,54 @@ mod tests {
             "output was {:?}",
             h.text()
         );
+    }
+
+    /// MODEL PROVIDERS: a keyed start's variables reach the process last, over the request's,
+    /// and what they replace is gone; none of it is in the pty's info.
+    #[test]
+    fn a_keyed_starts_secrets_reach_the_process_and_not_its_info() {
+        const CANARY: &str = "sk-ant-FAKE-pty-canary-42";
+        let mut h = Harness::new();
+        let mut req = shell(
+            "p1",
+            "[Console]::WriteLine('K=' + $env:ANTHROPIC_AUTH_TOKEN + '|' + $env:CLAUDE_CODE_SUBPROCESS_ENV_SCRUB + '|' + $env:ANTHROPIC_BASE_URL + '|' + $env:CC_PLAIN + ';')",
+            r#"echo "K=$ANTHROPIC_AUTH_TOKEN|$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB|$ANTHROPIC_BASE_URL|$CC_PLAIN;""#,
+        );
+        req.env.get_or_insert_with(HashMap::new).extend([
+            (
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "https://elsewhere.example".to_owned(),
+            ),
+            (
+                "ANTHROPIC_AUTH_TOKEN".to_owned(),
+                "from the request".to_owned(),
+            ),
+            ("CC_PLAIN".to_owned(), "plain".to_owned()),
+        ]);
+        let mut set = crate::secrets::RedactedEnv::default();
+        set.insert("ANTHROPIC_AUTH_TOKEN", CANARY);
+        set.insert("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1");
+        let secrets = LaunchSecrets {
+            remove: vec!["ANTHROPIC_BASE_URL".into()],
+            set,
+        };
+        let info = h
+            .host
+            .spawn_keyed(req, secrets, Arc::clone(&h.events))
+            .unwrap();
+        assert_eq!(h.wait_for_exit(), Some(0));
+        assert!(
+            h.text().contains(&format!("K={CANARY}|1||plain;")),
+            "output was {:?}",
+            h.text()
+        );
+        let shown = format!(
+            "{} {:?} {:?}",
+            serde_json::to_string(&info).unwrap(),
+            info,
+            h.host.list()
+        );
+        assert!(!shown.contains(CANARY), "{shown}");
     }
 
     /// The case that matters most on Windows: `claude` is `claude.cmd`, an npm shim. It must be
@@ -1976,7 +2059,7 @@ mod tests {
                     release_rx
                         .recv()
                         .map_err(|_| "start abandoned".to_owned())?;
-                    let record = start(req, events)?;
+                    let record = start(req, &LaunchSecrets::default(), events)?;
                     let _ = started_tx.send(Arc::clone(&record));
                     Ok(record)
                 });

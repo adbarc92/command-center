@@ -12,11 +12,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pty::{PtyInfo, PtySpawnRequest};
+use crate::secrets::LaunchSecrets;
 
 /// The protocol this build speaks.
 pub const PROTOCOL: u32 = 1;
 /// The oldest protocol this build still speaks.
 pub const PROTOCOL_MIN: u32 = 1;
+/// In `welcome`: this daemon takes `spawn` with `secrets`. A daemon without it would start the
+/// terminal without them, so a keyed start is never sent to one.
+pub const KEYED_SPAWN: &str = "keyedSpawn";
 
 /// The longest line either end accepts. A paste of the largest input a pty queues, in base64.
 pub const MAX_LINE: usize = 24 * 1024 * 1024;
@@ -58,6 +62,8 @@ pub struct Request {
     pub call: Call,
 }
 
+// A call lives only while it is read or written, so `spawn` being the largest costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum Call {
@@ -68,6 +74,9 @@ pub enum Call {
     Pids,
     Spawn {
         req: PtySpawnRequest,
+        /// MODEL PROVIDERS: set last in the process's environment, never kept (`keyedSpawn`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secrets: Option<LaunchSecrets>,
     },
     #[serde(rename_all = "camelCase")]
     Write {

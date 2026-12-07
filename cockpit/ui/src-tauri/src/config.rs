@@ -14,7 +14,7 @@
 //! The directory is injected ([`load_from`], [`save_to`]) so all of this is tested without a
 //! running app. The shapes are the contract in `src/lib/sessions/types.ts`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -79,6 +79,13 @@ pub struct LaunchProfile {
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<HashMap<String, String>>,
+    /// MODEL PROVIDERS: variable name to where its key is kept, never a key. Written only by Rust
+    /// (`providers`); `config_set` keeps what is saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<BTreeMap<String, crate::providers::KeyRef>>,
+    /// MODEL PROVIDERS: the preset the profile was made from, for the form. Changes nothing at start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -271,16 +278,51 @@ pub fn load(app: &AppHandle, store: &ConfigStore) -> Result<AppConfig, String> {
     load_from(&dir)
 }
 
-/// `config_set { config }`
+/// Load, change and save the config under the lock: a change no other save can interleave with.
+pub fn modify<T>(
+    app: &AppHandle,
+    store: &ConfigStore,
+    change: impl FnOnce(&mut AppConfig) -> Result<T, String>,
+) -> Result<(AppConfig, T), String> {
+    let dir = config_dir(app)?;
+    let _writing = store.write_lock.lock().unwrap();
+    let mut config = load_from(&dir)?;
+    let out = change(&mut config)?;
+    save_to(&dir, &config)?;
+    Ok((config, out))
+}
+
+/// Save `config` over what is in `dir`, keeping what only Rust may change: a keyed profile's
+/// program, arguments, environment, source and key references (`providers`). Returns the config
+/// as saved, and the key ids of keyed profiles it deleted.
+pub fn save_from_ui(dir: &Path, mut config: AppConfig) -> Result<(AppConfig, Vec<String>), String> {
+    // A file that cannot be read keeps nothing, so no reference comes in from the window.
+    let saved = load_from(dir).unwrap_or_default();
+    let deleted = crate::providers::keep_keyed_fields(&saved, &mut config);
+    save_to(dir, &config)?;
+    Ok((config, deleted))
+}
+
+/// `config_set { config } -> AppConfig` — the config as saved.
 #[tauri::command]
 pub async fn config_set(
     app: AppHandle,
     store: tauri::State<'_, ConfigStore>,
+    providers: tauri::State<'_, std::sync::Arc<crate::providers::Providers>>,
     config: AppConfig,
-) -> Result<(), String> {
+) -> Result<AppConfig, String> {
     let dir = config_dir(&app)?;
-    let _writing = store.write_lock.lock().unwrap();
-    save_to(&dir, &config)
+    let (saved, deleted) = {
+        let _writing = store.write_lock.lock().unwrap();
+        save_from_ui(&dir, config)?
+    };
+    // A deleted keyed profile's keys go with it.
+    for id in deleted {
+        if let Err(e) = providers.keys.delete(&id) {
+            log::warn!("{e}");
+        }
+    }
+    Ok(saved)
 }
 
 /// `pick_folder { startDir? } -> string | null` — a native folder picker, opened in `startDir`
@@ -525,6 +567,45 @@ mod tests {
         let on_disk: Value =
             serde_json::from_str(&fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap();
         assert_eq!(on_disk["editor"]["preset"], "notepadpp");
+    }
+
+    /// MODEL PROVIDERS: what the window sends cannot write or move a key reference, and the
+    /// references round-trip with no value in the file.
+    #[test]
+    fn config_set_keeps_keyed_fields_and_writes_references_only() {
+        use crate::providers::KeyRef;
+        let dir = tmp();
+        let mut saved = AppConfig::default();
+        saved.profiles[0].secret_env = Some(BTreeMap::from([(
+            "ANTHROPIC_AUTH_TOKEN".to_owned(),
+            KeyRef {
+                keychain: "claude/ANTHROPIC_AUTH_TOKEN/1".into(),
+            },
+        )]));
+        saved.profiles[0].provider = Some("gateway".into());
+        save_to(&dir, &saved).unwrap();
+        let on_disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["profiles"][0]["secretEnv"],
+            json!({ "ANTHROPIC_AUTH_TOKEN": { "keychain": "claude/ANTHROPIC_AUTH_TOKEN/1" } })
+        );
+        assert_eq!(on_disk["profiles"][0]["provider"], "gateway");
+        assert_eq!(load_from(&dir).unwrap(), saved);
+
+        let mut from_ui = saved.clone();
+        from_ui.profiles[0].program = "cmd".into();
+        from_ui.profiles[1].secret_env = saved.profiles[0].secret_env.clone();
+        let (kept, deleted) = save_from_ui(&dir, from_ui).unwrap();
+        assert!(deleted.is_empty());
+        assert_eq!(kept.profiles[0].program, "claude");
+        assert_eq!(kept.profiles[1].secret_env, None);
+        assert_eq!(load_from(&dir).unwrap(), kept);
+
+        let mut without = kept.clone();
+        without.profiles.remove(0);
+        let (_, deleted) = save_from_ui(&dir, without).unwrap();
+        assert_eq!(deleted, ["claude/ANTHROPIC_AUTH_TOKEN/1"]);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::access::{self, Identity, Stream};
 use crate::layout::Layout;
 use crate::proto::{self, Attached, Call, EndpointInfo, FromDaemon, Hello, Range, Request};
 use crate::pty::{PtyEvents, PtyInfo, PtySpawnRequest};
+use crate::secrets::LaunchSecrets;
 
 /// How long a call may take. A start in a folder on an unreachable network share takes 20 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -49,6 +50,7 @@ pub struct Welcome {
     pub protocol: u32,
     pub build_id: String,
     pub pid: u32,
+    pub capabilities: Vec<String>,
 }
 
 pub struct Client {
@@ -167,6 +169,15 @@ pub fn handshake(
 }
 
 impl Client {
+    /// Whether the daemon said, in `welcome`, that it takes `capability`.
+    fn takes(&self, capability: &str) -> bool {
+        self.welcome
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|w| w.capabilities.iter().any(|c| c == capability))
+    }
+
     pub fn welcome(&self) -> Option<Welcome> {
         self.welcome.lock().unwrap().clone()
     }
@@ -196,6 +207,7 @@ impl Client {
                     protocol,
                     build_id,
                     pid,
+                    capabilities,
                     ..
                 } => {
                     if let Some(answered) = answered.take() {
@@ -205,6 +217,7 @@ impl Client {
                                 protocol,
                                 build_id,
                                 pid,
+                                capabilities,
                             }))
                             .is_ok();
                     }
@@ -349,7 +362,21 @@ impl Client {
     }
 
     pub fn spawn(&self, req: PtySpawnRequest) -> Result<PtyInfo, String> {
-        let info: PtyInfo = self.typed(Call::Spawn { req })?;
+        self.spawn_keyed(req, None)
+    }
+
+    /// [`Self::spawn`], with `secrets` set last in the process's environment. Refused, before
+    /// anything is sent, by a daemon that does not say it takes them.
+    pub fn spawn_keyed(
+        &self,
+        req: PtySpawnRequest,
+        secrets: Option<LaunchSecrets>,
+    ) -> Result<PtyInfo, String> {
+        if secrets.is_some() && !self.takes(proto::KEYED_SPAWN) {
+            return Err("The session host running is too old to start a profile that holds a key.                  End its sessions and quit Vantage, then start it again."
+                .to_owned());
+        }
+        let info: PtyInfo = self.typed(Call::Spawn { req, secrets })?;
         self.known
             .lock()
             .unwrap()

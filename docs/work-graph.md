@@ -4,16 +4,12 @@
 
 ## Ready now
 
-| Node | Title | Done when | Undo | Writes |
-|---|---|---|---|---|
-| **R-probe** | Remote Control: the spec's probes an agent can run | Each agent-runnable probe in the spec (webview timers while hidden, disableRemoteControl over remoteControlAtStartup, ! and # text through the SDK, idle and lock per OS reachable here) has a recorded result; the probes that need a phone or a tailnet are listed for the owner | cheap | docs/runs/remote-control-probes.md |
+_No agent-ready tasks._
 
 ## In flight
 
-- **O13c** Steering: build it in the chat view `feat/o13c-steering`
 - **O4b** Session daemon: build it `feat/o4b-sessiond`
-- **O5b** External-source contract: implement and document `feat/o5b-external-sources`
-- **O9b** Model providers: build the settings `feat/o9b-providers`
+- **R1** Remote Control: the listener, pairing and sign-in `feat/r1-remote-listener`
 
 ## Owner queue
 
@@ -24,6 +20,7 @@
 - **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
 - **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
 - **O17-q** (decision) Spinoff: the owner answers the O17 spec's open questions — The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
+- **LEDGER-q** (decision) Token ledger: two low-stakes follow-ups (decision 0011) — Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.; Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read.
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -33,15 +30,14 @@
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13c, O14-q, O18, O20, N1, C7b, O4b, O5b, R-probe, O8b, O9b, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q
-- Wave 2: O2c, O2e, O14b, O17b, O22, O6b, R1, S3, S6B, HB-pub, Certs, History
-- Wave 3: O21, R2, HB-inst, G-release, P-gc
-- Wave 4: R3, R4, P-release
-- Wave 5: R-build
+- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13d, O14-q, O18, O20, N1, C7b, O4b, R1, O8b, O9c, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q
+- Wave 2: O2c, O2e, O14b, O17b, O22, O6b, R2, S3, S6B, HB-pub, Certs, History
+- Wave 3: O21, R3, R4, HB-inst, G-release, P-gc
+- Wave 4: R-build, P-release
 
 ## Critical path
 
-R-probe → R1 → R2 → R3 → R-build (weight 7; S=1, M=2, L=3)
+R1 → R2 → R3 → R-build (weight 6; S=1, M=2, L=3)
 
 ## Parallel conflicts
 
@@ -58,7 +54,7 @@ flowchart LR
   O2e["O2e: Fix what the macOS and Linux runs turn up"]:::blocked
   O2f["O2f: README screenshot of the new interface"]:::blocked
   O11_trial{{"O11-trial: Owner uses the graph prototype once and says what to change"}}:::ready
-  O13c["O13c: Steering: build it in the chat view"]:::doing
+  O13d["O13d: Steering: per-message cancel and the O13c review's follow-ups"]:::blocked
   O14_q{{"O14-q: Project mode: answer the design's group B questions"}}:::ready
   O14b["O14b: Project mode in Vantage: an orchestrator working through the graph"]:::blocked
   O17b["O17b: Spinoff, Start now: spawn a session into a new tab (build)"]:::blocked
@@ -69,16 +65,14 @@ flowchart LR
   N1["N1: New session finds folders it has never seen"]:::blocked
   C7b["C7b: Plan-usage panel: build it"]:::blocked
   O4b["O4b: Session daemon: build it"]:::doing
-  O5b["O5b: External-source contract: implement and document"]:::doing
   O6b["O6b: Antigravity session source and launch profile"]:::blocked
-  R_probe["R-probe: Remote Control: the spec's probes an agent can run"]:::ready
-  R1["R1: Remote Control: the listener, pairing and sign-in"]:::blocked
+  R1["R1: Remote Control: the listener, pairing and sign-in"]:::doing
   R2["R2: Remote Control: the phone page"]:::blocked
   R3["R3: Remote Control: remote actions and re-checks"]:::blocked
   R4["R4: Remote Control: push"]:::blocked
   R_build{{"R-build: Remote Control: the owner's smoke from a phone"}}:::blocked
   O8b["O8b: Benchmark runner that asks before spending"]:::blocked
-  O9b["O9b: Model providers: build the settings"]:::doing
+  O9c["O9c: Model providers: the O9b review follow-ups"]:::blocked
   O10["O10: Build the chosen session hooks into the system"]:::blocked
   S3_conn["S3-conn: claude.ai connector reliably available"]:::ready
   S3["S3: Context offload Tier 2: project knowledge synced from the repo"]:::blocked
@@ -94,27 +88,28 @@ flowchart LR
   History["History: One-time rewrite of the repository's git history"]:::blocked
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
   O17_q{{"O17-q: Spinoff: the owner answers the O17 spec's open questions"}}:::ready
+  LEDGER_q{{"LEDGER-q: Token ledger: two low-stakes follow-ups (decision 0011)"}}:::ready
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
   C8["C8: Land OS notifications when a session needs the operator"]:::done
   O11a["O11a: Graph view: parser and node-state rules for docs/work-graph.json"]:::done
   O11c["O11c: Graph view: selecting a node opens its session in the conversation"]:::done
-  O13b["O13b: Steering: design how a message sent mid-turn reaches the agent"]:::done
+  O13c["O13c: Steering: build it in the chat view"]:::done
+  O9b["O9b: Model providers: build the settings"]:::done
   O14a["O14a: Project mode pilot: run log and morning packet"]:::done
   O17a["O17a: Spawn sessions into new tabs: design"]:::done
   O12["O12: Chat view through adapters (Windows)"]:::done
   C7a["C7a: Plan-usage panel: find and specify the data source"]:::done
   G_O4{{"G-O4: Owner's go-ahead for the session daemon design"}}:::done
   O4a["O4a: Session daemon: brainstorm and spec"]:::done
-  O5a["O5a: External-source contract: brainstorm and spec"]:::done
   O6a["O6a: Antigravity: find what session history it keeps and whether it can be read"]:::done
+  O5b["O5b: External-source contract: implement and document"]:::done
   G_R{{"G-R: Owner's go-ahead for the Remote Control design"}}:::done
   R_spec["R-spec: Remote Control: brainstorm and spec"]:::done
+  R_probe["R-probe: Remote Control: the spec's probes an agent can run"]:::done
   O8_q{{"O8-q: Metrics and benchmarks: settle the questions they answer"}}:::done
   O8a["O8a: Metrics view over saved transcripts"]:::done
-  G_O9{{"G-O9: Owner's go-ahead for provider key handling"}}:::done
-  O9a["O9a: Model providers: design settings and key storage"]:::done
   O10_q{{"O10-q: Session hooks: choose which to build in"}}:::done
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
@@ -134,43 +129,56 @@ flowchart LR
   O2b -.-> O2f
   P_rename -.-> O2f
   O11c --> O11_trial
-  O13b --> O13c
-  O21 -.-> O13c
+  O13c --> O13d
+  R4 -.-> O13d
+  O21 -.-> O13d
+  N1 -.-> O13d
+  O6b -.-> O13d
+  O9b -.-> O13d
+  O8b -.-> O13d
+  O10 -.-> O13d
+  O2b -.-> O13d
+  O9c -.-> O13d
   O14_q --> O14b
   O11c --> O14b
   O14a -.-> O14b
   O13c -.-> O14b
+  O21 -.-> O14b
+  O6b -.-> O14b
   O17_q --> O17b
   O17a --> O17b
   O12 --> O17b
   O11c -.-> O17b
   O2c -.-> O17b
+  R4 -.-> O17b
+  O6b -.-> O17b
   O12 --> O18
   O14b -.-> O18
+  O6b -.-> O18
   O17b -.-> O20
+  O6b -.-> O20
   O19 --> O21
   O20 -.-> O21
   O17b --> O21
+  O6b -.-> O21
   O14_q --> O22
   O14a --> O22
   O18 -.-> N1
   C7a --> C7b
   O2b -.-> C7b
   O2e -.-> C7b
+  O2c -.-> C7b
   G_O4 --> O4b
   O4a --> O4b
   O2b -.-> O4b
   C7b -.-> O4b
   P_release -.-> O4b
-  O5a --> O5b
-  O2b -.-> O5b
-  O4b -.-> O5b
   O6a --> O6b
   O2b --> O6b
   O5b -.-> O6b
   R4 -.-> O6b
-  G_R --> R_probe
-  R_spec --> R_probe
+  O4b -.-> O6b
+  N1 -.-> O6b
   G_R --> R1
   R_spec --> R1
   R_probe --> R1
@@ -187,10 +195,11 @@ flowchart LR
   O8a --> O8b
   O2b -.-> O8b
   O6b -.-> O8b
-  G_O9 --> O9b
-  O9a --> O9b
-  O2b -.-> O9b
-  O8b -.-> O9b
+  N1 -.-> O8b
+  O9b --> O9c
+  O2b -.-> O9c
+  O8b -.-> O9c
+  N1 -.-> O9c
   O10_q --> O10
   O2b -.-> O10
   O9b -.-> O10
@@ -198,6 +207,10 @@ flowchart LR
   S6B -.-> O10
   HB_pub -.-> O10
   R4 -.-> O10
+  O21 -.-> O10
+  N1 -.-> O10
+  O8b -.-> O10
+  O9c -.-> O10
   S3_conn --> S3
   G_S3 --> S3
   S6B_ext --> S6B
@@ -224,23 +237,26 @@ flowchart LR
   O7 -.-> P_rename
   C8 -.-> P_rename
   O7 -.-> C8
+  O21 -.-> O13c
+  O2b -.-> O9b
+  O8b -.-> O9b
+  N1 -.-> O9b
   O11c -.-> O14a
   O2b -.-> C7a
   O4a --> G_O4
   O2b -.-> O4a
   C8 -.-> O4a
-  O2b -.-> O5a
-  O4a -.-> O5a
-  O5a -.-> O6a
+  O2b -.-> O5b
+  O4b -.-> O5b
   R_spec --> G_R
   O4a -.-> R_spec
   C8 -.-> R_spec
   O6b -.-> R_spec
+  G_R --> R_probe
+  R_spec --> R_probe
   O8_q --> O8a
   O2b -.-> O8a
   O6b -.-> O8a
-  O9a --> G_O9
-  O6a -.-> O9a
   classDef done fill:#d9f2d9,stroke:#3a7d3a
   classDef ready fill:#dbe9ff,stroke:#2f5fb3
   classDef doing fill:#fff1c2,stroke:#a07800
@@ -483,7 +499,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O13c — Steering: build it in the chat view
 
-- **Kind / status:** task · doing · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O13
 - **Depends on:**
   - O13b (hard): implements the spec
@@ -492,6 +508,27 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Done when:** In the chat view a message sent while a tool runs is read by the agent after the current step and shown as a steer, and a queued one waits for the end of the turn; tests drive both with recorded probe samples
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; agent-host and UI tests for steer and queue`
 - **Undo:** wide
+
+### O13d — Steering: per-message cancel and the O13c review's follow-ups
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#O13
+- **Depends on:**
+  - O13c (hard): extends what O13c built
+  - R4 (soft): one order for shared app files (R goes first, decision 0012)
+  - O21 (soft): K10: moved from done O13c, which O21 came before
+  - N1 (soft): K10: the order done nodes used to give; shares files
+  - O6b (soft): K10: the order done nodes used to give; shares files
+  - O9b (soft): a follow-up: it waits in the app-file queue rather than hold these
+  - O8b (soft): a follow-up: it waits in the app-file queue rather than hold these
+  - O10 (soft): a follow-up: it waits in the app-file queue rather than hold these
+  - O2b (soft): K10: moved from done O9b
+  - O9c (soft): came after O9b; O9c finishes O9b; shares app files
+- **Writes:** cockpit/ui/src/lib/sessions/, cockpit/ui/src-tauri/src/agent_host/, cockpit/ui/src-tauri/src/lib.rs
+- **Done when:** A queued or steering message can be cancelled one at a time; a Requeue with no window attached is kept, not lost; after a reload an unread idle-sent message shows as the operator's message, not a steer
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a sample covering /clear and /compact under lifecycle frames`
+- **Undo:** wide
+- **Open:** Per-message cancel needs a lib.rs command.; "Send now" waits on its probe (O13b question 2) and is not in this node.; From the O13c review: Requeue with no window attached is lost (channels.rs:424); cosmetic steer-vs-message after reload.
 
 ### O14-q — Project mode: answer the design's group B questions
 
@@ -520,6 +557,8 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O11c (hard): zooming into a node starts from the graph pane and node selection
   - O14a (soft): the pilot's measures should shape what is built
   - O13c (soft): zooming into a node steers it; one order for shared session files
+  - O21 (soft): K10: moved from done O13c, which O21 came before
+  - O6b (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/agent-host/src/channel.ts, cockpit/ui/package*.json
 - **Done when:** In project mode the owner chats only with an orchestrator that starts agents on ready nodes in separate worktrees, records status in the run log, and stops at gates; a test runs it over a fixture graph
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a test over a fixture graph; owner smoke: one small run in project mode`
@@ -546,6 +585,8 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O12 (hard): opens chat-view sessions in tabs
   - O11c (soft): the pilot (design A1) runs the graph-view nodes first; both edit the sessions code
   - O2c (soft): both write the shell and the sessions store; trial fixes land first
+  - R4 (soft): decision 0012: R starts once O13c and O5b land, so it goes before Spinoff; shares app files
+  - O6b (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/src/, cockpit/ui/package*.json
 - **Done when:** From a running session a separate session starts in a new tab with the context the spec names, and the current tab stays where it was
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a view test; owner smoke: spawn one session mid-conversation`
@@ -558,6 +599,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Depends on:**
   - O12 (hard): extends the Windows-only chat view
   - O14b (soft): lower priority (owner, 2026-12-03); one order for shared app files
+  - O6b (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src-tauri/src/agent_host/, cockpit/ui/src/lib/sessions/, cockpit/ui/agent-host/src/main.ts
 - **Done when:** On macOS and Linux a Claude session opens in the chat view, and ending the app ends every process it started, shown by process-group containment tests that run in CI on both
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; the containment tests pass on macOS and Linux runners`
@@ -569,6 +611,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** ROADMAP.md#O20
 - **Depends on:**
   - O17b (soft): owner priority: O17 right after O12; both edit session status and chat code
+  - O6b (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src-tauri/src/, cockpit/ui/src/lib/sessions/
 - **Done when:** A session whose main agent has stopped while background subagents still run shows as running, not waiting on you, and the turn it hands back shows what those subagents reported; tests with fixture transcripts
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; tests with fixture transcripts`
@@ -583,6 +626,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O19 (hard): builds on the handoff briefs and Pick up that O19 added
   - O20 (soft): one order for shared sidebar and session files
   - O17b (hard): decision 0010: Start later is the second half of the Spinoff feature and reuses its start path
+  - O6b (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/lib/sessions/, cockpit/ui/src-tauri/src/handoffs.rs, cockpit/ui/src-tauri/src/lib.rs
 - **Done when:** A handoff the owner triggers creates a queued session in a Queued work section of the sidebar, and starting it later opens a session with the brief as its context
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a view test for queue and start`
@@ -634,6 +678,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - C7a (hard): implements the data source the spec names
   - O2b (soft): roadmap: O2 gates later work
   - O2e (soft): shares app files
+  - O2c (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
 - **Done when:** The app shows the plan windows with reset times and burn, and warns at 80% in a test with fixture figures
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff`
@@ -690,7 +735,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O5b — External-source contract: implement and document
 
-- **Kind / status:** task · doing · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O5
 - **Depends on:**
   - O5a (hard): implements the contract the spec defines
@@ -700,7 +745,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Done when:** A fixture source outside the app appears in the sidebar through the documented contract and can be turned off
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a test using the fixture source`
 - **Undo:** wide
-- **Open:** If a source can act or run code, add an owner gate
+- **Open:** If a source can act or run code, add an owner gate; Merged #152 (5460fd9). Not built: OS notifications for external waiting items (the spec's C8 event; only the tray count is wired), and the network-mount check on macOS and Linux (a stub).
 
 ### O6a — Antigravity: find what session history it keeps and whether it can be read
 
@@ -722,6 +767,8 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O2b (hard): roadmap: a new session source waits until the source interface has been through O2
   - O5b (soft): build order; shares app files
   - R4 (soft): decision 0012: R is built first; shares app files
+  - O4b (soft): K10: moved from done O5b
+  - N1 (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
 - **Done when:** Antigravity sessions from synthetic fixtures are listed beside Claude sessions with no context shared between them, and one can be launched from a profile
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; tests with synthetic fixtures`
@@ -752,7 +799,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### R-probe — Remote Control: the spec's probes an agent can run
 
-- **Kind / status:** task · ready · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#R
 - **Depends on:**
   - G-R (hard): security-sensitive: remote access to sessions
@@ -764,7 +811,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### R1 — Remote Control: the listener, pairing and sign-in
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · doing · size M
 - **Source:** ROADMAP.md#R
 - **Depends on:**
   - G-R (hard): security-sensitive: remote access to sessions
@@ -850,6 +897,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O8a (hard): reports results through the metrics view
   - O2b (soft): roadmap: O2 gates later work
   - O6b (soft): one order for shared app files (carried over from O8a when it finished)
+  - N1 (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
 - **Done when:** A test shows a benchmark cannot start an agent until the operator confirms, and its results appear in the metrics view
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff`
@@ -876,17 +924,33 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O9b — Model providers: build the settings
 
-- **Kind / status:** task · doing · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#O9
 - **Depends on:**
   - G-O9 (hard): security-sensitive: secrets
   - O9a (hard): implements the spec
   - O2b (soft): roadmap: O2 gates later work
   - O8b (soft): one order for shared app files
+  - N1 (soft): K10: the order done nodes used to give; shares files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
 - **Done when:** A configured provider, hosted or local, takes effect on a launched agent, and no key appears in config.json or logs
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a test that scans written config and logs for the key`
 - **Undo:** wide
+
+### O9c — Model providers: the O9b review follow-ups
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#O9
+- **Depends on:**
+  - O9b (hard): extends what O9b built
+  - O2b (soft): K10: moved from done O9b
+  - O8b (soft): K10: moved from done O9b
+  - N1 (soft): K10: moved from done O9b
+- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/agent-host/
+- **Done when:** The chat path removes inherited provider variables instead of sending them empty; a canary test proves no key reaches agent-host.log, the debug log or Tauri events; a real agent ran against a stub provider on a hidden desktop
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; the canary test`
+- **Undo:** wide
+- **Open:** From the O9b review (#153): the folder-settings warning comes after start and does not cover HTTPS_PROXY or NODE_OPTIONS (as spec question 5 accepted); decide whether to widen it.
 
 ### O10-q — Session hooks: choose which to build in
 
@@ -906,6 +970,10 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - S6B (soft): both change user settings
   - HB-pub (soft): both edit the session-state plugin
   - R4 (soft): decision 0012: R is built first; shares app files
+  - O21 (soft): K10: the order done nodes used to give; shares files
+  - N1 (soft): K10: the order done nodes used to give; shares files
+  - O8b (soft): K10: moved from done O9b
+  - O9c (soft): came after O9b; O9c finishes O9b; shares app files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, plugins/session-state/, tools/, ~/.claude/settings.json, cockpit/ui/package*.json
 - **Done when:** On a clean user profile the chosen hooks run without hand-edited settings, and a deliberately broken one is reported if that was chosen
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; plugin tests; owner smoke on one machine`
@@ -1067,6 +1135,12 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Depends on:**
   - O17a (hard): the questions are the spec's "Open questions for the owner"
 - **Open:** The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
+
+### LEDGER-q — Token ledger: two low-stakes follow-ups (decision 0011)
+
+- **Kind / status:** decision · ready
+- **Source:** ROADMAP.md#O8
+- **Open:** Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.; Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read.
 
 ## Learned constraints
 

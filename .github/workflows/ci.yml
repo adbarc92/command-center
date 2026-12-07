@@ -183,6 +183,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Run the session daemon's tests
+        timeout-minutes: 20
         run: cargo test
 
   # ---------------------------------------------------------------------------

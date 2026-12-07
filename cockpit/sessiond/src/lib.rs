@@ -12,6 +12,7 @@
 //! - [`layout`], [`lock`]: where the daemon's files are, and the lock that keeps it to one.
 //! - [`server`], [`client`]: the two ends.
 //! - [`launch`]: the copy the daemon runs from, and starting it detached.
+//! - [`secrets`]: the variables a keyed start sets last, keys included.
 //!
 //! This first slice hosts terminals only; chats stay in the app (see the PR for what is left).
 
@@ -22,6 +23,7 @@ pub mod layout;
 pub mod lock;
 pub mod proto;
 pub mod pty;
+pub mod secrets;
 pub mod server;
 
 /// Milliseconds since the Unix epoch.

@@ -46,6 +46,8 @@ tauri-plugin-notification = "~2.4.0"
 # CHAT VIEW: a chat's pending permission and question cards, in the order they came. Already in
 # the tree (serde_json, tauri).
 indexmap = "2"
+# MODEL PROVIDERS: a provider key held by Rust is overwritten in memory when it is dropped.
+zeroize = "1"
 
 # SESSION DAEMON: the terminal host, the daemon and its client, with no Tauri in them
 # (`cockpit/sessiond`). The daemon's binary is `src/bin/vantage-sessiond.rs`.
@@ -54,6 +56,9 @@ sessiond = { path = "../../sessiond" }
 [target.'cfg(unix)'.dependencies]
 # SESSIONS: signal a pty's whole process group on kill (the child is its session leader).
 libc = "0.2"
+# MODEL PROVIDERS: provider keys in the macOS Keychain or the Linux Secret Service. On Windows the
+# Credential Manager is called directly, so a key is kept on this computer only (not roamed).
+keyring = { version = "3", default-features = false, features = ["apple-native", "sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
 # SESSIONS: the process table (parents and start times) behind `sessions_live`, and the system
@@ -62,6 +67,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   # CHAT VIEW: the kill-on-close job the agent helper and everything it starts run in.
   "Win32_Security",
+  # MODEL PROVIDERS: provider keys in the Windows Credential Manager.
+  "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",

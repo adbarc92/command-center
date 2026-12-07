@@ -503,7 +503,7 @@ impl Daemon {
             build_id: self.build_id.clone(),
             pid: std::process::id(),
             started_at_ms: self.started_at_ms,
-            capabilities: Vec::new(),
+            capabilities: vec![proto::KEYED_SPAWN.to_owned()],
         });
         let writer = {
             let link = Arc::clone(&link);
@@ -593,13 +593,13 @@ impl Daemon {
             Call::Ping => Ok(Value::Null),
             Call::List => Ok(json(&self.host.list())),
             Call::Pids => Ok(json(&self.host.live_pids())),
-            Call::Spawn { req } => {
+            Call::Spawn { req, secrets } => {
                 let pty_id = req.pty_id.clone();
                 // Output from its first byte goes to the client that started it.
                 let was_attached = link.attach(&pty_id);
                 let events: Arc<dyn PtyEvents> = self.router.clone();
                 self.host
-                    .spawn(req, events)
+                    .spawn_keyed(req, secrets.unwrap_or_default(), events)
                     .map(|info| json(&info))
                     .inspect_err(|_| {
                         // Not a terminal that is there already under that id.

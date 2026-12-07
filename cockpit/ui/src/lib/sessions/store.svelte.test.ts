@@ -266,6 +266,21 @@ describe('the shared clock', () => {
     expect(clock.timerCount).toBe(2);
   });
 
+  it('stops while the window is in the tray or minimised, which the page is not told of', async () => {
+    const { store, api, clock } = setup();
+    await store.start();
+    api.showWindow(false);
+    clock.advance(900);
+    expect(store.now).toBe(T0);
+    expect(clock.timerCount).toBe(1);
+    expect(store.windowShown).toBe(false);
+
+    api.showWindow(true);
+    expect(store.now).toBe(T0 + 900);
+    expect(clock.timerCount).toBe(2);
+    expect(store.windowShown).toBe(true);
+  });
+
   it('still moves with each poll while in the background, so the status bar stays roughly right', async () => {
     const { store, clock } = setup();
     await store.start();
@@ -310,6 +325,38 @@ describe('starting sessions', () => {
     expect(req.rows).toBeGreaterThan(0);
     expect(store.tabs).toEqual([sessionTab('id-1')]);
     expect(store.selectedTab).toBe(sessionTab('id-1'));
+  });
+
+  // MODEL PROVIDERS: the backend starts a keyed profile from what is saved, so a pending change is
+  // saved first, and it is told which run it is.
+  it('saves pending settings before a start, and tells the backend a keyed start is new', async () => {
+    const { store, api, config } = setup({
+      config: {
+        profiles: [
+          {
+            id: 'claude',
+            label: 'Claude Code',
+            program: 'claude',
+            newArgs: ['--session-id', '{sessionId}'],
+            resumeArgs: ['--resume', '{sessionId}'],
+            source: 'claude-code',
+            secretEnv: { ANTHROPIC_AUTH_TOKEN: { keychain: 'k1' } },
+          },
+        ],
+      },
+    });
+    await store.start();
+    config.store.update((d) => void (d.ui.marker = 'pending'));
+    let savedAtSpawn: unknown;
+    const spawn = api.ptySpawn.bind(api);
+    api.ptySpawn = async (req) => {
+      savedAtSpawn = config.saved().ui.marker;
+      return spawn(req);
+    };
+    await store.startSession({ cwd: 'C:/work/alpha', profileId: 'claude' });
+    expect(savedAtSpawn).toBe('pending');
+    const [req] = api.callsTo('ptySpawn')[0] as [Record<string, unknown>];
+    expect(req).toMatchObject({ profileId: 'claude', resume: false, prompt: null });
   });
 
   it('lists a provisional row that is archived under Archived, not nowhere', async () => {

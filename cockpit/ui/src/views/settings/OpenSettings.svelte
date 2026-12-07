@@ -82,11 +82,37 @@
     </p>
     {#if browseError}<p class="problem" role="alert">{browseError}</p>{/if}
   </div>
+  <div class="field option">
+    <input
+      type="checkbox"
+      id="{uid}-steering"
+      data-testid="steering"
+      checked={prefs.steering}
+      aria-describedby="{uid}-steering-hint"
+      onchange={(e) => prefs.setSteering(e.currentTarget.checked)}
+    />
+    <div>
+      <label for="{uid}-steering">Queue messages while Claude works</label>
+      <p id="{uid}-steering-hint" class="hint">
+        In a chat, Enter sends a message that Claude reads after its current step. With this on, {prefs.platform === 'mac'
+          ? 'Cmd+Enter'
+          : 'Ctrl+Enter'} or Queue holds one until Claude has finished the turn.
+      </p>
+    </div>
+  </div>
 </section>
 
 <style>
   .field {
     margin-top: var(--sp-3);
+  }
+  .option {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+  }
+  .option .hint {
+    margin: 0;
   }
   .line {
     display: flex;
