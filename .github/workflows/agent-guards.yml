@@ -14,6 +14,10 @@ concurrency:
   group: guards-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   guards:
     name: agent guards
@@ -27,8 +31,16 @@ jobs:
           node-version: 22
       - name: Guard tests
         run: node --test tools/agent-guards.test.mjs tools/lane.test.mjs
+      # The labels are read when the job runs, not from the event: a re-run reuses the event it was
+      # first started by, so a re-run after adding "coordinator" would still see the old labels.
       - name: Guards on this PR
-        run: node tools/agent-guards.mjs --base "origin/${{ github.base_ref }}" ${{ contains(github.event.pull_request.labels.*.name, 'coordinator') && '--coordinator' || '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          flag=""
+          if gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name' | grep -qx coordinator; then flag="--coordinator"; fi
+          node tools/agent-guards.mjs --base "origin/${{ github.base_ref }}" $flag
 
   # workgraph.mjs lives in the owner's private claudekit repository and is not copied here (K4).
   # It is read with the CLAUDEKIT_TOKEN secret (read-only, contents). Without it the check is skipped

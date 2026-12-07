@@ -198,6 +198,13 @@ test('rust: only cargo fmt --check runs; no cargo on PATH warns and passes', () 
   assert.deepEqual(checkRust('.', ch, { runner: (c, a) => a[0] === '--version' }), ['cargo fmt --check failed: run cargo fmt in cockpit/ui/src-tauri']);
 });
 
+test('workflow: the coordinator label is read when the job runs, so a re-run after labelling sees it', () => {
+  const wf = fs.readFileSync(new URL('../.github/workflows/agent-guards.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(wf, /github\.event\.pull_request\.labels/);
+  assert.match(wf, /gh pr view "\$PR" --repo "\$GITHUB_REPOSITORY" --json labels/);
+  assert.match(wf, /pull-requests: read/);
+});
+
 test('workflow: a missing CLAUDEKIT_TOKEN warns and skips; both skips write the job summary', () => {
   const wf = fs.readFileSync(new URL('../.github/workflows/agent-guards.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(wf, /::error::/);
