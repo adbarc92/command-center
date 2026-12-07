@@ -60,6 +60,8 @@ export interface SessionsApi {
   gitChanges(folder: string): Promise<GitChanges>;
   /** One file's diff; `path` as `gitChanges` lists it. */
   gitDiff(folder: string, path: string, untracked: boolean): Promise<FileDiff>;
+  /** Creates a new sibling git worktree outside the repository on a new `feat/` branch. */
+  createWorktree?(folder: string, name: string): Promise<{ path: string; branch: string }>;
   /** Opens a file in the operator's editor. A relative `path` is found in `cwd`. Rejects with a sentence. */
   openInEditor(path: string, line?: number, col?: number, cwd?: string): Promise<OpenedFile>;
   /** Subscribes to `pty://data` for every pty. Returns the unsubscribe function. */
@@ -132,6 +134,7 @@ export function createTauriApi(): SessionsApi {
     workGraphRead: (folder) => invoke<WorkGraphFile | null>('work_graph_read', { folder }),
     gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
     gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),
+    createWorktree: (folder, name) => invoke<{ path: string; branch: string }>('git_worktree_create', { folder, name }),
     openInEditor: (path, line, col, cwd) => invoke<OpenedFile>('open_in_editor', { path, line, col, cwd }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),
     onPtyExit: (handler) => subscribe<PtyExitEvent>('pty://exit', handler),

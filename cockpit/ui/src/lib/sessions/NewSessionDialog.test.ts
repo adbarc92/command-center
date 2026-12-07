@@ -285,3 +285,52 @@ describe('New session: discovering unseen local folders (N1)', () => {
     }
   });
 });
+
+describe('New session: opt-in sibling git worktree and profileSource preselection', () => {
+  it('defaults the worktree checkbox to unchecked and never calls createWorktree unless opted in', async () => {
+    const api = fakeApi();
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    const onclose = vi.fn();
+    render(NewSessionDialog, { props: { store, folder: 'C:/work/alpha', onclose } });
+
+    const box = screen.getByTestId<HTMLInputElement>('new-session-worktree');
+    expect(box.checked).toBe(false);
+    expect(screen.queryByTestId('new-session-worktree-name')).toBeNull();
+
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    await settle();
+    expect(api.callsTo('createWorktree')).toEqual([]);
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'C:/work/alpha' });
+  });
+
+  it('creates a sibling git worktree when opted in and starts the session in that worktree path', async () => {
+    const api = fakeApi();
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    const onclose = vi.fn();
+    render(NewSessionDialog, { props: { store, folder: 'C:/work/alpha', onclose } });
+
+    const box = screen.getByTestId<HTMLInputElement>('new-session-worktree');
+    await fireEvent.click(box);
+    const name = screen.getByTestId<HTMLInputElement>('new-session-worktree-name');
+    await fireEvent.input(name, { target: { value: 'neon-audit' } });
+
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    await settle();
+    expect(api.callsTo('createWorktree')).toEqual([['C:/work/alpha', 'neon-audit']]);
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'C:/work/alpha-wt/neon-audit' });
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ensures and preselects Antigravity when profileSource is antigravity', async () => {
+    const api = fakeApi();
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    render(NewSessionDialog, { props: { store, folder: 'C:/work/alpha', profileSource: 'antigravity', onclose: vi.fn() } });
+    await settle();
+
+    const radio = screen.getByRole<HTMLInputElement>('radio', { name: 'Antigravity (Neon)' });
+    expect(radio.checked).toBe(true);
+  });
+});

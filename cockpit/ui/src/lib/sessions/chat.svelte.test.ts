@@ -577,4 +577,49 @@ describe('ChatChannel', () => {
     await chat.cancel('msg-uuid-1');
     expect(api.callsTo('chatCancel')).toEqual([[CH, 'msg-uuid-1']]);
   });
+
+  it('tracks activeSubagents from tasks and unmatched Agent/Task calls, returning 0 once resolved or closed', async () => {
+    const { chat, play } = await attached({ status: 'idle' });
+    expect(chat.activeSubagents).toBe(0);
+
+    // Background agent task starts; foreground local_bash task does not count as a subagent.
+    play([
+      { type: 'task', task: { subtype: 'task_started', task_id: 't1', tool_use_id: 'toolu_a', description: 'Research', task_type: 'local_agent' } },
+      { type: 'task', task: { subtype: 'task_started', task_id: 'b1', description: 'Echo', task_type: 'local_bash', is_backgrounded: false } },
+    ]);
+    expect(chat.activeSubagents).toBe(1);
+
+    // Matching live Agent tool_use with the same tool_use_id is deduplicated; a second Agent call adds 1.
+    const agentCall = (id: string, name: 'Agent' | 'Task'): KeyedEntry => ({
+      uuid: id,
+      key: id,
+      timestampMs: 10,
+      role: 'assistant',
+      model: null,
+      blocks: [{ kind: 'tool_use', name, tool: 'agent', inputPreview: '{}', id }],
+    });
+    play([{ type: 'message', entries: [agentCall('toolu_a', 'Agent'), agentCall('toolu_b', 'Task')], parentToolUseId: null, messageId: 'm1' }]);
+    expect(chat.activeSubagents).toBe(2);
+
+    // Resolving toolu_b drops count back to 1.
+    play([
+      {
+        type: 'message',
+        entries: [{ uuid: 'r1', key: 'r1', timestampMs: 20, role: 'user', userKind: 'other', model: null, blocks: [{ kind: 'tool_result', toolUseId: 'toolu_b', preview: 'done', isError: false }] }],
+        parentToolUseId: null,
+        messageId: null,
+      },
+    ]);
+    expect(chat.activeSubagents).toBe(1);
+
+    // Completing task t1 drops count to 0.
+    play([{ type: 'task', task: { subtype: 'task_notification', task_id: 't1', status: 'completed', summary: 'Finished' } }]);
+    expect(chat.activeSubagents).toBe(0);
+
+    // Closing a channel with an active subagent resets activeSubagents to 0.
+    play([{ type: 'task', task: { subtype: 'task_started', task_id: 't2', description: 'Worker', task_type: 'local_agent' } }]);
+    expect(chat.activeSubagents).toBe(1);
+    play([{ type: 'closed', reason: 'ended' }]);
+    expect(chat.activeSubagents).toBe(0);
+  });
 });

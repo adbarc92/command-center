@@ -41,8 +41,8 @@ class Workbench {
   store = $state.raw<SessionsStore | null>(null);
   /** The switcher is open, with this typed into it ('>' for commands). */
   switcher = $state.raw<{ query: string } | null>(null);
-  /** The New session dialog is open, with this folder chosen. */
-  newSession = $state.raw<{ folder?: string } | null>(null);
+  /** The New session dialog is open, with this folder and optional profile source chosen. */
+  newSession = $state.raw<{ folder?: string; profileSource?: string } | null>(null);
   /** A question is on screen that a key must not go past. */
   asking = $state(false);
   /** A view is open over the sessions. See `Cover`. */

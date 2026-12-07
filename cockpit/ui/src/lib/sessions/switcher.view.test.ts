@@ -195,6 +195,34 @@ describe('the switcher: with the keyboard', () => {
     expect(groups().map((g) => g[0])).toEqual(['Commands']);
   });
 
+  it('offers > neon and > graph commands and runs them cleanly', async () => {
+    await mount();
+    await openSwitcher();
+    await type('> neon');
+    expect(groups()).toEqual([['Commands', 'New Antigravity (Neon) session']]);
+    await press('Enter');
+    const form = await screen.findByTestId('new-session-form');
+    const neonRadio = within(form).getByRole<HTMLInputElement>('radio', { name: 'Antigravity (Neon)' });
+    expect(neonRadio.checked).toBe(true);
+    await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await settle();
+
+    // Toggle work graph closed via `> graph`, then open again.
+    const wasOpen = document.querySelector('.graph-col')?.classList.contains('open');
+    expect(wasOpen).toBe(true);
+    await openSwitcher();
+    await type('> graph');
+    expect(groups()).toEqual([['Commands', 'Show or hide the work graph']]);
+    await press('Enter');
+    await waitFor(() => expect(document.querySelector('.graph-col')?.classList.contains('open')).toBe(false));
+
+    await chord('k', 'KeyK', { ctrlKey: true });
+    await screen.findByTestId('switcher');
+    await type('> graph');
+    await press('Enter');
+    await waitFor(() => expect(document.querySelector('.graph-col')?.classList.contains('open')).toBe(true));
+  });
+
   it('sends nothing for a key held down, nor for one that no terminal could be sent', async () => {
     const { api } = await mount();
     await openSwitcher();

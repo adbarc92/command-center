@@ -126,6 +126,14 @@ pub struct FileDiff {
     pub truncated: bool,
 }
 
+/// `git_worktree_create`: a newly created sibling git worktree and its branch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeResult {
+    pub path: String,
+    pub branch: String,
+}
+
 // ---------------------------------------------------------------------------------------------
 // Running git
 // ---------------------------------------------------------------------------------------------
@@ -630,6 +638,112 @@ pub fn diff(folder: &Path, path: &str, untracked: bool) -> Result<FileDiff, Stri
     })
 }
 
+fn sanitize_worktree_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("lane-{secs}")
+    } else {
+        slug
+    }
+}
+
+/// Creates a new sibling git worktree strictly outside the repository tree at
+/// `<repo_parent>/<repo_name>-wt/<slug>` on a new `feat/<slug>` branch.
+pub fn create_worktree(folder: &Path, name: &str) -> Result<WorktreeResult, String> {
+    if folder.as_os_str().is_empty() {
+        return Err("A folder is required to create a worktree.".into());
+    }
+    if crate::reach::walk(
+        folder,
+        None,
+        &crate::reach::link_at,
+        &crate::reach::is_network_drive,
+    )
+    .is_err()
+    {
+        return Err("Worktrees can only be created for local repositories.".into());
+    }
+    let Some(root) = repo_root(folder)? else {
+        return Err("This folder isn't in a git repository.".into());
+    };
+    if crate::reach::walk(
+        &root,
+        None,
+        &crate::reach::link_at,
+        &crate::reach::is_network_drive,
+    )
+    .is_err()
+    {
+        return Err("Worktrees can only be created for local repositories.".into());
+    }
+    let Some(repo_parent) = root.parent() else {
+        return Err("Cannot determine the parent folder for this repository.".into());
+    };
+    let Some(repo_name) = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+    else {
+        return Err("Cannot determine the repository name.".into());
+    };
+    let slug = sanitize_worktree_slug(name);
+    let wt_parent = repo_parent.join(format!("{repo_name}-wt"));
+    if crate::reach::walk(
+        &wt_parent,
+        None,
+        &crate::reach::link_at,
+        &crate::reach::is_network_drive,
+    )
+    .is_err()
+    {
+        return Err("Worktrees can only be created on a local drive.".into());
+    }
+    let target = wt_parent.join(&slug);
+    if target.exists() || fs::symlink_metadata(&target).is_ok() {
+        return Err(format!(
+            "A worktree folder already exists at {}.",
+            target.to_string_lossy().replace('\\', "/")
+        ));
+    }
+    fs::create_dir_all(&wt_parent)
+        .map_err(|e| format!("Could not create the worktrees folder: {e}"))?;
+    let branch = format!("feat/{slug}");
+    let filters = repo_filters(&root)?;
+    let mut command = git(&root);
+    without_filters(&mut command, &filters);
+    command
+        .args(["worktree", "add", "-b", &branch])
+        .arg(&target);
+    let ran = run(command, MAX_STDERR_BYTES, GIT_TIMEOUT)?;
+    if !ran.status.success() {
+        return Err(failure(&ran));
+    }
+    Ok(WorktreeResult {
+        path: target.to_string_lossy().replace('\\', "/"),
+        branch,
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------------------------
@@ -648,6 +762,14 @@ pub async fn git_diff(folder: String, path: String, untracked: bool) -> Result<F
     tauri::async_runtime::spawn_blocking(move || diff(Path::new(&folder), &path, untracked))
         .await
         .map_err(|e| format!("Could not read the changes: {e}"))?
+}
+
+/// `git_worktree_create { folder, name } -> WorktreeResult`.
+#[tauri::command]
+pub async fn git_worktree_create(folder: String, name: String) -> Result<WorktreeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || create_worktree(Path::new(&folder), &name))
+        .await
+        .map_err(|e| format!("Could not create the worktree: {e}"))?
 }
 
 #[cfg(test)]
@@ -1114,5 +1236,65 @@ u UU N... 100644 100644 100644 100644 d1 d2 d3 both.txt\0\
         let counts = parse_numstat(b"3\t1\ta.txt\0-\t-\tpic.png\0");
         assert_eq!(counts["a.txt"], Some((3, 1)));
         assert_eq!(counts["pic.png"], None);
+    }
+
+    #[test]
+    fn worktree_slug_is_sanitized_safely() {
+        assert_eq!(sanitize_worktree_slug("  Neon Audit!!  "), "neon-audit");
+        assert_eq!(sanitize_worktree_slug("../../../evil/path"), "evil-path");
+        assert_eq!(sanitize_worktree_slug(&"a".repeat(80)).len(), 48);
+        assert!(sanitize_worktree_slug("   ---   ").starts_with("lane-"));
+    }
+
+    #[test]
+    fn create_worktree_creates_sibling_folder_outside_repo_and_rejects_duplicates() {
+        let Some(dir) = repo() else { return };
+        let repo_name = dir.file_name().unwrap().to_str().unwrap();
+        let wt_parent = dir.parent().unwrap().join(format!("{repo_name}-wt"));
+        let _ = fs::remove_dir_all(&wt_parent);
+
+        let res = create_worktree(&dir, "My Feature!!").unwrap();
+        let wt_path = PathBuf::from(&res.path);
+        assert_eq!(res.branch, "feat/my-feature");
+        assert!(wt_path.is_dir(), "worktree should exist at {}", res.path);
+        assert!(
+            !wt_path.starts_with(&dir),
+            "worktree must be strictly outside the repo tree"
+        );
+        assert_eq!(wt_path.parent(), Some(wt_parent.as_path()));
+        assert!(wt_path.join("a.txt").is_file());
+
+        // Second creation with the same name fails clearly because the folder exists.
+        let dup = create_worktree(&dir, "my-feature").unwrap_err();
+        assert!(dup.contains("already exists"), "{dup}");
+
+        let _ = fs::remove_dir_all(&wt_parent);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_worktree_rejects_non_repo_folder() {
+        if !has_git() {
+            return;
+        }
+        let dir = tmp();
+        if repo_root(&dir).ok().flatten().is_some() {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let err = create_worktree(&dir, "lane-a").unwrap_err();
+        assert!(
+            err.contains("not in a git") || err.contains("isn't in a git"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_worktree_rejects_remote_network_paths() {
+        let err =
+            create_worktree(Path::new(r"\\attacker.invalid\share\repo"), "lane-a").unwrap_err();
+        assert!(err.contains("local"), "{err}");
     }
 }

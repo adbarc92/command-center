@@ -2589,7 +2589,7 @@ describe('chats', () => {
     expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual([pickUpPrompt('docs/handoffs/a.md', req.sessionId)]);
   });
 
-  it('on non-Windows, Claude sessions open in the terminal', async () => {
+  it('when chats are unsupported on the platform, Claude sessions open in the terminal', async () => {
     const { store, api } = await chatWorld({ windows: false });
     store.openSession('a');
     expect(store.showsChat('s:a')).toBe(false);
@@ -2597,6 +2597,27 @@ describe('chats', () => {
     await store.startSession({ cwd: 'C:/work/beta', profileId: 'claude' });
     expect(api.callsTo('ptySpawn')).toHaveLength(2);
     expect(api.callsTo('chatOpen')).toEqual([]);
+  });
+
+  it.each([
+    ['Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'],
+    ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'],
+    ['Linux', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15'],
+  ])('enables chats on %s user agents (O18)', async (_, userAgent) => {
+    const prev = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: userAgent });
+    try {
+      const api = fakeApi({ sessions: [summary({ id: 'a' })] });
+      api.chatsListImpl = async () => [{ channelId: 'c1', sessionId: 'a', status: 'idle', profileId: 'claude' }];
+      const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+      stores.push(store);
+      await store.start();
+      await settle();
+      expect(store.showsChat('s:a')).toBe(true);
+      expect(store.chatFor('a')?.channelId).toBe('c1');
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: prev });
+    }
   });
 
   it('a chat-hosted session counts as hosted here', async () => {
@@ -2709,5 +2730,52 @@ describe('chats', () => {
     api.emitChat('id-1', 3, { type: 'status', status: 'running', mode: 'auto' });
     await settle();
     expect(store.standing('c').status).toBe('working');
+  });
+
+  it('keeps an idle chat session in running while a background subagent works, unless an approval or question waits (O20)', async () => {
+    const { store, api, clock, poll } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', 'hi');
+    // Transcript records the turn's activity after the chat opened so idle becomes Waiting on you.
+    clock.advance(1000);
+    api.sessions = [summary({ id: 'a', lastActivityMs: clock.now(), fileMtimeMs: clock.now() })];
+    await poll();
+
+    // Main turn is idle, with 1 background subagent running.
+    api.emitChat('id-1', 1, { type: 'status', status: 'idle', mode: 'auto' });
+    api.emitChat('id-1', 2, {
+      type: 'task',
+      task: { subtype: 'task_started', task_id: 'sub-1', description: 'Audit module', task_type: 'local_agent' },
+    });
+    await settle();
+
+    expect(store.standing('a')).toMatchObject({ status: 'working', section: 'running', reason: '1 subagent running' });
+    expect(store.sections.running.map((s) => s.id)).toContain('a');
+    expect(store.sections.waiting.map((s) => s.id)).not.toContain('a');
+
+    // Explicit approval or question still moves the session to waiting even with the subagent active.
+    api.emitChat('id-1', 3, permission('p1', 'permission'));
+    await settle();
+    expect(store.standing('a')).toMatchObject({ status: 'waiting', section: 'waiting', need: 'approval' });
+
+    api.emitChat('id-1', 4, { type: 'withdrawn', requestId: 'p1', why: 'aborted' });
+    api.emitChat('id-1', 5, permission('q1', 'question'));
+    await settle();
+    expect(store.standing('a')).toMatchObject({ status: 'waiting', section: 'waiting', need: 'question' });
+
+    // Once the question clears, the active subagent keeps it in running again.
+    api.emitChat('id-1', 6, { type: 'withdrawn', requestId: 'q1', why: 'aborted' });
+    await settle();
+    expect(store.standing('a')).toMatchObject({ status: 'working', section: 'running', reason: '1 subagent running' });
+
+    // Completing the subagent returns the session to waiting for the operator's turn.
+    api.emitChat('id-1', 7, {
+      type: 'task',
+      task: { subtype: 'task_notification', task_id: 'sub-1', status: 'completed', summary: 'Done' },
+    });
+    await settle();
+    expect(store.standing('a').status).toBe('waiting');
+    expect(store.sections.running.map((s) => s.id)).not.toContain('a');
+    expect(store.sections.waiting.map((s) => s.id)).toContain('a');
   });
 });

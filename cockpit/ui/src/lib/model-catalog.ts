@@ -171,16 +171,17 @@ export function prettyModelName(modelId: string | null | undefined, models?: rea
   if (!modelId) return '';
   const fromList = models?.find((m) => m.value === modelId || m.resolvedModel === modelId);
   if (fromList?.displayName) return fromList.displayName;
-  const known = KNOWN_LABELS.get(modelId);
+  const stripped = modelId.replace(/-\d{8}$/, '');
+  const known = KNOWN_LABELS.get(modelId) ?? KNOWN_LABELS.get(stripped);
   if (known) return known;
   // Format common ids cleanly, e.g. `gemini-4-neon-xhigh` -> `Gemini 4 Neon (XHigh)`.
-  const neon = /^gemini-(\d+(?:\.\d+)?)-(neon|carbon|hydrogen)-(xhigh|high|medium|low)$/i.exec(modelId);
+  const neon = /^gemini-(\d+(?:\.\d+)?)-(neon|carbon|hydrogen)-(xhigh|high|medium|low)$/i.exec(stripped);
   if (neon) {
     const family = neon[2][0].toUpperCase() + neon[2].slice(1).toLowerCase();
     const effort = neon[3].toLowerCase() === 'xhigh' ? 'XHigh' : neon[3][0].toUpperCase() + neon[3].slice(1).toLowerCase();
     return `Gemini ${neon[1]} ${family} (${effort})`;
   }
-  const claude = /^claude-(opus|sonnet|haiku)-(\d+)-(\d+)(?:-(xhigh|high|medium|low))?$/i.exec(modelId);
+  const claude = /^claude-(opus|sonnet|haiku)-(\d+)-(\d+)(?:-(xhigh|high|medium|low))?$/i.exec(stripped);
   if (claude) {
     const tier = claude[1][0].toUpperCase() + claude[1].slice(1).toLowerCase();
     const effort = claude[4]

@@ -210,6 +210,7 @@ pub fn run() {
             external_sources::external_sources_read,
             changes::git_changes,
             changes::git_diff,
+            changes::git_worktree_create,
             tray::tray_set_waiting,
             tray::window_is_shown,
             editor::open_in_editor,

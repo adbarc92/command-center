@@ -32,6 +32,8 @@ export interface Turn {
   summary: { key: string; text: string } | null;
   /** The operator's message that began it is not among the entries. */
   startCut: boolean;
+  /** First non-empty model id reported by an assistant entry in this turn. */
+  model?: string | null;
 }
 
 type Prose = Extract<TurnItem, { kind: 'prose' }>;
@@ -132,7 +134,7 @@ function runEntries(entries: readonly unknown[], { agentIdOf, hasEarlier, baseSe
     const start = (said: Turn['said']): Open => {
       // Where the first one begins changes from read to read, and it is the same turn all the same.
       const first = said === null && !hasEarlier && opened.length === 0;
-      const turn: Turn = { key: first ? 'cut' : key('turn'), said, items: [], ending: null, summary: null, startCut: said === null };
+      const turn: Turn = { key: first ? 'cut' : key('turn'), said, items: [], ending: null, summary: null, startCut: said === null, model: null };
       const open: Open = { turn, work: null, withId: { list: [], at: 0 }, withoutId: { list: [], at: 0 }, closing: [], answered: false };
       if (parted) opened.at(-1)!.turn.items.push({ kind: 'note', key: `gap:${turn.key}`, text: 'What came after this is not shown', agentId: null });
       parted = false;
@@ -149,6 +151,8 @@ function runEntries(entries: readonly unknown[], { agentIdOf, hasEarlier, baseSe
     };
 
     if (entry.role === 'assistant') {
+      const rawModel = stringOf(entry.model).trim();
+      const model = rawModel && rawModel !== '<synthetic>' ? rawModel : '';
       const prose: Prose[] = [];
       let hasCall = false;
       for (const [i, block] of blocks.entries()) {
@@ -183,6 +187,10 @@ function runEntries(entries: readonly unknown[], { agentIdOf, hasEarlier, baseSe
       if (prose.length > 0 || hasCall) current().answered = true;
       const ending = endingOf(entry, prose.length > 0, hasCall);
       if (ending) end(current(), ending, prose);
+      if (model) {
+        const open = before();
+        if (open && !open.turn.model) open.turn.model = model;
+      }
       continue;
     }
 

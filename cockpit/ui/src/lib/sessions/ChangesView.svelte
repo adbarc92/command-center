@@ -17,8 +17,14 @@
     store: SessionsStore;
     target: ChangesTarget;
     onclose: () => void;
+    /** When true, renders as a sleek side-pane beside the session instead of a modal overlay. */
+    docked?: boolean;
+    /** Toggle docked side-pane mode when provided. */
+    ondock?: (docked: boolean) => void;
+    /** Inserts a bounded markdown diff quote into the active chat composer when provided. */
+    onquote?: (snippet: string) => void;
   }
-  let { store, target, onclose }: Props = $props();
+  let { store, target, onclose, docked = false, ondock, onquote }: Props = $props();
 
   type Shown = { diff: FileDiff | null; error: string | null };
 
@@ -130,9 +136,20 @@
   }
 
   const count = (n: number) => n.toLocaleString();
+  const QUOTE_MAX_LINES = 40;
+
+  function quoteDiff(f: ChangedFile, diff: FileDiff): string {
+    const raw = diff.text.replace(/\r\n/g, '\n').trimEnd();
+    if (!raw) return `\`${f.path}\``;
+    const allLines = raw.split('\n');
+    const kept = allLines.slice(0, QUOTE_MAX_LINES);
+    const suffix = allLines.length > QUOTE_MAX_LINES ? `\n… (${allLines.length - QUOTE_MAX_LINES} more lines)` : '';
+    const fence = raw.includes('```') ? '````' : '```';
+    return `\`${f.path}\`\n${fence}diff\n${kept.join('\n')}${suffix}\n${fence}`;
+  }
 </script>
 
-<Modal title={`Changes in ${name}`} large {onclose}>
+{#snippet content()}
   <div class="bar" data-testid="changes-bar">
     <span class="meta">
       {#if changes?.repo}
@@ -155,7 +172,7 @@
         <span class="ui-truncate folder" title={displayText(target.folder)}>{displayText(target.folder)}</span>
       {/if}
     </span>
-    {#if waiter}
+    {#if waiter && !docked}
       <button type="button" class="ui-btn small waiting" data-testid="changes-waiting" onclick={() => goToWaiter(waiter.id)}>
         {displayText(store.titleOf(waiter.id))} is waiting for you{alsoWaiting > 0 ? `, and ${alsoWaiting} more` : ''}
       </button>
@@ -164,6 +181,11 @@
       <RefreshCw size={14} aria-hidden="true" />
       {reading && changes ? 'Refreshing…' : 'Refresh'}
     </button>
+    {#if ondock}
+      <button type="button" class="ui-btn small ghost" data-testid="changes-dock" onclick={() => ondock(!docked)}>
+        {docked ? 'Expand' : 'Dock beside chat'}
+      </button>
+    {/if}
     <button type="button" class="ui-btn small" data-autofocus onclick={onclose}>Close</button>
   </div>
 
@@ -225,21 +247,34 @@
 
         <section class="diff" aria-label={file ? `Changes in ${displayText(file.path)}` : 'Changes'} data-testid="changes-diff">
           {#if file}
+            {@const f = file}
             <header class="file-head">
-              <span class="ui-truncate path" title={displayText(file.path)}>{displayText(file.path)}</span>
-              <span class="status" data-status={file.status}>{statusWords(file.status)}</span>
-              {#if file.status !== 'deleted'}
-                {@const f = file}
-                <button
-                  type="button"
-                  class="ui-btn small ghost open"
-                  aria-label={`Open ${displayText(f.path)} in your editor`}
-                  title="Open this file in your editor"
-                  onclick={() => void openInEditor(f)}
-                >
-                  Open
-                </button>
-              {/if}
+              <span class="ui-truncate path" title={displayText(f.path)}>{displayText(f.path)}</span>
+              <span class="status" data-status={f.status}>{statusWords(f.status)}</span>
+              <span class="head-actions">
+                {#if onquote && shown?.diff && !shown.diff.binary && !shown.error}
+                  <button
+                    type="button"
+                    class="ui-btn small ghost"
+                    data-testid="changes-quote"
+                    title="Quote this file's diff into the chat composer"
+                    onclick={() => onquote(quoteDiff(f, shown.diff!))}
+                  >
+                    Quote to composer
+                  </button>
+                {/if}
+                {#if f.status !== 'deleted'}
+                  <button
+                    type="button"
+                    class="ui-btn small ghost"
+                    aria-label={`Open ${displayText(f.path)} in your editor`}
+                    title="Open this file in your editor"
+                    onclick={() => void openInEditor(f)}
+                  >
+                    Open
+                  </button>
+                {/if}
+              </span>
             </header>
             {#if openNote}
               <p class="ui-notice" data-tone="info" role="status" data-testid="changes-open-note">{openNote}</p>
@@ -251,7 +286,7 @@
             {:else if shown.diff?.binary}
               <p class="quiet" data-testid="changes-note">This is a binary file, so its changes can't be shown line by line.</p>
             {:else if rows.length === 0}
-              <p class="quiet" data-testid="changes-note">{nothingToShow(file.status, shown.diff?.text ?? '')}</p>
+              <p class="quiet" data-testid="changes-note">{nothingToShow(f.status, shown.diff?.text ?? '')}</p>
             {:else}
               {#if shown.diff?.truncated}
                 <p class="ui-notice" data-tone="info" data-testid="changes-note">
@@ -283,9 +318,59 @@
       </div>
     {/if}
   </div>
-</Modal>
+{/snippet}
+
+{#if docked}
+  <aside class="changes-dock ui-pane" aria-label={`Changes in ${name}`} data-testid="changes-dock-pane">
+    <header class="dock-head">
+      <h2 class="dock-title ui-truncate">Changes in {name}</h2>
+    </header>
+    {@render content()}
+  </aside>
+{:else}
+  <Modal title={`Changes in ${name}`} large {onclose}>
+    {@render content()}
+  </Modal>
+{/if}
 
 <style>
+  .changes-dock {
+    flex: 0 1 460px;
+    min-width: 300px;
+    max-width: 50%;
+    height: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    padding: var(--sp-3);
+    margin-left: var(--sp-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sheet);
+    background: var(--surface-0);
+    overflow: hidden;
+  }
+  .dock-head {
+    flex: none;
+    margin-bottom: var(--sp-2);
+  }
+  .dock-title {
+    margin: 0;
+    font-size: var(--fs-md);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .changes-dock .bar {
+    flex-wrap: wrap;
+    margin: 0 0 var(--sp-2);
+  }
+  .changes-dock .split {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(120px, 32%) 1fr;
+  }
+  .changes-dock .files {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
   .bar {
     display: flex;
     align-items: center;
@@ -425,9 +510,12 @@
     flex: none;
     color: var(--fg-subtle);
   }
-  .open {
+  .head-actions {
     flex: none;
     margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
   }
   .diff .ui-notice {
     margin: var(--sp-2) var(--sp-3) 0;

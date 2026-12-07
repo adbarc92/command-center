@@ -1194,4 +1194,34 @@ describe('groupTurnsWithTail', () => {
     expect(seen.at(-1)).toEqual({ entriesProcessed: 2, totalEntries: 2002, usedCache: true });
     expect(out).toEqual(groupTurns([...settled, ...liveEntries, partial('Hi there!')], [], true));
   });
+
+  it('captures turn.model from the first non-empty assistant model identically in groupTurns and groupTurnsWithTail', () => {
+    const settled = [
+      operator('First'),
+      entry('assistant', [text('Synthetic')], { model: '<synthetic>' }),
+      entry('assistant', [text('Answer 1')], { model: 'claude-opus-4-6', stopReason: 'end_turn' }),
+      operator('Second'),
+      entry('assistant', [call('c1')], { model: 'gemini-4-neon-high' }),
+      results(result('c1')),
+    ];
+    const liveEntries = [entry('assistant', [text('Following up')], { model: 'claude-sonnet-4-6' })];
+    const partials = [partial('streaming...')];
+
+    const full = groupTurns([...settled, ...liveEntries, ...partials], [], true);
+    const tail = groupTurnsWithTail(settled, liveEntries, partials, [], true);
+    expect(tail).toEqual(full);
+    expect(full.map((t) => t.model)).toEqual(['claude-opus-4-6', 'gemini-4-neon-high']);
+
+    // Starting a new turn with a different model preserves frozen earlier turn models too.
+    const settledDone = [
+      operator('First'),
+      entry('assistant', [text('Done 1')], { model: 'claude-opus-4-6', stopReason: 'end_turn' }),
+    ];
+    const nextLive = [operator('Second'), entry('assistant', [text('Done 2')], { model: 'gemini-4-neon-xhigh' })];
+    expect(groupTurnsWithTail(settledDone, nextLive, [], [], true)).toEqual(groupTurns([...settledDone, ...nextLive], [], true));
+    expect(groupTurnsWithTail(settledDone, nextLive, [], [], true).map((t) => t.model)).toEqual([
+      'claude-opus-4-6',
+      'gemini-4-neon-xhigh',
+    ]);
+  });
 });

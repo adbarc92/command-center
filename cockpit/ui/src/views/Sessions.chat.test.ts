@@ -56,4 +56,16 @@ describe('a chat tab', () => {
     expect(document.querySelectorAll('[data-conversation][data-shown="true"]')).toHaveLength(2);
     expect(document.querySelectorAll('[data-conversation][data-shown="false"]').length).toBeLessThanOrEqual(3);
   });
+
+  it.each([
+    ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'],
+    ['Linux', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15'],
+  ])('opens Claude sessions as chats on %s too (O18)', async (_, userAgent) => {
+    vi.stubGlobal('navigator', { ...navigator, userAgent });
+    await mountView(world());
+    await fireEvent.click(rowButton('past'));
+    await settle();
+    expect(await screen.findByRole('textbox', { name: /message/i })).toBeTruthy();
+    expect(screen.getByTestId('context-strip').textContent).not.toContain('Resume');
+  });
 });
