@@ -337,4 +337,26 @@ describe('Composer', () => {
     mount();
     expect(mode().value).toBe('auto');
   });
+
+  it('shows a visible Stop button while busy that interrupts and keeps unsent text', async () => {
+    const { rerender } = mount();
+    expect(screen.queryByTestId('stop')).toBeNull();
+
+    const { api, chat, play } = await world({ status: 'idle' });
+    await rerender({ channel: chat });
+    await flush();
+    expect(screen.queryByTestId('stop')).toBeNull();
+
+    await play({ type: 'status', status: 'running', mode: 'auto' });
+    const stop = screen.getByTestId('stop');
+    expect(stop.getAttribute('aria-label')).toBe('Stop');
+    await type('still drafting');
+    await fireEvent.click(stop);
+    await flush();
+    expect(api.callsTo('chatInterrupt')).toEqual([[CH]]);
+    expect(field().value).toBe('still drafting');
+
+    await play({ type: 'status', status: 'idle', mode: 'auto' });
+    expect(screen.queryByTestId('stop')).toBeNull();
+  });
 });

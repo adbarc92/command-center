@@ -19,6 +19,7 @@
     type ItemRow,
   } from '../external/logic';
   import { externalSources, type ExternalSources } from '../external/store.svelte';
+  import { providerMeta } from '../model-catalog';
   import { openExternal } from './api';
   import ContextMenu, { type MenuItem } from './ContextMenu.svelte';
   import {
@@ -42,7 +43,7 @@
   import ResumeSection from './ResumeSection.svelte';
   import { matchesWords, queryWords } from './search';
   import type { SessionsStore, TabView } from './store.svelte';
-  import type { ProjectNode } from './tree';
+  import { buildTree, groupProjects, type ProjectNode } from './tree';
   import type { Handoff } from './types';
 
   interface Props {
@@ -69,8 +70,48 @@
   let folded = $state.raw<ReadonlySet<string>>(new Set());
   /** All of them, while filtering: what is found in them is shown also where they are minimized. */
   let hiddenMatches = $state(false);
+  let statusFilter = $state<'all' | 'waiting' | 'running'>('all');
+  let providerFilter = $state<string>('all');
 
-  const tree = $derived(store.folders);
+  const providers = $derived.by(() => {
+    const seen = new Set<string>();
+    for (const s of store.sessions) if (s.source) seen.add(s.source);
+    return [...seen]
+      .sort((a, b) => {
+        const rank = (id: string) => (id === 'claude-code' ? 0 : id === 'antigravity' ? 1 : 2);
+        return rank(a) - rank(b) || a.localeCompare(b);
+      })
+      .map((source) => ({ source, label: providerMeta(source)?.label ?? source }));
+  });
+  $effect(() => {
+    if (providerFilter !== 'all' && !providers.some((p) => p.source === providerFilter)) {
+      providerFilter = 'all';
+    }
+  });
+  const matchesProvider = (id: string) => {
+    if (providerFilter === 'all') return true;
+    const s = store.byId.get(id) ?? store.provisional.find((p) => p.id === id);
+    return s?.source === providerFilter;
+  };
+  const statusOnly = $derived(statusFilter !== 'all');
+
+  const tree = $derived.by(() => {
+    if (providerFilter === 'all') return store.folders;
+    const allSessions = store.provisional.length ? [...store.sessions, ...store.provisional] : store.sessions;
+    const matchingSessions = allSessions.filter((s) => s.source === providerFilter);
+    const matchingGroups = groupProjects(matchingSessions, [], store.workspaces).filter((g) => g.sessions.length > 0);
+    return buildTree(matchingGroups, {
+      nowMs: store.dataNow,
+      filter: store.filter,
+      showOlder: store.showOlder,
+      collapsed: store.collapsed,
+      opened: store.opened,
+      hostedIds: store.hostedIds,
+      runningIds: store.runningIds,
+      listedIds: store.listedIds,
+      archivedIds: store.archivedIds,
+    });
+  });
   const words = $derived(queryWords(store.filter));
   const nav: ExplorerNav = new ExplorerNav({ keys: () => keys, front: () => store.inFront, root: () => body });
 
@@ -117,40 +158,61 @@
     if (row.item.link) void openExternal(row.item.link);
   }
 
+  const filteredExtWaiting = $derived(
+    providerFilter === 'all' ? extWaiting : extWaiting.filter((r) => r.item.session?.source === providerFilter),
+  );
+  const waitingCount = $derived(
+    store.sections.waiting.filter((s) => matchesProvider(s.id)).length + filteredExtWaiting.length,
+  );
+  const runningCount = $derived(
+    store.sections.running.filter((s) => matchesProvider(s.id)).length,
+  );
+
   const live = $derived.by(() => {
-    const list = liveSections(store.sections, {
-      matches: (id) => store.matches(id, words),
+    const sections = providerFilter === 'all' ? store.sections : { ...store.sections, terminals: [] };
+    const list = liveSections(sections, {
+      matches: (id) => store.matches(id, words) && matchesProvider(id),
       filtering: words.length > 0,
       collapsed: store.collapsedSections,
       keep: new Set([store.inFront, nav.at]),
     });
-    const n = extWaiting.length;
-    if (n === 0) return list;
-    if (list[0]?.id === 'waiting') return [{ ...list[0], count: list[0].count + n }, ...list.slice(1)];
-    const open = !store.collapsedSections.has('waiting');
-    return [{ id: 'waiting' as const, label: 'Waiting on you', open, count: n, sessions: [], cold: null, terminals: [] }, ...list];
+    const n = filteredExtWaiting.length;
+    let combined = list;
+    if (n > 0) {
+      if (list[0]?.id === 'waiting') combined = [{ ...list[0], count: list[0].count + n }, ...list.slice(1)];
+      else {
+        const open = !store.collapsedSections.has('waiting');
+        combined = [{ id: 'waiting' as const, label: 'Waiting on you', open, count: n, sessions: [], cold: null, terminals: [] }, ...list];
+      }
+    }
+    return statusFilter === 'all' ? combined : combined.filter((s) => s.id === statusFilter);
   });
   /** The keys of the live sections, with the external waiting rows after the waiting sessions'. */
   const liveRowKeys = $derived.by(() => {
-    if (live[0]?.id !== 'waiting' || !live[0].open || extWaiting.length === 0) return liveKeys(live);
+    if (live[0]?.id !== 'waiting' || !live[0].open || filteredExtWaiting.length === 0) return liveKeys(live);
     const first = liveKeys([{ ...live[0], cold: null }]);
     const cold = liveKeys([live[0]]).slice(first.length);
-    return [...first, ...extWaiting.map((r) => r.key), ...cold, ...liveKeys(live.slice(1))];
+    return [...first, ...filteredExtWaiting.map((r) => r.key), ...cold, ...liveKeys(live.slice(1))];
   });
   const resume = $derived(
-    resumeSection(store.resumable, {
-      matches: (h) =>
-        words.length === 0 ||
-        matchesWords([h.goal, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
-      collapsed: store.collapsedSections,
-      project: (folder) => store.nameOfFolder(folder),
-      claimant: (id) => store.claimantOf(id),
-      nowMs: store.now,
-    }),
+    statusOnly
+      ? null
+      : resumeSection(store.resumable, {
+          matches: (h) =>
+            words.length === 0 ||
+            matchesWords([h.goal, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
+          collapsed: store.collapsedSections,
+          project: (folder) => store.nameOfFolder(folder),
+          claimant: (id) => store.claimantOf(id),
+          nowMs: store.now,
+        }),
   );
+  const shownExtSections = $derived(statusOnly ? [] : extSections);
   /** Archived sessions, under the folders; while filtering, those that match, in sight. */
   const archived = $derived({
-    sessions: words.length ? store.archived.filter((s) => store.matches(s.id, words)) : store.archived,
+    sessions: store.archived.filter(
+      (s) => (words.length === 0 || store.matches(s.id, words)) && (providerFilter === 'all' || s.source === providerFilter),
+    ),
     open: words.length > 0 || store.collapsedSections.has(ARCHIVED_OPEN),
   });
   const blocks = $derived(
@@ -163,12 +225,18 @@
     }),
   );
   const foldersOpen = $derived(tree.filtering ? !hiddenMatches : !store.collapsedSections.has(FOLDERS_SECTION));
-  const keys: string[] = $derived([...liveRowKeys, ...resumeKeys(resume), ...sectionKeys(extSections), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
+  const keys: string[] = $derived(
+    statusOnly
+      ? liveRowKeys
+      : [...liveRowKeys, ...resumeKeys(resume), ...sectionKeys(shownExtSections), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])],
+  );
   const folders = $derived(tree.projects.length + tree.olderCount);
   const found = $derived(
-    (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + extSections.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0) + (words.length ? archived.sessions.length : 0),
+    statusOnly
+      ? live.reduce((n, s) => n + s.count, 0)
+      : (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + shownExtSections.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0) + (words.length ? archived.sessions.length : 0),
   );
-  const nothing = $derived(live.length === 0 && extSections.length === 0 && tree.projects.length === 0 && archived.sessions.length === 0);
+  const nothing = $derived(live.length === 0 && shownExtSections.length === 0 && tree.projects.length === 0 && archived.sessions.length === 0);
 
   $effect(() => {
     void store.filter;
@@ -303,6 +371,37 @@
     </span>
   </div>
 
+  <div class="quick-filters">
+    <div class="pill-group" role="group" aria-label="Filter by status" data-testid="sidebar-status-filter">
+      <button type="button" class="pill" aria-pressed={statusFilter === 'all'} onclick={() => (statusFilter = 'all')}>
+        All
+      </button>
+      <button type="button" class="pill" aria-pressed={statusFilter === 'waiting'} onclick={() => (statusFilter = 'waiting')}>
+        Waiting{#if waitingCount > 0}<span class="pill-count ui-num">{waitingCount}</span>{/if}
+      </button>
+      <button type="button" class="pill" aria-pressed={statusFilter === 'running'} onclick={() => (statusFilter = 'running')}>
+        Running{#if runningCount > 0}<span class="pill-count ui-num">{runningCount}</span>{/if}
+      </button>
+    </div>
+    {#if providers.length > 1}
+      <div class="pill-group" role="group" aria-label="Filter by provider" data-testid="sidebar-provider-filter">
+        <button type="button" class="pill" aria-pressed={providerFilter === 'all'} onclick={() => (providerFilter = 'all')}>
+          All
+        </button>
+        {#each providers as provider (provider.source)}
+          <button
+            type="button"
+            class="pill"
+            aria-pressed={providerFilter === provider.source}
+            onclick={() => (providerFilter = provider.source)}
+          >
+            {provider.label}
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
   {#if store.scanError}
     <p class="scan-error" role="status" title={`${store.scanError}\nShowing the last result. Trying again every few seconds.`}>
       <TriangleAlert size={12} aria-hidden="true" />
@@ -312,13 +411,17 @@
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" bind:this={body} {onkeydown} {onfocusin} {oncontextmenu}>
-    <div class="live" class:alone={!foldersOpen} data-testid="live">
-      {#if store.ready && !tree.filtering && !nothing && store.sections.waiting.length === 0 && extWaiting.length === 0}
+    <div class="live" class:alone={!foldersOpen || statusOnly} data-testid="live">
+      {#if statusFilter === 'waiting' && store.ready && live.length === 0}
+        <p class="note" data-testid="filter-empty">Nothing is waiting on you.</p>
+      {:else if statusFilter === 'running' && store.ready && live.length === 0}
+        <p class="note" data-testid="filter-empty">Nothing is running.</p>
+      {:else if !statusOnly && store.ready && !tree.filtering && !nothing && waitingCount === 0}
         <p class="note">Nothing is waiting on you.</p>
       {/if}
       <LiveSections {store} {nav} sections={live} onmenu={menuUnder}>
         {#snippet waitingExtra()}
-          {#each extWaiting as row (row.key)}
+          {#each filteredExtWaiting as row (row.key)}
             <ExternalItemRow
               {row}
               {nav}
@@ -336,7 +439,7 @@
         <ResumeSection {store} {nav} section={resume} onopen={onhandoff} {onpickup} />
       {/if}
       <ExternalSections
-        sections={extSections}
+        sections={shownExtSections}
         {nav}
         nowMs={extNow}
         toggle={(id) => store.toggleSection(id)}
@@ -348,25 +451,27 @@
       />
     </div>
 
-    <ExplorerFolders {store} {nav} {blocks} open={foldersOpen} onopen={toggleFolders} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
-      {#snippet heading()}
-        <button type="button" class="ui-icon-btn" aria-label="Add folder" title="Add folder" onclick={onaddfolder}>
-          <FolderPlus size={15} aria-hidden="true" />
-        </button>
-      {/snippet}
-      {#if !store.ready}
-        <p class="note">Reading sessions…</p>
-      {:else if nothing && tree.filtering}
-        <p class="note">
-          Nothing matches “{displayText(store.filter.trim())}”. The filter looks at titles, folders, branches and models.
-          <button type="button" class="link" onclick={clearFilter}>Clear filter</button>
-        </p>
-      {:else if nothing && folders === 0}
-        <p class="note">No sessions yet. Start one with New session, or add a folder to keep it here.</p>
-      {:else if tree.filtering && tree.projects.length === 0}
-        <p class="note">No past session matches.</p>
-      {/if}
-    </ExplorerFolders>
+    {#if !statusOnly}
+      <ExplorerFolders {store} {nav} {blocks} open={foldersOpen} onopen={toggleFolders} count={`${folders.toLocaleString()}${tree.truncatedCount > 0 ? '+' : ''}`} {onnew} {onresume} onmenu={menuUnder} ontoggle={toggleFolder}>
+        {#snippet heading()}
+          <button type="button" class="ui-icon-btn" aria-label="Add folder" title="Add folder" onclick={onaddfolder}>
+            <FolderPlus size={15} aria-hidden="true" />
+          </button>
+        {/snippet}
+        {#if !store.ready}
+          <p class="note">Reading sessions…</p>
+        {:else if nothing && tree.filtering}
+          <p class="note">
+            Nothing matches “{displayText(store.filter.trim())}”. The filter looks at titles, folders, branches and models.
+            <button type="button" class="link" onclick={clearFilter}>Clear filter</button>
+          </p>
+        {:else if nothing && folders === 0}
+          <p class="note">No sessions yet. Start one with New session, or add a folder to keep it here.</p>
+        {:else if tree.filtering && tree.projects.length === 0}
+          <p class="note">No past session matches.</p>
+        {/if}
+      </ExplorerFolders>
+    {/if}
   </div>
 
   <span class="ui-sr" aria-live="polite">{tree.filtering && !nothing ? countOf(found, 'match', 'matches') : ''}</span>
@@ -441,6 +546,52 @@
     flex: none;
     justify-content: flex-start;
     padding: 0 var(--sp-3);
+  }
+  .quick-filters {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: 0 calc(var(--row-inset) + var(--sp-1)) var(--sp-2);
+  }
+  :global([data-density='compact']) .quick-filters {
+    padding: 0 var(--sp-2) var(--sp-1);
+  }
+  .pill-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    background: var(--surface-2);
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    color: var(--fg-muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pill:hover {
+    background: var(--surface-3);
+    color: var(--fg);
+  }
+  .pill[aria-pressed='true'] {
+    border-color: var(--border-strong);
+    background: var(--surface-4);
+    color: var(--fg);
+  }
+  .pill-count {
+    color: var(--fg-subtle);
+  }
+  .pill[aria-pressed='true'] .pill-count {
+    color: var(--fg-muted);
   }
   .scan-error {
     flex: none;
