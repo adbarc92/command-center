@@ -2,7 +2,7 @@
 // feeds. Pure: feeds in, rows out. An item only ever has a row of its own; it never writes on the
 // operator's session rows.
 
-import { projectKey } from '../sessions/format';
+import { displayText, projectKey } from '../sessions/format';
 import { matchesWords } from '../sessions/search';
 import type { Feed, FeedItem, Problem } from './types';
 
@@ -28,6 +28,8 @@ export const sourceHeadKey = (key: string) => `xs:${key}`;
 export const olderId = (key: string) => `ext-older:${key}`;
 export const olderKey = (key: string) => `xo:${key}`;
 export const itemKey = (key: string, id: string) => `x:${key}/${id}`;
+/** The same item's row under Waiting on you: a key of its own, so the arrow keys tell the two apart. */
+export const waitingKey = (key: string, id: string) => `xw:${key}/${id}`;
 
 export interface ItemRow {
   /** `x:<source key>/<item id>`, beside the sessions' `s:<id>`. */
@@ -138,7 +140,7 @@ export function waitingRows(
       ? []
       : f.feed.items
           .filter((i) => i.status === 'waiting' && !(i.session && sessionWaiting(i.session)))
-          .map((i) => rowOf(f, i, nowMs))
+          .map((i) => ({ ...rowOf(f, i, nowMs), key: waitingKey(f.key, i.id) }))
           .sort(newestFirst)
           .slice(0, WAITING_CAP),
   );
@@ -157,14 +159,22 @@ export interface ExternalMark {
 
 export interface NodeMarks {
   marks: ExternalMark[];
-  /** Every item on the node, for the tooltip. */
+  /** Every item on the node, one line each, for the tooltip. */
   tip: string;
   /** The newest item's session among those that name one. */
   session: { source: string; id: string } | null;
 }
 
-/** The marks on the nodes of the graph whose file says `repo`; none without one. */
-export function graphMarks(feeds: readonly ShownFeed[], repo: string | null | undefined): Map<string, NodeMarks> {
+/**
+ * The marks on the nodes of the graph whose file says `repo`; none without one. A time ahead of now
+ * counts as now. `listed` says whether the app lists a linked session: only such a one is offered.
+ */
+export function graphMarks(
+  feeds: readonly ShownFeed[],
+  repo: string | null | undefined,
+  nowMs: number = Date.now(),
+  listed: (link: { source: string; id: string }) => boolean = () => true,
+): Map<string, NodeMarks> {
   const out = new Map<string, NodeMarks>();
   if (!repo) return out;
   const all = new Map<string, { label: string; sourceKey: string; item: FeedItem }[]>();
@@ -176,20 +186,25 @@ export function graphMarks(feeds: readonly ShownFeed[], repo: string | null | un
         all.set(item.graph.node, list);
       }
   for (const [node, list] of all) {
-    list.sort((a, b) => b.item.updatedMs - a.item.updatedMs);
+    const at = (e: { item: FeedItem }) => Math.min(e.item.updatedMs, nowMs);
+    list.sort((a, b) => at(b) - at(a));
     const marks: ExternalMark[] = [];
     for (const e of list)
       if (!marks.some((m) => m.sourceKey === e.sourceKey))
         marks.push({ sourceKey: e.sourceKey, label: e.label, status: e.item.status, detail: e.item.detail });
-    const tip = list.map((e) => `${e.label}: ${e.item.status} · ${e.item.title}${e.item.detail ? ` (${e.item.detail})` : ''}`).join('\n');
-    out.set(node, { marks, tip, session: list.find((e) => e.item.session)?.item.session ?? null });
+    // Each item is made safe on its own, so a line break inside a feed's text cannot start a line.
+    const tip = list
+      .map((e) => displayText(`${e.label}: ${e.item.status} · ${e.item.title}${e.item.detail ? ` (${e.item.detail})` : ''}`))
+      .join('\n');
+    const linked = list.find((e) => e.item.session && listed(e.item.session));
+    out.set(node, { marks, tip, session: linked?.item.session ?? null });
   }
   return out;
 }
 
 /** Whether `folder` is one of the operator's added workspaces. */
-export const isWorkspace = (folder: string | undefined, workspaces: readonly { path: string }[]): boolean =>
-  !!folder && workspaces.some((w) => projectKey(w.path) === projectKey(folder));
+export const isWorkspace = (folder: string | undefined, workspaces: readonly { path: string; hidden?: boolean }[]): boolean =>
+  !!folder && workspaces.some((w) => !w.hidden && projectKey(w.path) === projectKey(folder));
 
 /** Whether a linked session is one the app lists and is itself waiting. */
 export const linkWaiting =

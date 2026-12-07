@@ -118,8 +118,8 @@
       Add source…
     </button>
   </div>
-  {#if external.error}
-    <p class="error" role="alert" data-testid="external-error">{displayText(external.error)}</p>
+  {#if external.error || external.readError}
+    <p class="error" role="alert" data-testid="external-error">{displayText((external.error ?? external.readError)!)}</p>
   {/if}
 </section>
 

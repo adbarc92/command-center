@@ -148,8 +148,11 @@ pub struct FeedRead {
 // ── the feed's rules ─────────────────────────────────────────────────────────
 
 fn plain(value: Option<&Value>, max: usize) -> Option<String> {
-    let text = value?.as_str()?.trim();
-    let ok = !text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control);
+    let raw = value?.as_str()?;
+    // Line and paragraph separators break a line as a newline does.
+    let unseen = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let text = raw.trim();
+    let ok = !text.is_empty() && text.chars().count() <= max && !raw.chars().any(unseen);
     ok.then(|| text.to_owned())
 }
 
@@ -240,7 +243,11 @@ fn item_of(value: &Value) -> Option<FeedItem> {
 /// item (or, at the top, the feed), optional ones are dropped, unknown fields are ignored.
 pub fn parse_feed(bytes: &[u8]) -> Result<Feed, Problem> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let root: Value = serde_json::from_slice(bytes).map_err(|_| Problem::NotAFeed)?;
+    // Not `Value`'s own `Deserialize`: with the `raw_value` feature Tauri turns on, that parses a
+    // `RawValue` string as more JSON with a fresh recursion limit (see `sessions::Content`).
+    let root = serde_json::from_slice::<crate::sessions::Content>(bytes)
+        .map_err(|_| Problem::NotAFeed)?
+        .0;
     let o = root.as_object().ok_or(Problem::NotAFeed)?;
     if o.get("contract").and_then(Value::as_str) != Some(CONTRACT) {
         return Err(Problem::NotAFeed);
@@ -333,9 +340,11 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
 #[cfg(unix)]
 fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    // Non-blocking, so a FIFO put in its place cannot hold the open (and the lock) forever; it is
+    // then refused as not a file.
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
 }
 
@@ -356,7 +365,9 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-/// Where the open file really is, by its handle: on this computer, not on a share.
+/// Where the open file really is, by its handle: on this computer, not on a share. Elsewhere a
+/// network mount looks like any folder, so there is nothing to check by path; the walk and the
+/// no-follow open are what hold.
 #[cfg(windows)]
 fn opened_here(file: &std::fs::File) -> bool {
     use std::os::windows::io::AsRawHandle;
@@ -411,7 +422,10 @@ pub fn save_entries(dir: &Path, sources: &[SourceEntry]) -> Result<(), String> {
     let path = dir.join(FILE_NAME);
     let extra = std::fs::read(&path)
         .ok()
-        .and_then(|b| serde_json::from_slice::<SourcesFile>(&b).ok())
+        .and_then(|b| {
+            let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b);
+            serde_json::from_slice::<SourcesFile>(b).ok()
+        })
         .map(|f| f.extra)
         .unwrap_or_default();
     let file = SourcesFile {
@@ -841,6 +855,36 @@ mod tests {
         })]))
         .unwrap();
         assert_eq!(f.items.len(), 1);
+    }
+
+    #[test]
+    fn json_inside_a_string_is_never_parsed() {
+        // `Value`'s own `Deserialize`, with the `raw_value` feature Tauri turns on, would read the
+        // string as JSON again, with a fresh recursion limit: deep nesting there could overflow
+        // the stack. Here it stays a string, so this is not a feed.
+        let inner = serde_json::to_string(&feed(vec![item()])).unwrap();
+        let smuggled = format!(
+            r#"{{"$serde_json::private::RawValue":{}}}"#,
+            serde_json::to_string(&inner).unwrap()
+        );
+        assert_eq!(parse_feed(smuggled.as_bytes()), Err(Problem::NotAFeed));
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        let deep = format!(
+            r#"{{"$serde_json::private::RawValue":{}}}"#,
+            serde_json::to_string(&deep).unwrap()
+        );
+        assert_eq!(parse_feed(deep.as_bytes()), Err(Problem::NotAFeed));
+    }
+
+    #[test]
+    fn line_breaks_at_the_ends_are_refused_not_trimmed() {
+        for bad in ["\ntitle", "title\n", "a\u{2028}b"] {
+            let f = parse(&feed(vec![with(|o| {
+                drop(o.insert("title".into(), json!(bad)))
+            })]))
+            .unwrap();
+            assert_eq!(f.skipped, 1, "{bad:?}");
+        }
     }
 
     #[test]

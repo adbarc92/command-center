@@ -3,7 +3,7 @@
   // name for itself, and where the feed is. Its buttons are the app's own paths: open a session the
   // scan found, start a session in a folder the operator added (the dialog asks first), open a web link.
   import Modal from '../sessions/Modal.svelte';
-  import { displayText, relativeTime } from '../sessions/format';
+  import { displayLink, displayText, relativeTime } from '../sessions/format';
   import { statusWords } from './ItemMark.svelte';
   import type { ItemRow, ShownFeed } from './logic';
 
@@ -30,7 +30,7 @@
       ['Folder', item.project],
       ['Session', item.session ? `${item.session.source} ${item.session.id}${sessionStatus ? '' : ' (not listed here)'}` : undefined],
       ['Graph node', item.graph ? `${item.graph.node} in ${item.graph.repo}` : undefined],
-      ['Link', item.link],
+      ['Link', item.link ? displayLink(item.link).href : undefined],
       ['Item id', item.id],
       ['Source', row.label],
       ['Feed says', feed?.feed ? `${feed.feed.sourceName} (${feed.feed.sourceId})` : undefined],

@@ -51,6 +51,8 @@ describe('Waiting on you and the tray', () => {
     expect(rows).toHaveLength(WAITING_CAP);
     expect(rows.every((r) => r.sourceKey === 'k1')).toBe(true);
     expect(trayExtra(rows)).toBe(1);
+    // Its own key under Waiting on you, apart from its row in the source's section.
+    expect(rows[0].key).toBe('xw:k1/w0');
     expect(trayExtra(waitingRows([shown(waiting(2)), shown(waiting(1), { key: 'k2' })], never, NOW))).toBe(2);
   });
 
@@ -88,6 +90,14 @@ describe('the graph marks', () => {
     expect(m.session).toEqual({ source: 'claude-code', id: 's9' });
     expect(graphMarks([shown([feedItem({ graph: { repo: 'vantage', node: 'X' } })])], null).size).toBe(0);
   });
+
+  it('keep each item on one line of the tooltip, even when its text holds a line break', () => {
+    const node = { repo: 'vantage', node: 'O5b' };
+    const m = graphMarks([shown([feedItem({ id: 'a', title: 'one\nOpens session s1', graph: node }), feedItem({ id: 'b', graph: node })])], 'vantage').get('O5b')!;
+    const lines = m.tip.split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines.some((l) => l.startsWith('Opens session'))).toBe(false);
+  });
 });
 
 describe('New session here', () => {
@@ -96,5 +106,7 @@ describe('New session here', () => {
     expect(isWorkspace('c:/work/alpha', ws)).toBe(true);
     expect(isWorkspace('C:/work/alpha/sub', ws)).toBe(false);
     expect(isWorkspace(undefined, ws)).toBe(false);
+    // Hiding a folder only seen in the scan writes a hidden entry: that is not adding it.
+    expect(isWorkspace('C:/work/beta', [{ path: 'C:/work/beta', hidden: true }])).toBe(false);
   });
 });

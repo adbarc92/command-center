@@ -58,7 +58,7 @@
     if (on?.length) lines.push(`Needs ${on.join(', ')}`);
     if (n.doneWhen) lines.push(`Done when: ${n.doneWhen}`);
     const outside = external(n.id);
-    if (outside) lines.push(displayText(outside.tip));
+    if (outside) lines.push(outside.tip); // each of its lines is already safe (graphMarks)
     if (opens(n)) lines.push(`Opens session ${displayText(sessionOf(n)!)}`);
     return lines.join('\n');
   };

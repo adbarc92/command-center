@@ -63,6 +63,19 @@ describe('External sources in the explorer', () => {
     expect(workbench.newSession).toEqual({ folder: 'C:/work/alpha' });
   });
 
+  it('show a link whose host only looks like another one in punycode, in the details and on the row', async () => {
+    await mountView(world());
+    // The "і" is Cyrillic: the host only looks like github.com.
+    externalSources.feeds = [shown([feedItem({ id: 'h', title: 'Look-alike', link: 'https://gіthub.com/acme/pr/1' })])];
+    await settle();
+    const row = itemRows()[0];
+    expect(row.querySelector('[title^="Open "]')?.getAttribute('title')).toBe('Open https://xn--gthub-n2e.com/acme/pr/1');
+    await fireEvent.click(row.querySelector('button.main')!);
+    const details = await screen.findByTestId('external-details');
+    expect(details.textContent).toMatch('https://xn--gthub-n2e.com/acme/pr/1');
+    expect(details.textContent).not.toMatch('gіthub');
+  });
+
   it('offer no New session here for a folder only the feed names', async () => {
     await mountView(world());
     fixture();

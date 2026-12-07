@@ -71,7 +71,7 @@ with an item goes only through what Vantage already does:
 | `items[].detail` | no | plain text, ≤ 200 | the row's second line |
 | `items[].project` | no | an absolute folder on this computer | groups rows; **New session here…** if the operator added that folder. Ignored when it names another computer |
 | `items[].session` | no | `{ source, id }`: `source` as `source.id`, `id` as `items[].id` | **Open session**, and that session's own status beside the item's |
-| `items[].graph` | no | `{ repo, node }`; `repo` is the graph file's own top-level `repo` | a mark beside that node's own state in the graph pane |
+| `items[].graph` | no | `{ repo, node }`; `repo` is the graph file's own top-level `repo` (plain text, ≤ 128), `node` as `items[].id` | a mark beside that node's own state in the graph pane |
 | `items[].link` | no | http or https, ≤ 2048, no spaces | **Open link** |
 
 **Plain text** means one line, no control characters (no line breaks or tabs), never Markdown or HTML; nothing

@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { displayText } from '../sessions/format';
   import { ITEM_STATUSES, type KnownStatus } from './types';
 
   export const STATUS_WORDS: Record<KnownStatus, string> = {
@@ -35,7 +36,7 @@
   );
 </script>
 
-<span class="item-mark" data-status={known(status) ? status : 'other'} title={statusWords(status)}>
+<span class="item-mark" data-status={known(status) ? status : 'other'} title={displayText(statusWords(status))}>
   <Icon {size} aria-hidden="true" />
 </span>
 

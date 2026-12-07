@@ -6,7 +6,7 @@
   import SquareArrowOutUpRight from '@lucide/svelte/icons/square-arrow-out-up-right';
   import ExplorerActions, { type RowAction } from '../sessions/ExplorerActions.svelte';
   import type { ExplorerNav } from '../sessions/explorer-nav.svelte';
-  import { displayText, relativeTime } from '../sessions/format';
+  import { displayLink, displayText, relativeTime } from '../sessions/format';
   import ItemMark, { statusWords } from './ItemMark.svelte';
   import type { ItemRow } from './logic';
 
@@ -18,21 +18,19 @@
     marked?: boolean;
     /** The linked session's status, when the app lists it. */
     sessionStatus?: string | null;
-    /** The folder's name, as the sidebar says it. */
-    place?: string;
     onopen: (row: ItemRow) => void;
     onsession?: (row: ItemRow) => void;
     onlink?: (row: ItemRow) => void;
   }
-  let { row, nav, nowMs, marked = false, sessionStatus = null, place, onopen, onsession, onlink }: Props = $props();
+  let { row, nav, nowMs, marked = false, sessionStatus = null, onopen, onsession, onlink }: Props = $props();
 
   const item = $derived(row.item);
   const age = $derived(row.ahead ? 'time ahead' : relativeTime(item.updatedMs, nowMs));
   const actions = $derived.by(() => {
     const out: RowAction[] = [];
     if (sessionStatus !== null && onsession)
-      out.push({ label: `Open session: ${item.title}`, title: 'Open the linked session', icon: SquareArrowOutUpRight, onclick: () => onsession(row) });
-    if (item.link && onlink) out.push({ label: `Open link: ${item.title}`, title: `Open ${displayText(item.link)}`, icon: ExternalLink, onclick: () => onlink(row) });
+      out.push({ label: `Open session: ${displayText(item.title)}`, title: 'Open the linked session', icon: SquareArrowOutUpRight, onclick: () => onsession(row) });
+    if (item.link && onlink) out.push({ label: `Open link: ${displayText(item.title)}`, title: `Open ${displayLink(item.link).href}`, icon: ExternalLink, onclick: () => onlink(row) });
     return out;
   });
   const tip = $derived(
@@ -53,7 +51,7 @@
       <span class="ui-truncate title" dir="auto">{displayText(item.title)}</span>
       <span class="second">
         {#if marked}<span class="ui-truncate source">{displayText(row.label)}</span>{/if}
-        <span class="ui-truncate detail" dir="auto">{displayText(item.detail ?? place ?? statusWords(item.status))}</span>
+        <span class="ui-truncate detail" dir="auto">{displayText(item.detail ?? statusWords(item.status))}</span>
         {#if sessionStatus}<span class="session" data-testid="external-session-status">session {sessionStatus}</span>{/if}
         <span class="age">{age}</span>
       </span>

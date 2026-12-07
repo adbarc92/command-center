@@ -155,9 +155,8 @@
   }
   /** The external sources' marks on the graph shown (O5); a linked session only if the scan lists it from that source. */
   const graphExternal = $derived.by(() => {
-    const marks = graphMarks(store?.prefs.externalSources ? externalSources.feeds : [], graphView.graph?.repo);
-    for (const m of marks.values()) if (m.session && store?.byId.get(m.session.id)?.source !== m.session.source) m.session = null;
-    return marks;
+    const listed = (link: { source: string; id: string }) => store?.byId.get(link.id)?.source === link.source;
+    return graphMarks(store?.prefs.externalSources ? externalSources.feeds : [], graphView.graph?.repo, Date.now(), listed);
   });
   /** Before the first scan the store takes any id for a session; so nothing opens until then. */
   function canOpenNodeSession(sessionId: string): boolean {

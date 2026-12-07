@@ -71,6 +71,21 @@ describe('ExternalSources', () => {
     expect(store.feeds).toEqual([]);
   });
 
+  it('keeps a failed command’s error, and keeps the last good items only through a rewrite', async () => {
+    const { store, fake } = make();
+    store.running = true;
+    await store.loadEntries();
+    fake.api.set = async () => Promise.reject(new Error('disk full'));
+    await store.set('k1', { label: 'New' });
+    expect(store.error).toMatch('disk full');
+    await store.refresh();
+    expect(store.feeds[0].feed).not.toBeNull();
+    const read = fake.api.read;
+    fake.api.read = async () => (await read()).map((r) => ({ ...r, feed: null, problem: 'newerVersion' as const }));
+    await store.refresh();
+    expect(store.feeds[0].feed).toBeNull();
+  });
+
   it('drops a read that a change overtook', async () => {
     const { store, fake } = make();
     store.running = true;

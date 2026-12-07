@@ -33,6 +33,8 @@ export class ExternalSources {
   readAtMs = $state(0);
   /** Why the last command failed; null when it did not. */
   error = $state<string | null>(null);
+  /** Why the last read of the feeds failed; null when it did not. */
+  readError = $state<string | null>(null);
   running = $state(false);
 
   constructor(api?: ExternalApi | (() => ExternalApi), options: ExternalOptions = {}) {
@@ -79,8 +81,9 @@ export class ExternalSources {
     let reads: FeedRead[];
     try {
       reads = await this.api.read();
+      this.readError = null;
     } catch (e) {
-      this.error = errorText(e);
+      this.readError = errorText(e);
       return;
     }
     if (generation !== this.#generation || !this.running) return;
@@ -93,6 +96,8 @@ export class ExternalSources {
     for (const key of [...this.#good.keys()]) if (!keys.has(key)) this.#good.delete(key);
     this.feeds = reads.map((r) => {
       if (r.feed) this.#good.set(r.key, { feed: r.feed, atMs: now });
+      // A rewrite in progress looks like these; a newer version or a feed that leads away shows nothing.
+      if (r.problem === 'newerVersion' || r.problem === 'away') this.#good.delete(r.key);
       const good = this.#good.get(r.key);
       const feed = r.feed ?? (good && now - good.atMs <= KEEP_MS ? good.feed : null);
       return { key: r.key, label: r.label, path: r.path, attention: r.attention, feed, problem: r.problem };
@@ -118,24 +123,26 @@ export class ExternalSources {
     if (change.enabled === false) this.#drop(key);
     else if (change.label !== undefined || change.attention !== undefined)
       this.feeds = this.feeds.map((f) => (f.key === key ? { ...f, label: change.label ?? f.label, attention: change.attention ?? f.attention } : f));
+    let failed: string | null = null;
     try {
       await this.api.set(key, change);
-      this.error = null;
     } catch (e) {
-      this.error = errorText(e);
+      failed = errorText(e);
     }
     await this.#changed();
+    this.error = failed;
   }
 
   async remove(key: string): Promise<void> {
     this.#drop(key);
+    let failed: string | null = null;
     try {
       await this.api.remove(key);
-      this.error = null;
     } catch (e) {
-      this.error = errorText(e);
+      failed = errorText(e);
     }
     await this.#changed();
+    this.error = failed;
   }
 
   #drop(key: string): void {

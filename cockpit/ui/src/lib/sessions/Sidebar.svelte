@@ -83,6 +83,17 @@
     words.length ? [] : waitingRows(extFeeds, linkWaiting(store.byId, store.sections.waiting), extNow),
   );
   let extDetails = $state.raw<ItemRow | null>(null);
+  /** The item the details show, as its feed says now; null once its source is off or it is gone. */
+  const extShown = $derived.by((): ItemRow | null => {
+    const at = extDetails;
+    if (!at) return null;
+    const feed = extFeeds.find((f) => f.key === at.sourceKey);
+    const item = feed?.feed?.items.find((i) => i.id === at.item.id);
+    return feed && item ? { ...at, item, label: feed.label } : null;
+  });
+  $effect(() => {
+    if (extDetails && !extShown) extDetails = null;
+  });
   /** A linked session's status, when the app's own scan lists it; null when it does not. */
   function extSessionStatus(row: ItemRow): string | null {
     const link = row.item.session;
@@ -98,7 +109,7 @@
   }
   /** Closes the details, then acts on the item they showed. */
   function extFromDetails(act: (row: ItemRow) => void) {
-    const row = extDetails;
+    const row = extShown;
     extDetails = null;
     if (row) act(row);
   }
@@ -155,7 +166,7 @@
   const keys: string[] = $derived([...liveRowKeys, ...resumeKeys(resume), ...sectionKeys(extSections), FOLDERS_KEY, ...(foldersOpen ? folderKeys(blocks) : [])]);
   const folders = $derived(tree.projects.length + tree.olderCount);
   const found = $derived(
-    (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0) + (words.length ? archived.sessions.length : 0),
+    (resume?.count ?? 0) + live.reduce((n, s) => n + s.count, 0) + extSections.reduce((n, s) => n + s.count, 0) + tree.projects.reduce((n, p) => n + p.count, 0) + (words.length ? archived.sessions.length : 0),
   );
   const nothing = $derived(live.length === 0 && extSections.length === 0 && tree.projects.length === 0 && archived.sessions.length === 0);
 
@@ -361,8 +372,8 @@
   <span class="ui-sr" aria-live="polite">{tree.filtering && !nothing ? countOf(found, 'match', 'matches') : ''}</span>
 </aside>
 
-{#if extDetails}
-  {@const row = extDetails}
+{#if extShown}
+  {@const row = extShown}
   <ExternalDetails
     {row}
     feed={extFeeds.find((f) => f.key === row.sourceKey)}
