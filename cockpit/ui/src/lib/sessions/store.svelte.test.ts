@@ -266,6 +266,21 @@ describe('the shared clock', () => {
     expect(clock.timerCount).toBe(2);
   });
 
+  it('stops while the window is in the tray or minimised, which the page is not told of', async () => {
+    const { store, api, clock } = setup();
+    await store.start();
+    api.showWindow(false);
+    clock.advance(900);
+    expect(store.now).toBe(T0);
+    expect(clock.timerCount).toBe(1);
+    expect(store.windowShown).toBe(false);
+
+    api.showWindow(true);
+    expect(store.now).toBe(T0 + 900);
+    expect(clock.timerCount).toBe(2);
+    expect(store.windowShown).toBe(true);
+  });
+
   it('still moves with each poll while in the background, so the status bar stays roughly right', async () => {
     const { store, clock } = setup();
     await store.start();

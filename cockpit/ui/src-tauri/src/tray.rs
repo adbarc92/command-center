@@ -17,6 +17,9 @@
 //! The icon's tooltip and its menu also say how many sessions are waiting for the operator. The
 //! page works that out (`tray_set_waiting`); this only shows it. Choosing that item brings the
 //! window back and tells the page (`WAITING_EVENT`), which goes to a session that waits.
+//!
+//! The page is also told whether the window is shown (`SHOWN_EVENT`, `window_is_shown`). Hiding or
+//! minimising the window does not tell WebView2: `document.hidden` stays `false` in the tray.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,6 +39,8 @@ const WAITING_ID: &str = "tray-waiting";
 const QUIT_ID: &str = "tray-quit";
 /// Sent to the page when the tray's "waiting for you" is chosen. See `alert-port.ts`.
 const WAITING_EVENT: &str = "tray-waiting";
+/// Sent to the page, with whether the main window is shown, whenever that may have changed. See `api.ts`.
+const SHOWN_EVENT: &str = "window-shown";
 const APP_NAME: &str = "Vantage";
 /// Whether a tray icon that `show_tray` has shown without an error can be seen. On Linux that takes
 /// an app-indicator host, which many desktops do not run, and nothing reports that there is none.
@@ -113,6 +118,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         }
         return;
     }
+    if may_change_what_is_shown(event) {
+        tell_page(app);
+    }
     let api = match event {
         WindowEvent::CloseRequested { api, .. } => api,
         WindowEvent::Destroyed if recovery::is_replacing(app) => return app.exit(0),
@@ -121,6 +129,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let live = live_sessions(app);
     let hide = || {
         let _ = window.hide();
+        tell_page(app);
     };
     let show_tray = || {
         show_tray(app, live).inspect_err(|e| {
@@ -251,6 +260,7 @@ fn ask_to_quit(window: &Window, live: usize) {
                 answered.exit(0);
             } else if let Some(window) = main_window(&answered) {
                 let _ = window.minimize();
+                tell_page(&answered);
             }
         });
 }
@@ -384,6 +394,35 @@ pub fn show_main_window(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_visible(false);
     }
+    tell_page(app);
+}
+
+/// Whether the operator can see the window: neither hidden nor minimised.
+fn is_shown(visible: bool, minimized: bool) -> bool {
+    visible && !minimized
+}
+
+/// Minimising and restoring the window resize it; the operator's own hiding and showing moves the
+/// focus. What the app does itself tells the page where it does it.
+fn may_change_what_is_shown(event: &WindowEvent) -> bool {
+    matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_))
+}
+
+/// Whether the main window is shown. Taken to be, where that cannot be told.
+#[tauri::command]
+pub fn window_is_shown(app: AppHandle) -> bool {
+    main_window(&app).map_or(true, |window| {
+        is_shown(
+            window.is_visible().unwrap_or(true),
+            window.is_minimized().unwrap_or(false),
+        )
+    })
+}
+
+/// Tell the page whether the main window is shown.
+fn tell_page(app: &AppHandle) {
+    let shown = window_is_shown(app.clone());
+    let _ = app.emit_to(recovery::page(app), SHOWN_EVENT, shown);
 }
 
 /// Bring the Quit label, the waiting item and the tooltip up to date. Called whenever a session
@@ -414,6 +453,24 @@ pub fn refresh(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_is_shown_only_when_neither_hidden_nor_minimised() {
+        assert!(is_shown(true, false));
+        assert!(!is_shown(false, false));
+        assert!(!is_shown(true, true));
+        assert!(!is_shown(false, true));
+    }
+
+    #[test]
+    fn minimising_restoring_and_the_focus_may_change_what_is_shown() {
+        let resized = WindowEvent::Resized(tauri::PhysicalSize::new(0, 0));
+        assert!(may_change_what_is_shown(&resized));
+        assert!(may_change_what_is_shown(&WindowEvent::Focused(false)));
+        assert!(may_change_what_is_shown(&WindowEvent::Focused(true)));
+        let moved = WindowEvent::Moved(tauri::PhysicalPosition::new(0, 0));
+        assert!(!may_change_what_is_shown(&moved));
+    }
 
     #[test]
     fn the_quit_label_says_how_many_sessions_it_ends() {

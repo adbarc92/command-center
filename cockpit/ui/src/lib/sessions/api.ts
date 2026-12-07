@@ -80,6 +80,13 @@ export interface SessionsApi {
   chatsList(): Promise<ChatListing[]>;
   /** Subscribes to `chat://event` for every chat. Returns the unsubscribe function. */
   onChatEvent(handler: (envelope: ChatEnvelope) => void): () => void;
+  /**
+   * Calls back with whether the app window is shown: once, and on `window-shown` whenever it is
+   * hidden to the tray, shown, minimised or restored. WebView2 is not told of those, so
+   * `document.hidden` stays false. Without this the window is taken to be shown. Returns the
+   * unsubscribe function.
+   */
+  onWindowShown?(handler: (shown: boolean) => void): () => void;
   /** Resolves once the subscriptions made so far are live, so no event is missed after it. */
   ready(): Promise<void>;
 }
@@ -135,6 +142,25 @@ export function createTauriApi(): SessionsApi {
     chatAttach: (channelId) => invoke<ChatSnapshot>('chat_attach', { channelId }),
     chatsList: () => invoke<ChatListing[]>('chats_list'),
     onChatEvent: (handler) => subscribe<ChatEnvelope>('chat://event', handler),
+    onWindowShown: (handler) => {
+      let heard = false;
+      let off = false;
+      const stop = subscribe<boolean>('window-shown', (shown) => {
+        heard = true;
+        handler(shown);
+      });
+      // Asked once the event is listened to, so no change falls between the answer and the event.
+      void pending[pending.length - 1]
+        .then(() => invoke<boolean>('window_is_shown'))
+        .then((shown) => {
+          if (!heard && !off) handler(shown);
+        })
+        .catch(() => undefined);
+      return () => {
+        off = true;
+        stop();
+      };
+    },
     ready: async () => {
       await Promise.all(pending);
     },

@@ -776,7 +776,7 @@
   const inFront = $derived(store.tabGroups.some((group) => group.selected?.key === key));
 
   function isVisible(): boolean {
-    if (document.hidden) return false;
+    if (!store.windowShown) return false;
     return root?.checkVisibility?.({ visibilityProperty: true }) ?? true;
   }
   /** The operator has it before them. */
