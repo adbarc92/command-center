@@ -27,7 +27,7 @@ fn main() {
     };
     let node = find_node().expect("node is not on PATH");
     let (helper, events) =
-        AgentHost::spawn(&helper_dir(), &node, log.as_ref()).expect("spawn the helper");
+        AgentHost::spawn(&helper_dir(None), &node, log.as_ref()).expect("spawn the helper");
     println!(
         "probe pid {} helper pid {}",
         std::process::id(),

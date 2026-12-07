@@ -307,6 +307,9 @@ fn copy_stderr(stderr: std::process::ChildStderr, mut log: Option<std::fs::File>
 /// The `agent-host` folder. A debug build uses the source tree's while it is built. Otherwise it
 /// is the one in `resource_dir`, where the installer puts it (`bundle.resources` in
 /// `tauri.conf.json`; beside the exe on Windows), or else the one beside the exe.
+///
+/// Never a `\\?\` path, which Tauri's resource folder is on Windows: the helper runs only when
+/// its script path matches its own module URL (`agent-host/src/main.ts`), which never has one.
 pub fn helper_dir(resource_dir: Option<&Path>) -> PathBuf {
     if cfg!(debug_assertions) {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -320,7 +323,7 @@ pub fn helper_dir(resource_dir: Option<&Path>) -> PathBuf {
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("agent-host")))
         .unwrap_or_else(|| PathBuf::from("agent-host"));
-    match resource_dir.map(|dir| dir.join("agent-host")) {
+    match resource_dir.map(|dir| crate::editor::simplify(dir.join("agent-host"))) {
         Some(bundled) if bundled.is_dir() || !beside.is_dir() => bundled,
         _ => beside,
     }
@@ -630,7 +633,9 @@ mod bundle_tests {
         let dir = std::env::temp_dir().join(format!("vantage-helper-dir-{}", std::process::id()));
         let bundled = dir.join("agent-host");
         std::fs::create_dir_all(&bundled).unwrap();
-        let found = helper_dir(Some(&dir));
+        // As Tauri gives it: canonical, so `\\?\C:\...` on Windows.
+        let found = helper_dir(Some(&dir.canonicalize().unwrap()));
+        let bundled = bundled.canonicalize().map(crate::editor::simplify).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         // A debug build prefers the source tree's helper when that one is built.
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
