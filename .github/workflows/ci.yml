@@ -211,7 +211,8 @@ jobs:
 
       # Unsigned build — no signing secrets are referenced in CI on purpose.
       # Signing happens in release.yml on tags. `tauri build` runs the frontend
-      # build (beforeBuildCommand: npm run build) and bundles per OS.
+      # build and stages the agent helper (beforeBuildCommand: npm run build &&
+      # npm run build:agent-host), then bundles per OS.
       - name: Build Tauri app (unsigned)
         run: npm run tauri build
 

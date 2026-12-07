@@ -637,14 +637,15 @@ mod bundle_tests {
         let found = helper_dir(Some(&dir.canonicalize().unwrap()));
         let bundled = bundled.canonicalize().map(crate::editor::simplify).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(!found.to_string_lossy().starts_with(r"\\?\"), "{found:?}");
         // A debug build prefers the source tree's helper when that one is built.
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("agent-host");
-        if !source.join("dist").join("main.js").is_file() {
-            assert_eq!(found, bundled);
-        } else {
+        if cfg!(debug_assertions) && source.join("dist").join("main.js").is_file() {
             assert_eq!(found, source);
+        } else {
+            assert_eq!(found, bundled);
         }
     }
 }

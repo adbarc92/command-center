@@ -19,7 +19,7 @@ for (const name of ['package.json', 'package-lock.json', 'tsconfig.json', 'src']
 const run = (cmd) => execSync(cmd, { cwd: stage, stdio: 'inherit' });
 // The SDK's own Claude Code binaries are optional dependencies, hundreds of MB each. The helper
 // never runs them: it runs the installed `claude` (src/claude-path.ts).
-run('npm ci --omit=optional --no-audit --no-fund');
+run('npm ci --include=dev --omit=optional --no-audit --no-fund');
 run('npx tsc -p .');
 // Then only what it runs: `npm prune --omit=dev` keeps the dev tools, so install afresh.
 for (const name of ['node_modules', 'src', 'tsconfig.json']) {
