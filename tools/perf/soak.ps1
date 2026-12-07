@@ -96,7 +96,7 @@ try {
     -RedirectStandardOutput (Join-Path $scratch 'monitor.out') -RedirectStandardError (Join-Path $scratch 'monitor.err')
   Say "monitor pid $($monitor.Id)"
 
-  node (Join-Path $here 'soak-drive.mjs') $Port $sessionsFile $Minutes $scratch 2>&1 | ForEach-Object { Say "drive: $_" }
+  node (Join-Path $here 'soak-drive.mjs') $Port $sessionsFile $Minutes $scratch ([Math]::Max(60, 2 * $SampleSec + 10)) 2>&1 | ForEach-Object { Say "drive: $_" }
   $driveCode = $LASTEXITCODE
   if ($driveCode -ne 0) { Say "INVALID the drive ended with exit $driveCode"; exit 2 }
   # One more sample after the window, so the streaming window's end is covered.

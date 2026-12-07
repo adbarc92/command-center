@@ -8,7 +8,7 @@
 // 2. Opens a chat on every session (`chat_open`, resume), reloads so the store adopts them, counts
 //    `chat://event`s page-side, and selects each tab once so its view mounts; the long session's tab
 //    is left in front.
-// 3. Idle window: 60 s. Streaming window: every 20 s one message to the next chat, round-robin,
+// 3. Idle window: [idleSec] (default 60 s). Streaming window: every 20 s one message to the next chat, round-robin,
 //    for <minutes>. Writes <outDir>/windows.json with both windows and the event counts.
 // Exit 2 when no `message` or `partial` chat event reached the page: the run measured nothing real.
 import { randomUUID } from 'node:crypto';
@@ -16,9 +16,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { connect } from './monitor-lib.mjs';
 
-const [port, sessionsFile, minutesArg, outDir] = process.argv.slice(2);
+const [port, sessionsFile, minutesArg, outDir, idleArg] = process.argv.slice(2);
 if (!port || !sessionsFile || !minutesArg || !outDir) {
-  console.error('usage: node tools/perf/soak-drive.mjs <port> <sessions.json> <minutes> <outDir>');
+  console.error('usage: node tools/perf/soak-drive.mjs <port> <sessions.json> <minutes> <outDir> [idleSec]');
   process.exit(2);
 }
 const minutes = Number(minutesArg);
@@ -104,7 +104,7 @@ try {
 
   // 3. Idle, then streaming.
   const idle = { start: new Date().toISOString() };
-  await sleep(60_000);
+  await sleep((Number(idleArg) || 60) * 1000);
   idle.end = new Date().toISOString();
   say('idle window done');
   const streaming = { start: new Date().toISOString() };
