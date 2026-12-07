@@ -33,6 +33,7 @@ pub const SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 /// The longest prompt a keyed terminal passes as its trailing argument.
 pub const PROMPT_MAX_CHARS: usize = 16_000;
 /// The Windows Credential Manager's limit on a generic credential's blob.
+#[cfg(windows)]
 const KEY_MAX_BYTES: usize = 2_560;
 
 /// Inherited variables that would outrank a profile's key or send it to another address, removed
@@ -1517,16 +1518,13 @@ mod tests {
             Some(CANARY)
         );
         assert_eq!(started.secrets.set.get(SCRUB), Some("1"));
-        let mut expect = vec![
+        // On Windows `anthropic_base_url` is the profile's own base URL in another case, and
+        // elsewhere another variable, which outranks nothing: removed in neither.
+        let expect = [
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_BEDROCK_BASE_URL",
             "CLAUDE_CODE_USE_BEDROCK",
         ];
-        // The profile sets the base URL itself, whatever its case on Windows.
-        if !cfg!(windows) {
-            expect.push("anthropic_base_url");
-            expect.sort();
-        }
         assert_eq!(started.secrets.remove, expect);
         assert!(!format!("{:?}", started.secrets).contains(CANARY));
 
