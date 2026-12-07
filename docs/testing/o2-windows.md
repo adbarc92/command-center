@@ -1,0 +1,107 @@
+# O2b on Windows: the checklist for the installed build
+
+- **Date:** 2026-12-06. **Build:** `main` at `160fe7e`, release build, NSIS installer. Roadmap §O1 and §O2.
+- **Status:** proposed. The steps condense the watched-run steps of [o2-watched-run.md](o2-watched-run.md)
+  for a person working alone on the installed build; the owner decides whether they are the right bar
+  (questions at the end).
+- **Time:** about 15 minutes, most of it waiting for the agent in steps 8 to 15.
+
+## Install and uninstall
+
+**Installer:** `E:\MajorProjects\INFRASTRUCTURE\vantage-wt\.cargo-target-o2c\release\bundle\nsis\Vantage_0.1.0_x64-setup.exe`
+(unsigned, built on this machine from PR #162, head 25c4215).
+
+It installs to `%LOCALAPPDATA%\Vantage` (exe `app.exe`), **replacing the Vantage 0.1.0 already installed
+there** (2026-12-03). It leaves `%LOCALAPPDATA%\Vantage-daily` alone, but it uses the real identifier
+(`com.command-center.fleet`), so **it reads and writes the daily copy's settings and data.**
+
+**Before step 1 (not timed):**
+
+- Quit **Vantage (daily)**: tray icon, Quit. Task Manager shows no `Vantage.exe`. Keep it quit until step 26:
+  while it runs, starting the installed build only brings the daily window forward.
+- In an ordinary terminal outside the app, start `claude` in any folder and leave it open, sending nothing
+  (for step 3).
+- Scratch folder for steps 6 to 22, ready: `%TEMP%\vantage-lanes\o2b-prep\o2-scratch` (git, one commit).
+
+**Uninstall (step 25):** Windows Settings, Apps, Installed apps, **Vantage**, `...`, Uninstall. **Leave
+"Delete the application data" unticked**: ticked, it deletes the daily copy's settings too. Then delete
+`%LOCALAPPDATA%\Vantage` if it is still there.
+
+## Steps
+
+**Pre-checked:** what an agent already saw on 2026-12-06 on a hidden desktop, running the same commit as a
+release build under the test identifier `com.vantage.chattest` (not installed; no tray, no notifications).
+**Person:** only you can check it. Fill in **Result**; if a step fails because an earlier one did, write
+Blocked.
+
+### A. Install, launch and look
+
+| # | Do | Expect | Pre-checked | Result | Notes |
+|---|---|---|---|---|---|
+| 1 | Run the installer. If it says "Vantage 0.1.0 is already installed", choose "Add/Reinstall components". If it says "Vantage is running", click Cancel: an agent's test copy (also `app.exe`) is open; retry in a minute. | It installs; the Start menu has **Vantage**. (An unknown-publisher warning may or may not show: the file was built here and carries no download mark.) | Person | ☐ Pass ☐ Fail | |
+| 2 | Start **Vantage** from the Start menu. | Within 10 s one window titled "Vantage" on the Sessions view: top bar, explorer, status bar, Settings gear. No banner containing "Could not". No console window. | Title, Sessions view, no "Could not": seen | ☐ Pass ☐ Fail | |
+| 3 | Look at the explorer for 5 s. | The count beside "Folders" is above 0; your pinned folders are at the top. The outside `claude` is under "Waiting on you", "Running" or "Idle", marked "in another window". Rows show `Nm left`, `M:SS left` or `cold … ago`. No "Can't read sessions". | All but your pinned folders and your outside `claude`: seen | ☐ Pass ☐ Fail | |
+| 4 | Click once on a past session under a folder. | A tab opens with its name in italics. The strip reads "Past session". Nothing new under "Running"; Task Manager shows no new `claude`. | Strip, no new row or process: seen. Italics: **not** seen (test profile) | ☐ Pass ☐ Fail | |
+| 5 | Open Settings (gear), choose another colour set; leave it chosen. | Settings lists launch profiles, Appearance, Notifications, Holding keys, Keyboard and "Changes are saved automatically.". The whole window recolours at once. | Seen | ☐ Pass ☐ Fail | |
+| 6 | Back on Sessions, press "Add folder" beside "Folders" and choose the scratch folder. | The Windows folder dialog opens. The scratch folder is pinned at the top of Folders with "No sessions here yet." | Person | ☐ Pass ☐ Fail | |
+
+### B. A live agent
+
+| # | Do | Expect | Pre-checked | Result | Notes |
+|---|---|---|---|---|---|
+| 7 | "New session", scratch folder, "Claude Code", Start. | A chat tab with "Nothing said yet" and the composer. The explorer lists it under "Idle" as "ready, nothing asked yet". Nothing is sent. | Seen | ☐ Pass ☐ Fail | |
+| 8 | Send: `Reply with the single word: ready` | Within 60 s "Working" turns into "Your turn" and the summary is "ready". The row shows a cache time; a minute later it is lower. | Seen: a chat reply on the hidden desktop, from the unpacked installer (#162 worker) | ☐ Pass ☐ Fail | |
+| 9 | Set the composer's "Permission mode" chip to "Ask". Send `Create a file named o2.txt containing the word hi`, then at once click another program's window and wait. | Within 60 s a Windows notification "o2-scratch is waiting for you" appears and Vantage's taskbar button flashes. (If Windows asks whether Vantage may notify, allow it and note that it asked.) | Person | ☐ Pass ☐ Fail | |
+| 10 | Click Vantage's taskbar button. | Flashing stops. An approval card is in the chat; the session is under "Waiting on you"; the status bar shows "Next:" with "1 of 1". `o2.txt` does not exist yet. | Person | ☐ Pass ☐ Fail | |
+| 11 | Click another tab, press Ctrl+Shift+J, type `y` and `1`. | The waiting session comes to the front; its card says "Keys are held. Pause, then press Enter, or click the card." `y` and `1` answer nothing: no file. | Person | ☐ Pass ☐ Fail | |
+| 12 | Press Ctrl+Shift+H. | The other session is back in front. | Person | ☐ Pass ☐ Fail | |
+| 13 | Press Ctrl+Shift+J, wait a second, approve on the card. | `o2.txt` holds `hi`; the state is "Your turn"; "Next:" is gone. | Person | ☐ Pass ☐ Fail | |
+| 14 | Press "End" in the strip and confirm. | The session is listed under the scratch folder as a past session. | Person | ☐ Pass ☐ Fail | |
+| 15 | Click that past session and send: `What word did you reply with first?` | It resumes the same session: no second row, earlier turns above, the reply is "ready". | Person | ☐ Pass ☐ Fail | |
+| 16 | "New session", scratch folder, "Terminal", Start. Type `echo O2` and Enter. | A terminal tab prints `O2`. | Seen | ☐ Pass ☐ Fail | |
+
+### C. Close, tray, quit, uninstall
+
+| # | Do | Expect | Pre-checked | Result | Notes |
+|---|---|---|---|---|---|
+| 17 | Close the window with its X. | The window hides; a Vantage icon is in the tray (maybe behind the ^). No question is asked. | Person | ☐ Pass ☐ Fail | |
+| 18 | Hover the tray icon, then right-click it. | Tooltip "Vantage — 1 live session". Menu: "Nothing waiting for you", "Show Vantage", "Quit (ends 1 live session)". | Person | ☐ Pass ☐ Fail | |
+| 19 | Click the tray icon. | The window is back; the terminal still shows `O2`. | Person | ☐ Pass ☐ Fail | |
+| 20 | Close the window again, then start **Vantage** from the Start menu. | The hidden window comes back. No second window; one tray icon. | Person (agent's try inconclusive, see below) | ☐ Pass ☐ Fail | |
+| 21 | Close the window; tray menu, "Quit (ends 1 live session)". | Within 10 s Task Manager shows no `app.exe`, nor a `pwsh`, `conhost`, `claude` or `node` it started. The outside `claude` is unaffected. | Person | ☐ Pass ☐ Fail | |
+| 22 | Start **Vantage** from the Start menu. | The scratch folder is still pinned, the step-5 colour set is kept, and the step-7 session is listed as a past session. | Person | ☐ Pass ☐ Fail | |
+| 23 | Scratch folder: "More actions", "Unpin folder", then "More actions", "Hide folder". In Settings choose your own colour set again. | The scratch folder is gone from Folders; the colours are your own. | Person | ☐ Pass ☐ Fail | |
+| 24 | With nothing live, close the window. | The app exits within 5 s: no tray icon, no `app.exe`. | Person | ☐ Pass ☐ Fail | |
+| 25 | Uninstall (top of this page), "Delete the application data" **unticked**. | Vantage leaves the Start menu and Installed apps. | Person | ☐ Pass ☐ Fail | |
+| 26 | Start **Vantage (daily)**. | It opens with your folders and colours unchanged. | Person | ☐ Pass ☐ Fail | |
+
+**O1 coverage.** One window, running sessions above folders: 2, 3. Cache status: 3, 8. Session status in and
+outside the app: 3, 8, 10. Folders persist: 6, 22. Hosted sessions, close hides to the tray, resume in one
+action: 15, 17 to 21. Local, no account: 2 (no sign-in asked). Launch profiles: 5, 7, 16. IDE-like
+interface, two views only: 2, 5. **Gaps listed in o2-watched-run.md:** a person seeing the window (all); tray
+icon and menu 17 to 19; folder picker 6; live agent, its state and cache changing, an approval 7 to 13;
+notification and flashing 9, 10; Next, Return and held keys 10 to 13; quitting with live sessions from the
+tray 21; installed build 1, 25.
+
+**Agent notes from the hidden-desktop run.** The test profile opened past sessions as ordinary tabs, so the
+italics of step 4 were not seen. A second start of the test build stayed running for 20 s on the hidden
+desktop instead of handing over to the first and exiting (the 2026-12-06 scripted run saw it exit on a debug
+build); this may be the hidden desktop, so step 20 is left to you.
+
+## Not repeated here
+
+Covered by the scripted run on `a3b82f8` ([o2-watched-run.md](o2-watched-run.md), phases 5 to 8) and not
+part of O1: the graph pane, Go to (Ctrl+K), Commands (Ctrl+Shift+P), History (Ctrl+Shift+Y), split groups.
+
+## Questions for the owner
+
+1. **Use the step-2 workaround?** Resolved: "Fix packaging first, then run" (owner, 2026-12-06). PR #162
+   fixes the packaging, so the workaround is dropped.
+2. **Install over the existing install?** Answered: "Yes, install over it" (owner). Step 1 replaces the
+   2026-12-03 install in `%LOCALAPPDATA%\Vantage`; neither it nor step 25 touches the daily copy's program
+   folder, but both share its settings.
+3. **Keep the installed build after the run?** Answered: "Uninstall, keep app data" (owner). Step 25
+   uninstalls with "Delete the application data" unticked.
+4. **What counts as passed?** Recommended, as in o2-watched-run.md: every step passes; a failure gets a defect
+   and a fix, then only the steps it touches are re-run against these criteria unchanged.
+5. **Spend.** Three short messages on your plan (steps 8, 9 and 15). Recommended: accept.
