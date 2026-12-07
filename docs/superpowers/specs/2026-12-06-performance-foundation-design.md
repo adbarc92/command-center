@@ -1,5 +1,6 @@
 # Performance foundation: measure the real app, fix the chat-view hot path, make speed a tested budget
 
+Status: proposed 2026-12-06 (step 1 approach chosen by Alex: measure the running daily copy).
 Decision: [0013](../../decisions/0013-performance-foundation-fix-in-place.md) (option A, decided by Alex 2026-12-06).
 
 ## Intent
@@ -71,6 +72,24 @@ Non-goals: the native rewrite (later); terminal rendering and the Rust backend (
   bytes per process. Budgets: idle under 5% of a core, streaming under 25%, slopes (not end points) of
   heap and private bytes under 50 MB per 10 minutes. `scripts/vantage-daily.ps1 build` runs it and
   refuses to promote a build that fails. CI on a Windows runner is a follow-up.
+
+## Code cited
+
+Chat views stay mounted while hidden: cockpit/ui/src/views/Sessions.svelte:699. Every fragment
+regroups the session: cockpit/ui/src/lib/sessions/Conversation.svelte:89-93. `live` is deep state
+and never trimmed: cockpit/ui/src/lib/sessions/chat.svelte.ts:35, with the quadratic add at
+cockpit/ui/src/lib/sessions/chat.svelte.ts:311-314. The page-side watcher:
+tools/perf/monitor.mjs:1.
+
+## Questions for the owner
+
+1. How to measure step 1: the running daily copy restarted with a DevTools port, or a test copy loaded
+   to match it? Recommend the running copy (most faithful). Answered 2026-12-06: "Let's do the running
+   copy".
+2. Should a failed soak run stop `vantage-daily.ps1 build` from promoting the build? Recommend yes:
+   that is what makes the budget bite; `-SkipSoak` for emergencies.
+3. How many hidden chat views stay mounted? Recommend the 3 most recently shown, so switching back is
+   instant and the rest cost nothing.
 
 ## Left to the builder
 
