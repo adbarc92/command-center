@@ -1,5 +1,6 @@
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 
+export type AdapterKind = 'claude' | 'acp';
 export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
 export type QueryMethod =
   | 'supportedCommands' | 'supportedModels' | 'supportedAgents' | 'getContextUsage'
@@ -13,6 +14,10 @@ export const QUERY_METHODS: readonly QueryMethod[] = [
 export type OpenCommand = {
   type: 'open'; channelId: string; sessionId: string; resume: boolean; cwd: string;
   permissionMode: PermissionMode; claudePath: string; env: Record<string, string>; model?: string;
+  /** Which agent protocol this channel speaks. Defaults to `'claude'`. */
+  adapter?: AdapterKind;
+  /** Arguments for adapters that spawn a CLI directly (e.g. `['acp', '--stdio']`). */
+  args?: string[];
 };
 
 /**

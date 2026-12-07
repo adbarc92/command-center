@@ -4,6 +4,7 @@
 
 import type { TranscriptEntry } from './types';
 
+export type AdapterKind = 'claude' | 'acp';
 export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
 export type ChatStatus = 'running' | 'idle' | 'waiting';
 /** How a message sent while the agent works reaches it: after the current step, or after the turn. */
@@ -95,6 +96,10 @@ export interface ChatSnapshot {
   pending: PendingRequest[];
   /** Sent from here and not read yet, in send order. */
   unread?: UnreadMessage[];
+  /** Current model chosen for the channel, if known. */
+  model?: string | null;
+  /** Which wire adapter runs this channel (`claude` by default). */
+  adapter?: AdapterKind;
 }
 
 /** One of `chats_list`. */
@@ -113,6 +118,8 @@ export interface ChatOpenRequest {
   cwd: string;
   profileId: string;
   permissionMode: PermissionMode;
+  /** Model override chosen before opening the channel. */
+  model?: string;
 }
 
 /** `stale`: answered already, or withdrawn; the answer went nowhere. */

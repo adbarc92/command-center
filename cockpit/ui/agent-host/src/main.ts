@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn as nodeSpawn } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -6,6 +6,8 @@ import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { AcpChannel } from './acp-channel.js';
+import type { AgentChannel } from './adapter.js';
 import { Channel } from './channel.js';
 import { resolveClaude } from './claude-path.js';
 import type { HostCommand, HostEvent } from './protocol.js';
@@ -17,6 +19,7 @@ export interface MainDeps {
   stdin?: Readable;
   stdout?: Writable;
   queryFn?: typeof query;
+  spawnFn?: typeof nodeSpawn;
   versions?: () => Promise<Versions>;
   /** How long shutdown waits for hung commands before exiting. */
   shutdownMs?: number;
@@ -60,6 +63,7 @@ export async function main(deps: MainDeps = {}): Promise<void> {
   // The daily-copy launcher's smoke check: proves the built helper and its SDK load.
   if (deps.argv?.includes('--version')) { stdout.write(readSdkVersion() + '\n'); return; }
   const queryFn = deps.queryFn ?? query;
+  const spawnFn = deps.spawnFn ?? nodeSpawn;
   const versions = deps.versions ?? defaultVersions;
   const shutdownMs = deps.shutdownMs ?? 2000;
 
@@ -68,7 +72,7 @@ export async function main(deps: MainDeps = {}): Promise<void> {
   console.log = console.info = console.debug = toErr;
 
   const emit = (e: HostEvent) => { stdout.write(JSON.stringify(e) + '\n'); };
-  const channels = new Map<string, Channel>();
+  const channels = new Map<string, AgentChannel>();
   let sawGo = false;
 
   const handle = async (cmd: HostCommand): Promise<void> => {
@@ -83,10 +87,13 @@ export async function main(deps: MainDeps = {}): Promise<void> {
     }
     if (cmd.type === 'open') {
       if (channels.has(cmd.channelId)) { emit({ type: 'error', channelId: cmd.channelId, message: 'channel already open' }); return; }
-      const ch = new Channel(cmd, (e) => {
+      const onEvent = (e: HostEvent) => {
         emit(e);
         if (e.type === 'closed') channels.delete(cmd.channelId);
-      }, queryFn);
+      };
+      const ch: AgentChannel = cmd.adapter === 'acp'
+        ? new AcpChannel(cmd, onEvent, spawnFn)
+        : new Channel(cmd, onEvent, queryFn, spawnFn);
       channels.set(cmd.channelId, ch);
       ch.start();
       return;

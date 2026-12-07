@@ -16,6 +16,7 @@
   import { fitsRow } from './groups';
   import GroupTabList from './GroupTabList.svelte';
   import { byPointer } from './guard';
+  import ProfileBadge from './ProfileBadge.svelte';
   import StateGlyph from './StateGlyph.svelte';
   import { STATUS_WORDS } from './status';
   import type { SessionsStore, TabGroupView, TabView } from './store.svelte';
@@ -323,6 +324,10 @@
           onclick={(e) => store.selectTab(tab.key, { pointer: byPointer(e) })}
         >
           {#if tab.kind === 'terminal'}<StateGlyph glyph="terminal" size={12} />{/if}
+          {#if tab.kind === 'session'}
+            {@const badge = store.badgeOf(tab.sessionId)}
+            {#if badge}<span class="tab-badge" aria-hidden="true"><ProfileBadge {badge} name={store.profileOf(tab.sessionId)?.label ?? ''} /></span>{/if}
+          {/if}
           <span class="ui-truncate" dir="auto">{tab.title}</span>
           {#if waiting}<span class="ui-sr">, waiting on you</span>{/if}
           {#if store.previewTab === tab.key}<span class="ui-sr">, preview</span>{/if}
@@ -518,6 +523,11 @@
   }
   .ui-tab .ui-badge {
     height: var(--sp-4);
+  }
+  .tab-badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
   }
   .strip-actions {
     flex: none;

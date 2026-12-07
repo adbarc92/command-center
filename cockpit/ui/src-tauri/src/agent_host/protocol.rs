@@ -5,6 +5,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Which agent runtime protocol a chat channel speaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AdapterKind {
+    #[default]
+    Claude,
+    Acp,
+}
+
+impl AdapterKind {
+    pub fn is_claude(&self) -> bool {
+        matches!(self, AdapterKind::Claude)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
@@ -56,6 +71,10 @@ pub enum HostCommand {
         env: crate::providers::RedactedEnv,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "AdapterKind::is_claude")]
+        adapter: AdapterKind,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
     },
     Send {
         channel_id: String,
@@ -205,6 +224,8 @@ mod tests {
             claude_path: "C:/claude.exe".into(),
             env: Default::default(),
             model: None,
+            adapter: AdapterKind::Claude,
+            args: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(open).unwrap(),

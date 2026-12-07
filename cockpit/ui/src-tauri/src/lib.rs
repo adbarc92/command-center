@@ -34,6 +34,7 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 //  - `recovery`: bringing the main window's page back after the web view's processes have died.
 mod agent_host;
 mod agents;
+mod antigravity;
 mod changes;
 mod config;
 // Opening a file named in a terminal or a conversation in the operator's editor.
@@ -173,6 +174,8 @@ pub fn run() {
             providers::provider_key_status,
             providers::provider_key_delete,
             providers::profile_keyed_set,
+            providers::providers_discover,
+            providers::provider_models,
             external::open_external,
             external_sources::external_sources_list,
             external_sources::external_source_add,

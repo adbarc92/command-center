@@ -283,9 +283,10 @@ pub struct SessionIndex {
 impl Default for SessionIndex {
     fn default() -> Self {
         Self {
-            sources: vec![Arc::new(ClaudeCodeSource::new(
-                default_claude_projects_dir(),
-            ))],
+            sources: vec![
+                Arc::new(ClaudeCodeSource::new(default_claude_projects_dir())),
+                Arc::new(crate::antigravity::AntigravitySource::default_local()),
+            ],
         }
     }
 }
@@ -301,14 +302,15 @@ impl SessionIndex {
         all
     }
 
-    /// The contract names no source, and today there is one. A second source will need the
-    /// commands to say which they mean.
-    fn only_source(&self) -> Result<&dyn SessionSource, String> {
+    /// Finds the configured source by id, defaulting to Claude Code when omitted for backward
+    /// compatibility with callers that do not pass `source`.
+    fn source_for(&self, source_id: Option<&str>) -> Result<&dyn SessionSource, String> {
+        let wanted = source_id.filter(|s| !s.is_empty()).unwrap_or(CLAUDE_CODE);
         self.sources
             .iter()
-            .find(|source| source.id() == CLAUDE_CODE)
+            .find(|source| source.id() == wanted)
             .map(Arc::as_ref)
-            .ok_or_else(|| "no session source is configured".to_string())
+            .ok_or_else(|| format!("unknown session source: {wanted}"))
     }
 }
 
@@ -353,51 +355,60 @@ pub async fn sessions_scan(
         .map_err(|e| format!("session scan failed: {e}"))
 }
 
-/// `session_transcript { storeKey, id, maxEntries? } -> TranscriptEntry[]`.
+/// `session_transcript { storeKey, id, maxEntries?, source? } -> TranscriptEntry[]`.
 #[tauri::command]
 pub async fn session_transcript(
     index: tauri::State<'_, Arc<SessionIndex>>,
     store_key: String,
     id: String,
     max_entries: Option<usize>,
+    source: Option<String>,
 ) -> Result<Vec<TranscriptEntry>, String> {
     let index = Arc::clone(index.inner());
     let max = max_entries.map(|max| max.clamp(1, MAX_TRANSCRIPT_ENTRIES));
     tauri::async_runtime::spawn_blocking(move || {
-        let source = index.only_source()?;
+        let src = index.source_for(source.as_deref())?;
         match max {
-            Some(max) => source.transcript(&store_key, &id, max),
-            None => source.last_turn(&store_key, &id),
+            Some(max) => src.transcript(&store_key, &id, max),
+            None => src.last_turn(&store_key, &id),
         }
     })
     .await
     .map_err(|e| format!("transcript read failed: {e}"))?
 }
 
-/// `session_agents { storeKey, id } -> SessionAgent[]`, newest activity first.
+/// `session_agents { storeKey, id, source? } -> SessionAgent[]`, newest activity first.
 #[tauri::command]
 pub async fn session_agents(
     index: tauri::State<'_, Arc<SessionIndex>>,
     store_key: String,
     id: String,
+    source: Option<String>,
 ) -> Result<Vec<SessionAgent>, String> {
     let index = Arc::clone(index.inner());
-    tauri::async_runtime::spawn_blocking(move || index.only_source()?.agents(&store_key, &id))
-        .await
-        .map_err(|e| format!("agents read failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        index.source_for(source.as_deref())?.agents(&store_key, &id)
+    })
+    .await
+    .map_err(|e| format!("agents read failed: {e}"))?
 }
 
-/// `session_metrics { storeKey, id } -> SessionMetrics`. Reads whole files, so only on request.
+/// `session_metrics { storeKey, id, source? } -> SessionMetrics`. Reads whole files, so only on request.
 #[tauri::command]
 pub async fn session_metrics(
     index: tauri::State<'_, Arc<SessionIndex>>,
     store_key: String,
     id: String,
+    source: Option<String>,
 ) -> Result<SessionMetrics, String> {
     let index = Arc::clone(index.inner());
-    tauri::async_runtime::spawn_blocking(move || index.only_source()?.metrics(&store_key, &id))
-        .await
-        .map_err(|e| format!("metrics read failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        index
+            .source_for(source.as_deref())?
+            .metrics(&store_key, &id)
+    })
+    .await
+    .map_err(|e| format!("metrics read failed: {e}"))?
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2126,21 +2137,33 @@ pub(crate) fn whole_id(id: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn tool_kind(name: &str) -> ToolKind {
+pub(crate) fn tool_kind(name: &str) -> ToolKind {
     match name {
-        "Bash" | "PowerShell" | "Monitor" => ToolKind::Command,
-        "Read" | "NotebookRead" => ToolKind::Read,
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ToolKind::Edit,
-        "Grep" | "Glob" | "LS" => ToolKind::Search,
-        "WebFetch" | "WebSearch" => ToolKind::Web,
-        "Agent" | "Task" => ToolKind::Agent,
-        "AskUserQuestion" => ToolKind::Question,
+        "Bash" | "PowerShell" | "Monitor" | "run_command" | "shell" | "execute" => {
+            ToolKind::Command
+        }
+        "Read" | "NotebookRead" | "read_file" | "view_file" | "view_file_outline"
+        | "view_code_item" => ToolKind::Read,
+        "Edit"
+        | "MultiEdit"
+        | "Write"
+        | "NotebookEdit"
+        | "edit_file"
+        | "write_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "write_to_file"
+        | "apply_patch" => ToolKind::Edit,
+        "Grep" | "Glob" | "LS" | "grep_search" | "find_by_name" | "list_dir" => ToolKind::Search,
+        "WebFetch" | "WebSearch" | "search_web" | "read_url_content" => ToolKind::Web,
+        "Agent" | "Task" | "invoke_subagent" => ToolKind::Agent,
+        "AskUserQuestion" | "ask_question" => ToolKind::Question,
         _ => ToolKind::Other,
     }
 }
 
 /// What a tool call is about, in one line: a file's name, the first line of a command, a pattern.
-fn tool_target(name: &str, tool: ToolKind, input: &Value) -> Option<String> {
+pub(crate) fn tool_target(name: &str, tool: ToolKind, input: &Value) -> Option<String> {
     let field = |key: &str| input.get(key).and_then(Value::as_str);
     let line = |text: &str| {
         let plain = |c: char| if c.is_control() { ' ' } else { c };
@@ -2154,15 +2177,36 @@ fn tool_target(name: &str, tool: ToolKind, input: &Value) -> Option<String> {
         name.and_then(line)
     };
     match tool {
-        ToolKind::Command => field("command").and_then(line),
+        ToolKind::Command => field("command")
+            .or(field("CommandLine"))
+            .or(field("cmd"))
+            .and_then(line),
         ToolKind::Read | ToolKind::Edit => field("file_path")
             .or(field("notebook_path"))
+            .or(field("Path"))
+            .or(field("TargetFile"))
+            .or(field("AbsolutePath"))
+            .or(field("path"))
             .and_then(file_name),
         ToolKind::Search => field("pattern")
+            .or(field("Query"))
+            .or(field("Pattern"))
             .and_then(line)
-            .or_else(|| field("path").and_then(file_name)),
-        ToolKind::Web => field("query").or(field("url")).and_then(line),
-        ToolKind::Agent => field("description").and_then(line),
+            .or_else(|| {
+                field("path")
+                    .or(field("SearchPath"))
+                    .or(field("DirectoryPath"))
+                    .and_then(file_name)
+            }),
+        ToolKind::Web => field("query")
+            .or(field("Query"))
+            .or(field("url"))
+            .or(field("Url"))
+            .and_then(line),
+        ToolKind::Agent => field("description")
+            .or(field("Role"))
+            .or(field("Prompt"))
+            .and_then(line),
         ToolKind::Question => {
             let first = input.get("questions")?.get(0)?;
             first.get("question")?.as_str().and_then(line)

@@ -4,6 +4,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 import type { SessionsApi } from './api';
 import type {
+  AdapterKind,
   ChatEnvelope,
   ChatEvent,
   ChatStatus,
@@ -55,11 +56,17 @@ export class ChatChannel {
    */
   unread = $state<UnreadMessage[]>([]);
   sessionId = $state('');
+  /** Which wire adapter runs this channel (`claude` or `acp`). */
+  adapter = $state<AdapterKind>('claude');
+  /** Most recently selected or reported model id. */
+  selectedModel = $state<string | null>(null);
   /** Its process has gone (idle, ended, crashed) since the last send; the next one resumes it. */
   closed = $state(false);
 
   readonly channelId: string;
   readonly #api: SessionsApi;
+  /** When this ACP channel became live, so disk polling suppresses duplicate live turns. */
+  #liveSinceMs: number | null = null;
   /** The texts sent from here, by uuid, until they are read. */
   readonly #sent = new Map<string, string>();
   /** How many turns had ended when each unread message was sent. */
@@ -79,10 +86,28 @@ export class ChatChannel {
   #floor = 0;
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
 
-  constructor(api: SessionsApi, sessionId: string, channelId: string) {
+  constructor(
+    api: SessionsApi,
+    sessionId: string,
+    channelId: string,
+    opts?: { adapter?: AdapterKind; model?: string | null },
+  ) {
     this.#api = api;
     this.sessionId = sessionId;
     this.channelId = channelId;
+    if (opts?.adapter) this.adapter = opts.adapter;
+    if (opts?.model) this.selectedModel = opts.model;
+    if (this.adapter === 'acp') this.#liveSinceMs = Date.now();
+  }
+
+  /** Timestamp when an ACP channel became live; null for Claude (which deduplicates by shared UUID). */
+  get liveSinceMs(): number | null {
+    return this.#liveSinceMs;
+  }
+
+  /** Active model for display in the picker (optimistic choice or last reported usage). */
+  get activeModel(): string | null {
+    return this.selectedModel ?? this.usage?.model ?? null;
   }
 
   /** Listen, then take the channel's snapshot, then whatever came after it. */
@@ -102,6 +127,11 @@ export class ChatChannel {
       this.status = snapshot.status;
       this.mode = snapshot.mode;
       this.pending = snapshot.pending;
+      if (snapshot.adapter) {
+        this.adapter = snapshot.adapter;
+        if (snapshot.adapter === 'acp' && this.#liveSinceMs === null) this.#liveSinceMs = Date.now();
+      }
+      if (snapshot.model) this.selectedModel = snapshot.model;
       for (const message of snapshot.unread ?? []) {
         this.#sent.set(message.uuid, message.text);
         if (!this.unread.some(({ uuid }) => uuid === message.uuid)) this.unread.push(message);
@@ -168,11 +198,18 @@ export class ChatChannel {
     return this.#api.chatSetMode(this.channelId, mode);
   }
 
-  setModel(model: string): Promise<void> {
+  async setModel(model: string): Promise<void> {
     // What the session says of its window from now on may be the next model's.
     this.#window = null;
     this.#askAnew();
-    return this.#api.chatSetModel(this.channelId, model);
+    const previous = this.selectedModel;
+    this.selectedModel = model;
+    try {
+      await this.#api.chatSetModel(this.channelId, model);
+    } catch (error) {
+      if (this.selectedModel === model) this.selectedModel = previous;
+      throw error;
+    }
   }
 
   query(method: QueryMethod, ...args: unknown[]): Promise<unknown> {
@@ -188,7 +225,7 @@ export class ChatChannel {
 
   /** The transcript, then what it does not hold yet. The transcript's version of an entry wins. */
   merge(transcript: TranscriptEntry[]): TranscriptEntry[] {
-    return mergeLive(transcript, this.live);
+    return mergeLive(transcript, this.live, { liveSinceMs: this.#liveSinceMs });
   }
 
   #stopListening(): void {
@@ -244,6 +281,7 @@ export class ChatChannel {
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
         const model = event.model ?? this.usage?.model ?? null;
+        if (model !== null) this.selectedModel = model;
         // An ask about another model is overtaken, even with none made in its place: its answer may be of either.
         if (this.#asking !== null && this.#asking !== model) {
           this.#asking = null;
@@ -388,17 +426,28 @@ export function runningTool(live: readonly TranscriptEntry[]): string | null {
 }
 
 /** The transcript, then those of `live` that it does not hold and has not left behind. */
-export function mergeLive(transcript: readonly TranscriptEntry[], live: readonly TranscriptEntry[]): TranscriptEntry[] {
-  const filed = new Set(transcript.map((entry) => entry.key).filter(Boolean));
+export function mergeLive(
+  transcript: readonly TranscriptEntry[],
+  live: readonly TranscriptEntry[],
+  opts?: { liveSinceMs?: number | null },
+): TranscriptEntry[] {
+  // ACP transcripts use sequential step indices rather than shared stream UUIDs; while live
+  // entries are streaming on the channel, suppress disk entries written at or after attach time.
+  const cutoff = opts?.liveSinceMs != null && live.length > 0 ? opts.liveSinceMs - 1000 : null;
+  const disk =
+    cutoff === null
+      ? transcript
+      : transcript.filter((entry) => entry === GAP || entry.timestampMs === null || entry.timestampMs < cutoff);
+  const filed = new Set(disk.map((entry) => entry.key).filter(Boolean));
   const batched = batchedKeys(
-    transcript,
+    disk,
     live.filter((entry) => (entry as KeyedEntry).pending),
   );
   // A read may hold only the end of the session. What is older than where it is unbroken from is
   // before what was read, or in a gap of it: it would come back at the end.
-  const from = transcript.slice(transcript.lastIndexOf(GAP) + 1).find((entry) => typeof entry.timestampMs === 'number')?.timestampMs;
+  const from = disk.slice(disk.lastIndexOf(GAP) + 1).find((entry) => typeof entry.timestampMs === 'number')?.timestampMs;
   const isBehind = ({ timestampMs }: TranscriptEntry) => from != null && timestampMs !== null && timestampMs < from;
-  return [...transcript, ...live.filter((entry) => !filed.has(entry.key) && !batched.has(entry.key!) && !isBehind(entry))];
+  return [...disk, ...live.filter((entry) => !filed.has(entry.key) && !batched.has(entry.key!) && !isBehind(entry))];
 }
 
 /** The text still arriving, as one entry of the agent's for each message of it. */

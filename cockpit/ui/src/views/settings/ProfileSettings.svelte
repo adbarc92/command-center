@@ -9,6 +9,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import { appConfig } from '../../lib/config.svelte';
+  import { antigravityProfileTemplate } from '../../lib/model-catalog';
   import { BADGE_SHAPES, badgeFor, badgeText, initials, type Badge } from '../../lib/sessions/badges';
   import ProfileBadge from '../../lib/sessions/ProfileBadge.svelte';
   import { addProfile, applyDraft, badgeTwin, draftOf, draftProblem, emptyDraft, joinArgs, removeProfile, type ProfileDraft } from '../../lib/shell/settings';
@@ -116,6 +117,23 @@
     problem = null;
     adding = true;
     void focus('profile-name');
+  }
+
+  function addAntigravityPreset(): void {
+    editingId = null;
+    confirmingDelete = null;
+    adding = false;
+    const preset = antigravityProfileTemplate();
+    let id = preset.id;
+    appConfig.update((d) => {
+      const existing = d.profiles.find((p) => p.id === preset.id || p.source === 'antigravity');
+      if (existing) {
+        id = existing.id;
+        return;
+      }
+      d.profiles.push(structuredClone(preset));
+    });
+    void focus('profile-edit', id);
   }
 
   function cancelAdd(): void {
@@ -265,7 +283,8 @@
     <select id="{prefix}-source" class="ui-select" data-testid="profile-source" bind:value={draft.source} onchange={oncommit}>
       <option value="">None</option>
       <option value="claude-code">Claude Code</option>
-      {#if draft.source && draft.source !== 'claude-code'}
+      <option value="antigravity">Antigravity (Neon / Gemini)</option>
+      {#if draft.source && draft.source !== 'claude-code' && draft.source !== 'antigravity'}
         <option value={draft.source}>{draft.source}</option>
       {/if}
     </select>
@@ -450,10 +469,18 @@
       </div>
     </form>
   {:else}
-    <button type="button" class="ui-btn start" data-testid="profile-add" onclick={startAdd}>
-      <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
-      Add profile
-    </button>
+    <div class="start-actions">
+      <button type="button" class="ui-btn start" data-testid="profile-add" onclick={startAdd}>
+        <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+        Add profile
+      </button>
+      {#if !config.profiles.some((p) => p.source === 'antigravity')}
+        <button type="button" class="ui-btn start" data-testid="profile-add-antigravity" onclick={addAntigravityPreset}>
+          <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+          Add Antigravity (Neon)
+        </button>
+      {/if}
+    </div>
   {/if}
 </section>
 
@@ -496,6 +523,11 @@
     flex: 1;
     font-size: var(--fs-sm);
     color: var(--fg-subtle);
+  }
+  .start-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
   }
   .start {
     align-self: flex-start;

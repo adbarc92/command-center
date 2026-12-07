@@ -9,7 +9,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::channels::{AnswerOutcome, Channels, ChatListing, ChatSnapshot, OpenRequest};
-use super::protocol::{Delivery, PermissionMode, QueryMethod};
+use super::protocol::{AdapterKind, Delivery, PermissionMode, QueryMethod};
+use crate::antigravity::ANTIGRAVITY;
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
 use crate::providers::{self, KeyStore, RedactedEnv};
 use crate::reach;
@@ -28,9 +29,10 @@ pub struct OpenArgs {
     pub cwd: String,
     pub profile_id: String,
     pub permission_mode: PermissionMode,
+    pub model: Option<String>,
 }
 
-/// The chat `args` asks for, checked: the folder, the profile and the `claude` it runs. A profile
+/// The chat `args` asks for, checked: the folder, the profile and the agent CLI it runs. A profile
 /// that holds a key has it resolved from `keys`; one that cannot be stops the open.
 pub fn plan_open(
     config: &AppConfig,
@@ -45,11 +47,12 @@ pub fn plan_open(
         cwd,
         profile_id,
         permission_mode,
+        model,
     } = args;
     if channel_id.is_empty() || channel_id.chars().count() > CHANNEL_ID_MAX_CHARS {
         return Err("A chat needs an id.".into());
     }
-    // It reaches `claude`'s command line.
+    // It reaches the agent CLI's command line.
     if !crate::sessions::is_session_id(&session_id) {
         return Err(format!("{session_id:?} is not a session id."));
     }
@@ -59,11 +62,29 @@ pub fn plan_open(
         .iter()
         .find(|p| p.id == profile_id)
         .ok_or("That launch profile no longer exists.")?;
-    if profile.source.as_deref() != Some(crate::sessions::CLAUDE_CODE) {
-        return Err(format!("{} is not a Claude Code profile.", profile.label));
-    }
-    chat_args(profile)?;
-    let claude = find_claude(profile, &dir)?;
+
+    let (adapter, adapter_args, profile_model) = match profile.source.as_deref() {
+        Some(crate::sessions::CLAUDE_CODE) => {
+            chat_args(profile)?;
+            (AdapterKind::Claude, Vec::new(), None)
+        }
+        Some(ANTIGRAVITY) => {
+            let default_model = acp_profile_model(profile)?;
+            (
+                AdapterKind::Acp,
+                vec!["acp".to_owned(), "--stdio".to_owned()],
+                default_model,
+            )
+        }
+        _ => {
+            return Err(format!(
+                "{} does not have a chat adapter (only Claude Code and Antigravity profiles open as chats).",
+                profile.label
+            ));
+        }
+    };
+
+    let program = find_claude(profile, &dir)?;
     let keyed = providers::is_keyed(profile);
     let env = if keyed {
         providers::keyed_chat_env_here(profile, keys)?
@@ -76,17 +97,59 @@ pub fn plan_open(
             .collect::<std::collections::BTreeMap<_, _>>()
             .into()
     };
+    let chosen_model = model
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+        .or(profile_model);
+
     Ok(OpenRequest {
         channel_id,
         session_id,
         resume,
         cwd,
         permission_mode,
-        claude_path: claude.to_string_lossy().into_owned(),
+        claude_path: program.to_string_lossy().into_owned(),
         env,
         profile_id,
         keyed,
+        adapter,
+        args: adapter_args,
+        model: chosen_model,
     })
+}
+
+/// Validates an Antigravity launch profile's arguments for ACP chat mode and returns any default
+/// `--model` configured on `new_args`.
+fn acp_profile_model(profile: &LaunchProfile) -> Result<Option<String>, String> {
+    let mut default_model = None;
+    let mut i = 0;
+    while i < profile.new_args.len() {
+        match profile.new_args[i].as_str() {
+            "--model" | "-m" => {
+                if let Some(val) = profile.new_args.get(i + 1) {
+                    if !val.trim().is_empty() {
+                        default_model = Some(val.trim().to_owned());
+                    }
+                    i += 2;
+                    continue;
+                }
+                return Err(format!(
+                    "The profile {} passes `{}` without a model name.",
+                    profile.label, profile.new_args[i]
+                ));
+            }
+            "--conversation" | "-r" | "--resume" | "{sessionId}" => {
+                i += 1;
+            }
+            other => {
+                return Err(format!(
+                    "The profile {} passes `{other}` to Antigravity, which a chat cannot do yet.",
+                    profile.label
+                ));
+            }
+        }
+    }
+    Ok(default_model)
 }
 
 /// MODEL PROVIDERS: a keyed chat's `claude` and environment, from the saved profile now.
@@ -268,7 +331,7 @@ pub fn manage(app: &AppHandle) -> Arc<Channels> {
     chats
 }
 
-/// `chat_open {channelId, sessionId, resume, cwd, profileId, permissionMode}`
+/// `chat_open {channelId, sessionId, resume, cwd, profileId, permissionMode, model?}`
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat_open(
@@ -281,6 +344,7 @@ pub async fn chat_open(
     cwd: String,
     profile_id: String,
     permission_mode: PermissionMode,
+    model: Option<String>,
 ) -> Result<(), String> {
     if !cfg!(windows) {
         return Err(WINDOWS_ONLY.into());
@@ -301,6 +365,7 @@ pub async fn chat_open(
         cwd,
         profile_id,
         permission_mode,
+        model,
     };
     // It looks at the disk and starts a process.
     tauri::async_runtime::spawn_blocking(move || {
@@ -453,6 +518,7 @@ mod tests {
             cwd: cwd.into(),
             profile_id: "claude".into(),
             permission_mode: PermissionMode::Auto,
+            model: None,
         }
     }
 
@@ -537,6 +603,9 @@ mod tests {
                 env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]).into(),
                 profile_id: "claude".into(),
                 keyed: false,
+                adapter: AdapterKind::Claude,
+                args: Vec::new(),
+                model: None,
             }
         );
 
@@ -643,6 +712,47 @@ mod tests {
         let mut config = AppConfig::default();
         config.profiles[0] = profile;
         assert!(plan_open(&config, args(&cwd), &claude_at, &no_keys()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_profile_plans_as_acp_with_model() {
+        let dir = tmp_dir("ag");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles.push(LaunchProfile {
+            id: "antigravity".into(),
+            label: "Antigravity (Neon)".into(),
+            program: "agy".into(),
+            new_args: vec!["--model".into(), "gemini-4-neon-high".into()],
+            resume_args: Some(vec!["--conversation".into(), "{sessionId}".into()]),
+            source: Some(ANTIGRAVITY.into()),
+            ..Default::default()
+        });
+        let mut req = args(&cwd);
+        req.profile_id = "antigravity".into();
+        req.resume = false;
+        let planned = plan_open(
+            &config,
+            req.clone(),
+            &|_, _| Ok(PathBuf::from("C:/tools/agy.exe")),
+            &no_keys(),
+        )
+        .unwrap();
+        assert_eq!(planned.adapter, AdapterKind::Acp);
+        assert_eq!(planned.args, vec!["acp", "--stdio"]);
+        assert_eq!(planned.model.as_deref(), Some("gemini-4-neon-high"));
+
+        // Explicit model overrides profile default.
+        req.model = Some("gemini-4-neon-xhigh".into());
+        let planned2 = plan_open(
+            &config,
+            req,
+            &|_, _| Ok(PathBuf::from("C:/tools/agy.exe")),
+            &no_keys(),
+        )
+        .unwrap();
+        assert_eq!(planned2.model.as_deref(), Some("gemini-4-neon-xhigh"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

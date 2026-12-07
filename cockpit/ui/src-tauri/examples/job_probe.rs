@@ -40,6 +40,8 @@ fn main() {
         cwd: cwd.clone(),
         permission_mode: PermissionMode::AcceptEdits,
         claude_path: claude_path.clone(),
+        adapter: Default::default(),
+        args: Vec::new(),
         env: Default::default(),
         model: None,
     });

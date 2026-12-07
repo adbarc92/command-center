@@ -1262,6 +1262,199 @@ pub async fn profile_keyed_set(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Provider CLI discovery & model listing
+// ---------------------------------------------------------------------------------------------
+
+/// A coding-agent CLI Vantage knows how to launch, and whether it is installed on this computer.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProvider {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    pub source: Option<String>,
+    pub available: bool,
+    pub resolved_path: Option<String>,
+    pub supports_chat: bool,
+    pub default_model: Option<String>,
+}
+
+/// A selectable model reported by a provider CLI (matches `ModelOption` on the frontend).
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModel {
+    pub value: String,
+    pub display_name: String,
+    pub description: String,
+}
+
+fn find_on_system_path(program: &str) -> Option<String> {
+    use crate::pty::resolve::{find_program, is_launchable, SearchEnv};
+    let path = std::env::var("PATH").ok();
+    let pathext = std::env::var("PATHEXT").ok();
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
+    let cwd = std::env::temp_dir();
+    find_program(
+        program,
+        &SearchEnv {
+            windows: cfg!(windows),
+            path: path.as_deref(),
+            pathext: pathext.as_deref(),
+            home: home.as_deref(),
+            system_dir: None,
+            cwd: Path::new(&cwd),
+            is_file: &is_launchable,
+        },
+    )
+    .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Checks which known agent CLIs are installed on `PATH`.
+pub fn discover_providers() -> Vec<DiscoveredProvider> {
+    let specs: &[(&str, &str, &str, Option<&str>, bool, Option<&str>)] = &[
+        (
+            "claude",
+            "Claude Code",
+            "claude",
+            Some(crate::sessions::CLAUDE_CODE),
+            true,
+            None,
+        ),
+        (
+            "antigravity",
+            "Antigravity (Neon)",
+            "agy",
+            Some(crate::antigravity::ANTIGRAVITY),
+            true,
+            Some("gemini-4-neon-high"),
+        ),
+        ("codex", "Codex", "codex", None, false, None),
+        ("gemini", "Gemini CLI", "gemini", None, false, None),
+    ];
+    specs
+        .iter()
+        .map(
+            |(id, label, program, source, supports_chat, default_model)| {
+                let resolved_path = find_on_system_path(program);
+                DiscoveredProvider {
+                    id: (*id).to_owned(),
+                    label: (*label).to_owned(),
+                    program: (*program).to_owned(),
+                    source: source.map(str::to_owned),
+                    available: resolved_path.is_some(),
+                    resolved_path,
+                    supports_chat: *supports_chat,
+                    default_model: default_model.map(str::to_owned),
+                }
+            },
+        )
+        .collect()
+}
+
+/// Parses `agy models` stdout (`<modelId>\t<Display Name>`) into selectable models.
+pub fn parse_agy_models(output: &str) -> Vec<ProviderModel> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in output.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (id, display_name) = match line.split_once('\t') {
+            Some((id, name)) => (id.trim(), name.trim()),
+            None => {
+                if line.contains(char::is_whitespace) {
+                    continue;
+                }
+                (line, line)
+            }
+        };
+        // Skip headers or warnings that aren't model identifiers.
+        let looks_like_id = !id.is_empty()
+            && id.contains('-')
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'));
+        if !looks_like_id {
+            continue;
+        }
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let label = if display_name.is_empty() {
+            id
+        } else {
+            display_name
+        };
+        out.push(ProviderModel {
+            value: id.to_owned(),
+            display_name: label.to_owned(),
+            description: String::new(),
+        });
+    }
+    out
+}
+
+fn agy_models_live() -> Result<Vec<ProviderModel>, String> {
+    use std::collections::HashMap;
+    use std::process::{Command, Stdio};
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<ProviderModel>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get("antigravity") {
+            return Ok(hit.clone());
+        }
+    }
+
+    let Some(program) = find_on_system_path("agy") else {
+        return Ok(Vec::new());
+    };
+    let mut cmd = Command::new(program);
+    cmd.arg("models")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("could not run `agy models`: {e}"))?;
+    if !output.status.success() {
+        return Ok(Vec::new());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let models = parse_agy_models(&stdout);
+    if !models.is_empty() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert("antigravity".to_owned(), models.clone());
+        }
+    }
+    Ok(models)
+}
+
+/// `providers_discover -> Vec<DiscoveredProvider>` — installed agent CLIs on PATH.
+#[tauri::command]
+pub async fn providers_discover() -> Result<Vec<DiscoveredProvider>, String> {
+    blocking(|| Ok(discover_providers())).await
+}
+
+/// `provider_models { provider } -> Vec<ProviderModel>` — available models for a provider CLI.
+#[tauri::command]
+pub async fn provider_models(provider: String) -> Result<Vec<ProviderModel>, String> {
+    blocking(move || match provider.as_str() {
+        "antigravity" | "agy" => agy_models_live(),
+        _ => Ok(Vec::new()),
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
 
@@ -2097,6 +2290,39 @@ mod tests {
                 saved: false,
                 store: "the test store".into()
             }
+        );
+    }
+
+    #[test]
+    fn parse_agy_models_reads_tab_separated_catalog() {
+        let out = "\
+gemini-4-neon-high\tGemini 4 Neon (High)
+gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)
+
+gemini-4-neon-high\tDuplicate Ignored
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+not a model header line!
+";
+        let models = parse_agy_models(out);
+        assert_eq!(
+            models,
+            vec![
+                ProviderModel {
+                    value: "gemini-4-neon-high".into(),
+                    display_name: "Gemini 4 Neon (High)".into(),
+                    description: String::new(),
+                },
+                ProviderModel {
+                    value: "gemini-4-neon-xhigh".into(),
+                    display_name: "Gemini 4 Neon (XHigh)".into(),
+                    description: String::new(),
+                },
+                ProviderModel {
+                    value: "claude-opus-5-5-high".into(),
+                    display_name: "Claude Opus 5.5 (High)".into(),
+                    description: String::new(),
+                },
+            ]
         );
     }
 }
