@@ -4,7 +4,9 @@
 
 ## Ready now
 
-_No agent-ready tasks._
+| Node | Title | Done when | Undo | Writes |
+|---|---|---|---|---|
+| **R-probe** | Remote Control: the spec's probes an agent can run | Each agent-runnable probe in the spec (webview timers while hidden, disableRemoteControl over remoteControlAtStartup, ! and # text through the SDK, idle and lock per OS reachable here) has a recorded result; the probes that need a phone or a tailnet are listed for the owner | cheap | docs/runs/remote-control-probes.md |
 
 ## In flight
 
@@ -21,6 +23,7 @@ _No agent-ready tasks._
 - **O14-q** (decision) Project mode: answer the design's group B questions — Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)
 - **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
 - **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
+- **O17-q** (decision) Spinoff: the owner answers the O17 spec's open questions — The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -30,14 +33,15 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13c, O14-q, O17b, O18, O20, O21, N1, C7b, O4b, O5b, R-build, O8b, O9b, O10, S3-conn, S6B-ext, G-HB, G-history
-- Wave 2: O2c, O2e, O14b, O22, O6b, S3, S6B, HB-pub, Certs, History
-- Wave 3: HB-inst, G-release, P-gc
-- Wave 4: P-release
+- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13c, O14-q, O18, O20, N1, C7b, O4b, O5b, R-probe, O8b, O9b, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q
+- Wave 2: O2c, O2e, O14b, O17b, O22, O6b, R1, S3, S6B, HB-pub, Certs, History
+- Wave 3: O21, R2, HB-inst, G-release, P-gc
+- Wave 4: R3, R4, P-release
+- Wave 5: R-build
 
 ## Critical path
 
-O2b → O2c → G-release → P-release (weight 4; S=1, M=2, L=3)
+R-probe → R1 → R2 → R3 → R-build (weight 7; S=1, M=2, L=3)
 
 ## Parallel conflicts
 
@@ -57,17 +61,22 @@ flowchart LR
   O13c["O13c: Steering: build it in the chat view"]:::doing
   O14_q{{"O14-q: Project mode: answer the design's group B questions"}}:::ready
   O14b["O14b: Project mode in Vantage: an orchestrator working through the graph"]:::blocked
-  O17b["O17b: Spawn sessions into new tabs: build it"]:::blocked
+  O17b["O17b: Spinoff, Start now: spawn a session into a new tab (build)"]:::blocked
   O18["O18: Chat view on macOS and Linux"]:::blocked
   O20["O20: A turn is the owner's only when every subagent has finished"]:::blocked
-  O21["O21: Queued work: 'in utero' sessions from handoffs"]:::blocked
+  O21["O21: Spinoff, Start later: queued sessions the owner starts later (build)"]:::blocked
   O22["O22: A standing strategy for overnight work"]:::blocked
   N1["N1: New session finds folders it has never seen"]:::blocked
   C7b["C7b: Plan-usage panel: build it"]:::blocked
   O4b["O4b: Session daemon: build it"]:::doing
   O5b["O5b: External-source contract: implement and document"]:::doing
   O6b["O6b: Antigravity session source and launch profile"]:::blocked
-  R_build["R-build: Remote Control: build it"]:::blocked
+  R_probe["R-probe: Remote Control: the spec's probes an agent can run"]:::ready
+  R1["R1: Remote Control: the listener, pairing and sign-in"]:::blocked
+  R2["R2: Remote Control: the phone page"]:::blocked
+  R3["R3: Remote Control: remote actions and re-checks"]:::blocked
+  R4["R4: Remote Control: push"]:::blocked
+  R_build{{"R-build: Remote Control: the owner's smoke from a phone"}}:::blocked
   O8b["O8b: Benchmark runner that asks before spending"]:::blocked
   O9b["O9b: Model providers: build the settings"]:::doing
   O10["O10: Build the chosen session hooks into the system"]:::blocked
@@ -84,6 +93,7 @@ flowchart LR
   G_history{{"G-history: Owner's explicit go-ahead for the one-time history rewrite"}}:::ready
   History["History: One-time rewrite of the repository's git history"]:::blocked
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
+  O17_q{{"O17-q: Spinoff: the owner answers the O17 spec's open questions"}}:::ready
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
@@ -130,6 +140,7 @@ flowchart LR
   O11c --> O14b
   O14a -.-> O14b
   O13c -.-> O14b
+  O17_q --> O17b
   O17a --> O17b
   O12 --> O17b
   O11c -.-> O17b
@@ -139,6 +150,7 @@ flowchart LR
   O17b -.-> O20
   O19 --> O21
   O20 -.-> O21
+  O17b --> O21
   O14_q --> O22
   O14a --> O22
   O18 -.-> N1
@@ -156,11 +168,21 @@ flowchart LR
   O6a --> O6b
   O2b --> O6b
   O5b -.-> O6b
-  G_R --> R_build
-  R_spec --> R_build
-  O4b -.-> R_build
-  O6b -.-> R_build
-  O10 -.-> R_build
+  R4 -.-> O6b
+  G_R --> R_probe
+  R_spec --> R_probe
+  G_R --> R1
+  R_spec --> R1
+  R_probe --> R1
+  O13c -.-> R1
+  O5b -.-> R1
+  O4b -.-> R1
+  R1 --> R2
+  R2 --> R3
+  R2 --> R4
+  R3 -.-> R4
+  R3 --> R_build
+  R4 --> R_build
   O8_q --> O8b
   O8a --> O8b
   O2b -.-> O8b
@@ -175,6 +197,7 @@ flowchart LR
   S3 -.-> O10
   S6B -.-> O10
   HB_pub -.-> O10
+  R4 -.-> O10
   S3_conn --> S3
   G_S3 --> S3
   S6B_ext --> S6B
@@ -197,6 +220,7 @@ flowchart LR
   C8 --> History
   P_rename --> History
   History --> P_gc
+  O17a --> O17_q
   O7 -.-> P_rename
   C8 -.-> P_rename
   O7 -.-> C8
@@ -512,11 +536,12 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Undo:** cheap
 - **Open:** Who triggers it (the operator, the agent, or both), and what is the new session told? The spec proposes, the owner confirms
 
-### O17b — Spawn sessions into new tabs: build it
+### O17b — Spinoff, Start now: spawn a session into a new tab (build)
 
 - **Kind / status:** task · blocked · size M
 - **Source:** ROADMAP.md#O17
 - **Depends on:**
+  - O17-q (hard): builds what the owner's answers settle
   - O17a (hard): implements the spec
   - O12 (hard): opens chat-view sessions in tabs
   - O11c (soft): the pilot (design A1) runs the graph-view nodes first; both edit the sessions code
@@ -550,18 +575,19 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Undo:** wide
 - **Open:** Needs a short design first: how the app tells that background subagents still run, for chat-view and terminal sessions
 
-### O21 — Queued work: "in utero" sessions from handoffs
+### O21 — Spinoff, Start later: queued sessions the owner starts later (build)
 
 - **Kind / status:** task · blocked · size M
 - **Source:** ROADMAP.md#O21
 - **Depends on:**
   - O19 (hard): builds on the handoff briefs and Pick up that O19 added
   - O20 (soft): one order for shared sidebar and session files
+  - O17b (hard): decision 0010: Start later is the second half of the Spinoff feature and reuses its start path
 - **Writes:** cockpit/ui/src/lib/sessions/, cockpit/ui/src-tauri/src/handoffs.rs, cockpit/ui/src-tauri/src/lib.rs
 - **Done when:** A handoff the owner triggers creates a queued session in a Queued work section of the sidebar, and starting it later opens a session with the brief as its context
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; a view test for queue and start`
 - **Undo:** wide
-- **Open:** Needs a short design first; how does Queued work differ from Ready to resume (O19)?
+- **Open:** Designed with O17 (decision 0010), not apart: the O17 spec needs a Start later section first; Where a Start later item is kept: a handoff brief on disk, which Ready to resume already shows, or the app's config
 
 ### O22 — A standing strategy for overnight work
 
@@ -695,6 +721,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O6a (hard): the reader is written to the format the probe finds
   - O2b (hard): roadmap: a new session source waits until the source interface has been through O2
   - O5b (soft): build order; shares app files
+  - R4 (soft): decision 0012: R is built first; shares app files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
 - **Done when:** Antigravity sessions from synthetic fixtures are listed beside Claude sessions with no context shared between them, and one can be launched from a profile
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; tests with synthetic fixtures`
@@ -723,21 +750,76 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - R-spec (hard): the approval is of that spec
 - **Open:** Approve remote access as specified?; Answered 2026-12-05: the owner approves this spec when it lands; agents do not decide it and a merge review does not replace it (decision 0008).
 
-### R-build — Remote Control: build it
+### R-probe — Remote Control: the spec's probes an agent can run
 
-- **Kind / status:** task · blocked · size L
+- **Kind / status:** task · ready · size S
+- **Source:** ROADMAP.md#R
+- **Depends on:**
+  - G-R (hard): security-sensitive: remote access to sessions
+  - R-spec (hard): the probes are listed in the spec (Tests, Probes first)
+- **Writes:** docs/runs/remote-control-probes.md
+- **Done when:** Each agent-runnable probe in the spec (webview timers while hidden, disableRemoteControl over remoteControlAtStartup, ! and # text through the SDK, idle and lock per OS reachable here) has a recorded result; the probes that need a phone or a tailnet are listed for the owner
+- **Verify:** `fresh-context review of the results file against the spec's probe list`
+- **Undo:** cheap
+
+### R1 — Remote Control: the listener, pairing and sign-in
+
+- **Kind / status:** task · blocked · size M
 - **Source:** ROADMAP.md#R
 - **Depends on:**
   - G-R (hard): security-sensitive: remote access to sessions
   - R-spec (hard): implements the spec
-  - O4b (soft): expected dependency; the spec may reject it
-  - O6b (soft): build order: R is last; shares app files
-  - O10 (soft): build order: R is last; shares app files
-- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, outside:remote access endpoint, cockpit/ui/package*.json
-- **Done when:** From a second device a paired user sees which sessions wait and can do only the permitted actions; an unpaired one is refused
-- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; automated tests that unauthenticated access is refused; owner smoke from a phone`
+  - R-probe (hard): the probe results settle what the listener and sign-in rely on
+  - O13c (soft): decision 0012: R starts after O13c lands; shares app files
+  - O5b (soft): decision 0012: R starts after O5b lands; shares app files
+  - O4b (soft): spec: R does not need O4, but is built after O4b when both are built
+- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
+- **Done when:** The app listens only on the private network's address when Remote Control is on; a phone pairs once at the desk and signs in with its passkey; an unpaired device, a wrong token, a wrong Host or Origin and a public bind are refused
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; the spec's Rust refusal tests (cargo test), including a software authenticator`
 - **Undo:** wide
-- **Open:** Split into PR-sized nodes once the spec exists; The R spec (#140) says R-build also writes cockpit/ui/vite.config.ts and src-tauri/tauri.conf.json; adding them makes R-build overlap most app nodes, so order it when G-R passes.
+
+### R2 — Remote Control: the phone page
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#R
+- **Depends on:**
+  - R1 (hard): the page talks to its API and signs in through it
+- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json, cockpit/ui/vite.config.ts, cockpit/ui/src-tauri/tauri.conf.json
+- **Done when:** A signed-in phone sees which sessions wait and reads their chats; the remote bundle imports nothing from @tauri-apps or answers.ts and renders agent text as text
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; the spec's UI tests (npx vitest run)`
+- **Undo:** wide
+
+### R3 — Remote Control: remote actions and re-checks
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#R
+- **Depends on:**
+  - R2 (hard): the actions are buttons on the phone page
+- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
+- **Done when:** The phone can do exactly the spec's action table, each at its level, with a re-check where the table asks; everything else is refused
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; the action table as a test (every row at its level), and the hidden-desktop run with a virtual authenticator`
+- **Undo:** wide
+
+### R4 — Remote Control: push
+
+- **Kind / status:** task · blocked · size S
+- **Source:** ROADMAP.md#R
+- **Depends on:**
+  - R2 (hard): push is received by the phone page as a PWA
+  - R3 (soft): one order for shared app files
+- **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, cockpit/ui/package*.json
+- **Done when:** A wait unanswered for 2 minutes while the desk is idle or locked sends one Web Push in Vantage's own words; agent text never appears in a push
+- **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; push timing and the canary test from the spec`
+- **Undo:** wide
+
+### R-build — Remote Control: the owner's smoke from a phone
+
+- **Kind / status:** gate · blocked
+- **Source:** ROADMAP.md#R
+- **Depends on:**
+  - R3 (hard): the smoke exercises the actions
+  - R4 (hard): and push
+- **Open:** Issue #57 is rewritten in place to "build per the approved spec" (spec question 12, approved in decision 0012); close it when this passes
 
 ### O8-q — Metrics and benchmarks: settle the questions they answer
 
@@ -823,6 +905,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - S3 (soft): both edit tools/context-offload/
   - S6B (soft): both change user settings
   - HB-pub (soft): both edit the session-state plugin
+  - R4 (soft): decision 0012: R is built first; shares app files
 - **Writes:** cockpit/ui/src/, cockpit/ui/src-tauri/, plugins/session-state/, tools/, ~/.claude/settings.json, cockpit/ui/package*.json
 - **Done when:** On a clean user profile the chosen hooks run without hand-edited settings, and a deliberately broken one is reported if that was chosen
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; plugin tests; owner smoke on one machine`
@@ -977,6 +1060,14 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - History (hard): owner ruling 2026-12-05 (decision 0006): ask Support after the rewrite, in one request covering both
 - **Open:** File the ticket now, or together with the history rewrite?; Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.; Ready for the owner's go: send the GitHub Support request (draft it after the rewrite).
 
+### O17-q — Spinoff: the owner answers the O17 spec's open questions
+
+- **Kind / status:** decision · ready
+- **Source:** ROADMAP.md#O17
+- **Depends on:**
+  - O17a (hard): the questions are the spec's "Open questions for the owner"
+- **Open:** The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
+
 ## Learned constraints
 
 Fed back from finished work; the next split must respect these.
@@ -1005,6 +1096,5 @@ Fed back from finished work; the next split must respect these.
 - warn proposed P-rename: not on the roadmap yet: propose adding it to the owner
 - warn split-candidate O14b: size L: split unless its parts share one done_when
 - warn split-candidate O4b: size L: split unless its parts share one done_when
-- warn split-candidate R-build: size L: split unless its parts share one done_when
 - warn proposed P-release: not on the roadmap yet: propose adding it to the owner
 - warn proposed P-gc: not on the roadmap yet: propose adding it to the owner

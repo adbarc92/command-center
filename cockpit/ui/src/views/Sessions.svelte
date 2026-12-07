@@ -14,6 +14,8 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { appConfig } from '../lib/config.svelte';
   import GraphPane from '../lib/graph/GraphPane.svelte';
+  import { graphMarks } from '../lib/external/logic';
+  import { externalSources } from '../lib/external/store.svelte';
   import { GRAPH_DEFAULT, GRAPH_MAX, GRAPH_MIN, GraphPaneLayout, WorkGraphView } from '../lib/graph/pane.svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import ChatView from '../lib/sessions/chat/ChatView.svelte';
@@ -151,6 +153,11 @@
     if (!canOpenNodeSession(sessionId)) return;
     store!.openSession(sessionId, { preview: true, pointer });
   }
+  /** The external sources' marks on the graph shown (O5); a linked session only if the scan lists it from that source. */
+  const graphExternal = $derived.by(() => {
+    const listed = (link: { source: string; id: string }) => store?.byId.get(link.id)?.source === link.source;
+    return graphMarks(store?.prefs.externalSources ? externalSources.feeds : [], graphView.graph?.repo, Date.now(), listed);
+  });
   /** Before the first scan the store takes any id for a session; so nothing opens until then. */
   function canOpenNodeSession(sessionId: string): boolean {
     return !!store?.ready && !!store.viewOf(sessionTab(sessionId));
@@ -817,7 +824,7 @@
       </div>
     {/if}
     <div class="graph-col" class:open={graphLayout.open} bind:this={graphCol} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
-      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} />
+      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} external={(id) => graphExternal.get(id)} />
     </div>
 
     {#if store.cycling}

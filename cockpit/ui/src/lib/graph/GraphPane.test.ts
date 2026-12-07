@@ -217,3 +217,31 @@ describe('GraphPaneLayout', () => {
     expect(config.saved().ui).toEqual({ other: { keep: true }, graph: { open: false, width: GRAPH_MAX } });
   });
 });
+
+describe('GraphPane: external sources (O5)', () => {
+  it('shows a source’s mark beside the node’s own state, and opens its linked session when the node names none', async () => {
+    const view = new WorkGraphView(disk(A_TODO).read);
+    await view.load('C:/work/alpha');
+    const opened: [string, boolean][] = [];
+    render(GraphPane, {
+      props: {
+        view,
+        open: true,
+        ontoggle: () => {},
+        onopen: (id: string, pointer: boolean) => void opened.push([id, pointer]),
+        external: (id: string) =>
+          id === 'B'
+            ? { marks: [{ sourceKey: 'k1', label: 'Runs', status: 'waiting' }], tip: 'Runs: waiting · Show the pane', session: { source: 'claude-code', id: 's9' } }
+            : undefined,
+      },
+    });
+    await settle();
+    const b = screen.getAllByTestId('graph-node').find((li) => li.dataset.nodeId === 'B')!;
+    expect(b.querySelector('[data-mark]')!.getAttribute('data-mark')).toBe(states().B);
+    expect(b.querySelector<HTMLElement>('[data-testid="graph-external-mark"]')!.dataset.status).toBe('waiting');
+    expect(b.querySelector('button')!.title).toMatch('Runs: waiting');
+    await fireEvent.click(b.querySelector('button')!);
+    expect(opened.map(([id]) => id)).toEqual(['s9']);
+    expect(screen.getAllByTestId('graph-external-mark')).toHaveLength(1);
+  });
+});

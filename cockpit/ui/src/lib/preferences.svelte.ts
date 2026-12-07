@@ -77,6 +77,8 @@ export class Preferences {
   readonly notifications: boolean = $derived.by(() => flag(this.#saved.notifications, true));
   /** Only while the window does not have the focus; otherwise also for a session out of sight. */
   readonly notifyOnlyInBackground: boolean = $derived.by(() => flag(this.#saved.notifyOnlyInBackground, true));
+  /** Show what programs outside Vantage report through the feeds the operator added (O5). */
+  readonly externalSources: boolean = $derived.by(() => flag(this.#saved.externalSources, true));
   /** The terminals' font size in pixels, as zoomed to; null for the look's own. */
   readonly terminalFontSize: number | null = $derived.by(() => {
     const px = this.#saved.terminalFontSize;
@@ -123,6 +125,10 @@ export class Preferences {
 
   setNotifyOnlyInBackground(notifyOnlyInBackground: boolean): void {
     this.#set({ notifyOnlyInBackground });
+  }
+
+  setExternalSources(externalSources: boolean): void {
+    this.#set({ externalSources });
   }
 
   setKey(id: CommandId, change: KeyPref): void {
