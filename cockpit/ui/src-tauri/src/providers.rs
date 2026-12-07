@@ -1256,45 +1256,66 @@ fn find_on_system_path(program: &str) -> Option<String> {
     .map(|p| p.to_string_lossy().into_owned())
 }
 
+struct ProviderSpec {
+    id: &'static str,
+    label: &'static str,
+    program: &'static str,
+    source: Option<&'static str>,
+    supports_chat: bool,
+    default_model: Option<&'static str>,
+}
+
 /// Checks which known agent CLIs are installed on `PATH`.
 pub fn discover_providers() -> Vec<DiscoveredProvider> {
-    let specs: &[(&str, &str, &str, Option<&str>, bool, Option<&str>)] = &[
-        (
-            "claude",
-            "Claude Code",
-            "claude",
-            Some(crate::sessions::CLAUDE_CODE),
-            true,
-            None,
-        ),
-        (
-            "antigravity",
-            "Antigravity (Neon)",
-            "agy",
-            Some(crate::antigravity::ANTIGRAVITY),
-            true,
-            Some("gemini-4-neon-high"),
-        ),
-        ("codex", "Codex", "codex", None, false, None),
-        ("gemini", "Gemini CLI", "gemini", None, false, None),
+    const SPECS: &[ProviderSpec] = &[
+        ProviderSpec {
+            id: "claude",
+            label: "Claude Code",
+            program: "claude",
+            source: Some(crate::sessions::CLAUDE_CODE),
+            supports_chat: true,
+            default_model: None,
+        },
+        ProviderSpec {
+            id: "antigravity",
+            label: "Antigravity (Neon)",
+            program: "agy",
+            source: Some(crate::antigravity::ANTIGRAVITY),
+            supports_chat: true,
+            default_model: Some("gemini-4-neon-high"),
+        },
+        ProviderSpec {
+            id: "codex",
+            label: "Codex",
+            program: "codex",
+            source: None,
+            supports_chat: false,
+            default_model: None,
+        },
+        ProviderSpec {
+            id: "gemini",
+            label: "Gemini CLI",
+            program: "gemini",
+            source: None,
+            supports_chat: false,
+            default_model: None,
+        },
     ];
-    specs
+    SPECS
         .iter()
-        .map(
-            |(id, label, program, source, supports_chat, default_model)| {
-                let resolved_path = find_on_system_path(program);
-                DiscoveredProvider {
-                    id: (*id).to_owned(),
-                    label: (*label).to_owned(),
-                    program: (*program).to_owned(),
-                    source: source.map(str::to_owned),
-                    available: resolved_path.is_some(),
-                    resolved_path,
-                    supports_chat: *supports_chat,
-                    default_model: default_model.map(str::to_owned),
-                }
-            },
-        )
+        .map(|spec| {
+            let resolved_path = find_on_system_path(spec.program);
+            DiscoveredProvider {
+                id: spec.id.to_owned(),
+                label: spec.label.to_owned(),
+                program: spec.program.to_owned(),
+                source: spec.source.map(str::to_owned),
+                available: resolved_path.is_some(),
+                resolved_path,
+                supports_chat: spec.supports_chat,
+                default_model: spec.default_model.map(str::to_owned),
+            }
+        })
         .collect()
 }
 

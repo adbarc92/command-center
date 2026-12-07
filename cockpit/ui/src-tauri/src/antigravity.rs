@@ -589,7 +589,7 @@ fn read_antigravity_metrics(path: &Path) -> Result<SessionMetrics, String> {
     let reader = BufReader::new(file);
     let mut by_model: HashMap<String, ModelUsage> = HashMap::new();
 
-    for line in reader.lines().flatten() {
+    for line in reader.lines().map_while(Result::ok) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
