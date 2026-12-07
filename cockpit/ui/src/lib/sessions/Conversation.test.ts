@@ -318,7 +318,7 @@ describe('commands', () => {
     try {
       await mount([operator('Go'), calls({ id: 'a', target: 'npm test' }, { id: 'b', target: 'rm\n' }), results('a', 'b'), done('Done.')]);
       await fireEvent.click(within(screen.getByTestId('fold')).getByRole('button'));
-      const copies = screen.getAllByRole('button', { name: /[Cc]op/ }) as HTMLButtonElement[];
+      const copies = within(screen.getByTestId('fold')).getAllByRole('button', { name: /[Cc]op/ }) as HTMLButtonElement[];
       expect(copies.map((b) => b.disabled)).toEqual([false, true]);
       await fireEvent.click(copies[0]);
       expect(written).toEqual(['npm test']);

@@ -5,6 +5,8 @@
   // strip of their marks. Each node in the open pane is a button, so the keyboard reaches it too;
   // selecting one that names a session (its `session` field) hands that id to `onopen`, and one that
   // names none does nothing.
+  import GitFork from '@lucide/svelte/icons/git-fork';
+  import List from '@lucide/svelte/icons/list';
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
   import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -13,6 +15,7 @@
   import type { NodeMarks } from '../external/logic';
   import { displayText } from '../sessions/format';
   import { byPointer } from '../sessions/guard';
+  import GraphConstellation from './GraphConstellation.svelte';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
   import type { GraphNode } from './parse';
   import type { WorkGraphView } from './pane.svelte';
@@ -69,6 +72,7 @@
   });
   // Folding or opening the pane swaps its toggle for the other one: the keyboard moves with it.
   let toggle = $state<HTMLButtonElement>();
+  let mode = $state<'list' | 'map'>('list');
   async function flip(next: boolean) {
     const before = toggle;
     ontoggle(next);
@@ -89,6 +93,22 @@
     <header class="ui-pane-header">
       <span class="ui-truncate" title={view.file?.path}>Graph{#if graph?.repo}{' '}<span class="repo">{graph.repo}</span>{/if}</span>
       <span class="ui-spacer"></span>
+      <button
+        type="button"
+        class="ui-icon-btn"
+        aria-label={mode === 'list' ? 'Constellation view' : 'List view'}
+        aria-pressed={mode === 'map'}
+        title={mode === 'list' ? 'Switch to constellation view' : 'Switch to list view'}
+        data-testid="graph-view-toggle"
+        disabled={!graph}
+        onclick={() => (mode = mode === 'list' ? 'map' : 'list')}
+      >
+        {#if mode === 'list'}
+          <GitFork size={14} aria-hidden="true" />
+        {:else}
+          <List size={14} aria-hidden="true" />
+        {/if}
+      </button>
       <button
         type="button"
         class="ui-icon-btn"
@@ -113,38 +133,42 @@
         <PanelRightClose size={15} aria-hidden="true" />
       </button>
     </header>
-    <div class="body">
+    <div class="body" class:map-body={mode === 'map' && graph !== null}>
       {#if view.error}
         <p class="note error" role="alert" data-testid="graph-error">{view.error}</p>
       {/if}
       {#if graph}
-        {#each layers as layer, i (i)}
-          <ol class="layer" aria-label={`Layer ${i + 1}`}>
-            {#each layer as n (n.id)}
-              <li data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node">
-                <button
-                  type="button"
-                  class="node"
-                  title={tip(n)}
-                  aria-disabled={opens(n) ? undefined : 'true'}
-                  onclick={(e) => {
-                    if (opens(n)) onopen?.(sessionOf(n)!, byPointer(e));
-                  }}
-                >
-                  <NodeMark mark={mark(n)} />
-                  <span class="id">{n.id}</span>
-                  <span class="title ui-truncate">{n.title}</span>
-                  {#each external(n.id)?.marks ?? [] as m (m.sourceKey)}
-                    <span class="outside" data-testid="graph-external-mark" data-status={m.status}>
-                      <ItemMark status={m.status} size={12} />
-                      <span class="ui-truncate">{displayText(statusWords(m.status))}</span>
-                    </span>
-                  {/each}
-                </button>
-              </li>
-            {/each}
-          </ol>
-        {/each}
+        {#if mode === 'map'}
+          <GraphConstellation {graph} states={view.states} {needs} {tip} {opens} {sessionOf} {external} {onopen} />
+        {:else}
+          {#each layers as layer, i (i)}
+            <ol class="layer" aria-label={`Layer ${i + 1}`}>
+              {#each layer as n (n.id)}
+                <li data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node">
+                  <button
+                    type="button"
+                    class="node"
+                    title={tip(n)}
+                    aria-disabled={opens(n) ? undefined : 'true'}
+                    onclick={(e) => {
+                      if (opens(n)) onopen?.(sessionOf(n)!, byPointer(e));
+                    }}
+                  >
+                    <NodeMark mark={mark(n)} />
+                    <span class="id">{n.id}</span>
+                    <span class="title ui-truncate">{n.title}</span>
+                    {#each external(n.id)?.marks ?? [] as m (m.sourceKey)}
+                      <span class="outside" data-testid="graph-external-mark" data-status={m.status}>
+                        <ItemMark status={m.status} size={12} />
+                        <span class="ui-truncate">{displayText(statusWords(m.status))}</span>
+                      </span>
+                    {/each}
+                  </button>
+                </li>
+              {/each}
+            </ol>
+          {/each}
+        {/if}
       {:else if !view.error}
         <p class="note ui-subtle" data-testid="graph-empty">{empty}</p>
       {/if}
@@ -207,6 +231,12 @@
     min-height: 0;
     overflow: auto;
     padding: var(--sp-2) 0;
+  }
+  .body.map-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
   }
   .note {
     margin: var(--sp-2) var(--gutter);
