@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { folderOptions, typedPath } from './new-session';
+import { discoveryRoots, folderOptions, parentDir, typedPath } from './new-session';
 
 describe('New session: a path that is typed', () => {
   it('is one only when it is a full path, as each system writes them', () => {
@@ -41,5 +41,45 @@ describe('New session: the folders', () => {
     expect(paths('E:\\fresh\\start')).toEqual(['+E:/fresh/start']);
     expect(paths('c:\\work\\alpha')).toEqual(['C:/work/Alpha']);
     expect(paths('C:\\work\\')).toEqual(['+C:/work', 'C:/work/beta', 'C:/work/Alpha']);
+  });
+
+  it('lists unseen discovered folders after known ones, deduplicated and searchable', () => {
+    const discovered = ['c:/work/alpha', 'C:/work/unseen-repo', 'D:/other/brand-new', 'C:/work/unseen-repo'];
+    const all = folderOptions(null, { known, extra: [], discovered }).map((o) => (o.unused ? `+${o.path}` : o.path));
+    expect(all).toEqual([
+      'C:/work/beta',
+      'C:/work/Alpha',
+      'D:/other/alpha-two',
+      '+C:/work/unseen-repo',
+      '+D:/other/brand-new',
+    ]);
+    expect(folderOptions('unseen', { known, extra: [], discovered })).toEqual([
+      { key: 'c:/work/unseen-repo', path: 'C:/work/unseen-repo', name: 'unseen-repo', unused: true },
+    ]);
+  });
+});
+
+describe('New session: discovery roots (N1)', () => {
+  it('derives local parent directories and refuses bare roots and network shares', () => {
+    expect(parentDir('C:\\work\\alpha')).toBe('C:/work');
+    expect(parentDir('/home/dev/repos/app/')).toBe('/home/dev/repos');
+    expect(parentDir('C:/alpha')).toBeNull();
+    expect(parentDir('C:/')).toBeNull();
+    expect(parentDir('/')).toBeNull();
+    expect(parentDir('\\\\server\\share\\proj')).toBeNull();
+    expect(parentDir('//server/share/proj')).toBeNull();
+  });
+
+  it('deduplicates defaultFolder and parent directories of known workspaces', () => {
+    expect(
+      discoveryRoots('E:\\Projects\\', [
+        'E:/Projects/alpha',
+        'e:/projects/beta',
+        'C:/work/gamma',
+        'C:/work/delta',
+        '\\\\nas\\share\\remote',
+        'D:/top-level',
+      ]),
+    ).toEqual(['E:/Projects', 'C:/work']);
   });
 });
