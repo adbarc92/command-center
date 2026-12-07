@@ -8,7 +8,8 @@
 # The build must have the identifier com.vantage.perftest (never the owner's): its config is
 # written to %APPDATA%\com.vantage.perftest\config.json (the one there is put back afterwards).
 # Everything else lives in %TEMP%\vantage-lanes\perf\soak-<time>: CLAUDE_CONFIG_DIR, the project,
-# WebView2's user data, the samples and report.txt. -Dump writes heap and CPU profiles at the end.
+# WebView2's user data, the samples and report.txt. -Dump writes heap profiles and a 30 s CPU
+# profile a minute before the streaming window ends.
 param(
   [Parameter(Mandatory)][string]$Exe,
   [double]$Minutes = 0,
@@ -36,15 +37,24 @@ $appCfg = Join-Path $appCfgDir 'config.json'
 $appCfgBackup = Join-Path $scratch 'perftest-config.backup.json'
 $app = $null; $monitor = $null; $tree = @(); $code = 2
 $saved = @{}
-foreach ($name in 'CLAUDE_CONFIG_DIR', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'PATH', 'FAKE_CLAUDE_RATE', 'FAKE_CLAUDE_DELTAS') {
+foreach ($name in 'CLAUDE_CONFIG_DIR', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'PATH', 'FAKE_CLAUDE_RATE', 'FAKE_CLAUDE_DELTAS', 'SOAK_DUMP_FILE') {
   $saved[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
-# The process and all its descendants, by pid.
+# The process and all its descendants, by pid. A child must have started after its parent: a
+# process whose parent has ended keeps that parent's pid, which Windows may since have given to
+# one of ours, and it is not ours.
 function Get-Tree([int]$Root) {
-  $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)
+  $born = @{}; foreach ($p in $all) { $born[[int]$p.ProcessId] = $p.CreationDate }
+  if (-not $born.ContainsKey($Root)) { return @() }
   $ids = [Collections.Generic.List[int]]::new(); $ids.Add($Root)
-  for ($i = 0; $i -lt $ids.Count; $i++) { foreach ($p in $all) { if ($p.ParentProcessId -eq $ids[$i] -and $p.ProcessId -ne $Root -and -not $ids.Contains([int]$p.ProcessId)) { $ids.Add([int]$p.ProcessId) } } }
+  for ($i = 0; $i -lt $ids.Count; $i++) {
+    foreach ($p in $all) {
+      $id = [int]$p.ProcessId
+      if ($p.ParentProcessId -eq $ids[$i] -and $id -ne $Root -and -not $ids.Contains($id) -and $p.CreationDate -ge $born[$ids[$i]]) { $ids.Add($id) }
+    }
+  }
   $ids
 }
 
@@ -96,6 +106,7 @@ try {
     -RedirectStandardOutput (Join-Path $scratch 'monitor.out') -RedirectStandardError (Join-Path $scratch 'monitor.err')
   Say "monitor pid $($monitor.Id)"
 
+  if ($Dump) { $env:SOAK_DUMP_FILE = Join-Path $mon 'DUMP' }
   node (Join-Path $here 'soak-drive.mjs') $Port $sessionsFile $Minutes $scratch ([Math]::Max(60, 2 * $SampleSec + 10)) 2>&1 | ForEach-Object { Say "drive: $_" }
   $driveCode = $LASTEXITCODE
   if ($driveCode -ne 0) { Say "INVALID the drive ended with exit $driveCode"; exit 2 }
@@ -103,8 +114,7 @@ try {
   Start-Sleep -Seconds ($SampleSec + 5)
 
   if ($Dump) {
-    New-Item -ItemType File (Join-Path $mon 'DUMP') | Out-Null
-    Say 'dump asked'
+    # The drive asked for it a minute before the streaming window ended.
     foreach ($i in 1..60) {
       Start-Sleep -Seconds 5
       if (Select-String -Path (Join-Path $mon 'monitor.log') -Pattern 'dump done' -Quiet) { break }

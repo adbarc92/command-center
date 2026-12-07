@@ -121,6 +121,12 @@ try {
       say(`send to ${channelId} failed: ${e.message}`);
     }
     if (i % 30 === 0) say(`sent ${sends}, failed ${failures}, events ${JSON.stringify(await run('return window.__soak;'))}`);
+    // Profiles are taken while the chats stream, a minute before the end, not of an idle page after.
+    if (process.env.SOAK_DUMP_FILE && until - Date.now() <= 65_000 && !fs.existsSync(`${process.env.SOAK_DUMP_FILE}.asked`)) {
+      fs.writeFileSync(process.env.SOAK_DUMP_FILE, '');
+      fs.writeFileSync(`${process.env.SOAK_DUMP_FILE}.asked`, new Date().toISOString());
+      say('dump asked');
+    }
     await sleep(Math.max(0, Math.min(20_000, until - Date.now())));
   }
   // The last turn's stream is allowed to finish inside the window.
