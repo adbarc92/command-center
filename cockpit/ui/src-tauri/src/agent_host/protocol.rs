@@ -85,6 +85,9 @@ pub enum HostCommand {
         adapter: AdapterKind,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
+        /// Keyed sessions never get Claude's own Remote Control (R-spec + Probe 2).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        disable_remote_control: bool,
     },
     Send {
         channel_id: String,
@@ -241,6 +244,7 @@ mod tests {
             model: None,
             adapter: AdapterKind::Claude,
             args: Vec::new(),
+            disable_remote_control: false,
         };
         assert_eq!(
             serde_json::to_value(open).unwrap(),
@@ -259,11 +263,11 @@ mod tests {
             model: None,
             adapter: AdapterKind::Claude,
             args: Vec::new(),
+            disable_remote_control: true,
         };
-        assert_eq!(
-            serde_json::to_value(open_remove).unwrap()["removeEnv"],
-            json!(["ANTHROPIC_API_KEY"])
-        );
+        let open_remove_val = serde_json::to_value(open_remove).unwrap();
+        assert_eq!(open_remove_val["removeEnv"], json!(["ANTHROPIC_API_KEY"]));
+        assert_eq!(open_remove_val["disableRemoteControl"], json!(true));
         let send = HostCommand::Send {
             channel_id: "c1".into(),
             uuid: "u1".into(),

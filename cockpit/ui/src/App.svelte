@@ -11,6 +11,9 @@
   import { linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
   import { externalSources } from './lib/external/store.svelte';
   import { sharedPreferences } from './lib/preferences.svelte';
+  import { defaultRemoteApi } from './lib/remote/api';
+  import { buildPublishedSessions } from './lib/remote/publisher';
+  import { remoteDesk } from './lib/remote/state.svelte';
   import { waiterOf } from './lib/sessions/alerts';
   import { errorText } from './lib/sessions/format';
   import { defaultAlertPort } from './lib/shell/alert-port';
@@ -42,16 +45,34 @@
     else workbench.run('next');
   }
 
+  const remoteApi = defaultRemoteApi();
   onMount(() => {
     void appConfig.load();
     const unwatch = theme.watch();
     const unregister = workbench.register({ settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) } });
     const stopAlerts = alerts.start();
+    const stopRemote = remoteDesk.start();
+    // Spec (UI shell): publish the desk's sorted sidebar list to Remote Control at least every 30s.
+    const heartbeat = setInterval(() => {
+      const store = workbench.store;
+      if (store?.ready && remoteDesk.listening) {
+        void remoteApi.publishSessions(buildPublishedSessions(store)).catch(() => undefined);
+      }
+    }, 30_000);
     return () => {
       unwatch();
       unregister();
       stopAlerts();
+      stopRemote();
+      clearInterval(heartbeat);
     };
+  });
+  // Publish immediately whenever the desk's sidebar sections or Remote Control state changes.
+  $effect(() => {
+    const store = workbench.store;
+    if (!store?.ready || !remoteDesk.listening) return;
+    const items = buildPublishedSessions(store);
+    void untrack(() => remoteApi.publishSessions(items).catch(() => undefined));
   });
   // Once the sessions are known: what waits now, and whether to say so.
   $effect(() => {

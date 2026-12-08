@@ -18,6 +18,7 @@
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
+  import RemoteSettings from './settings/RemoteSettings.svelte';
 
   const prefs = sharedPreferences(appConfig);
 
@@ -31,6 +32,7 @@
     { id: 'set-hooks-health', label: 'Claude session hooks' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
+    { id: 'set-remote', label: 'Remote Control' },
   ];
   let current = $state(SECTIONS[0].id);
   let title: HTMLHeadingElement;
@@ -127,6 +129,7 @@
           <div class="group"><HooksHealthSection /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
+          <div class="group"><RemoteSettings /></div>
         {/if}
       </div>
     </div>

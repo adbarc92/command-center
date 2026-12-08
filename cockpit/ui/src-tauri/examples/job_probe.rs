@@ -45,6 +45,7 @@ fn main() {
         env: Default::default(),
         remove_env: Vec::new(),
         model: None,
+        disable_remote_control: false,
     });
     send(HostCommand::Send {
         channel_id: CHANNEL.into(),

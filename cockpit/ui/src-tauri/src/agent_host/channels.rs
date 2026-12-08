@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -235,6 +235,35 @@ pub struct ManagedChatLive {
     pub source: String,
 }
 
+/// Snapshot of a hosted chat for Remote Control's server-side checks and fallback listing.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteChannelInfo {
+    pub channel_id: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub profile_id: String,
+    pub adapter: AdapterKind,
+    pub source: String,
+    pub status: ChatStatus,
+    pub status_since_ms: i64,
+    pub mode: PermissionMode,
+    pub keyed: bool,
+    pub model: Option<String>,
+    pub pending: Vec<PendingRequest>,
+    pub unread: Vec<UnreadMessage>,
+}
+
+/// Rank of a permission mode for monotonicity checks (`Plan < Default < AcceptEdits < Auto`).
+pub fn mode_rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::Plan => 0,
+        PermissionMode::Default => 1,
+        PermissionMode::AcceptEdits => 2,
+        PermissionMode::Auto => 3,
+    }
+}
+
 /// One of `chats_list`.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -312,6 +341,8 @@ struct Sent {
     started: bool,
     /// Cancelled unread: back to the composer at the next flush.
     cancelled: bool,
+    /// If sent from a paired phone, that phone's name. Cancelled on any mode rise before read.
+    from_remote: Option<String>,
 }
 
 struct Channel {
@@ -382,6 +413,8 @@ struct State {
     next_call: u64,
 }
 
+type ChatListener = Arc<dyn Fn(&ChatEnvelope) + Send + Sync>;
+
 /// Every chat, and the helper they run in. One per app, managed by Tauri.
 pub struct Channels {
     state: Mutex<State>,
@@ -398,6 +431,8 @@ pub struct Channels {
     keyed_reopen: OnceLock<Box<KeyedReopen>>,
     /// Internal runtime event bus, published outside `state`.
     bus: OnceLock<Arc<RuntimeBus>>,
+    /// Additional live event subscribers (e.g. Remote Control), invoked outside `state`.
+    listeners: RwLock<Vec<ChatListener>>,
     /// Helper events taken in, for tests to wait on.
     #[cfg(test)]
     handled: AtomicUsize,
@@ -468,7 +503,52 @@ impl Channel {
             model: self.model.clone(),
             adapter: self.adapter,
             args: self.args.clone(),
+            disable_remote_control: self.keyed,
         }
+    }
+
+    fn remote_info(&self) -> RemoteChannelInfo {
+        RemoteChannelInfo {
+            channel_id: self.id.clone(),
+            session_id: self.session_id.clone(),
+            cwd: crate::sessions::normalise_dir(&self.cwd),
+            profile_id: self.profile_id.clone(),
+            adapter: self.adapter,
+            source: self.adapter.source_name().to_owned(),
+            status: self.status(),
+            status_since_ms: self.status_since_ms,
+            mode: self.mode,
+            keyed: self.keyed,
+            model: self.model_seen.clone().or_else(|| self.model.clone()),
+            pending: self.requests.pending().cloned().collect(),
+            unread: self.unread(),
+        }
+    }
+
+    /// Spec (Re-checks): whenever the chat's mode rises, any unread message sent from a phone
+    /// was checked against the lower mode and must be cancelled and returned to the desk's
+    /// composer so it never runs in a mode it was not checked for. Returns the uuids to cancel
+    /// in the helper if the channel is open.
+    fn cancel_unread_remote_on_mode_rise(
+        &mut self,
+        out: &mut Outbox,
+        old_mode: PermissionMode,
+        new_mode: PermissionMode,
+    ) -> Vec<String> {
+        if mode_rank(new_mode) <= mode_rank(old_mode) {
+            return Vec::new();
+        }
+        let mut cancel_uuids = Vec::new();
+        for sent in &mut self.sent {
+            if !sent.started && !sent.cancelled && sent.from_remote.is_some() {
+                sent.cancelled = true;
+                cancel_uuids.push(sent.uuid.clone());
+            }
+        }
+        if !cancel_uuids.is_empty() {
+            self.flush_requeue(out);
+        }
+        cancel_uuids
     }
 
     /// No longer open in the helper; the next send opens it again.
@@ -615,7 +695,8 @@ impl Channel {
         self.sync_status(out);
     }
 
-    fn on_sdk(&mut self, out: &mut Outbox, msg: &Value) {
+    fn on_sdk(&mut self, out: &mut Outbox, msg: &Value) -> Vec<String> {
+        let mut cancel_uuids = Vec::new();
         if msg.get("type").and_then(Value::as_str) == Some("result") {
             // The messages a turn has answered are done, whatever frames came or did not.
             // So are those it read, the frames that would say so aside.
@@ -680,7 +761,9 @@ impl Channel {
             Converted::Status(sdk) => {
                 self.sdk_status = sdk.status;
                 if let Some(mode) = sdk.permission_mode.and_then(parse_mode) {
+                    let old_mode = self.mode;
                     self.mode = mode;
+                    cancel_uuids = self.cancel_unread_remote_on_mode_rise(out, old_mode, mode);
                 }
             }
             Converted::Usage(usage) => {
@@ -738,6 +821,7 @@ impl Channel {
             Converted::Ignore => {}
         }
         self.sync_status(out);
+        cancel_uuids
     }
 
     /// The main agent's model, and how much of its context the turn's last request filled.
@@ -815,6 +899,14 @@ impl Channels {
         let _ = self.bus.set(bus);
     }
 
+    /// Subscribe to live [`ChatEnvelope`]s as a second consumer beside the desktop webview.
+    pub fn add_listener(&self, listener: Arc<dyn Fn(&ChatEnvelope) + Send + Sync>) {
+        self.listeners
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(listener);
+    }
+
     pub fn new(spawn: Box<Spawn>, emit: Box<Emit>) -> Arc<Self> {
         Arc::new(Channels {
             state: Mutex::new(State::default()),
@@ -825,6 +917,7 @@ impl Channels {
             sweeper: Once::new(),
             keyed_reopen: OnceLock::new(),
             bus: OnceLock::new(),
+            listeners: RwLock::new(Vec::new()),
             #[cfg(test)]
             handled: AtomicUsize::new(0),
         })
@@ -849,7 +942,15 @@ impl Channels {
     /// Deliver buffered UI envelopes and internal runtime events. Always called with `self.state`
     /// unlocked so emitters and bus subscribers can never deadlock on `Channels`.
     fn dispatch(&self, out: Outbox) {
+        let listeners: Vec<ChatListener> = self
+            .listeners
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for envelope in out.envelopes {
+            for listener in &listeners {
+                listener(&envelope);
+            }
             (self.emit)(envelope);
         }
         if let Some(bus) = self.bus.get() {
@@ -906,6 +1007,30 @@ impl Channels {
         uuid: &str,
         text: &str,
         delivery: Delivery,
+    ) -> Result<(), String> {
+        self.send_inner(channel_id, uuid, text, delivery, None)
+    }
+
+    /// Send a message originating from a paired phone. Tracked so any subsequent mode rise cancels
+    /// it while still unread and returns it to the desk's composer.
+    pub fn send_from_remote(
+        self: &Arc<Self>,
+        channel_id: &str,
+        uuid: &str,
+        text: &str,
+        delivery: Delivery,
+        device_name: String,
+    ) -> Result<(), String> {
+        self.send_inner(channel_id, uuid, text, delivery, Some(device_name))
+    }
+
+    fn send_inner(
+        self: &Arc<Self>,
+        channel_id: &str,
+        uuid: &str,
+        text: &str,
+        delivery: Delivery,
+        from_remote: Option<String>,
     ) -> Result<(), String> {
         let mut ensured_helper = false;
         let mut keyed_resolved: Option<(String, RedactedEnv, Vec<String>)> = None;
@@ -982,6 +1107,7 @@ impl Channels {
                 delivery,
                 started: false,
                 cancelled: false,
+                from_remote: from_remote.clone(),
             });
             channel.last_sent_text = Some(text.to_owned());
             // Running from here on, as long as it is unfinished (`status`); the turn sets `running`.
@@ -1014,13 +1140,45 @@ impl Channels {
     }
 
     pub fn set_mode(&self, channel_id: &str, mode: PermissionMode) -> Result<(), String> {
-        self.command(channel_id, |channel| {
+        let mut out = Outbox::default();
+        let res = {
+            let mut state = self.lock();
+            let State {
+                channels, helper, ..
+            } = &mut *state;
+            let channel = channels
+                .get_mut(channel_id)
+                .ok_or_else(|| no_such(channel_id))?;
+            let old_mode = channel.mode;
             channel.mode = mode;
-            Some(HostCommand::SetMode {
-                channel_id: channel_id.to_owned(),
-                mode,
-            })
-        })
+            let cancelled = channel.cancel_unread_remote_on_mode_rise(&mut out, old_mode, mode);
+            channel.last_activity = Instant::now();
+            channel.sync_status(&mut out);
+            let res = if !channel.reopen_on_send {
+                for uuid in cancelled {
+                    let _ = send_to(
+                        helper,
+                        &HostCommand::Cancel {
+                            channel_id: channel_id.to_owned(),
+                            uuid,
+                        },
+                    );
+                }
+                send_to(
+                    helper,
+                    &HostCommand::SetMode {
+                        channel_id: channel_id.to_owned(),
+                        mode,
+                    },
+                )
+            } else {
+                Ok(())
+            };
+            self.sync_busy_count(&state);
+            res
+        };
+        self.dispatch(out);
+        res
     }
 
     pub fn set_model(&self, channel_id: &str, model: &str) -> Result<(), String> {
@@ -1097,6 +1255,70 @@ impl Channels {
         };
         self.dispatch(out);
         outcome
+    }
+
+    /// Answer a card atomically from Remote Control: inspects the stored [`PendingRequest`],
+    /// current mode, keyed flag and profile_id under the state lock, builds the SDK
+    /// `PermissionResult` via `build`, and settles the card in one critical section.
+    pub fn answer_from_remote(
+        &self,
+        channel_id: &str,
+        request_id: &str,
+        build: impl FnOnce(&PendingRequest, PermissionMode, bool, &str) -> Result<Value, String>,
+    ) -> Result<AnswerOutcome, String> {
+        let mut out = Outbox::default();
+        let outcome = {
+            let mut state = self.lock();
+            let State {
+                channels, helper, ..
+            } = &mut *state;
+            let channel = channels
+                .get_mut(channel_id)
+                .ok_or_else(|| no_such(channel_id))?;
+            let Some(req) = channel
+                .requests
+                .pending()
+                .find(|r| r.request_id == request_id)
+                .cloned()
+            else {
+                return Ok(AnswerOutcome::Stale);
+            };
+            let result = build(&req, channel.mode, channel.keyed, &channel.profile_id)?;
+            if channel.requests.answer(request_id).is_err() {
+                return Ok(AnswerOutcome::Stale);
+            }
+            channel.last_activity = Instant::now();
+            let sent = send_to(
+                helper,
+                &HostCommand::Answer {
+                    channel_id: channel_id.to_owned(),
+                    request_id: request_id.to_owned(),
+                    result,
+                },
+            );
+            channel.sync_status(&mut out);
+            self.sync_busy_count(&state);
+            sent.map(|()| AnswerOutcome::Ok)
+        };
+        self.dispatch(out);
+        outcome
+    }
+
+    /// Snapshot of all hosted channels for Remote Control.
+    pub fn remote_list(&self) -> Vec<RemoteChannelInfo> {
+        let state = self.lock();
+        let mut list: Vec<RemoteChannelInfo> =
+            state.channels.values().map(Channel::remote_info).collect();
+        list.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+        list
+    }
+
+    /// Snapshot of one hosted channel for Remote Control.
+    pub fn remote_channel(&self, channel_id: &str) -> Option<RemoteChannelInfo> {
+        self.lock()
+            .channels
+            .get(channel_id)
+            .map(Channel::remote_info)
     }
 
     /// Ask the chat's SDK session something, and wait for its answer.
@@ -1459,6 +1681,7 @@ impl Channels {
     fn on_event(&self, state: &mut State, out: &mut Outbox, event: HostEvent) {
         let State {
             channels,
+            helper,
             closing,
             queries,
             ..
@@ -1485,7 +1708,18 @@ impl Channels {
                     if !cancelled {
                         channel.flush_requeue(out);
                     }
-                    channel.on_sdk(out, &message);
+                    let cancel_uuids = channel.on_sdk(out, &message);
+                    if !channel.reopen_on_send {
+                        for uuid in cancel_uuids {
+                            let _ = send_to(
+                                helper,
+                                &HostCommand::Cancel {
+                                    channel_id: channel_id.clone(),
+                                    uuid,
+                                },
+                            );
+                        }
+                    }
                 }
             }
             card @ (HostEvent::Permission { .. } | HostEvent::Question { .. }) => {
@@ -1922,6 +2156,7 @@ mod tests {
                 env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
                 remove_env: Vec::new(),
                 model: None,
+                disable_remote_control: false,
             }
         );
         assert_eq!(chats.attach("a").unwrap().session_id, "s-a");
@@ -2650,6 +2885,7 @@ mod tests {
                     env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
                     remove_env: Vec::new(),
                     model: Some("opus".into()),
+                    disable_remote_control: false,
                 },
                 HostCommand::Send {
                     channel_id: "a".into(),
