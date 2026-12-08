@@ -186,6 +186,7 @@ export interface FakeApi extends SessionsApi {
   handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
   changesImpl: (folder: string) => Promise<GitChanges>;
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
+  createWorktreeImpl: (folder: string, name: string) => Promise<{ path: string; branch: string }>;
   openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
   chatOpenImpl: (req: ChatOpenRequest) => Promise<void>;
   chatsListImpl: () => Promise<ChatListing[]>;
@@ -257,6 +258,19 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       const diff = api.diffs[path];
       if (!diff) throw new Error(`no diff for ${path}`);
       return structuredClone(diff);
+    },
+    createWorktreeImpl: async (folder, name) => {
+      const slug =
+        name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'lane-1';
+      const clean = folder.replace(/\\/g, '/').replace(/\/+$/, '');
+      const cut = clean.lastIndexOf('/');
+      const parent = cut > 0 ? clean.slice(0, cut) : '';
+      const repo = cut >= 0 ? clean.slice(cut + 1) : clean;
+      return { path: `${parent ? `${parent}/` : ''}${repo}-wt/${slug}`, branch: `feat/${slug}` };
     },
     openImpl: async () => ({ with: 'editor', note: null }),
     chatOpenImpl: async () => {},
@@ -367,6 +381,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     gitDiff(folder, path, untracked) {
       api.calls.push({ name: 'gitDiff', args: [folder, path, untracked] });
       return api.diffImpl(folder, path, untracked);
+    },
+    createWorktree(folder, name) {
+      api.calls.push({ name: 'createWorktree', args: [folder, name] });
+      return api.createWorktreeImpl(folder, name);
     },
     onPtyData(handler) {
       dataHandlers.add(handler);

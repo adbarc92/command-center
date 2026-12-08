@@ -33,7 +33,7 @@
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
 //             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
 //             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
-// Chats       On Windows, a Claude session shows as a chat (Settings, `prefs.showAs`) unless a
+// Chats       A Claude or Antigravity session shows as a chat (Settings, `prefs.showAs`) unless a
 //             terminal here runs it, the operator switched it to one, or its profile or folder cannot
 //             be a chat. Opening its tab starts nothing: the first send opens its channel, after
 //             asking, as a resume does, when it runs elsewhere. `hostOf` says whether a terminal or a
@@ -201,7 +201,9 @@ export interface SessionsStoreOptions {
   config?: ConfigPort;
   /** Makes session and pty ids. Defaults to `crypto.randomUUID()`. */
   newId?: () => string;
-  /** Chats run on Windows only. Defaults to what the browser says it runs on. */
+  /** Whether this platform runs chats (Windows, macOS, and Linux). Defaults to what the browser/WebView reports. */
+  chatsSupported?: boolean;
+  /** Alias for `chatsSupported`, kept for existing callers and tests. */
   windows?: boolean;
   /** Debounce window for transient UI persistence; defaults to 500ms on appConfig, 0 in tests. */
   persistDelayMs?: number;
@@ -387,6 +389,8 @@ export interface ChangesTarget {
 }
 
 const NOT_AGREED = 'This folder is on another computer, and connecting to it was not allowed.';
+/** Desktop platforms whose backend supports chat channels (Windows, macOS, Linux — O18). */
+const CHAT_PLATFORMS = /\b(?:Windows|Macintosh|Mac OS X|Linux)\b/;
 
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
@@ -599,7 +603,7 @@ export class SessionsStore {
   /** Hosts the operator has agreed to contact. Never saved. */
   #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
-  readonly #windows: boolean;
+  readonly #chatsSupported: boolean;
   /** Sessions shown as chats, by session id. */
   #chatHosts = $state.raw<ReadonlyMap<string, ChatHost>>(new Map());
   /** O(1) index from active chat channelId to sessionId. */
@@ -617,7 +621,10 @@ export class SessionsStore {
     this.#clock = options.clock ?? systemClock;
     this.#config = options.config ?? appConfig;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
-    this.#windows = options.windows ?? (typeof navigator !== 'undefined' && /\bWindows\b/.test(navigator.userAgent));
+    this.#chatsSupported =
+      options.chatsSupported ??
+      options.windows ??
+      (typeof navigator !== 'undefined' && CHAT_PLATFORMS.test(navigator.userAgent));
     this.prefs = this.#config === appConfig ? sharedPreferences(this.#config) : new Preferences(this.#config);
     const persistDelayMs = options.persistDelayMs ?? (this.#config === appConfig ? UI_PERSIST_DELAY_MS : 0);
     this.#uiPersistence = new UiPersistence(this.#config, persistDelayMs);
@@ -870,9 +877,10 @@ export class SessionsStore {
     const pty = this.hostBySession.get(sessionId) ?? null;
     const live = this.#liveOf(sessionId, pty);
     const summary = this.byId.get(sessionId) ?? null;
-    const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live);
-    const archivedAt = this.#archived.get(sessionId);
     const chat = this.#chatOf(sessionId);
+    const activeSubagents = chat?.channel?.activeSubagents ?? 0;
+    const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live, activeSubagents);
+    const archivedAt = this.#archived.get(sessionId);
     return standingOf({
       id: sessionId,
       summary,
@@ -880,6 +888,7 @@ export class SessionsStore {
       pty: chat ? { alive: true, startedAtMs: chat.startedAtMs } : pty,
       live,
       question: chat?.channel?.pending[0]?.kind === 'question',
+      activeSubagents,
       status,
       elsewhere: this.runningElsewhere(sessionId),
       archivedAtMs: archivedAt !== undefined && staysArchived(archivedAt, status.status, summary, live) ? archivedAt : null,
@@ -1035,7 +1044,14 @@ export class SessionsStore {
 
   #host(sessionId: string, pty: PtyInfo | null | undefined): HostState {
     const chat = this.#chatOf(sessionId);
-    if (chat) return { hostedHere: true, alive: true, startedAtMs: chat.startedAtMs };
+    if (chat) {
+      return {
+        hostedHere: true,
+        alive: true,
+        startedAtMs: chat.startedAtMs,
+        activeSubagents: chat.channel?.activeSubagents ?? 0,
+      };
+    }
     return {
       hostedHere: !!pty,
       alive: !!pty?.alive,
@@ -1123,7 +1139,7 @@ export class SessionsStore {
   /** Sessions of this profile are to be chats, as far as the operator and the platform go. */
   #wantsChat(profile: LaunchProfile | null): boolean {
     return (
-      this.#windows &&
+      this.#chatsSupported &&
       this.prefs.showAs === 'chat' &&
       (profile?.source === 'claude-code' || profile?.source === 'antigravity')
     );
@@ -2139,7 +2155,7 @@ export class SessionsStore {
 
   /** Takes back the chats that were open before the window was reloaded. */
   async #adoptChats(): Promise<void> {
-    if (!this.#windows) return;
+    if (!this.#chatsSupported) return;
     try {
       for (const { channelId, sessionId, profileId } of await this.api.chatsList()) {
         if (this.#chatHosts.has(sessionId)) continue;

@@ -36,10 +36,17 @@ export function loadPrices(file = join(REPO, 'cockpit', 'ui', 'src', 'lib', 'ses
   };
 }
 
+const EFFORT_SUFFIX = /-(?:xhigh|high|medium|low)$/;
+
 /** Same rule as metrics.ts costOf: US dollars, or null when the model has no price. */
 export function costOf(m, table) {
-  const name = m.model.replace(/-\d{8}$/, '');
-  const price = m.fast || !Object.hasOwn(table.prices, name) ? null : table.prices[name];
+  if (m.fast) return null;
+  const name = m.model.replace(/(?:-\d{8}|-\d{4}-\d{2}-\d{2})$/, '');
+  let price = Object.hasOwn(table.prices, name) ? table.prices[name] : null;
+  if (!price) {
+    const base = name.replace(EFFORT_SUFFIX, '');
+    if (base !== name && Object.hasOwn(table.prices, base)) price = table.prices[base];
+  }
   if (!price) return null;
   const unsaid = Math.max(0, m.cache_write - m.write5m - m.write1h);
   return (

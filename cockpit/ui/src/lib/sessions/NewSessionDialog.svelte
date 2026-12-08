@@ -27,12 +27,14 @@
     store: SessionsStore;
     /** A folder to start with, when the dialog was opened from a project row. */
     folder?: string;
+    /** A launch profile source (e.g. `'antigravity'`) to ensure and preselect. */
+    profileSource?: string;
     /** The dialog is done with. Not called once it is gone, when another may be open. */
     onclose: () => void;
     /** A session asked for here did not start, and by then the dialog was gone. */
     onlatefailure?: (message: string) => void;
   }
-  let { store, folder: initialFolder, onclose, onlatefailure }: Props = $props();
+  let { store, folder: initialFolder, profileSource, onclose, onlatefailure }: Props = $props();
 
   const uid = $props.id();
   /** Folders drawn; more are found by typing. */
@@ -73,10 +75,17 @@
   const at = $derived(folder ? options.findIndex((o) => o.key === projectKey(folder)) : -1);
 
   // svelte-ignore state_referenced_locally
-  let profileId = $state(store.profile(store.config.defaultProfileId)?.id ?? store.profiles[0]?.id ?? '');
+  let profileId = $state(
+    (profileSource ? store.profiles.find((p) => p.source === profileSource)?.id : undefined) ??
+      store.profile(store.config.defaultProfileId)?.id ??
+      store.profiles[0]?.id ??
+      '',
+  );
   let selectedModel = $state('');
   let liveModels = $state.raw<ModelOption[] | null>(null);
   let agyAvailable = $state(false);
+  let useWorktree = $state(false);
+  let worktreeName = $state('');
   let starting = $state(false);
   let error = $state<string | null>(null);
   let input: HTMLInputElement;
@@ -84,6 +93,9 @@
   let gone = false;
   onMount(() => {
     input.select();
+    if (profileSource === 'antigravity' && !store.profiles.some((p) => p.source === 'antigravity')) {
+      profileId = store.ensureProfile(antigravityProfileTemplate());
+    }
     void discoverProviders().then((list) => {
       if (gone) return;
       agyAvailable = list.some((p) => p.id === 'antigravity' && p.available);
@@ -191,13 +203,19 @@
     if (!folder || !profileId || starting) return;
     starting = true;
     error = null;
-    const cwd = folder;
+    let cwd = folder;
+    let picked = browsed.includes(cwd);
     const model = selectedModel.trim() || undefined;
     try {
+      if (useWorktree && store.api.createWorktree) {
+        const wt = await store.api.createWorktree(cwd, worktreeName);
+        cwd = normalizePath(wt.path);
+        picked = true;
+      }
       await store.startSession({
         cwd,
         profileId,
-        picked: browsed.includes(cwd),
+        picked,
         ...(model ? { model } : {}),
         ...(side ? { side: true } : {}),
       });
@@ -301,6 +319,26 @@
             <option value={m.value}>{m.displayName}</option>
           {/each}
         </select>
+      </div>
+    {/if}
+    {#if store.api.createWorktree}
+      <div class="worktree-row">
+        <label class="worktree-opt">
+          <input type="checkbox" data-testid="new-session-worktree" bind:checked={useWorktree} />
+          Start in a new sibling git worktree
+        </label>
+        {#if useWorktree}
+          <input
+            type="text"
+            class="ui-input"
+            data-testid="new-session-worktree-name"
+            placeholder="Branch / lane name (optional, e.g. neon-audit)"
+            spellcheck="false"
+            autocomplete="off"
+            bind:value={worktreeName}
+          />
+          <p class="hint">Creates a sibling folder outside this repo on a new <span class="mono">feat/</span> branch.</p>
+        {/if}
       </div>
     {/if}
     <p class="note">
@@ -448,6 +486,24 @@
   }
   .model-row .ui-select {
     max-width: 100%;
+  }
+  .worktree-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+  }
+  .worktree-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-sm);
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .worktree-opt input {
+    margin: 0;
+    accent-color: var(--accent);
   }
   .problem {
     margin: 0 0 var(--sp-3);

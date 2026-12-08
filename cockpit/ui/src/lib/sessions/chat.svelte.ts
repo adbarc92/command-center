@@ -17,6 +17,7 @@ import type {
   QueryMethod,
   UnreadMessage,
 } from './chat-types';
+import { taskAgents } from './talk';
 import { GAP } from './turns';
 import type { TranscriptEntry } from './types';
 
@@ -110,6 +111,40 @@ export class ChatChannel {
   /** Active model for display in the picker (optimistic choice or last reported usage). */
   get activeModel(): string | null {
     return this.selectedModel ?? this.usage?.model ?? null;
+  }
+
+  /** Number of currently in-flight subagent tasks from `tasks` or unmatched Agent/Task tool calls. */
+  get activeSubagents(): number {
+    if (this.closed) return 0;
+    const fromTasks = taskAgents(this.tasks, this.subagents);
+    let active = 0;
+    const knownToolUseIds = new Set<string>();
+    for (const agent of fromTasks) {
+      if (agent.toolUseId) knownToolUseIds.add(agent.toolUseId);
+      if (agent.finished === false) active++;
+    }
+    const answered = new Set<string>();
+    for (const entry of this.live) {
+      for (const block of entry.blocks) {
+        if (block.kind === 'tool_result' && block.toolUseId) answered.add(block.toolUseId);
+      }
+    }
+    const seenLiveCalls = new Set<string>();
+    for (let i = this.live.length - 1; i >= 0; i--) {
+      const entry = this.live[i];
+      if (entry.role === 'user' && entry.userKind === 'interruption') break;
+      if (entry.role !== 'assistant') continue;
+      for (const block of entry.blocks) {
+        if (block.kind !== 'tool_use') continue;
+        if (block.tool !== 'agent' && block.name !== 'Agent' && block.name !== 'Task') continue;
+        if (block.id) {
+          if (answered.has(block.id) || knownToolUseIds.has(block.id) || seenLiveCalls.has(block.id)) continue;
+          seenLiveCalls.add(block.id);
+        }
+        active++;
+      }
+    }
+    return active;
   }
 
   /** Listen, then take the channel's snapshot, then whatever came after it. */

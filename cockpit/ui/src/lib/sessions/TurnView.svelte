@@ -2,6 +2,7 @@
   // One turn: what the operator said, what the agent wrote and did, and what it ended with. An
   // earlier one is a single line until it is opened.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import { prettyModelName } from '../model-catalog';
   import CopyButton from './CopyButton.svelte';
   import { displayText } from './display';
   import { absoluteTime } from './format';
@@ -35,6 +36,7 @@
   const hidden = $derived(turn.items.length - count);
   const items = $derived(open ? turn.items.slice(-count) : []);
   const ending = $derived(endingWords(turn.ending));
+  const shortModel = $derived(turn.model ? displayText(prettyModelName(turn.model)) : '');
   const title = $derived(turn.said ? firstLine(wordsOf(turn.said.text)) : 'The rest of an earlier turn');
   const time = $derived(shortTime(turn.said?.atMs ?? null, view.nowMs));
   const { whenNear, keepPlace } = $derived(view);
@@ -88,6 +90,7 @@
     >
       <span class="chevron" class:open><ChevronRight size={14} aria-hidden="true" /></span>
       <span class="title ui-truncate">{open ? 'Earlier turn' : title}</span>
+      {#if shortModel}<span class="word model" data-testid="turn-model" title={displayText(turn.model ?? '')}>{shortModel}</span>{/if}
       {#if ending}<span class="word">{ending.word}</span>{/if}
       {#if time}<span class="word ui-num">{time}</span>{/if}
     </button>
@@ -140,6 +143,9 @@
         {#snippet failed(err)}{@render broken(summary.key, err)}{/snippet}
       </svelte:boundary>
     {/if}
+    {#if last && shortModel}
+      <p class="turn-model" data-testid="turn-model" title={displayText(turn.model ?? '')}>{shortModel}</p>
+    {/if}
   {/if}
 </section>
 
@@ -188,6 +194,16 @@
   .word {
     flex: none;
     font-size: var(--fs-sm);
+    color: var(--fg-subtle);
+  }
+  .word.model {
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+  }
+  .turn-model {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
     color: var(--fg-subtle);
   }
   .said {

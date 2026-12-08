@@ -50,8 +50,8 @@
 <section aria-labelledby="set-open" data-testid="settings-open">
   <h2 id="set-open" tabindex="-1">Opening sessions</h2>
   <p class="desc">
-    On Windows a Claude session shows as a chat, unless its launch profile passes arguments a chat cannot, or its folder is
-    on another computer. Elsewhere, and where it cannot be a chat, “Chat” shows its conversation first.
+    A Claude or Antigravity session shows as a chat, unless its launch profile passes arguments a chat cannot, or its
+    folder is on another computer. Where it cannot be a chat, “Chat” shows its conversation first.
   </p>
   <Choices legend="Show Claude sessions as" testid="show-as" value={prefs.showAs} {options} onchoose={(id) => prefs.setShowAs(id)} />
   <Choices
