@@ -345,7 +345,7 @@ pub fn build_card_answer(
                         if vals.is_empty() {
                             return Err("select at least one option".into());
                         }
-                        let mut out = Vec::with_capacity(vals.len());
+                        let mut out: Vec<String> = Vec::with_capacity(vals.len());
                         for val in vals {
                             let trimmed = val.trim();
                             if trimmed.is_empty() {
@@ -362,9 +362,9 @@ pub fn build_card_answer(
                                 free_text_joined.push_str(trimmed);
                                 free_text_joined.push('\n');
                             }
-                            out.push(Value::String(trimmed.to_owned()));
+                            out.push(trimmed.to_owned());
                         }
-                        validated.insert(q_text.to_owned(), Value::Array(out));
+                        validated.insert(q_text.to_owned(), Value::String(out.join(", ")));
                     }
                 }
             }
@@ -846,5 +846,47 @@ mod tests {
     fn spawn_cards_accept_only_decline() {
         assert_eq!(validate_spawn_answer(false).unwrap(), json!({"ok": false}));
         assert!(validate_spawn_answer(true).is_err());
+    }
+
+    #[test]
+    fn multi_select_question_joins_answers_as_sdk_string() {
+        let req = PendingRequest {
+            request_id: "r-multi".into(),
+            kind: RequestKind::Question,
+            tool_use_id: "tu-multi".into(),
+            tool_name: Some("AskUserQuestion".into()),
+            input: Value::Null,
+            title: None,
+            reason: None,
+            blocked_path: None,
+            suggestions: None,
+            suppress_always_allow_rule: None,
+            default_to_no: None,
+            questions: Some(vec![json!({
+                "question": "Which modules?",
+                "multiSelect": true,
+                "allowOther": false,
+                "options": [{"label": "net"}, {"label": "tls"}]
+            })]),
+        };
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "Which modules?".to_owned(),
+            QuestionAnswerValue::Multi(vec!["net".into(), "tls".into()]),
+        );
+        let built = build_card_answer(
+            "c1",
+            &req,
+            CardClass::Question,
+            &PhoneCardChoice::AnswerQuestion { answers },
+            PermissionMode::Auto,
+            false,
+        )
+        .unwrap();
+        assert_eq!(built.auth, AuthLevel::Phone);
+        assert_eq!(
+            built.result["updatedInput"]["answers"]["Which modules?"],
+            json!("net, tls")
+        );
     }
 }

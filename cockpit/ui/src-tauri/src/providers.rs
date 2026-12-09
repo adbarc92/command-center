@@ -502,6 +502,11 @@ pub fn keyed_terminal(
                 .replace("{cwd}", ask.cwd)
         })
         .collect();
+    // Remote Control spec: keyed Claude terminals must never auto-start Claude's own Remote Control.
+    if profile.source.as_deref() == Some(crate::sessions::CLAUDE_CODE) {
+        args.push("--settings".to_owned());
+        args.push(r#"{"disableRemoteControl":true}"#.to_owned());
+    }
     if let Some(prompt) = ask.prompt {
         if prompt.chars().count() > PROMPT_MAX_CHARS {
             return Err(format!(
@@ -1772,6 +1777,8 @@ mod tests {
             [
                 "--session-id",
                 "0b0e8f4e-1111-2222-3333-444455556666",
+                "--settings",
+                r#"{"disableRemoteControl":true}"#,
                 " --settings=evil.json"
             ]
         );
@@ -1804,6 +1811,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resumed.args[0], "--resume");
+        assert!(resumed
+            .args
+            .windows(2)
+            .any(|w| w == ["--settings", r#"{"disableRemoteControl":true}"#]));
         for bad in [None, Some("--settings=x"), Some("a b")] {
             let err = keyed_terminal(
                 profile,

@@ -23,8 +23,9 @@ use std::sync::mpsc;
 use tokio::sync::broadcast;
 use tower::ServiceExt;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
-use webauthn_authenticator_rs::WebauthnAuthenticator;
+use webauthn_authenticator_rs::{AuthenticatorBackend, WebauthnAuthenticator};
 use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
+use webauthn_rs_proto::UserVerificationPolicy;
 
 const NAME: &str = "desk.example.ts.net";
 const PORT: u16 = 8743;
@@ -1045,4 +1046,268 @@ async fn device_unused_for_thirty_days_is_auto_revoked() {
     assert!(remote.store.devices().unwrap().is_empty());
     let (s, _) = sign_in(&remote, &mut key).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+async fn raw_get(port: u16) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let _ = s
+        .write_all(
+            format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await;
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tokio::test]
+async fn a_sign_in_without_user_verification_is_refused() {
+    let (remote, _, _) = setup("srv-uv");
+    let mut key = SoftPasskey::new(true);
+    pair(&remote, &mut key, "Phone").await;
+    let (_, begun) = post(&remote, "/api/signin/begin", json!({})).await;
+    let mut rcr: RequestChallengeResponse =
+        serde_json::from_value(begun["options"].clone()).unwrap();
+    rcr.public_key.user_verification = UserVerificationPolicy::Discouraged_DO_NOT_USE;
+    let mut assertion =
+        AuthenticatorBackend::perform_auth(&mut key, origin(), rcr.public_key, 60_000).unwrap();
+    assertion.extensions = Default::default();
+    let (s, _) = post(
+        &remote,
+        "/api/signin/finish",
+        json!({"challenge": begun["challenge"], "credential": assertion}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_pairing_code_works_once_second_post_cancels_and_desk_refusal_blocks() {
+    // 1. Single-use pairing code and options.
+    let (remote, _, _) = setup("srv-once");
+    let code = remote.core.lock().unwrap().start_pairing(Instant::now());
+    let mut key = SoftPasskey::new(true);
+    let (s, begun) = post(
+        &remote,
+        "/api/pair/begin",
+        json!({"code": code, "name": "A"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let pairing = begun["pairing"].as_str().unwrap().to_owned();
+    let (_, options) = post(&remote, "/api/pair/options", json!({"pairing": pairing})).await;
+    let ccr: CreationChallengeResponse =
+        serde_json::from_value(options["options"].clone()).unwrap();
+    let (s, _) = post(&remote, "/api/pair/options", json!({"pairing": pairing})).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let credential = key.do_registration(origin(), ccr).unwrap();
+    let (s, _) = post(
+        &remote,
+        "/api/pair/finish",
+        json!({"pairing": pairing, "credential": credential}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(remote.store.devices().unwrap().is_empty());
+    let (s, _) = post(
+        &remote,
+        "/api/pair/begin",
+        json!({"code": code, "name": "B"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // 2. Second post of an active pairing code cancels pairing and alerts desk.
+    let (remote2, desk2, _) = setup("srv-second");
+    *desk2.answer.lock().unwrap() = None;
+    let code2 = remote2.core.lock().unwrap().start_pairing(Instant::now());
+    let (s, first) = post(
+        &remote2,
+        "/api/pair/begin",
+        json!({"code": code2, "name": "Onlooker"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = post(
+        &remote2,
+        "/api/pair/begin",
+        json!({"code": code2, "name": "Owner"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(desk2.notes.lock().unwrap().len(), 1);
+    for reply in desk2.held.lock().unwrap().drain(..) {
+        let _ = reply.send(true);
+    }
+    tokio::task::yield_now().await;
+    let (s, _) = post(
+        &remote2,
+        "/api/pair/options",
+        json!({"pairing": first["pairing"]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // 3. Refusal at desk gives no options.
+    let (remote3, desk3, _) = setup("srv-refused");
+    *desk3.answer.lock().unwrap() = Some(false);
+    let code3 = remote3.core.lock().unwrap().start_pairing(Instant::now());
+    let (_, begun3) = post(
+        &remote3,
+        "/api/pair/begin",
+        json!({"code": code3, "name": "X"}),
+    )
+    .await;
+    tokio::task::yield_now().await;
+    let (s, _) = post(
+        &remote3,
+        "/api/pair/options",
+        json!({"pairing": begun3["pairing"]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_most_four_connections_at_once() {
+    let (remote, _, _) = setup("srv-conns");
+    let (addr, stop) = spawn_plain(Arc::clone(&remote)).await;
+    let mut held = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        held.push(tokio::net::TcpStream::connect(addr).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(raw_get(addr.port()).await.is_empty(), "the fifth is closed");
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(raw_get(addr.port()).await.starts_with("HTTP/1.1 200"));
+    let _ = stop.send(true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_endpoint_speaks_tls_1_3_with_the_operators_certificate() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+    let (remote, _, _) = setup("srv-tls-13");
+    let (cert_path, key_path) = crate::remote::tls::tests::self_signed(NAME);
+    let cert = crate::remote::tls::load(&cert_path, &key_path, NAME).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let options = ServeOptions {
+        tls: Some(TlsAcceptor::from(cert.config)),
+        policy: SourcePolicy {
+            block: Block {
+                base: "127.0.0.0".parse().unwrap(),
+                prefix: 8,
+            },
+            own: Vec::new(),
+        },
+        address: None,
+        not_after: Some(cert.not_after),
+    };
+    tokio::spawn(serve(listener, Arc::clone(&remote), options, stop_rx));
+
+    let mut roots = RootCertStore::empty();
+    for c in CertificateDer::pem_file_iter(&cert_path).unwrap() {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let client = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut tls = connector
+        .connect(ServerName::try_from(NAME).unwrap(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(
+        tls.get_ref().1.protocol_version(),
+        Some(tokio_rustls::rustls::ProtocolVersion::TLSv1_3)
+    );
+    tls.write_all(
+        format!("GET / HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), tls.read_to_end(&mut out)).await;
+    assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 200"));
+    assert!(!raw_get(addr.port()).await.contains("200 OK"));
+    let _ = stop_tx.send(true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn question_free_text_recheck_allows_at_sign_in_agent_question_and_checks_pending() {
+    let (remote, _, host) = setup("srv-q-recheck");
+    let mut phone1 = SoftPasskey::new(true);
+    pair(&remote, &mut phone1, "Phone").await;
+    let (_, signed) = sign_in(&remote, &mut phone1).await;
+    host.open_chat("c-auto", PermissionMode::Auto, false, "claude");
+    let (addr, stop) = spawn_plain(Arc::clone(&remote)).await;
+    let (mut ws, _) = connect_ws(addr, signed["token"].as_str().unwrap()).await;
+
+    // Non-pending card is rejected at recheckBegin.
+    let missing = ws_rpc(
+        &mut ws,
+        json!({
+            "type": "recheckBegin",
+            "action": {
+                "kind": "cardText",
+                "channelId": "c-auto",
+                "requestId": "missing-req",
+                "action": "questionFreeText",
+                "text": "Q?=yes\n"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(missing["type"], "error", "{missing}");
+
+    // Question text containing `@src/remote` must not trigger false-positive plain-text rejection.
+    let q_text = "Which file in @src/remote should change?";
+    host.push_event(HostEvent::Question {
+        channel_id: "c-auto".into(),
+        request_id: "req-q".into(),
+        tool_use_id: "tu-q".into(),
+        questions: vec![json!({
+            "question": q_text,
+            "allowOther": true,
+            "options": [{"label": "server.rs"}]
+        })],
+    });
+    let proof = do_recheck(
+        &mut ws,
+        &mut phone1,
+        json!({
+            "kind": "cardText",
+            "channelId": "c-auto",
+            "requestId": "req-q",
+            "action": "questionFreeText",
+            "text": format!("{q_text}=actions.rs\n")
+        }),
+    )
+    .await;
+    let ok = ws_rpc(
+        &mut ws,
+        json!({
+            "type": "chatAnswer",
+            "channelId": "c-auto",
+            "requestId": "req-q",
+            "cardClass": "question",
+            "answer": {"choice": "answerQuestion", "answers": { q_text: "actions.rs" }},
+            "recheck": proof
+        }),
+    )
+    .await;
+    assert_eq!(ok["outcome"], "ok", "{ok}");
+    let _ = stop.send(true);
 }

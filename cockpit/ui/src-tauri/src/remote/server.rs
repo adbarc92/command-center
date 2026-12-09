@@ -1655,7 +1655,25 @@ fn compute_recheck_digest(
             if info.keyed || remote.host.is_profile_keyed(&info.profile_id) {
                 return Err("sending text to a keyed session is desk only".into());
             }
-            actions::check_plain_text(text)?;
+            if !info.pending.iter().any(|r| r.request_id == *request_id) {
+                return Err("card is no longer pending".into());
+            }
+            if action == "questionFreeText" {
+                let mut any = false;
+                for line in text.lines() {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let (_, val) = line.split_once('=').ok_or("malformed question answer")?;
+                    actions::check_plain_text(val)?;
+                    any = true;
+                }
+                if !any {
+                    return Err("empty answer".into());
+                }
+            } else {
+                actions::check_plain_text(text)?;
+            }
             Ok(actions::digest::card_text(
                 channel_id, request_id, action, info.mode, text,
             ))

@@ -209,7 +209,10 @@ impl Store {
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 let half = text.len() / 2;
-                let cut = text[half..].find('\n').map_or(text.len(), |i| half + i + 1);
+                let cut = text.as_bytes()[half..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(text.len(), |i| half + i + 1);
                 let _ = perms::write_private(&path, &text.as_bytes()[cut..]);
             }
         }

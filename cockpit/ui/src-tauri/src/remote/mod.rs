@@ -478,6 +478,8 @@ async fn run_push_loop(
 ) {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
         .build()
     {
         Ok(c) => c,
