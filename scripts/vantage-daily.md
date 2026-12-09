@@ -7,6 +7,7 @@ pwsh scripts/vantage-daily.ps1 build                     # from the daily-driver
 pwsh scripts/vantage-daily.ps1 build -Source <worktree>  # from another worktree
 pwsh scripts/vantage-daily.ps1 run                       # the current build
 pwsh scripts/vantage-daily.ps1 run -Previous             # the build before it
+pwsh scripts/vantage-daily.ps1 run -DebugPort 9342       # with the DevTools port, for tools/perf/monitor.mjs
 ```
 
 - `build` makes a debug build, checks that its `agent-host` loads, then moves `current` to `previous`

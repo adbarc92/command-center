@@ -4,6 +4,9 @@
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet('build', 'run')][string]$Verb,
     [switch]$Previous,
+    # run only: opens the WebView2 DevTools port for tools/perf/monitor.mjs. While open, any local
+    # process can drive the app; leave it off unless measuring.
+    [int]$DebugPort = 0,
     [string]$Source = 'D:\MajorProjects\INFRASTRUCTURE\command-center-wt\daily-driver'
 )
 $ErrorActionPreference = 'Stop'
@@ -39,6 +42,7 @@ if ($Verb -eq 'run') {
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.WorkingDirectory = Split-Path $exe
+    if ($DebugPort -gt 0) { $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$DebugPort" }
     [void][System.Diagnostics.Process]::Start($start)
     return
 }
