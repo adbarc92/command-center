@@ -68,10 +68,6 @@
       "why": "housekeeping about removed features"
     },
     {
-      "item": "O15 (cross-provider verification and convergence, Gemini first)",
-      "why": "postponed by the owner 2026-12-03 until the initial feature set is in use"
-    },
-    {
       "item": "O16 (owner's idea list after the full-time switch)",
       "why": "conditional: the owner holds it until working in Vantage full time; an unordered list with no done-when, several entries overlap O11, O14, O19 and R"
     }
@@ -2309,6 +2305,69 @@
         "Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.",
         "Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read."
       ]
+    },
+    {
+      "id": "O15-q",
+      "title": "Untrusted worker lanes: answer the O15 design's open questions",
+      "kind": "decision",
+      "source": "ROADMAP.md#O15",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner has answered the three questions in docs/superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md (graph-pane dispatch vs O5 adapter, quota pacing thresholds, default verifier provider)",
+      "open": [
+        "Placement: integrate Fenced Worker lanes as a dispatch mode in the O11/O14b graph pane (Recommended) or as an O5 external-source adapter?",
+        "Quota pacing defaults: 0.85 pace / 0.92 stop for aggressive subscription burn (Recommended) or 0.45 / 0.50?",
+        "Default verifier provider: Antigravity/Gemini when available with fallback to operator review (Recommended)?"
+      ]
+    },
+    {
+      "id": "O15a",
+      "title": "Fenced untrusted worker lanes and quota pacing in Vantage",
+      "kind": "task",
+      "source": "ROADMAP.md#O15",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O15-q",
+          "hard": true,
+          "why": "builds to the answered O15 design"
+        },
+        {
+          "on": "O14b",
+          "hard": false,
+          "why": "reuses project-mode graph lane dispatch when present"
+        },
+        {
+          "on": "O13d",
+          "hard": false,
+          "why": "shares Tauri command registration in cockpit/ui/src-tauri/src/lib.rs"
+        },
+        {
+          "on": "O9c",
+          "hard": false,
+          "why": "shares provider configuration and lib.rs wiring"
+        },
+        {
+          "on": "O8b",
+          "hard": false,
+          "why": "shares lib.rs wiring"
+        },
+        {
+          "on": "O10",
+          "hard": false,
+          "why": "shares lib.rs wiring"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/workers/",
+        "cockpit/ui/src/lib/graph/workerDispatch*",
+        "cockpit/ui/src-tauri/src/workers/",
+        "cockpit/ui/src-tauri/src/lib.rs"
+      ],
+      "done_when": "Vantage dispatches a fenced worker lane (restricted/sandbox-shell/audit) via claude-worker.report.v1, enforces freeze/scope/check exit codes (0/1/2/3/75/124), surfaces five-hour and seven-day quota pacing bands, and passes all five L0 acceptance criteria (AC-1 to AC-5) on fakes",
+      "verify": "CI green including \"cargo test (workspace)\" and vitest on fake-worker fixtures covering tamper (exit 2), scope violation (exit 3), independent check fail (exit 1), and quota stop (exit 75)",
+      "undo": "wide",
+      "size": "M"
     }
   ]
 }

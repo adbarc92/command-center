@@ -314,12 +314,15 @@ The owner expects Vantage to grow into an orchestration layer around Claude Code
 loop well enough to steer (O13), verify and route work. Relates to the separate private orchestrator,
 which today owns orchestration; where the line between them falls is open.
 
-### O15. Cross-provider verification and convergence (Gemini first)  ·  💡 postponed by the owner 2026-12-03  ·  lane: product
+### O15. Cross-provider verification and convergence (Gemini first)  ·  💡 proposed design (2026-12-08)  ·  lane: product
 
 The end goal: several providers' agents check each other's work and converge, under orchestration. Gemini
 via a token was the first ask. The owner, 2026-12-03: *"If we need to wrap Antigravity to make that happen
-without violating Google TOS, so be it."* Postponed until the initial feature set is in use. Relates to O6,
-O9 and O14.
+without violating Google TOS, so be it."* Re-opened 2026-12-08 to evaluate integrating the **orchestrator-verified
+untrusted worker** pattern (orchestrator owns spec, frozen oracle, checks, cross-family review, and merge;
+fenced headless worker executes patches in `restricted`/`sandbox-shell`/`audit` modes with quota pacing).
+Design (proposed): [`superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md`](superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md).
+Relates to O6, O9, O11, O14 and C7.
 
 ### O17. Spawn separate agent sessions into new tabs  ·  ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
 
