@@ -15,7 +15,7 @@
 
 import type { SessionsApi } from './api';
 import type { ChatEnvelope, ChatSnapshot } from './chat-types';
-import { encodeBase64 } from './format';
+import { encodeBase64, normalizePath } from './format';
 import { mockAgents, mockTranscript, type MockEnding } from './mock-transcript';
 import type {
   FileDiff,
@@ -706,6 +706,20 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return structuredClone(diff);
     },
 
+    async createWorktree(folder, name) {
+      const clean = normalizePath(folder);
+      const slug =
+        name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || `lane-${Math.floor(now() / 1000)}`;
+      const parts = clean.split('/');
+      const repo = parts.pop() || 'repo';
+      const parent = parts.join('/');
+      return { path: `${parent ? `${parent}/` : ''}${repo}-wt/${slug}`, branch: `feat/${slug}` };
+    },
+
     // In a plain browser there is no editor to start: it says so, as the app does when one is missing.
     async openInEditor(path, line) {
       const place = line === undefined ? path : `${path}, line ${line}`;
@@ -733,6 +747,9 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       chatProfiles.set(channelId, profileId);
     },
     async chatSend(channelId) {
+      chat(channelId);
+    },
+    async chatCancel(channelId) {
       chat(channelId);
     },
     async chatInterrupt(channelId) {

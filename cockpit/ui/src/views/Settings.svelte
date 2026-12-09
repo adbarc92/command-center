@@ -7,17 +7,19 @@
   import { version } from '../../package.json';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from '../lib/config.svelte';
-  import { Preferences } from '../lib/preferences.svelte';
+  import { sharedPreferences } from '../lib/preferences.svelte';
   import { workbench } from '../lib/shell/workbench.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import EditorSettings from './settings/EditorSettings.svelte';
+  import ExternalSourceSettings from './settings/ExternalSourceSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
+  import HooksHealthSection from './settings/HooksHealthSection.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
 
-  const prefs = new Preferences(appConfig);
+  const prefs = sharedPreferences(appConfig);
 
   const SECTIONS = [
     { id: 'set-profiles', label: 'Launch profiles' },
@@ -25,6 +27,8 @@
     { id: 'set-appearance', label: 'Appearance' },
     { id: 'set-notifications', label: 'Notifications' },
     { id: 'set-editor', label: 'Opening files' },
+    { id: 'set-external', label: 'External sources' },
+    { id: 'set-hooks-health', label: 'Claude session hooks' },
     { id: 'set-guard', label: 'Holding keys' },
     { id: 'set-keys', label: 'Keyboard' },
   ];
@@ -119,6 +123,8 @@
           <div class="group"><AppearanceSettings {prefs} /></div>
           <div class="group"><NotificationSettings {prefs} /></div>
           <div class="group"><EditorSettings /></div>
+          <div class="group"><ExternalSourceSettings {prefs} /></div>
+          <div class="group"><HooksHealthSection /></div>
           <div class="group"><GuardSettings {prefs} /></div>
           <div class="group"><KeyboardSettings {prefs} /></div>
         {/if}

@@ -1,5 +1,6 @@
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 
+export type AdapterKind = 'claude' | 'acp';
 export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
 export type QueryMethod =
   | 'supportedCommands' | 'supportedModels' | 'supportedAgents' | 'getContextUsage'
@@ -12,13 +13,27 @@ export const QUERY_METHODS: readonly QueryMethod[] = [
 
 export type OpenCommand = {
   type: 'open'; channelId: string; sessionId: string; resume: boolean; cwd: string;
-  permissionMode: PermissionMode; claudePath: string; env: Record<string, string>; model?: string;
+  permissionMode: PermissionMode; claudePath: string; env: Record<string, string>;
+  /** Inherited environment variables to remove before applying `env`. */
+  removeEnv?: string[];
+  model?: string;
+  /** Which agent protocol this channel speaks. Defaults to `'claude'`. */
+  adapter?: AdapterKind;
+  /** Arguments for adapters that spawn a CLI directly (e.g. `['acp', '--stdio']`). */
+  args?: string[];
 };
+
+/**
+ * How a message sent while the agent works reaches it: `steer` is read after the current step, in
+ * the same turn (`priority: 'next'`); `queue` waits for the end of the turn (`'later'`).
+ */
+export type Delivery = 'steer' | 'queue';
 
 export type HostCommand =
   | { type: 'go' }
   | OpenCommand
-  | { type: 'send'; channelId: string; uuid: string; text: string }
+  | { type: 'send'; channelId: string; uuid: string; text: string; delivery?: Delivery }
+  | { type: 'cancel'; channelId: string; uuid: string }
   | { type: 'interrupt'; channelId: string }
   | { type: 'setMode'; channelId: string; mode: PermissionMode }
   | { type: 'setModel'; channelId: string; model: string }

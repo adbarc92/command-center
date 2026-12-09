@@ -2,6 +2,8 @@
   // One turn: what the operator said, what the agent wrote and did, and what it ended with. An
   // earlier one is a single line until it is opened.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import { prettyModelName } from '../model-catalog';
+  import CopyButton from './CopyButton.svelte';
   import { displayText } from './display';
   import { absoluteTime } from './format';
   import MarkdownBlock from './MarkdownBlock.svelte';
@@ -34,6 +36,7 @@
   const hidden = $derived(turn.items.length - count);
   const items = $derived(open ? turn.items.slice(-count) : []);
   const ending = $derived(endingWords(turn.ending));
+  const shortModel = $derived(turn.model ? displayText(prettyModelName(turn.model)) : '');
   const title = $derived(turn.said ? firstLine(wordsOf(turn.said.text)) : 'The rest of an earlier turn');
   const time = $derived(shortTime(turn.said?.atMs ?? null, view.nowMs));
   const { whenNear, keepPlace } = $derived(view);
@@ -87,6 +90,7 @@
     >
       <span class="chevron" class:open><ChevronRight size={14} aria-hidden="true" /></span>
       <span class="title ui-truncate">{open ? 'Earlier turn' : title}</span>
+      {#if shortModel}<span class="word model" data-testid="turn-model" title={displayText(turn.model ?? '')}>{shortModel}</span>{/if}
       {#if ending}<span class="word">{ending.word}</span>{/if}
       {#if time}<span class="word ui-num">{time}</span>{/if}
     </button>
@@ -110,7 +114,10 @@
     {#each items as item (item.key)}
       <svelte:boundary onerror={(err, reset) => view.failed(item.key, err, reset)}>
         {#if item.kind === 'prose'}
-          <div class="prose md" data-testid="prose" data-anchor={item.key}><MarkdownBlock text={item.text} {whenNear} {keepPlace} /></div>
+          <div class="prose-wrap" data-anchor={item.key}>
+            <div class="prose md" data-testid="prose"><MarkdownBlock text={item.text} {whenNear} {keepPlace} /></div>
+            <CopyButton value={item.text} what="message" multiline />
+          </div>
         {:else if item.kind === 'work'}
           <div data-anchor={item.key}><WorkFold {item} {view} going={last && view.working} open={last && turn.ending === null} /></div>
         {:else if item.kind === 'said'}
@@ -135,6 +142,9 @@
         <SummaryCard {summary} {view} {last} {yours} {working} {silent} />
         {#snippet failed(err)}{@render broken(summary.key, err)}{/snippet}
       </svelte:boundary>
+    {/if}
+    {#if last && shortModel}
+      <p class="turn-model" data-testid="turn-model" title={displayText(turn.model ?? '')}>{shortModel}</p>
     {/if}
   {/if}
 </section>
@@ -186,6 +196,16 @@
     font-size: var(--fs-sm);
     color: var(--fg-subtle);
   }
+  .word.model {
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+  }
+  .turn-model {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    color: var(--fg-subtle);
+  }
   .said {
     justify-self: end;
     display: flex;
@@ -224,9 +244,25 @@
     font-size: var(--fs-sm);
     color: var(--fg-subtle);
   }
-  .prose {
+  .prose-wrap {
+    position: relative;
     max-width: var(--measure);
+    min-width: 0;
+  }
+  .prose {
     overflow-wrap: anywhere;
+  }
+  .prose-wrap > :global(.ui-icon-btn) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    opacity: 0;
+    transition: opacity 0.12s;
+    background: var(--read-bg);
+  }
+  .prose-wrap:hover > :global(.ui-icon-btn),
+  .prose-wrap:focus-within > :global(.ui-icon-btn) {
+    opacity: 1;
   }
   .note,
   .quiet,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Preferences } from './preferences.svelte';
+import { Preferences, sharedPreferences } from './preferences.svelte';
 import { readTerminalTheme } from './sessions/terminal';
 import { memoryConfig } from './sessions/testkit';
 import { theme } from './shell/theme.svelte';
@@ -22,7 +22,7 @@ describe('preferences', () => {
       null,
       'x',
       [],
-      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', showAs: 'both', startMode: 'yolo', notifications: 'no', notifyOnlyInBackground: 0 },
+      { theme: 'pink', density: 'tiny', palette: 'sepia', guard: 1, keys: 'x', showAs: 'both', startMode: 'yolo', notifications: 'no', notifyOnlyInBackground: 0, steering: 'yes' },
     ]) {
       const { prefs } = await prefsOver({ workbench });
       expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.keyPrefs, prefs.showAs, prefs.startMode]).toEqual([
@@ -34,7 +34,7 @@ describe('preferences', () => {
         'chat',
         'auto',
       ]);
-      expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([true, true]);
+      expect([prefs.notifications, prefs.notifyOnlyInBackground, prefs.steering]).toEqual([true, true, true]);
     }
   });
 
@@ -50,6 +50,7 @@ describe('preferences', () => {
     prefs.setKey('switcher', { chord: 'Ctrl+Shift+K' });
     prefs.setNotifications(false);
     prefs.setNotifyOnlyInBackground(false);
+    prefs.setSteering(false);
     await store.flush();
     expect(saved().ui).toEqual({
       other: 1,
@@ -64,6 +65,7 @@ describe('preferences', () => {
         keys: { switcher: { terminal: true, chord: 'Ctrl+Shift+K' } },
         notifications: false,
         notifyOnlyInBackground: false,
+        steering: false,
       },
     });
     expect([prefs.theme, prefs.palette, prefs.density, prefs.guard, prefs.showAs, prefs.startMode, prefs.chord('switcher'), prefs.binding('switcher').terminal]).toEqual([
@@ -76,7 +78,7 @@ describe('preferences', () => {
       'Ctrl+Shift+K',
       true,
     ]);
-    expect([prefs.notifications, prefs.notifyOnlyInBackground]).toEqual([false, false]);
+    expect([prefs.notifications, prefs.notifyOnlyInBackground, prefs.steering]).toEqual([false, false, false]);
   });
 
   it('openIn conversation migrates to showAs chat', async () => {
@@ -121,6 +123,24 @@ describe('preferences', () => {
     prefs.setTheme('dark');
     expect(other.theme).toBe('dark');
     expect([prefs.chord('next'), other.chord('next')]).toEqual(['Ctrl+Shift+J', 'Cmd+J']);
+  });
+
+  it('sharedPreferences returns one instance per config store and stays reactive after a caller effect tears down', async () => {
+    const first = await prefsOver();
+    const second = await prefsOver();
+    let a!: Preferences;
+    const stop = $effect.root(() => {
+      a = sharedPreferences(first.store);
+    });
+    const b = sharedPreferences(first.store);
+    const c = sharedPreferences(second.store);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    stop();
+    first.store.update((draft) => {
+      draft.ui = { ...draft.ui, workbench: { theme: 'dark' } };
+    });
+    expect(a.theme).toBe('dark');
   });
 });
 

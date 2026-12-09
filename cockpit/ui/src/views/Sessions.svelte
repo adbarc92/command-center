@@ -13,7 +13,10 @@
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { appConfig } from '../lib/config.svelte';
+  import { antigravityProfileTemplate } from '../lib/model-catalog';
   import GraphPane from '../lib/graph/GraphPane.svelte';
+  import { graphMarks } from '../lib/external/logic';
+  import { externalSources } from '../lib/external/store.svelte';
   import { GRAPH_DEFAULT, GRAPH_MAX, GRAPH_MIN, GraphPaneLayout, WorkGraphView } from '../lib/graph/pane.svelte';
   import { defaultSessionsApi, type SessionsApi } from '../lib/sessions/api';
   import ChatView from '../lib/sessions/chat/ChatView.svelte';
@@ -79,6 +82,8 @@
   let keepButton = $state<HTMLButtonElement | null>(null);
   /** The terminal the switcher was opened from. */
   let switcherFrom = $state<string | null>(null);
+  /** When true, the read-only Changes pane sits docked beside the session instead of as a modal. */
+  let changesDocked = $state(false);
 
   // Files dragged onto a terminal or a reply are typed in there.
   onMount(listenForFileDrops);
@@ -151,6 +156,11 @@
     if (!canOpenNodeSession(sessionId)) return;
     store!.openSession(sessionId, { preview: true, pointer });
   }
+  /** The external sources' marks on the graph shown (O5); a linked session only if the scan lists it from that source. */
+  const graphExternal = $derived.by(() => {
+    const listed = (link: { source: string; id: string }) => store?.byId.get(link.id)?.source === link.source;
+    return graphMarks(store?.prefs.externalSources ? externalSources.feeds : [], graphView.graph?.repo, Date.now(), listed);
+  });
   /** Before the first scan the store takes any id for a session; so nothing opens until then. */
   function canOpenNodeSession(sessionId: string): boolean {
     return !!store?.ready && !!store.viewOf(sessionTab(sessionId));
@@ -211,14 +221,16 @@
   $effect(() => {
     workbench.asking = asking;
   });
-  // Changes are only read. They keep the keyboard, but for the keys that go to a session waiting
-  // elsewhere, which close them first; their own key closes them too.
+  // Changes are only read. In modal mode they keep the keyboard, except for the keys that go to a
+  // session waiting elsewhere (which close them first) and their own key. While docked beside chat,
+  // the session stays live and interactive.
   $effect(() => {
     const s = store;
-    workbench.cover = s?.changes ? { command: 'changes', close: () => s.closeChanges() } : null;
+    if (!s?.changes) changesDocked = false;
+    workbench.cover = s?.changes && !changesDocked ? { command: 'changes', close: () => s.closeChanges() } : null;
   });
   /** A dialog is open, and keeps the keyboard. */
-  const blocked = $derived(asking || !!store?.changes || workbench.blocked);
+  const blocked = $derived(asking || (!!store?.changes && !changesDocked) || workbench.blocked);
 
   // ── what is shown where ────────────────────────────────────────────────────
   const groups = $derived(store?.tabGroups ?? []);
@@ -333,9 +345,10 @@
 
   // ── conversations ──────────────────────────────────────────────────────────
   // The ones read last stay mounted out of sight, so coming back to one finds its place and its
-  // open folds. They keep their layout (scrolling depends on it), so there are only a few, and
-  // each stays with the summary it was last seen with, so it reads nothing while out of sight.
-  const TRANSCRIPTS_KEPT = 8;
+  // open folds. They keep their layout (scrolling depends on it), so at most a few hidden ones
+  // stay mounted (in addition to every visible tab in active split groups), and each stays with
+  // the summary it was last seen with, so it reads nothing while out of sight.
+  const HIDDEN_TRANSCRIPTS_KEPT = 3;
   // Those that are dropped open again where they were left.
   const transcriptPlaces = new Map<string, TranscriptPlace>();
   function placeOf(sessionId: string): TranscriptPlace {
@@ -357,8 +370,8 @@
       if (summary && (!t.pty || store!.canConverse(t.key))) open.set(t.key, summary);
     }
     const fronts = [...byTab.keys()].filter((key) => open.has(key) && store!.shownView(key) === 'conversation');
-    recent = recent.filter((key) => !fronts.includes(key) && open.has(key));
-    recent = [...recent, ...fronts].slice(-TRANSCRIPTS_KEPT);
+    const hidden = recent.filter((key) => !fronts.includes(key) && open.has(key)).slice(-HIDDEN_TRANSCRIPTS_KEPT);
+    recent = [...hidden, ...fronts];
     for (const key of [...seenSummary.keys()]) if (!recent.includes(key)) seenSummary.delete(key);
     for (const key of fronts) seenSummary.set(key, open.get(key)!);
     // In an order of their own: moving an element in the page would lose its scroll position.
@@ -425,6 +438,14 @@
         workbench.newSession = {};
       },
     },
+    newNeonSession: {
+      can: ready,
+      run: ({ pointer }) => {
+        store!.ensureProfile(antigravityProfileTemplate());
+        workbench.show('sessions', { pointer });
+        workbench.newSession = { profileSource: 'antigravity' };
+      },
+    },
     resume: { can: canResume, run: () => void store?.resume(sessionInFront()!.sessionId) },
     setAside: {
       can: canArchive,
@@ -436,7 +457,14 @@
     details: { can: () => !!store?.inFront, run: () => store?.toggleDetails() },
     changes: {
       can: () => !!store?.inFront && store.folderOfTab(store.inFront) !== '',
-      run: () => void store?.openChanges(store.inFront!),
+      run: () => {
+        if (store?.changes && changesDocked) {
+          changesDocked = false;
+          store.closeChanges();
+        } else {
+          void store?.openChanges(store.inFront!);
+        }
+      },
     },
     toggleView: {
       can: canToggleView,
@@ -505,6 +533,10 @@
         if (had) focusTabs();
       },
     },
+    toggleGraph: {
+      can: ready,
+      run: () => graphLayout.setOpen(!graphLayout.open),
+    },
     filter: {
       can: ready,
       run: async ({ event }) => {
@@ -526,6 +558,27 @@
 
   const resume = (id: string) => void store?.resume(id);
   const askToEnd = (tab: TabView) => (confirmEnd = tab);
+
+  /** Chat tab that can receive a quoted diff snippet from ChangesView. */
+  const quoteTargetKey = $derived.by(() => {
+    const s = store;
+    if (!s) return null;
+    if (s.changes?.key && s.showsChat(s.changes.key)) return s.changes.key;
+    if (s.inFront && s.showsChat(s.inFront)) return s.inFront;
+    return null;
+  });
+
+  function quoteToComposer(snippet: string) {
+    const key = quoteTargetKey;
+    if (!key) return;
+    const existing = drafts.get(key) ?? '';
+    const next = existing.trim() ? `${existing.trimEnd()}\n\n${snippet}\n` : `${snippet}\n`;
+    drafts.set(key, next);
+    if (!changesDocked) store?.closeChanges();
+    void tick().then(() => {
+      conversationInFront()?.querySelector<HTMLTextAreaElement>('[data-testid="composer"] textarea')?.focus();
+    });
+  }
 
   /** The handoff brief being read, its text once read, and what went wrong with it. */
   type Brief = { handoff: Handoff; text: string | null; error: string | null; busy: boolean };
@@ -799,6 +852,22 @@
       </div>
     </section>
 
+    {#if store.changes}
+      {#key store.changes}
+        <ChangesView
+          {store}
+          target={store.changes}
+          docked={changesDocked}
+          ondock={(d) => (changesDocked = d)}
+          onquote={quoteTargetKey ? quoteToComposer : undefined}
+          onclose={() => {
+            changesDocked = false;
+            store?.closeChanges();
+          }}
+        />
+      {/key}
+    {/if}
+
     {#if graphLayout.open}
       <div class="resizer">
         <Divider
@@ -817,7 +886,7 @@
       </div>
     {/if}
     <div class="graph-col" class:open={graphLayout.open} bind:this={graphCol} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
-      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} />
+      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} external={(id) => graphExternal.get(id)} />
     </div>
 
     {#if store.cycling}
@@ -832,6 +901,7 @@
       <NewSessionDialog
         {store}
         folder={workbench.newSession.folder}
+        profileSource={workbench.newSession.profileSource}
         onclose={() => (workbench.newSession = null)}
         onlatefailure={(message) => (actionError = message)}
       />
@@ -871,12 +941,6 @@
           {/if}
         </div>
       </Modal>
-    {/if}
-
-    {#if store.changes}
-      {#key store.changes}
-        <ChangesView {store} target={store.changes} onclose={() => store?.closeChanges()} />
-      {/key}
     {/if}
 
     {#if store.switchPrompt}

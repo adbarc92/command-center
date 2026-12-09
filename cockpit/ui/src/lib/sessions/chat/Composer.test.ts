@@ -48,9 +48,9 @@ async function flush() {
   await tick();
 }
 
-function mount(props: Partial<{ channel: ChatChannel | null; startMode: 'plan' }> = {}) {
+function mount(props: Partial<{ channel: ChatChannel | null; startMode: 'plan'; steering: boolean }> = {}) {
   const sent: string[] = [];
-  const onsend = vi.fn(async (text: string): Promise<void> => void sent.push(text));
+  const onsend = vi.fn(async (text: string, _delivery?: string): Promise<void> => void sent.push(text));
   const view = render(Composer, { props: { channel: null, cwd: CWD, onsend, ...props } });
   return { ...view, sent, onsend };
 }
@@ -210,7 +210,7 @@ describe('Composer', () => {
 
   it('while running it says when the message will be read', async () => {
     const { chat, play } = await world();
-    mount({ channel: chat });
+    mount({ channel: chat, steering: false });
     const line = 'Claude will read this after its current step';
     expect(screen.queryByText(line)).toBeNull();
     await play({ type: 'status', status: 'running', mode: 'auto' });
@@ -218,6 +218,42 @@ describe('Composer', () => {
     expect(field().disabled).toBe(false);
     await play({ type: 'status', status: 'idle', mode: 'auto' });
     expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it('with steering off, Ctrl+Enter does nothing and there is no Queue', async () => {
+    const { chat, play } = await world();
+    const { onsend } = mount({ channel: chat, steering: false });
+    await play({ type: 'status', status: 'running', mode: 'auto' });
+    await type('later');
+    await fireEvent.keyDown(field(), { key: 'Enter', ctrlKey: true });
+    await flush();
+    expect(onsend).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('queue')).toBeNull();
+  });
+
+  it('while running, Enter steers and Ctrl+Enter or Queue queues; idle, Ctrl+Enter just sends', async () => {
+    const { chat, play } = await world();
+    const { onsend } = mount({ channel: chat });
+    expect(screen.queryByTestId('queue')).toBeNull();
+    await type('idle chord');
+    await fireEvent.keyDown(field(), { key: 'Enter', ctrlKey: true });
+    await flush();
+    expect(onsend.mock.calls.at(-1)).toEqual(['idle chord']);
+
+    await play({ type: 'status', status: 'running', mode: 'auto' });
+    expect(screen.getByText(/Enter: Claude reads it after its current step · Ctrl\+Enter: after this turn · Esc: stop/)).toBeTruthy();
+    await type('steer me');
+    await fireEvent.keyDown(field(), { key: 'Enter' });
+    await flush();
+    expect(onsend.mock.calls.at(-1)).toEqual(['steer me']);
+    await type('queue me');
+    await fireEvent.keyDown(field(), { key: 'Enter', ctrlKey: true });
+    await flush();
+    expect(onsend.mock.calls.at(-1)).toEqual(['queue me', 'queue']);
+    await type('queue by button');
+    await fireEvent.click(screen.getByTestId('queue'));
+    await flush();
+    expect(onsend.mock.calls.at(-1)).toEqual(['queue by button', 'queue']);
   });
 
   it('/model panel lists supportedModels and calls setModel', async () => {
@@ -300,5 +336,27 @@ describe('Composer', () => {
   it('with no channel and no setting the mode chip shows auto', () => {
     mount();
     expect(mode().value).toBe('auto');
+  });
+
+  it('shows a visible Stop button while busy that interrupts and keeps unsent text', async () => {
+    const { rerender } = mount();
+    expect(screen.queryByTestId('stop')).toBeNull();
+
+    const { api, chat, play } = await world({ status: 'idle' });
+    await rerender({ channel: chat });
+    await flush();
+    expect(screen.queryByTestId('stop')).toBeNull();
+
+    await play({ type: 'status', status: 'running', mode: 'auto' });
+    const stop = screen.getByTestId('stop');
+    expect(stop.getAttribute('aria-label')).toBe('Stop');
+    await type('still drafting');
+    await fireEvent.click(stop);
+    await flush();
+    expect(api.callsTo('chatInterrupt')).toEqual([[CH]]);
+    expect(field().value).toBe('still drafting');
+
+    await play({ type: 'status', status: 'idle', mode: 'auto' });
+    expect(screen.queryByTestId('stop')).toBeNull();
   });
 });

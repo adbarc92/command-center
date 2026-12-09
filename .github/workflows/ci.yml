@@ -149,6 +149,44 @@ jobs:
         working-directory: cockpit/ui/src-tauri
 
   # ---------------------------------------------------------------------------
+  # The session daemon's crate (cockpit/sessiond): the terminal host, the daemon,
+  # its client and the access checks, on all three OSes, since the endpoint and
+  # peer checks are different code on each. No Tauri, so no system deps.
+  # ---------------------------------------------------------------------------
+  sessiond:
+    name: sessiond (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: cockpit/sessiond
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cockpit/sessiond
+
+      - name: Check formatting
+        run: cargo fmt -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run the session daemon's tests
+        timeout-minutes: 20
+        run: cargo test
+
+  # ---------------------------------------------------------------------------
   # Cross-platform Tauri build matrix. Builds the frontend, then the desktop bundle
   # for each OS. Unsigned in CI (no certs present) — this validates the "builds on
   # Win/macOS/Linux" constraint.
@@ -167,12 +205,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # This job was pinned to Rust 1.99.1 while the bundle had resources: from Cargo 1.100
-      # the locked tauri-build 2.6.2 stages `bundle.resources` and `bundle.externalBin` in the
-      # wrong directory (fixed in tauri-build 2.7.0). The app has neither now, so `stable`
-      # works. Adding either means upgrading the Tauri crates, or pinning again, first.
+      # Pinned to Rust 1.99.1 because the bundle has resources (the agent helper, staged by
+      # `npm run build:agent-host`): from Cargo 1.100 the locked tauri-build 2.6.2 stages
+      # `bundle.resources` and `bundle.externalBin` in the wrong directory (fixed in
+      # tauri-build 2.7.0). Return to `stable` once the Tauri crates are upgraded past it.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
 
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
@@ -209,7 +249,8 @@ jobs:
 
       # Unsigned build — no signing secrets are referenced in CI on purpose.
       # Signing happens in release.yml on tags. `tauri build` runs the frontend
-      # build (beforeBuildCommand: npm run build) and bundles per OS.
+      # build and stages the agent helper (beforeBuildCommand: npm run build &&
+      # npm run build:agent-host), then bundles per OS.
       - name: Build Tauri app (unsigned)
         run: npm run tauri build
 

@@ -2,13 +2,15 @@
   // A session as a chat: its conversation, with what the channel has heard that the transcript does
   // not hold yet; under it what failed, the cards that wait, the composer and the status line. It
   // opens no channel: `onsend` does, where there is none.
-  import type { ChatChannel } from '../chat.svelte';
-  import type { PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
+  import X from '@lucide/svelte/icons/x';
+  import { agentDisplayName } from '../../model-catalog';
+  import { runningTool, type ChatChannel } from '../chat.svelte';
+  import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
   import Conversation from '../Conversation.svelte';
   import type { SessionsStore } from '../store.svelte';
   import { reason, taskAgents } from '../talk';
   import type { TranscriptPlace } from '../transcript-place';
-  import type { SessionSummary } from '../types';
+  import type { SessionSummary, TranscriptEntry } from '../types';
   import Composer from './Composer.svelte';
   import FailureBand from './FailureBand.svelte';
   import PermissionCard from './PermissionCard.svelte';
@@ -40,6 +42,11 @@
     problem = null;
   });
 
+  const profile = $derived(store.profileOf(summary.id));
+  const providerSource = $derived(profile?.source ?? summary.source ?? null);
+  const agentName = $derived(agentDisplayName(profile, providerSource));
+  const activeModel = $derived(store.activeModelOf(summary.id));
+
   const extra = $derived.by(() => {
     const from = channel;
     if (!from) return undefined;
@@ -48,12 +55,16 @@
       partials: from.partials,
       tasks: () => taskAgents(from.tasks, from.subagents),
       status: () => from.status,
+      liveSinceMs: () => from.liveSinceMs,
+      onSettledRead: (list: readonly TranscriptEntry[]) => from.trimSettled(list),
     };
   });
 
-  async function send(value: string) {
-    if (onsend) await onsend(value);
-    else if (channel) await channel.send(value);
+  async function send(value: string, delivery?: Delivery) {
+    // A queued message goes to the running channel itself: only one that is not running needs `onsend`.
+    if (delivery && channel && !channel.closed) await channel.send(value, delivery);
+    else if (onsend) await onsend(value);
+    else if (channel) await channel.send(value, delivery);
     else throw new Error('There is no chat to send it to.');
   }
 
@@ -102,8 +113,50 @@
         </div>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#if from.unread.length > 0}
+        {@const tool = runningTool(from.live)}
+        <ul class="unread" aria-label="Sent, not read yet">
+          {#each from.unread as message (message.uuid)}
+            <li data-testid="unread" data-delivery={message.delivery}>
+              <span class="ui-truncate">{message.text}</span>
+              <span class="tag">
+                {message.delivery === 'queue'
+                  ? 'Queued · runs after this turn'
+                  : tool
+                    ? `Steer · waiting for ${tool} to finish`
+                    : `Steer · waiting for ${agentName}'s next step`}
+              </span>
+              <button
+                type="button"
+                class="ui-icon-btn cancel"
+                aria-label="Cancel message"
+                title="Cancel message"
+                data-testid="cancel-unread"
+                onclick={() => {
+                  problem = null;
+                  void attempt(from.cancel(message.uuid), 'Not cancelled');
+                }}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     {/if}
-    <Composer bind:this={composer} bind:text {channel} cwd={summary.projectDir ?? ''} onsend={send} {startMode} />
+    <Composer
+      bind:this={composer}
+      bind:text
+      {channel}
+      cwd={summary.projectDir ?? ''}
+      onsend={send}
+      {startMode}
+      steering={store.prefs.steering}
+      {agentName}
+      {providerSource}
+      model={activeModel}
+      onselectmodel={(chosen) => store.setPendingModel(summary.id, chosen)}
+    />
     {#if channel}
       <StatusLine usage={channel.usage} onmodel={() => composer?.openPanel('/model')} />
     {/if}
@@ -126,6 +179,41 @@
     gap: var(--sp-2);
     max-height: 60vh;
     overflow: auto;
+  }
+  .unread {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0 auto;
+    padding: 0 var(--gutter);
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--talk-w);
+    list-style: none;
+    font-size: var(--fs-sm);
+  }
+  .unread li {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius);
+  }
+  .unread .ui-truncate {
+    flex: 1;
+    min-width: 0;
+  }
+  .tag {
+    flex: none;
+    color: var(--fg-muted);
+  }
+  .cancel {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
   }
   .problem {
     margin: 0;

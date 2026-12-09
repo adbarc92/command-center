@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NewSessionDialog from './NewSessionDialog.svelte';
 import { defaultConfig } from '../config.svelte';
+import { resetModelCatalogCache } from '../model-catalog';
 import { SessionsStore } from './store.svelte';
 import { deferred, FakeClock, fakeApi, memoryConfig, ptyInfo, settle, summary, T0 } from './testkit';
 import type { PtyInfo } from './types';
@@ -230,5 +231,106 @@ describe('New session: the default folder from Settings', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Browse…' }));
     await settle();
     expect(api.callsTo('pickFolder')).toEqual([[undefined]]);
+  });
+});
+
+describe('New session: discovering unseen local folders (N1)', () => {
+  it('queries folders_discover in Tauri, shows unseen folders as not used yet, and searches them', async () => {
+    const calls: { cmd: string; args: unknown }[] = [];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: unknown) => {
+        calls.push({ cmd, args });
+        if (cmd === 'folders_discover') {
+          return ['C:/work/alpha', 'C:/work/unseen-service', 'E:/Projects/fresh-cli'];
+        }
+        return [];
+      },
+    };
+    try {
+      const api = fakeApi({
+        sessions: [summary({ id: 's0', projectDir: 'C:/work/alpha', lastActivityMs: T0 })],
+      });
+      const { store: config } = memoryConfig({ ui: { workbench: { defaultFolder: 'E:/Projects' } } });
+      const store = new SessionsStore({ api, clock: new FakeClock(), config });
+      await store.start();
+      render(NewSessionDialog, { props: { store, onclose: vi.fn() } });
+      await settle();
+
+      const discover = calls.find((c) => c.cmd === 'folders_discover');
+      expect(discover).toEqual({
+        cmd: 'folders_discover',
+        args: { roots: ['E:/Projects', 'C:/work'] },
+      });
+
+      const all = screen.queryAllByTestId('folder-option');
+      expect(all.map((o) => o.dataset.path)).toEqual([
+        'E:/Projects',
+        'C:/work/alpha',
+        'C:/work/unseen-service',
+        'E:/Projects/fresh-cli',
+      ]);
+      const unseen = all.find((o) => o.dataset.path === 'C:/work/unseen-service');
+      expect(unseen?.textContent).toContain('not used yet');
+
+      // Typing filters to the unseen discovered folder and launches a session in it.
+      const field = screen.getByRole<HTMLInputElement>('combobox', { name: 'Folder' });
+      await fireEvent.input(field, { target: { value: 'unseen-service' } });
+      expect(screen.queryAllByTestId('folder-option').map((o) => o.dataset.path)).toEqual(['C:/work/unseen-service']);
+      await fireEvent.submit(screen.getByTestId('new-session-form'));
+      await settle();
+      expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'C:/work/unseen-service' });
+    } finally {
+      resetModelCatalogCache();
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+  });
+});
+
+describe('New session: opt-in sibling git worktree and profileSource preselection', () => {
+  it('defaults the worktree checkbox to unchecked and never calls createWorktree unless opted in', async () => {
+    const api = fakeApi();
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    const onclose = vi.fn();
+    render(NewSessionDialog, { props: { store, folder: 'C:/work/alpha', onclose } });
+
+    const box = screen.getByTestId<HTMLInputElement>('new-session-worktree');
+    expect(box.checked).toBe(false);
+    expect(screen.queryByTestId('new-session-worktree-name')).toBeNull();
+
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    await settle();
+    expect(api.callsTo('createWorktree')).toEqual([]);
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'C:/work/alpha' });
+  });
+
+  it('creates a sibling git worktree when opted in and starts the session in that worktree path', async () => {
+    const api = fakeApi();
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    const onclose = vi.fn();
+    render(NewSessionDialog, { props: { store, folder: 'C:/work/alpha', onclose } });
+
+    const box = screen.getByTestId<HTMLInputElement>('new-session-worktree');
+    await fireEvent.click(box);
+    const name = screen.getByTestId<HTMLInputElement>('new-session-worktree-name');
+    await fireEvent.input(name, { target: { value: 'neon-audit' } });
+
+    await fireEvent.submit(screen.getByTestId('new-session-form'));
+    await settle();
+    expect(api.callsTo('createWorktree')).toEqual([['C:/work/alpha', 'neon-audit']]);
+    expect(api.callsTo('ptySpawn')[0][0]).toMatchObject({ cwd: 'C:/work/alpha-wt/neon-audit' });
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ensures and preselects Antigravity when profileSource is antigravity', async () => {
+    const api = fakeApi();
+    const store = new SessionsStore({ api, clock: new FakeClock(), config: memoryConfig().store });
+    await store.start();
+    render(NewSessionDialog, { props: { store, folder: 'C:/work/alpha', profileSource: 'antigravity', onclose: vi.fn() } });
+    await settle();
+
+    const radio = screen.getByRole<HTMLInputElement>('radio', { name: 'Antigravity (Neon)' });
+    expect(radio.checked).toBe(true);
   });
 });

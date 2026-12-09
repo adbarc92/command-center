@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { costOf, formatRatio, formatUsd, hitRatio, priceOf, PRICES, totalsOf } from './metrics';
+import { costOf, formatRatio, formatUsd, hitRatio, priceOf, PRICES, PRICES_AS_OF, totalsOf } from './metrics';
 import type { ModelUsage } from './types';
 
 function usage(over: Partial<ModelUsage>): ModelUsage {
@@ -103,5 +103,84 @@ describe('formatUsd', () => {
     expect(formatUsd(0)).toBe('$0.00');
     expect(formatUsd(0.00055)).toBe('< $0.01');
     expect(formatUsd(12.3456)).toBe('$12.35');
+  });
+});
+
+describe('Gemini, Antigravity and OpenAI list prices', () => {
+  it('records the date list prices were checked', () => {
+    expect(PRICES_AS_OF).toBe('2026-12-06');
+  });
+
+  it('resolves Gemini 4 effort tiers and Gemini 2.5 models', () => {
+    for (const effort of ['xhigh', 'high', 'medium', 'low']) {
+      expect(priceOf(`gemini-4-neon-${effort}`)).toBe(PRICES['gemini-4-neon']);
+      expect(priceOf(`gemini-4-carbon-${effort}`)).toBe(PRICES['gemini-4-carbon']);
+      expect(priceOf(`gemini-4-hydrogen-${effort}`)).toBe(PRICES['gemini-4-hydrogen']);
+    }
+    expect(priceOf('gemini-2.5-pro')).toBe(PRICES['gemini-2.5-pro']);
+    expect(priceOf('gemini-2.5-flash')).toBe(PRICES['gemini-2.5-flash']);
+
+    // Gemini 4 Neon (high): $3 in, $15 out, $0.15 cache read.
+    // 500k*3 + 100k*15 + 1M*0.15 = 1.50 + 1.50 + 0.15 = 3.15
+    expect(
+      costOf(usage({ model: 'gemini-4-neon-high', inputTokens: 500_000, outputTokens: 100_000, cacheReadTokens: 1_000_000 })),
+    ).toBeCloseTo(3.15, 10);
+
+    // Gemini 2.5 Pro: $1.25 in, $10 out, $0.125 cache read.
+    // 1M*1.25 + 200k*10 + 400k*0.125 = 1.25 + 2.00 + 0.05 = 3.30
+    expect(
+      costOf(usage({ model: 'gemini-2.5-pro', inputTokens: 1_000_000, outputTokens: 200_000, cacheReadTokens: 400_000 })),
+    ).toBeCloseTo(3.3, 10);
+
+    // Gemini 2.5 Flash: $0.30 in, $2.50 out, $0.03 cache read.
+    expect(
+      costOf(usage({ model: 'gemini-2.5-flash', inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 })),
+    ).toBeCloseTo(2.83, 10);
+  });
+
+  it('prices OpenAI and Codex models, with or without ISO date snapshots', () => {
+    expect(priceOf('gpt-5')).toBe(PRICES['gpt-5']);
+    expect(priceOf('gpt-5-2025-08-07')).toBe(PRICES['gpt-5']);
+    expect(priceOf('gpt-5-mini')).toBe(PRICES['gpt-5-mini']);
+    expect(priceOf('o3')).toBe(PRICES['o3']);
+    expect(priceOf('o4-mini')).toBe(PRICES['o4-mini']);
+    expect(priceOf('gpt-4.1')).toBe(PRICES['gpt-4.1']);
+    expect(priceOf('gpt-4.1-mini')).toBe(PRICES['gpt-4.1-mini']);
+
+    // GPT-5: $1.25 in, $10 out, $0.125 cache read.
+    // 400k*1.25 + 50k*10 + 800k*0.125 = 0.50 + 0.50 + 0.10 = 1.10
+    expect(
+      costOf(usage({ model: 'gpt-5', inputTokens: 400_000, outputTokens: 50_000, cacheReadTokens: 800_000 })),
+    ).toBeCloseTo(1.1, 10);
+
+    // o3: $2 in, $8 out, $0.50 cache read.
+    expect(
+      costOf(usage({ model: 'o3', inputTokens: 500_000, outputTokens: 250_000, cacheReadTokens: 200_000 })),
+    ).toBeCloseTo(3.1, 10);
+
+    // o4-mini: $1.10 in, $4.40 out, $0.275 cache read.
+    expect(
+      costOf(usage({ model: 'o4-mini', inputTokens: 1_000_000, outputTokens: 500_000, cacheReadTokens: 1_000_000 })),
+    ).toBeCloseTo(3.575, 10);
+
+    // gpt-4.1-mini: $0.40 in, $1.60 out, $0.10 cache read.
+    expect(
+      costOf(usage({ model: 'gpt-4.1-mini', inputTokens: 1_000_000, outputTokens: 500_000, cacheReadTokens: 500_000 })),
+    ).toBeCloseTo(1.25, 10);
+  });
+
+  it('resolves Antigravity-proxied Claude effort suffixes only when exact lookup misses', () => {
+    expect(priceOf('claude-opus-5-5-high')).toBe(PRICES['claude-opus-5-5']);
+    expect(priceOf('claude-sonnet-5-5-medium')).toBe(PRICES['claude-sonnet-5-5']);
+    expect(priceOf('claude-opus-5-5-xhigh')).toBe(PRICES['claude-opus-5-5']);
+    expect(priceOf('claude-haiku-4-5-low')).toBe(PRICES['claude-haiku-4-5']);
+    // Unknown effort suffix or prototype property stays null.
+    expect(priceOf('claude-opus-5-5-ultra')).toBeNull();
+    expect(priceOf('toString-high')).toBeNull();
+
+    // Claude Opus 5.5 via Antigravity: $4 in, $20 out, $0.20 cache read.
+    expect(
+      costOf(usage({ model: 'claude-opus-5-5-high', inputTokens: 250_000, outputTokens: 100_000, cacheReadTokens: 500_000 })),
+    ).toBeCloseTo(3.1, 10);
   });
 });

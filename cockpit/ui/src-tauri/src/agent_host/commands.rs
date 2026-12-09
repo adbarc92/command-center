@@ -9,11 +9,15 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::channels::{AnswerOutcome, Channels, ChatListing, ChatSnapshot, OpenRequest};
-use super::protocol::{PermissionMode, QueryMethod};
+use super::protocol::{AdapterKind, Delivery, PermissionMode, QueryMethod};
+use crate::antigravity::ANTIGRAVITY;
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
+use crate::providers::{self, KeyStore, RedactedEnv};
 use crate::reach;
 
-const WINDOWS_ONLY: &str = "Chat runs on Windows only for now";
+/// Tauri event name carrying [`super::channels::ChatEnvelope`] payloads to the active page.
+pub const CHAT_EVENT: &str = "chat://event";
+const UNSUPPORTED_PLATFORM: &str = "Chat is not supported on this platform";
 /// How long quitting waits for the helper to close its chats.
 pub const QUIT_GRACE: Duration = Duration::from_millis(2500);
 const CHANNEL_ID_MAX_CHARS: usize = 128;
@@ -27,13 +31,16 @@ pub struct OpenArgs {
     pub cwd: String,
     pub profile_id: String,
     pub permission_mode: PermissionMode,
+    pub model: Option<String>,
 }
 
-/// The chat `args` asks for, checked: the folder, the profile and the `claude` it runs.
+/// The chat `args` asks for, checked: the folder, the profile and the agent CLI it runs. A profile
+/// that holds a key has it resolved from `keys`; one that cannot be stops the open.
 pub fn plan_open(
     config: &AppConfig,
     args: OpenArgs,
     find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+    keys: &dyn KeyStore,
 ) -> Result<OpenRequest, String> {
     let OpenArgs {
         channel_id,
@@ -42,11 +49,12 @@ pub fn plan_open(
         cwd,
         profile_id,
         permission_mode,
+        model,
     } = args;
     if channel_id.is_empty() || channel_id.chars().count() > CHANNEL_ID_MAX_CHARS {
         return Err("A chat needs an id.".into());
     }
-    // It reaches `claude`'s command line.
+    // It reaches the agent CLI's command line.
     if !crate::sessions::is_session_id(&session_id) {
         return Err(format!("{session_id:?} is not a session id."));
     }
@@ -56,26 +64,124 @@ pub fn plan_open(
         .iter()
         .find(|p| p.id == profile_id)
         .ok_or("That launch profile no longer exists.")?;
-    if profile.source.as_deref() != Some(crate::sessions::CLAUDE_CODE) {
-        return Err(format!("{} is not a Claude Code profile.", profile.label));
-    }
-    chat_args(profile)?;
-    let claude = find_claude(profile, &dir)?;
+
+    let (adapter, adapter_args, profile_model) = match profile.source.as_deref() {
+        Some(crate::sessions::CLAUDE_CODE) => {
+            chat_args(profile)?;
+            (AdapterKind::Claude, Vec::new(), None)
+        }
+        Some(ANTIGRAVITY) => {
+            let default_model = acp_profile_model(profile)?;
+            (
+                AdapterKind::Acp,
+                vec!["acp".to_owned(), "--stdio".to_owned()],
+                default_model,
+            )
+        }
+        _ => {
+            return Err(format!(
+                "{} does not have a chat adapter (only Claude Code and Antigravity profiles open as chats).",
+                profile.label
+            ));
+        }
+    };
+
+    let program = find_claude(profile, &dir)?;
+    let keyed = providers::is_keyed(profile);
+    let (env, remove_env) = if keyed {
+        providers::keyed_chat_secrets_here(profile, keys)?
+    } else {
+        (
+            profile
+                .env
+                .iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into(),
+            Vec::new(),
+        )
+    };
+    let chosen_model = model
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+        .or(profile_model);
+
     Ok(OpenRequest {
         channel_id,
         session_id,
         resume,
         cwd,
         permission_mode,
-        claude_path: claude.to_string_lossy().into_owned(),
-        env: profile
-            .env
-            .iter()
-            .flatten()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
+        claude_path: program.to_string_lossy().into_owned(),
+        env,
+        remove_env,
         profile_id,
+        keyed,
+        adapter,
+        args: adapter_args,
+        model: chosen_model,
     })
+}
+
+/// Validates an Antigravity launch profile's arguments for ACP chat mode and returns any default
+/// `--model` configured on `new_args`.
+fn acp_profile_model(profile: &LaunchProfile) -> Result<Option<String>, String> {
+    let mut default_model = None;
+    let mut i = 0;
+    while i < profile.new_args.len() {
+        match profile.new_args[i].as_str() {
+            "--model" | "-m" => {
+                if let Some(val) = profile.new_args.get(i + 1) {
+                    if !val.trim().is_empty() {
+                        default_model = Some(val.trim().to_owned());
+                    }
+                    i += 2;
+                    continue;
+                }
+                return Err(format!(
+                    "The profile {} passes `{}` without a model name.",
+                    profile.label, profile.new_args[i]
+                ));
+            }
+            "--conversation" | "-r" | "--resume" | "{sessionId}" => {
+                i += 1;
+            }
+            other => {
+                return Err(format!(
+                    "The profile {} passes `{other}` to Antigravity, which a chat cannot do yet.",
+                    profile.label
+                ));
+            }
+        }
+    }
+    Ok(default_model)
+}
+
+/// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, from the saved profile
+/// now.
+pub fn plan_keyed_reopen(
+    config: &AppConfig,
+    profile_id: &str,
+    cwd: &str,
+    find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+    keys: &dyn KeyStore,
+) -> Result<(String, RedactedEnv, Vec<String>), String> {
+    let profile = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id)
+        .ok_or("That launch profile no longer exists.")?;
+    if !providers::is_keyed(profile) {
+        return Err(format!(
+            "{} no longer holds a key: start a new chat with it.",
+            profile.label
+        ));
+    }
+    chat_args(profile)?;
+    let claude = find_claude(profile, &check_cwd(cwd)?)?;
+    let (env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
+    Ok((claude.to_string_lossy().into_owned(), env, remove_env))
 }
 
 /// [`plan_open`], then open it.
@@ -84,8 +190,9 @@ pub fn open_chat(
     config: &AppConfig,
     args: OpenArgs,
     find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
+    keys: &dyn KeyStore,
 ) -> Result<(), String> {
-    chats.open(plan_open(config, args, find_claude)?)
+    chats.open(plan_open(config, args, find_claude, keys)?)
 }
 
 /// A profile's arguments, as a chat has them. The session id and resuming are the chat's own
@@ -207,23 +314,36 @@ pub fn follow_cmd_shim(shim: &Path) -> Option<PathBuf> {
     target.is_file().then_some(target)
 }
 
-/// The app's chats: nothing runs until the first one opens. Events go to the UI as
-/// `chat://event`; the helper's log is `agent-host.log` in the app's log folder.
+/// The app's chats: nothing runs until the first one opens. Events go to the active page as
+/// `chat://event` (respecting WebView2 page recovery isolation); the helper's log is
+/// `agent-host.log` in the app's log folder.
 pub fn manage(app: &AppHandle) -> Arc<Channels> {
     let log_dir = app
         .path()
         .app_log_dir()
         .unwrap_or_else(|_| std::env::temp_dir());
+    let helper_dir = super::helper_dir(app.path().resource_dir().ok().as_deref());
     let emitter = app.clone();
-    Channels::new(
-        super::helper_spawner(super::helper_dir(), log_dir.join("agent-host.log"), None),
+    let chats = Channels::new(
+        super::helper_spawner(helper_dir, log_dir.join("agent-host.log"), None),
         Box::new(move |envelope| {
-            let _ = emitter.emit("chat://event", envelope);
+            let _ = emitter.emit_to(crate::recovery::page(&emitter), CHAT_EVENT, &envelope);
         }),
-    )
+    );
+    if let Some(bus) = app.try_state::<Arc<crate::runtime_bus::RuntimeBus>>() {
+        chats.set_bus(Arc::clone(bus.inner()));
+    }
+    let reopener = app.clone();
+    chats.set_keyed_reopen(Box::new(move |profile_id, cwd| {
+        let store = reopener.state::<ConfigStore>();
+        let config = config::load(&reopener, &store)?;
+        let providers = reopener.state::<Arc<providers::Providers>>();
+        plan_keyed_reopen(&config, profile_id, cwd, &find_claude, &*providers.keys)
+    }));
+    chats
 }
 
-/// `chat_open {channelId, sessionId, resume, cwd, profileId, permissionMode}`
+/// `chat_open {channelId, sessionId, resume, cwd, profileId, permissionMode, model?}`
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn chat_open(
@@ -236,12 +356,20 @@ pub async fn chat_open(
     cwd: String,
     profile_id: String,
     permission_mode: PermissionMode,
+    model: Option<String>,
 ) -> Result<(), String> {
-    if !cfg!(windows) {
-        return Err(WINDOWS_ONLY.into());
+    if !cfg!(any(windows, unix)) {
+        return Err(UNSUPPORTED_PLATFORM.into());
     }
     let config = config::load(&app, &store)?;
     let chats = Arc::clone(chats.inner());
+    let keys = Arc::clone(&app.state::<Arc<providers::Providers>>().keys);
+    let keyed = config
+        .profiles
+        .iter()
+        .find(|p| p.id == profile_id && providers::is_keyed(p))
+        .cloned()
+        .map(|p| (p, cwd.clone()));
     let args = OpenArgs {
         channel_id,
         session_id,
@@ -249,26 +377,49 @@ pub async fn chat_open(
         cwd,
         profile_id,
         permission_mode,
+        model,
     };
     // It looks at the disk and starts a process.
-    tauri::async_runtime::spawn_blocking(move || open_chat(&chats, &config, args, &find_claude))
-        .await
-        .map_err(|e| format!("could not open the chat: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        open_chat(&chats, &config, args, &find_claude, &*keys)
+    })
+    .await
+    .map_err(|e| format!("could not open the chat: {e}"))??;
+    // After the folder is checked: reading one on another computer connects to it.
+    if let Some((profile, cwd)) = keyed {
+        providers::warn_project_redirects(&app, &profile, &cwd);
+    }
+    Ok(())
 }
 
-/// `chat_send {channelId, uuid, text}`
+/// `chat_send {channelId, uuid, text, delivery?}`; with no delivery, `steer`.
 #[tauri::command]
 pub async fn chat_send(
     chats: tauri::State<'_, Arc<Channels>>,
     channel_id: String,
     uuid: String,
     text: String,
+    delivery: Option<Delivery>,
 ) -> Result<(), String> {
     let chats = Arc::clone(chats.inner());
+    let delivery = delivery.unwrap_or_default();
     // A channel that has to reopen starts the helper again.
-    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text))
+    tauri::async_runtime::spawn_blocking(move || chats.send(&channel_id, &uuid, &text, delivery))
         .await
         .map_err(|e| format!("could not send: {e}"))?
+}
+
+/// `chat_cancel {channelId, uuid}` — cancel a single unread queued or steering message.
+#[tauri::command]
+pub async fn chat_cancel(
+    chats: tauri::State<'_, Arc<Channels>>,
+    channel_id: String,
+    uuid: String,
+) -> Result<(), String> {
+    let chats = Arc::clone(chats.inner());
+    tauri::async_runtime::spawn_blocking(move || chats.cancel(&channel_id, &uuid))
+        .await
+        .map_err(|e| format!("could not cancel message: {e}"))?
 }
 
 /// `chat_interrupt {channelId}`
@@ -338,7 +489,7 @@ pub async fn chat_close(
     Ok(())
 }
 
-/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending}`
+/// `chat_attach {channelId} -> {seq, sessionId, status, mode, pending, unread}`
 #[tauri::command]
 pub async fn chat_attach(
     chats: tauri::State<'_, Arc<Channels>>,
@@ -392,7 +543,12 @@ mod tests {
             cwd: cwd.into(),
             profile_id: "claude".into(),
             permission_mode: PermissionMode::Auto,
+            model: None,
         }
+    }
+
+    fn no_keys() -> crate::providers::FakeKeyStore {
+        crate::providers::FakeKeyStore::default()
     }
 
     fn claude_at(_: &LaunchProfile, _: &Path) -> Result<PathBuf, String> {
@@ -438,7 +594,7 @@ mod tests {
             &[]
         };
         for cwd in unc {
-            let err = open_chat(&chats, &config, args(cwd), &claude_at).unwrap_err();
+            let err = open_chat(&chats, &config, args(cwd), &claude_at, &no_keys()).unwrap_err();
             assert!(err.contains("another computer"), "{cwd}: {err}");
         }
         assert_eq!(started.load(Ordering::SeqCst), 0, "nothing was started");
@@ -447,7 +603,7 @@ mod tests {
         // A folder on this machine opens.
         let dir = tmp_dir("local");
         let cwd = dir.to_string_lossy().replace('\\', "/");
-        open_chat(&chats, &config, args(&cwd), &claude_at).unwrap();
+        open_chat(&chats, &config, args(&cwd), &claude_at, &no_keys()).unwrap();
         assert_eq!(started.load(Ordering::SeqCst), 1);
         assert_eq!(chats.list().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -459,7 +615,7 @@ mod tests {
         let cwd = dir.to_string_lossy().replace('\\', "/");
         let mut config = AppConfig::default();
         config.profiles[0].env = Some([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())].into());
-        let planned = plan_open(&config, args(&cwd), &claude_at).unwrap();
+        let planned = plan_open(&config, args(&cwd), &claude_at, &no_keys()).unwrap();
         assert_eq!(
             planned,
             OpenRequest {
@@ -469,12 +625,18 @@ mod tests {
                 cwd: cwd.clone(),
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/tools/claude.exe".into(),
-                env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]),
+                env: BTreeMap::from([("ANTHROPIC_MODEL".to_owned(), "x".to_owned())]).into(),
+                remove_env: Vec::new(),
                 profile_id: "claude".into(),
+                keyed: false,
+                adapter: AdapterKind::Claude,
+                args: Vec::new(),
+                model: None,
             }
         );
 
-        let refused = |args: OpenArgs, config: &AppConfig| plan_open(config, args, &claude_at);
+        let refused =
+            |args: OpenArgs, config: &AppConfig| plan_open(config, args, &claude_at, &no_keys());
         // Not a profile, not Claude Code, no such folder, no session id fit for a command line.
         let mut other = args(&cwd);
         other.profile_id = "nope".into();
@@ -493,11 +655,64 @@ mod tests {
         bad.channel_id = String::new();
         assert!(refused(bad, &config).is_err());
         // `claude` not found is the reason given.
-        let err = plan_open(&config, args(&cwd), &|_: &LaunchProfile, _: &Path| {
-            Err("`claude` was not found on PATH.".to_owned())
-        })
+        let err = plan_open(
+            &config,
+            args(&cwd),
+            &|_: &LaunchProfile, _: &Path| Err("`claude` was not found on PATH.".to_owned()),
+            &no_keys(),
+        )
         .unwrap_err();
         assert!(err.contains("not found"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MODEL PROVIDERS: a keyed profile's key reaches the open command, and nothing that prints.
+    #[test]
+    fn a_keyed_chat_is_planned_with_its_key_and_the_scrub() {
+        use crate::providers::{FakeKeyStore, KeyRef, KeyStore, Secret, SCRUB};
+        const CANARY: &str = "sk-ant-FAKE-chat-canary-0123";
+        let dir = tmp_dir("keyed");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles[0].env = Some(
+            [(
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "http://127.0.0.1:9".to_owned(),
+            )]
+            .into(),
+        );
+        config.profiles[0].secret_env = Some(
+            [(
+                "ANTHROPIC_AUTH_TOKEN".to_owned(),
+                KeyRef {
+                    keychain: "k1".into(),
+                },
+            )]
+            .into(),
+        );
+        let keys = FakeKeyStore::default();
+        // Not saved on this computer: no start.
+        let err = plan_open(&config, args(&cwd), &claude_at, &keys).unwrap_err();
+        assert!(err.contains("not saved on this computer"), "{err}");
+
+        keys.set("k1", &Secret::new(CANARY.into())).unwrap();
+        let planned = plan_open(&config, args(&cwd), &claude_at, &keys).unwrap();
+        assert!(planned.keyed);
+        assert_eq!(planned.env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
+        assert_eq!(
+            planned.env.get("ANTHROPIC_BASE_URL"),
+            Some("http://127.0.0.1:9")
+        );
+        assert_eq!(planned.env.get(SCRUB), Some("1"));
+        assert!(!format!("{planned:?}").contains(CANARY));
+        let (path, env, _remove_env) =
+            plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap();
+        assert_eq!(path, "C:/tools/claude.exe");
+        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
+
+        // A profile that no longer holds a key does not reopen as a keyed chat.
+        config.profiles[0].secret_env = None;
+        assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -523,7 +738,48 @@ mod tests {
         let cwd = dir.to_string_lossy().replace('\\', "/");
         let mut config = AppConfig::default();
         config.profiles[0] = profile;
-        assert!(plan_open(&config, args(&cwd), &claude_at).is_err());
+        assert!(plan_open(&config, args(&cwd), &claude_at, &no_keys()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_profile_plans_as_acp_with_model() {
+        let dir = tmp_dir("ag");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles.push(LaunchProfile {
+            id: "antigravity".into(),
+            label: "Antigravity (Neon)".into(),
+            program: "agy".into(),
+            new_args: vec!["--model".into(), "gemini-4-neon-high".into()],
+            resume_args: Some(vec!["--conversation".into(), "{sessionId}".into()]),
+            source: Some(ANTIGRAVITY.into()),
+            ..Default::default()
+        });
+        let mut req = args(&cwd);
+        req.profile_id = "antigravity".into();
+        req.resume = false;
+        let planned = plan_open(
+            &config,
+            req.clone(),
+            &|_, _| Ok(PathBuf::from("C:/tools/agy.exe")),
+            &no_keys(),
+        )
+        .unwrap();
+        assert_eq!(planned.adapter, AdapterKind::Acp);
+        assert_eq!(planned.args, vec!["acp", "--stdio"]);
+        assert_eq!(planned.model.as_deref(), Some("gemini-4-neon-high"));
+
+        // Explicit model overrides profile default.
+        req.model = Some("gemini-4-neon-xhigh".into());
+        let planned2 = plan_open(
+            &config,
+            req,
+            &|_, _| Ok(PathBuf::from("C:/tools/agy.exe")),
+            &no_keys(),
+        )
+        .unwrap();
+        assert_eq!(planned2.model.as_deref(), Some("gemini-4-neon-xhigh"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

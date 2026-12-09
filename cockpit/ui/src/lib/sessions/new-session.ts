@@ -1,7 +1,7 @@
 // The folders that New session offers: the known ones that match what is typed, and what is typed
 // when that is a full path. Pure.
 
-import { displayText, folderName, normalizePath, projectKey } from './format';
+import { displayText, folderName, networkHost, normalizePath, projectKey } from './format';
 import { matchesWords, queryWords } from './search';
 
 export interface FolderOption {
@@ -21,15 +21,53 @@ export function typedPath(text: string): string | null {
   return /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]|\/)/.test(bare) ? normalizePath(bare) : null;
 }
 
+function isBareRoot(normalized: string): boolean {
+  return normalized === '/' || /^[a-zA-Z]:\/?$/.test(normalized);
+}
+
+/** The local parent folder of `path`, or null for network paths and bare drive/filesystem roots. */
+export function parentDir(path: string): string | null {
+  const trimmed = path.trim();
+  if (!trimmed || networkHost(trimmed) !== null) return null;
+  const norm = normalizePath(trimmed);
+  if (!norm || isBareRoot(norm)) return null;
+  const idx = norm.lastIndexOf('/');
+  if (idx <= 0) return null;
+  const parent = norm.slice(0, idx);
+  return isBareRoot(parent) ? null : parent;
+}
+
+/** Deduplicated local root folders to scan for unseen projects: defaultFolder first, then parents of known folders. */
+export function discoveryRoots(defaultFolder: string, knownPaths: readonly string[], maxRoots = 24): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: string | null) => {
+    if (!candidate || roots.length >= maxRoots) return;
+    const trimmed = candidate.trim();
+    if (!trimmed || networkHost(trimmed) !== null) return;
+    const norm = normalizePath(trimmed);
+    if (!norm || isBareRoot(norm)) return;
+    const key = projectKey(norm);
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push(norm);
+  };
+  add(defaultFolder);
+  for (const p of knownPaths) add(parentDir(p));
+  return roots;
+}
+
 export interface FolderSource {
   /** Most recent first. */
   known: readonly { path: string; name: string }[];
   /** Chosen otherwise: browsed for, or asked for by whatever opened the dialog. */
   extra: readonly string[];
+  /** Unseen local folders discovered on disk (N1), listed after known folders. */
+  discovered?: readonly string[];
 }
 
 /** `typed` null: nothing has been typed, and everything is offered. */
-export function folderOptions(typed: string | null, { known, extra }: FolderSource): FolderOption[] {
+export function folderOptions(typed: string | null, { known, extra, discovered = [] }: FolderSource): FolderOption[] {
   const options: FolderOption[] = [];
   const seen = new Set<string>();
   const add = (path: string, name: string, unused: boolean) => {
@@ -41,6 +79,7 @@ export function folderOptions(typed: string | null, { known, extra }: FolderSour
   const knownKeys = new Set(known.map((f) => projectKey(f.path)));
   for (const path of extra) if (!knownKeys.has(projectKey(path))) add(path, folderName(path), true);
   for (const f of known) add(f.path, f.name, false);
+  for (const path of discovered) if (!knownKeys.has(projectKey(path))) add(path, folderName(path), true);
   if (typed === null) return options;
 
   const words = queryWords(typed);

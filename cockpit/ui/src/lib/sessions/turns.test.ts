@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { agentsOf, GAP, groupTurns, workLabel, type ToolCall, type Turn, type TurnItem } from './turns';
+import { afterEach, describe, expect, it } from 'vitest';
+import { agentsOf, GAP, groupTurns, groupTurnsWithTail, onGroupTurns, workLabel, type GroupTurnsMetrics, type ToolCall, type Turn, type TurnItem } from './turns';
 import type { SessionAgent, ToolKind, TranscriptBlock, TranscriptEntry, UserLineKind } from './types';
 
 type Work = Extract<TurnItem, { kind: 'work' }>;
@@ -1030,5 +1030,198 @@ describe('the label while calls have no result', () => {
   it('is as ever when every call has one, or when nothing is said of it', () => {
     expect(workLabel(calls(['command', true]), true)).toBe('Ran 1 command');
     expect(workLabel(calls(['command', false]))).toBe('Ran 1 command');
+  });
+});
+
+describe('groupTurnsWithTail', () => {
+  afterEach(() => onGroupTurns(null));
+
+  const partial = (words: string, id = 'p1'): TranscriptEntry => ({
+    uuid: `partial:${id}`,
+    timestampMs: null,
+    role: 'assistant',
+    model: null,
+    blocks: [{ kind: 'text', text: words }],
+  });
+
+  const checkEqual = (
+    settled: readonly TranscriptEntry[],
+    liveEntries: readonly TranscriptEntry[],
+    partials: readonly TranscriptEntry[],
+    agents: readonly SessionAgent[] = [],
+  ) => {
+    for (const isLive of [true, false]) {
+      const expected = groupTurns([...settled, ...liveEntries, ...partials], agents, isLive);
+      const actual = groupTurnsWithTail(settled, liveEntries, partials, agents, isLive);
+      expect(actual).toEqual(expected);
+    }
+  };
+
+  it('matches groupTurns on finished turn + partial, GAP + partial, empty + partial, pending operator + partial, and mid-turn tool calls + partial', () => {
+    // 1. Finished turn + partial (reopens the finished turn)
+    checkEqual([operator('One'), ends('Done 1'), operator('Two'), ends('Done 2')], [], [partial('Actually...')]);
+    checkEqual([operator('Only'), ends('Done')], [], [partial('More')]);
+
+    // 2. GAP + partial (trailing GAP, leading GAP, GAP in live)
+    checkEqual([operator('One'), ends('Done'), GAP], [], [partial('After gap')]);
+    checkEqual([GAP], [], [partial('Only after gap')]);
+    checkEqual([operator('One'), ends('Done')], [GAP], [partial('After live gap')]);
+    checkEqual([operator('One'), GAP, agent(text('Mid'))], [], [partial('Streaming')]);
+
+    // 3. Empty transcript + partial
+    checkEqual([], [], [partial('Hello')]);
+    checkEqual([], [operator('Fresh')], [partial('Hi')]);
+
+    // 4. Pending operator message + partial
+    checkEqual([operator('One'), ends('Done 1')], [operator('Two')], [partial('Answering two')]);
+    checkEqual([operator('One'), ends('Done 1'), operator('Two')], [], [partial('Answering two')]);
+
+    // 5. Mid-turn tool calls + partial (with and without ids, answered and unanswered)
+    checkEqual(
+      [operator('One'), ends('Done 1'), operator('Two'), agent(call('t1')), results(result('t1')), agent(call('t2'))],
+      [],
+      [partial('Running t2...')],
+    );
+    checkEqual(
+      [operator('One'), ends('Done 1')],
+      [operator('Two'), agent(call(null)), results(result(null)), agent(call('t3'))],
+      [partial('Still going')],
+    );
+
+    // 6. Cross-turn tool_result and pending-call finished turn flipping past=true
+    checkEqual([operator('One'), agent(call('late')), ends('Done')], [operator('Two'), results(result('late'))], [partial('Ok')]);
+    checkEqual([operator('One'), agent(call('open')), ends('Done')], [operator('Two')], [partial('On it')]);
+    checkEqual([operator('One'), agent(call('open')), ends('Done'), operator('Two')], [], [partial('On it')]);
+  });
+
+  it('produces the exact same Turn[] as groupTurns across every possible (settled, live, partial) split', () => {
+    const agents = [helper('a1', { toolUseId: 'toolu_1' }), helper('a2')];
+    const sharedUuid = 'dup-id';
+    const all: TranscriptEntry[] = [
+      agent(text('Cut start'), null),
+      operator('Turn 1', ),
+      agent(call('c1')),
+      results(result('c1', 'ok')),
+      ends('Finished 1'),
+      line('queued', 'Queued after end'),
+      agent(call('c2')),
+      line('notification', '<task-notification><tool-use-id>toolu_1</tool-use-id><summary>Agent finished</summary></task-notification>'),
+      line('command', '<command-name>/cost</command-name>'),
+      ends('Finished 2 with open call'),
+      GAP,
+      agent(text('After gap')),
+      { ...operator('Turn 4 dup'), uuid: sharedUuid },
+      { ...agent(call('c4')), uuid: sharedUuid },
+      results(result('c4', 'err', true)),
+      line('queued', 'Mid-turn steer'),
+      line('interruption', '[Request interrupted by user]'),
+      { ...operator('Turn 5'), uuid: sharedUuid },
+      agent(call(null)),
+      results(result(null, 'unordered')),
+      agent(text('Streaming part')),
+    ];
+
+    for (let i = 0; i <= all.length; i++) {
+      const settled = all.slice(0, i);
+      for (let j = i; j <= all.length; j++) {
+        const liveEntries = all.slice(i, j);
+        const partials = all.slice(j);
+        for (const isLive of [true, false]) {
+          expect(
+            groupTurnsWithTail(settled, liveEntries, partials, agents, isLive),
+            `split (${i}, ${j}) live=${isLive}`,
+          ).toEqual(groupTurns(all, agents, isLive));
+        }
+      }
+    }
+  });
+
+  it('processes only the open turn when streaming partials on a 2,000-entry session', () => {
+    const turns = Array.from({ length: 500 }, (_, i) => [
+      operator(`Turn ${i}`),
+      agent(call(`c${i}`)),
+      results(result(`c${i}`)),
+      ends(`Done ${i}`),
+    ]).flat();
+    // 2,000 settled entries (500 finished turns) + 1 active open turn
+    const settled = [...turns, operator('Active turn'), agent(call('active-1')), results(result('active-1'))];
+    expect(settled.length).toBe(2003);
+
+    const seen: GroupTurnsMetrics[] = [];
+    onGroupTurns((m) => seen.push(m));
+
+    // Initial pass populates cache
+    const initial = groupTurnsWithTail(settled, [], [], [], true);
+    expect(initial).toHaveLength(501);
+    expect(seen.at(-1)).toEqual({ entriesProcessed: 2003, totalEntries: 2003, usedCache: false });
+
+    // Streaming 20 partial chunks processes only the 3 open-turn entries + 1 partial = 4 entries each
+    let textSoFar = '';
+    for (let i = 0; i < 20; i++) {
+      textSoFar += `word${i} `;
+      const p = [partial(textSoFar)];
+      const resultTurns = groupTurnsWithTail(settled, [], p, [], true);
+      expect(resultTurns).toHaveLength(501);
+      expect(seen.at(-1)).toEqual({ entriesProcessed: 4, totalEntries: 2004, usedCache: true });
+    }
+    expect(groupTurnsWithTail(settled, [], [partial(textSoFar)], [], true)).toEqual(
+      groupTurns([...settled, partial(textSoFar)], [], true),
+    );
+  });
+
+  it('freezes all settled turns when liveEntries starts a brand-new turn', () => {
+    const settled = [
+      operator('Huge turn'),
+      ...Array.from({ length: 1998 }, (_, i) => agent(text(`line ${i}`))),
+      ends('Done.'),
+    ];
+    expect(settled).toHaveLength(2000);
+    const liveEntries = [operator('New turn')];
+
+    const seen: GroupTurnsMetrics[] = [];
+    onGroupTurns((m) => seen.push(m));
+
+    groupTurnsWithTail(settled, [], [], [], true);
+    expect(seen.at(-1)?.entriesProcessed).toBe(2000);
+
+    // First partial with new live turn: extends with 1 live entry + replays 2 entries
+    groupTurnsWithTail(settled, liveEntries, [partial('Hi')], [], true);
+    expect(seen.at(-1)!.entriesProcessed).toBeLessThanOrEqual(5);
+    expect(seen.at(-1)!.usedCache).toBe(true);
+
+    // Subsequent partial chunks reuse the live prefix: processes only 2 entries (operator + partial)
+    const out = groupTurnsWithTail(settled, liveEntries, [partial('Hi there!')], [], true);
+    expect(seen.at(-1)).toEqual({ entriesProcessed: 2, totalEntries: 2002, usedCache: true });
+    expect(out).toEqual(groupTurns([...settled, ...liveEntries, partial('Hi there!')], [], true));
+  });
+
+  it('captures turn.model from the first non-empty assistant model identically in groupTurns and groupTurnsWithTail', () => {
+    const settled = [
+      operator('First'),
+      entry('assistant', [text('Synthetic')], { model: '<synthetic>' }),
+      entry('assistant', [text('Answer 1')], { model: 'claude-opus-4-6', stopReason: 'end_turn' }),
+      operator('Second'),
+      entry('assistant', [call('c1')], { model: 'gemini-4-neon-high' }),
+      results(result('c1')),
+    ];
+    const liveEntries = [entry('assistant', [text('Following up')], { model: 'claude-sonnet-4-6' })];
+    const partials = [partial('streaming...')];
+
+    const full = groupTurns([...settled, ...liveEntries, ...partials], [], true);
+    const tail = groupTurnsWithTail(settled, liveEntries, partials, [], true);
+    expect(tail).toEqual(full);
+    expect(full.map((t) => t.model)).toEqual(['claude-opus-4-6', 'gemini-4-neon-high']);
+
+    // Starting a new turn with a different model preserves frozen earlier turn models too.
+    const settledDone = [
+      operator('First'),
+      entry('assistant', [text('Done 1')], { model: 'claude-opus-4-6', stopReason: 'end_turn' }),
+    ];
+    const nextLive = [operator('Second'), entry('assistant', [text('Done 2')], { model: 'gemini-4-neon-xhigh' })];
+    expect(groupTurnsWithTail(settledDone, nextLive, [], [], true)).toEqual(groupTurns([...settledDone, ...nextLive], [], true));
+    expect(groupTurnsWithTail(settledDone, nextLive, [], [], true).map((t) => t.model)).toEqual([
+      'claude-opus-4-6',
+      'gemini-4-neon-xhigh',
+    ]);
   });
 });

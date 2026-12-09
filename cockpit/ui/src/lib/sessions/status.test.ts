@@ -162,3 +162,59 @@ describe('deriveStatus: with what the agent process itself reports', () => {
     expect(deriveStatus(entry('assistant_text', 13 * HOUR), ELSEWHERE, NOW, live('unknown')).status).toBe('idle');
   });
 });
+
+describe('deriveStatus: subagent-gated turn status (O20)', () => {
+  const live = (status: 'busy' | 'idle' | 'waiting' | 'unknown', agoMs = 1000) => ({
+    status,
+    statusSinceMs: NOW - agoMs,
+  });
+
+  it('stays working while subagents still run after the main agent stops', () => {
+    expect(deriveStatus(entry('assistant_text', 1000), HERE, NOW, live('idle'), 1)).toEqual({
+      status: 'working',
+      reason: '1 subagent running',
+    });
+    expect(deriveStatus(entry('assistant_text', 1000), HERE, NOW, live('idle'), 2)).toEqual({
+      status: 'working',
+      reason: '2 subagents running',
+    });
+    expect(deriveStatus(entry('assistant_text', 1000), { ...HERE, activeSubagents: 3 }, NOW, null)).toEqual({
+      status: 'working',
+      reason: '3 subagents running',
+    });
+    // Also keeps an otherwise quiet/idle session working while subagents run.
+    expect(deriveStatus(null, HERE, NOW, live('idle', 13 * 3_600_000), 1)).toEqual({
+      status: 'working',
+      reason: '1 subagent running',
+    });
+  });
+
+  it('flips to waiting ("Your turn") once activeSubagents reaches 0', () => {
+    expect(deriveStatus(entry('assistant_text', 1000), HERE, NOW, live('idle'), 0)).toEqual({
+      status: 'waiting',
+      reason: 'Your turn',
+    });
+    expect(deriveStatus(entry('assistant_text', 1000), { ...HERE, activeSubagents: 0 }, NOW, null)).toEqual({
+      status: 'waiting',
+      reason: 'Your turn',
+    });
+  });
+
+  it('never blocks an explicit approval request or approval heuristic while subagents run', () => {
+    expect(deriveStatus(entry('tool_use', 1000), HERE, NOW, live('waiting'), 2)).toEqual({
+      status: 'waiting',
+      reason: 'Needs your answer',
+    });
+    expect(deriveStatus(entry('tool_use', TOOL_QUIET_WAITING_MS), HERE, NOW, null, 2)).toEqual({
+      status: 'waiting',
+      reason: 'May be waiting for your approval',
+    });
+  });
+
+  it('keeps the main agent working reason when the main agent itself is still working', () => {
+    expect(deriveStatus(entry('user', 1000), HERE, NOW, live('busy'), 2)).toEqual({
+      status: 'working',
+      reason: 'Answering your prompt',
+    });
+  });
+});

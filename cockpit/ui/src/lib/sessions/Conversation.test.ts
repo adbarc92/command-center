@@ -107,6 +107,18 @@ describe('the turns', () => {
     await mount([agentSays('In the middle.'), done('All done.')], { place: { ...newTranscriptPlace(), asked: 2000 } });
     expect(screen.getByText(/start of this turn is not shown/i)).toBeTruthy();
   });
+
+  it('shows a quiet per-turn model badge on folded earlier turns and the open last turn when present', async () => {
+    await mount([
+      operator('First question'),
+      done('First answer.', { model: 'claude-opus-4-6' }),
+      operator('Second question'),
+      done('Second answer.', { model: 'gemini-4-neon-high' }),
+    ]);
+    const badges = screen.getAllByTestId('turn-model');
+    expect(badges.map((el) => el.textContent)).toEqual(['Claude Opus 4.6', 'Gemini 4 Neon (High)']);
+    expect(lines()[0].contains(badges[0])).toBe(true);
+  });
 });
 
 describe('the summary', () => {
@@ -318,7 +330,7 @@ describe('commands', () => {
     try {
       await mount([operator('Go'), calls({ id: 'a', target: 'npm test' }, { id: 'b', target: 'rm\n' }), results('a', 'b'), done('Done.')]);
       await fireEvent.click(within(screen.getByTestId('fold')).getByRole('button'));
-      const copies = screen.getAllByRole('button', { name: /[Cc]op/ }) as HTMLButtonElement[];
+      const copies = within(screen.getByTestId('fold')).getAllByRole('button', { name: /[Cc]op/ }) as HTMLButtonElement[];
       expect(copies.map((b) => b.disabled)).toEqual([false, true]);
       await fireEvent.click(copies[0]);
       expect(written).toEqual(['npm test']);

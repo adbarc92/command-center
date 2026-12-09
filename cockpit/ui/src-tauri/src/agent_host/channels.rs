@@ -5,29 +5,39 @@
 //! [`ChatEvent`]s, numbered per channel. Everything else the UI re-reads from the transcript.
 //!
 //! - **Status** is derived here: `waiting` while a card is pending, else `running` from a send
-//!   until the turn's `result`, else `idle`. What the SDK itself reports (compacting, say) rides
-//!   along as `sdk`.
+//!   until the turn's `result` and while a message sent from here is not yet completed or
+//!   cancelled, else `idle`. What the SDK itself reports (compacting, say) rides along as `sdk`.
+//! - **Sent messages** are kept, with their texts, until the CLI's `command_lifecycle` frames (or a
+//!   turn's `result`) say they are completed, and each frame is told as a `delivery`. One the
+//!   agent has not read (`started`) goes back to the composer (`requeue`, once) when it is
+//!   cancelled, by Esc or otherwise, and when the channel ends.
 //! - **Cards** ([`Requests`]) are pending until answered or withdrawn; only the first counts.
 //! - **The helper** starts with the first chat, not with the app. When it dies, every card is
 //!   withdrawn (`helperRestarted`) and every channel reopens, resuming its session, on its next
-//!   send. A message sent to a channel that is still opening is held until the session's
-//!   `system/init` says it has started; if the channel ends first, the message goes back to the
-//!   composer (`requeue`).
+//!   send.
 //! - **Idle channels close** after [`IDLE_CLOSE_MS`] with no turn running and no card pending, so
 //!   their `claude` and MCP servers end. The next send reopens them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::convert::{convert, Converted, KeyedEntry, Usage};
-use super::protocol::{ClosedReason, HostCommand, HostEvent, PermissionMode, QueryMethod};
+use super::protocol::{
+    AdapterKind, ClosedReason, Delivery, HostCommand, HostEvent, PermissionMode, QueryMethod,
+};
 use super::requests::{PendingRequest, Requests};
 use super::HelperEvent;
+use crate::providers::RedactedEnv;
+use crate::runtime_bus::{RuntimeBus, RuntimeEvent};
+
+/// Maximum number of requeued composer texts kept per channel between attaches.
+const MAX_REQUEUED: usize = 64;
 
 /// A channel with no turn running and no card pending for this long is closed.
 pub const IDLE_CLOSE_MS: u64 = 20 * 60 * 1000;
@@ -78,6 +88,38 @@ pub enum WithdrawReason {
     HelperRestarted,
 }
 
+/// Where a message sent from here is, as the CLI's `command_lifecycle` frames say. `started`: the
+/// agent has read it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryState {
+    Queued,
+    Started,
+    Completed,
+    Cancelled,
+}
+
+impl DeliveryState {
+    fn parse(state: &str) -> Option<DeliveryState> {
+        match state {
+            "queued" => Some(DeliveryState::Queued),
+            "started" => Some(DeliveryState::Started),
+            "completed" => Some(DeliveryState::Completed),
+            "cancelled" => Some(DeliveryState::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+/// A message sent from here that the agent has not read yet.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadMessage {
+    pub uuid: String,
+    pub text: String,
+    pub delivery: Delivery,
+}
+
 /// What the UI is told, through `chat://event`.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(
@@ -123,9 +165,15 @@ pub enum ChatEvent {
         text: String,
         subtype: String,
     },
-    /// Sent messages that will not run, back to the composer.
+    /// Sent messages that will not run, back to the composer, with their texts (same order).
     Requeue {
         uuids: Vec<String>,
+        texts: Vec<String>,
+    },
+    /// A sent message's lifecycle frame.
+    Delivery {
+        uuid: String,
+        state: DeliveryState,
     },
     Task {
         task: Value,
@@ -161,6 +209,30 @@ pub struct ChatSnapshot {
     pub status: ChatStatus,
     pub mode: PermissionMode,
     pub pending: Vec<PendingRequest>,
+    /// Sent from here and not read yet, in send order.
+    pub unread: Vec<UnreadMessage>,
+    /// Texts requeued while no page was attached (or before `attach()`), in send order. Cleared
+    /// once handed off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requeued: Vec<String>,
+    /// The model chosen or last reported on this channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Which adapter runs this channel (`claude` or `acp`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AdapterKind>,
+}
+
+/// Active (non-closed) managed chat channel, surfaced into `live::sessions_live`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedChatLive {
+    pub channel_id: String,
+    pub session_id: String,
+    pub status: ChatStatus,
+    pub status_since_ms: Option<i64>,
+    pub cwd: String,
+    pub adapter: AdapterKind,
+    pub source: String,
 }
 
 /// One of `chats_list`.
@@ -191,13 +263,56 @@ pub struct OpenRequest {
     pub cwd: String,
     pub permission_mode: PermissionMode,
     pub claude_path: String,
-    pub env: BTreeMap<String, String>,
+    /// For a keyed profile, resolved keys included: used for this open only, never kept.
+    pub env: RedactedEnv,
+    /// Inherited environment variables to delete before applying `env` (O9c).
+    pub remove_env: Vec<String>,
     pub profile_id: String,
+    /// MODEL PROVIDERS: the profile holds a key, so each reopen is built again from the saved
+    /// profile and the key store ([`Channels::set_keyed_reopen`]).
+    pub keyed: bool,
+    /// Which runtime protocol this channel speaks.
+    pub adapter: AdapterKind,
+    /// Extra arguments passed to the adapter CLI (e.g. `["acp", "--stdio"]`).
+    pub args: Vec<String>,
+    /// Optional model selected before the first turn.
+    pub model: Option<String>,
+}
+
+/// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, built again from the
+/// saved profile for `(profile_id, cwd)`, keys resolved.
+pub type KeyedReopen =
+    dyn Fn(&str, &str) -> Result<(String, RedactedEnv, Vec<String>), String> + Send + Sync;
+
+/// Events buffered while `Channels::state` is locked, dispatched once the lock is released.
+#[derive(Default)]
+struct Outbox {
+    envelopes: Vec<ChatEnvelope>,
+    bus: Vec<RuntimeEvent>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------------------------
+
+/// A message sent from here, until it is completed or goes back to the composer.
+struct Sent {
+    uuid: String,
+    text: String,
+    delivery: Delivery,
+    /// The agent has read it.
+    started: bool,
+    /// Cancelled unread: back to the composer at the next flush.
+    cancelled: bool,
+}
 
 struct Channel {
     id: String,
@@ -205,8 +320,14 @@ struct Channel {
     session_id: String,
     cwd: String,
     claude_path: String,
-    env: BTreeMap<String, String>,
+    /// The profile's variables; none for a keyed profile, whose are built again at each open.
+    env: RedactedEnv,
+    /// Inherited variables to remove on reopen (empty for keyed profiles, rebuilt on reopen).
+    remove_env: Vec<String>,
+    keyed: bool,
     profile_id: String,
+    adapter: AdapterKind,
+    args: Vec<String>,
     mode: PermissionMode,
     model: Option<String>,
     requests: Requests,
@@ -220,9 +341,16 @@ struct Channel {
     awaiting_init: bool,
     /// Has a session to resume: opened to resume one, or its `system/init` was seen.
     started: bool,
-    /// Sent while awaiting init: back to the composer if the channel ends before it.
-    held: Vec<String>,
+    /// Sent from here and not yet completed, in send order.
+    sent: Vec<Sent>,
+    /// Texts requeued since the last `attach()` (or `send()`), preserved if no window was attached.
+    requeued: Vec<String>,
+    /// Its CLI has said where a message is (`command_lifecycle`). One that never does (older
+    /// versions) finishes every message at each turn's end, so none can keep the chat running.
+    lifecycle_seen: bool,
     last_activity: Instant,
+    /// Wall-clock time (epoch ms) when `status()` last transitioned.
+    status_since_ms: i64,
     last_sent_text: Option<String>,
     /// Its `claude` processes.
     pids: Vec<u32>,
@@ -257,12 +385,22 @@ struct State {
 /// Every chat, and the helper they run in. One per app, managed by Tauri.
 pub struct Channels {
     state: Mutex<State>,
+    /// Serializes helper startup so concurrent opens/sends start at most one helper without
+    /// holding `state` across process spawn I/O.
+    spawning: Mutex<()>,
+    /// Lock-free count of chats with a turn running or a pending card, so GUI/window hooks
+    /// (`tray::on_window_event`) never block on `state`.
+    busy_count: AtomicUsize,
     spawn: Box<Spawn>,
     emit: Box<Emit>,
     sweeper: Once,
+    /// MODEL PROVIDERS: how a keyed chat is reopened. Unset, a keyed chat does not reopen.
+    keyed_reopen: OnceLock<Box<KeyedReopen>>,
+    /// Internal runtime event bus, published outside `state`.
+    bus: OnceLock<Arc<RuntimeBus>>,
     /// Helper events taken in, for tests to wait on.
     #[cfg(test)]
-    handled: std::sync::atomic::AtomicUsize,
+    handled: AtomicUsize,
 }
 
 impl Channel {
@@ -273,18 +411,33 @@ impl Channel {
             session_id: req.session_id,
             cwd: req.cwd,
             claude_path: req.claude_path,
-            env: req.env,
+            env: if req.keyed {
+                RedactedEnv::default()
+            } else {
+                req.env
+            },
+            remove_env: if req.keyed {
+                Vec::new()
+            } else {
+                req.remove_env
+            },
+            keyed: req.keyed,
             profile_id: req.profile_id,
+            adapter: req.adapter,
+            args: req.args,
             mode: req.permission_mode,
-            model: None,
+            model: req.model,
             requests: Requests::default(),
             running: false,
             sdk_status: None,
             reopen_on_send: false,
             awaiting_init: true,
             started: req.resume,
-            held: Vec::new(),
+            sent: Vec::new(),
+            requeued: Vec::new(),
+            lifecycle_seen: false,
             last_activity: Instant::now(),
+            status_since_ms: now_ms(),
             last_sent_text: None,
             pids: Vec::new(),
             model_seen: None,
@@ -295,14 +448,14 @@ impl Channel {
     fn status(&self) -> ChatStatus {
         if !self.requests.is_empty() {
             ChatStatus::Waiting
-        } else if self.running {
+        } else if self.running || self.sent.iter().any(|sent| !sent.cancelled) {
             ChatStatus::Running
         } else {
             ChatStatus::Idle
         }
     }
 
-    fn open_command(&self, resume: bool) -> HostCommand {
+    fn open_command(&self, resume: bool, env: RedactedEnv, remove_env: Vec<String>) -> HostCommand {
         HostCommand::Open {
             channel_id: self.id.clone(),
             session_id: self.session_id.clone(),
@@ -310,8 +463,11 @@ impl Channel {
             cwd: self.cwd.clone(),
             permission_mode: self.mode,
             claude_path: self.claude_path.clone(),
-            env: self.env.clone(),
+            env,
+            remove_env,
             model: self.model.clone(),
+            adapter: self.adapter,
+            args: self.args.clone(),
         }
     }
 
@@ -320,14 +476,14 @@ impl Channel {
         self.reopen_on_send = true;
         self.running = false;
         self.awaiting_init = false;
-        self.held.clear();
+        self.sent.clear();
         self.sdk_status = None;
         self.pids.clear();
     }
 
-    fn emit(&mut self, emit: &Emit, event: ChatEvent) {
+    fn emit(&mut self, out: &mut Outbox, event: ChatEvent) {
         self.seq += 1;
-        emit(ChatEnvelope {
+        out.envelopes.push(ChatEnvelope {
             channel_id: self.id.clone(),
             seq: self.seq,
             event,
@@ -335,37 +491,111 @@ impl Channel {
     }
 
     /// Tell the UI the status, if it is not what it was last told.
-    fn sync_status(&mut self, emit: &Emit) {
-        let now = (self.status(), self.mode, self.sdk_status.clone());
+    fn sync_status(&mut self, out: &mut Outbox) {
+        let status = self.status();
+        let now = (status, self.mode, self.sdk_status.clone());
         if self.shown.as_ref() == Some(&now) {
             return;
         }
+        let status_changed = self
+            .shown
+            .as_ref()
+            .is_some_and(|(prev, _, _)| *prev != status);
+        if status_changed {
+            self.status_since_ms = now_ms();
+            out.bus.push(RuntimeEvent::ChatStatusChanged {
+                channel_id: self.id.clone(),
+                session_id: self.session_id.clone(),
+                status,
+            });
+        }
         self.shown = Some(now.clone());
         let (status, mode, sdk) = now;
-        self.emit(emit, ChatEvent::Status { status, mode, sdk });
+        self.emit(out, ChatEvent::Status { status, mode, sdk });
     }
 
-    /// Messages sent before the session started go back to the composer: they will not run.
-    fn requeue_held(&mut self, emit: &Emit) {
-        if self.awaiting_init && !self.held.is_empty() {
-            let uuids = std::mem::take(&mut self.held);
-            self.emit(emit, ChatEvent::Requeue { uuids });
+    /// Messages cancelled unread go back to the composer, together and in send order.
+    fn flush_requeue(&mut self, out: &mut Outbox) {
+        let (back, kept): (Vec<Sent>, Vec<Sent>) = std::mem::take(&mut self.sent)
+            .into_iter()
+            .partition(|sent| sent.cancelled);
+        self.sent = kept;
+        self.requeue(out, back);
+    }
+
+    /// The channel is ending: every message it has not read goes back to the composer.
+    fn requeue_unread(&mut self, out: &mut Outbox) {
+        let (back, _read): (Vec<Sent>, Vec<Sent>) = std::mem::take(&mut self.sent)
+            .into_iter()
+            .partition(|sent| !sent.started);
+        self.requeue(out, back);
+    }
+
+    fn requeue(&mut self, out: &mut Outbox, back: Vec<Sent>) {
+        if back.is_empty() {
+            return;
         }
+        let (uuids, texts): (Vec<String>, Vec<String>) =
+            back.into_iter().map(|sent| (sent.uuid, sent.text)).unzip();
+        // O13d: retain requeued texts until handed off by `attach()` so a requeue while no
+        // window is attached is not lost.
+        self.requeued.extend(texts.iter().cloned());
+        if self.requeued.len() > MAX_REQUEUED {
+            let overflow = self.requeued.len() - MAX_REQUEUED;
+            self.requeued.drain(..overflow);
+        }
+        self.emit(out, ChatEvent::Requeue { uuids, texts });
     }
 
-    fn withdraw_all(&mut self, emit: &Emit, why: WithdrawReason) {
+    /// A lifecycle frame, or a `result` naming the message. A `cancelled` frame for one not read
+    /// marks it to go back; one already read stays read.
+    fn on_lifecycle(&mut self, out: &mut Outbox, uuid: &str, state: DeliveryState) {
+        let Some(at) = self.sent.iter().position(|sent| sent.uuid == uuid) else {
+            return;
+        };
+        match state {
+            DeliveryState::Queued => {}
+            DeliveryState::Started => self.sent[at].started = true,
+            DeliveryState::Completed => {
+                self.sent.remove(at);
+            }
+            DeliveryState::Cancelled if self.sent[at].started => {
+                self.sent.remove(at);
+            }
+            DeliveryState::Cancelled => {
+                self.sent[at].cancelled = true;
+                return;
+            }
+        }
+        let uuid = uuid.to_owned();
+        self.emit(out, ChatEvent::Delivery { uuid, state });
+    }
+
+    fn unread(&self) -> Vec<UnreadMessage> {
+        self.sent
+            .iter()
+            .filter(|sent| !sent.started && !sent.cancelled)
+            .map(|sent| UnreadMessage {
+                uuid: sent.uuid.clone(),
+                text: sent.text.clone(),
+                delivery: sent.delivery,
+            })
+            .collect()
+    }
+
+    fn withdraw_all(&mut self, out: &mut Outbox, why: WithdrawReason) {
         for request_id in self.requests.withdraw_all() {
-            self.emit(emit, ChatEvent::Withdrawn { request_id, why });
+            self.emit(out, ChatEvent::Withdrawn { request_id, why });
         }
     }
 
     /// Its `claude` has ended, and the helper has forgotten it.
-    fn ended(&mut self, emit: &Emit, reason: ClosedReason, error: Option<String>) {
-        self.withdraw_all(emit, WithdrawReason::Aborted);
-        self.requeue_held(emit);
+    fn ended(&mut self, out: &mut Outbox, reason: ClosedReason, error: Option<String>) {
+        self.withdraw_all(out, WithdrawReason::Aborted);
+        self.requeue_unread(out);
         self.put_away();
         if let Some(message) = error {
-            self.emit(emit, ChatEvent::Error { message });
+            self.emit(out, ChatEvent::Error { message });
         }
         let reason = match reason {
             ClosedReason::Requested => "requested",
@@ -373,15 +603,40 @@ impl Channel {
             ClosedReason::Error => "error",
         };
         self.emit(
-            emit,
+            out,
             ChatEvent::Closed {
                 reason: reason.into(),
             },
         );
-        self.sync_status(emit);
+        out.bus.push(RuntimeEvent::ChatClosed {
+            channel_id: self.id.clone(),
+            session_id: self.session_id.clone(),
+        });
+        self.sync_status(out);
     }
 
-    fn on_sdk(&mut self, emit: &Emit, msg: &Value) {
+    fn on_sdk(&mut self, out: &mut Outbox, msg: &Value) {
+        if msg.get("type").and_then(Value::as_str) == Some("result") {
+            // The messages a turn has answered are done, whatever frames came or did not.
+            // So are those it read, the frames that would say so aside.
+            let answered = msg.get("user_message_uuids").and_then(Value::as_array);
+            let mut done: Vec<String> = answered
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let lifecycle_seen = self.lifecycle_seen;
+            done.extend(
+                self.sent
+                    .iter()
+                    .filter(|sent| sent.started || (!lifecycle_seen && !sent.cancelled))
+                    .map(|sent| sent.uuid.clone()),
+            );
+            for uuid in done {
+                self.on_lifecycle(out, &uuid, DeliveryState::Completed);
+            }
+        }
         let main_agent = msg.get("parent_tool_use_id").map_or(true, Value::is_null);
         if main_agent && msg.get("type").and_then(Value::as_str) == Some("assistant") {
             if let Some(model) = msg.pointer("/message/model").and_then(Value::as_str) {
@@ -399,7 +654,7 @@ impl Channel {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 self.emit(
-                    emit,
+                    out,
                     ChatEvent::Message {
                         entries,
                         parent_tool_use_id,
@@ -414,7 +669,7 @@ impl Channel {
             } => {
                 self.running = true;
                 self.emit(
-                    emit,
+                    out,
                     ChatEvent::Partial {
                         message_id,
                         block_index,
@@ -431,28 +686,58 @@ impl Channel {
             Converted::Usage(usage) => {
                 self.running = false;
                 let event = self.usage_event(&usage, msg);
-                self.emit(emit, event);
+                self.emit(out, event);
+                out.bus.push(RuntimeEvent::TurnCompleted {
+                    channel_id: self.id.clone(),
+                    session_id: self.session_id.clone(),
+                });
             }
             Converted::TurnFailed { text, subtype } => {
                 self.running = false;
-                self.emit(emit, ChatEvent::TurnFailed { text, subtype });
+                self.emit(out, ChatEvent::TurnFailed { text, subtype });
+                out.bus.push(RuntimeEvent::TurnCompleted {
+                    channel_id: self.id.clone(),
+                    session_id: self.session_id.clone(),
+                });
             }
-            Converted::TurnEnded => self.running = false,
-            Converted::Task(task) => self.emit(emit, ChatEvent::Task { task }),
-            // Every turn starts with one.
+            Converted::TurnEnded => {
+                self.running = false;
+                out.bus.push(RuntimeEvent::TurnCompleted {
+                    channel_id: self.id.clone(),
+                    session_id: self.session_id.clone(),
+                });
+            }
+            Converted::Task(task) => self.emit(out, ChatEvent::Task { task }),
+            // Every turn starts with one (for ACP, emitted once on session boot as well).
             Converted::SessionChanged(session_id) => {
-                self.running = true;
+                if self.adapter == AdapterKind::Claude || !self.sent.is_empty() {
+                    self.running = true;
+                }
                 self.awaiting_init = false;
                 self.started = true;
-                self.held.clear();
+                if let Some(m) = msg
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty())
+                {
+                    if self.model_seen.is_none() {
+                        self.model_seen = Some(m.to_owned());
+                    }
+                }
                 if session_id != self.session_id {
                     self.session_id = session_id.clone();
-                    self.emit(emit, ChatEvent::SessionChanged { session_id });
+                    self.emit(out, ChatEvent::SessionChanged { session_id });
+                }
+            }
+            Converted::Lifecycle { uuid, state } => {
+                self.lifecycle_seen = true;
+                if let Some(state) = DeliveryState::parse(&state) {
+                    self.on_lifecycle(out, &uuid, state);
                 }
             }
             Converted::Ignore => {}
         }
-        self.sync_status(emit);
+        self.sync_status(out);
     }
 
     /// The main agent's model, and how much of its context the turn's last request filled.
@@ -520,14 +805,28 @@ fn fail_queries(queries: &mut HashMap<String, QueryWait>, channel_id: Option<&st
 }
 
 impl Channels {
+    /// MODEL PROVIDERS: how keyed chats are reopened. Set once, when the app starts.
+    pub fn set_keyed_reopen(&self, reopen: Box<KeyedReopen>) {
+        let _ = self.keyed_reopen.set(reopen);
+    }
+
+    /// Attach the internal runtime event bus. Set once during app setup.
+    pub fn set_bus(&self, bus: Arc<RuntimeBus>) {
+        let _ = self.bus.set(bus);
+    }
+
     pub fn new(spawn: Box<Spawn>, emit: Box<Emit>) -> Arc<Self> {
         Arc::new(Channels {
             state: Mutex::new(State::default()),
+            spawning: Mutex::new(()),
+            busy_count: AtomicUsize::new(0),
             spawn,
             emit,
             sweeper: Once::new(),
+            keyed_reopen: OnceLock::new(),
+            bus: OnceLock::new(),
             #[cfg(test)]
-            handled: std::sync::atomic::AtomicUsize::new(0),
+            handled: AtomicUsize::new(0),
         })
     }
 
@@ -536,61 +835,173 @@ impl Channels {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Recompute the lock-free busy counter from `state`. Must be called before releasing `state`
+    /// after any change that can alter a channel's status or membership.
+    fn sync_busy_count(&self, state: &State) {
+        let busy = state
+            .channels
+            .values()
+            .filter(|channel| channel.status() != ChatStatus::Idle)
+            .count();
+        self.busy_count.store(busy, AtomicOrdering::Relaxed);
+    }
+
+    /// Deliver buffered UI envelopes and internal runtime events. Always called with `self.state`
+    /// unlocked so emitters and bus subscribers can never deadlock on `Channels`.
+    fn dispatch(&self, out: Outbox) {
+        for envelope in out.envelopes {
+            (self.emit)(envelope);
+        }
+        if let Some(bus) = self.bus.get() {
+            for event in &out.bus {
+                bus.publish(event);
+            }
+        }
+    }
+
     /// Open a chat in the helper, starting the helper if it is not running. A chat that is open
     /// already is left as it is.
-    pub fn open(self: &Arc<Self>, req: OpenRequest) -> Result<(), String> {
-        let mut state = self.lock();
-        if state.channels.contains_key(&req.channel_id) {
+    pub fn open(self: &Arc<Self>, mut req: OpenRequest) -> Result<(), String> {
+        if self.lock().channels.contains_key(&req.channel_id) {
             return Ok(());
         }
-        self.ensure_helper(&mut state)?;
-        let resume = req.resume;
-        let mut channel = Channel::new(req);
-        send_to(&state.helper, &channel.open_command(resume))?;
-        channel.sync_status(&*self.emit);
-        state.channels.insert(channel.id.clone(), channel);
+        self.ensure_helper()?;
+        let mut out = Outbox::default();
+        {
+            let mut state = self.lock();
+            if state.channels.contains_key(&req.channel_id) {
+                return Ok(());
+            }
+            let resume = req.resume;
+            let (open_env, open_remove_env) = if req.keyed {
+                (
+                    std::mem::take(&mut req.env),
+                    std::mem::take(&mut req.remove_env),
+                )
+            } else {
+                (req.env.clone(), req.remove_env.clone())
+            };
+            let mut channel = Channel::new(req);
+            send_to(
+                &state.helper,
+                &channel.open_command(resume, open_env, open_remove_env),
+            )?;
+            out.bus.push(RuntimeEvent::ChatOpened {
+                channel_id: channel.id.clone(),
+                session_id: channel.session_id.clone(),
+            });
+            channel.sync_status(&mut out);
+            state.channels.insert(channel.id.clone(), channel);
+            self.sync_busy_count(&state);
+        }
+        self.dispatch(out);
         Ok(())
     }
 
     /// Send a message. A chat that is not open in the helper (it was idle, it ended, the helper
     /// stopped) is opened first, resuming its session.
-    pub fn send(self: &Arc<Self>, channel_id: &str, uuid: &str, text: &str) -> Result<(), String> {
-        let mut state = self.lock();
-        let reopen = state
-            .channels
-            .get(channel_id)
-            .ok_or_else(|| no_such(channel_id))?
-            .reopen_on_send;
-        if reopen {
-            self.ensure_helper(&mut state)?;
-        }
-        let State {
-            channels, helper, ..
-        } = &mut *state;
-        let Some(channel) = channels.get_mut(channel_id) else {
-            return Err(no_such(channel_id));
-        };
-        if channel.reopen_on_send {
-            send_to(helper, &channel.open_command(channel.started))?;
-            channel.reopen_on_send = false;
-            channel.awaiting_init = true;
-        }
-        send_to(
-            helper,
-            &HostCommand::Send {
-                channel_id: channel_id.to_owned(),
+    pub fn send(
+        self: &Arc<Self>,
+        channel_id: &str,
+        uuid: &str,
+        text: &str,
+        delivery: Delivery,
+    ) -> Result<(), String> {
+        let mut ensured_helper = false;
+        let mut keyed_resolved: Option<(String, RedactedEnv, Vec<String>)> = None;
+        let mut out = Outbox::default();
+        loop {
+            let mut state = self.lock();
+            let (reopen_on_send, keyed, profile_id, cwd) = {
+                let channel = state
+                    .channels
+                    .get(channel_id)
+                    .ok_or_else(|| no_such(channel_id))?;
+                (
+                    channel.reopen_on_send,
+                    channel.keyed,
+                    channel.profile_id.clone(),
+                    channel.cwd.clone(),
+                )
+            };
+            if reopen_on_send {
+                let need_keyed = keyed && keyed_resolved.is_none();
+                let need_helper = state.helper.is_none() && !ensured_helper;
+                if need_keyed || need_helper {
+                    drop(state);
+                    // Resolve keychain/config and spawn helper strictly outside `self.state`.
+                    if need_keyed {
+                        let reopen = self
+                            .keyed_reopen
+                            .get()
+                            .ok_or("This chat's keys cannot be read here.")?;
+                        keyed_resolved = Some(reopen(&profile_id, &cwd)?);
+                    }
+                    if need_helper {
+                        self.ensure_helper()?;
+                        ensured_helper = true;
+                    }
+                    continue;
+                }
+            }
+            let State {
+                channels, helper, ..
+            } = &mut *state;
+            let Some(channel) = channels.get_mut(channel_id) else {
+                return Err(no_such(channel_id));
+            };
+            if channel.reopen_on_send {
+                let (env, remove_env) =
+                    if let Some((claude_path, env, remove_env)) = keyed_resolved.take() {
+                        channel.claude_path = claude_path;
+                        (env, remove_env)
+                    } else {
+                        (channel.env.clone(), channel.remove_env.clone())
+                    };
+                send_to(
+                    helper,
+                    &channel.open_command(channel.started, env, remove_env),
+                )?;
+                channel.reopen_on_send = false;
+                channel.awaiting_init = true;
+            }
+            send_to(
+                helper,
+                &HostCommand::Send {
+                    channel_id: channel_id.to_owned(),
+                    uuid: uuid.to_owned(),
+                    text: text.to_owned(),
+                    delivery,
+                },
+            )?;
+            channel.requeued.clear();
+            channel.flush_requeue(&mut out);
+            channel.sent.push(Sent {
                 uuid: uuid.to_owned(),
                 text: text.to_owned(),
-            },
-        )?;
-        if channel.awaiting_init {
-            channel.held.push(uuid.to_owned());
+                delivery,
+                started: false,
+                cancelled: false,
+            });
+            channel.last_sent_text = Some(text.to_owned());
+            // Running from here on, as long as it is unfinished (`status`); the turn sets `running`.
+            channel.last_activity = Instant::now();
+            channel.sync_status(&mut out);
+            self.sync_busy_count(&state);
+            break;
         }
-        channel.last_sent_text = Some(text.to_owned());
-        channel.running = true;
-        channel.last_activity = Instant::now();
-        channel.sync_status(&*self.emit);
+        self.dispatch(out);
         Ok(())
+    }
+
+    /// Cancel a single unread queued or steering message by its uuid.
+    pub fn cancel(&self, channel_id: &str, uuid: &str) -> Result<(), String> {
+        self.command(channel_id, |_| {
+            Some(HostCommand::Cancel {
+                channel_id: channel_id.to_owned(),
+                uuid: uuid.to_owned(),
+            })
+        })
     }
 
     /// Interrupt the turn. The messages it cancels come back as a `requeue`.
@@ -629,20 +1040,27 @@ impl Channels {
         channel_id: &str,
         change: impl FnOnce(&mut Channel) -> Option<HostCommand>,
     ) -> Result<(), String> {
-        let mut state = self.lock();
-        let State {
-            channels, helper, ..
-        } = &mut *state;
-        let channel = channels
-            .get_mut(channel_id)
-            .ok_or_else(|| no_such(channel_id))?;
-        let cmd = change(channel);
-        channel.last_activity = Instant::now();
-        channel.sync_status(&*self.emit);
-        match cmd {
-            Some(cmd) if !channel.reopen_on_send => send_to(helper, &cmd),
-            _ => Ok(()),
-        }
+        let mut out = Outbox::default();
+        let res = {
+            let mut state = self.lock();
+            let State {
+                channels, helper, ..
+            } = &mut *state;
+            let channel = channels
+                .get_mut(channel_id)
+                .ok_or_else(|| no_such(channel_id))?;
+            let cmd = change(channel);
+            channel.last_activity = Instant::now();
+            channel.sync_status(&mut out);
+            let res = match cmd {
+                Some(cmd) if !channel.reopen_on_send => send_to(helper, &cmd),
+                _ => Ok(()),
+            };
+            self.sync_busy_count(&state);
+            res
+        };
+        self.dispatch(out);
+        res
     }
 
     /// Answer a card. Only the first answer to a pending one goes to the agent.
@@ -652,27 +1070,33 @@ impl Channels {
         request_id: &str,
         result: Value,
     ) -> Result<AnswerOutcome, String> {
-        let mut state = self.lock();
-        let State {
-            channels, helper, ..
-        } = &mut *state;
-        let channel = channels
-            .get_mut(channel_id)
-            .ok_or_else(|| no_such(channel_id))?;
-        if channel.requests.answer(request_id).is_err() {
-            return Ok(AnswerOutcome::Stale);
-        }
-        channel.last_activity = Instant::now();
-        let sent = send_to(
-            helper,
-            &HostCommand::Answer {
-                channel_id: channel_id.to_owned(),
-                request_id: request_id.to_owned(),
-                result,
-            },
-        );
-        channel.sync_status(&*self.emit);
-        sent.map(|()| AnswerOutcome::Ok)
+        let mut out = Outbox::default();
+        let outcome = {
+            let mut state = self.lock();
+            let State {
+                channels, helper, ..
+            } = &mut *state;
+            let channel = channels
+                .get_mut(channel_id)
+                .ok_or_else(|| no_such(channel_id))?;
+            if channel.requests.answer(request_id).is_err() {
+                return Ok(AnswerOutcome::Stale);
+            }
+            channel.last_activity = Instant::now();
+            let sent = send_to(
+                helper,
+                &HostCommand::Answer {
+                    channel_id: channel_id.to_owned(),
+                    request_id: request_id.to_owned(),
+                    result,
+                },
+            );
+            channel.sync_status(&mut out);
+            self.sync_busy_count(&state);
+            sent.map(|()| AnswerOutcome::Ok)
+        };
+        self.dispatch(out);
+        outcome
     }
 
     /// Ask the chat's SDK session something, and wait for its answer.
@@ -723,33 +1147,47 @@ impl Channels {
 
     /// Forget a chat, and close it in the helper.
     pub fn close(&self, channel_id: &str) {
-        let mut state = self.lock();
-        let Some(channel) = state.channels.remove(channel_id) else {
-            return;
-        };
-        if !channel.reopen_on_send {
-            let close = HostCommand::Close {
-                channel_id: channel_id.to_owned(),
+        let mut out = Outbox::default();
+        {
+            let mut state = self.lock();
+            let Some(channel) = state.channels.remove(channel_id) else {
+                return;
             };
-            if send_to(&state.helper, &close).is_ok() {
-                state.closing.insert(channel_id.to_owned());
+            if !channel.reopen_on_send {
+                let close = HostCommand::Close {
+                    channel_id: channel_id.to_owned(),
+                };
+                if send_to(&state.helper, &close).is_ok() {
+                    state.closing.insert(channel_id.to_owned());
+                }
             }
+            fail_queries(&mut state.queries, Some(channel_id), "The chat was closed.");
+            out.bus.push(RuntimeEvent::ChatClosed {
+                channel_id: channel.id,
+                session_id: channel.session_id,
+            });
+            self.sync_busy_count(&state);
         }
-        fail_queries(&mut state.queries, Some(channel_id), "The chat was closed.");
+        self.dispatch(out);
     }
 
     pub fn attach(&self, channel_id: &str) -> Result<ChatSnapshot, String> {
-        let state = self.lock();
+        let mut state = self.lock();
         let channel = state
             .channels
-            .get(channel_id)
+            .get_mut(channel_id)
             .ok_or_else(|| no_such(channel_id))?;
+        let requeued = std::mem::take(&mut channel.requeued);
         Ok(ChatSnapshot {
             seq: channel.seq,
             session_id: channel.session_id.clone(),
             status: channel.status(),
             mode: channel.mode,
             pending: channel.requests.pending().cloned().collect(),
+            unread: channel.unread(),
+            requeued,
+            model: channel.model_seen.clone().or_else(|| channel.model.clone()),
+            adapter: Some(channel.adapter),
         })
     }
 
@@ -770,13 +1208,9 @@ impl Channels {
     }
 
     /// The chats with a turn running or a card pending: what quitting would cut off.
+    /// Lock-free so window/tray event hooks never contend on `self.state`.
     pub fn busy_count(&self) -> usize {
-        let state = self.lock();
-        state
-            .channels
-            .values()
-            .filter(|channel| channel.status() != ChatStatus::Idle)
-            .count()
+        self.busy_count.load(AtomicOrdering::Relaxed)
     }
 
     /// Each chat's `claude` processes, and the chat's id.
@@ -790,42 +1224,74 @@ impl Channels {
             .collect()
     }
 
+    /// All active (non-closed) managed chat channels, including ACP/Antigravity/Neon channels that
+    /// do not write `~/.claude/sessions/<pid>.json`.
+    pub fn live_sessions(&self) -> Vec<ManagedChatLive> {
+        let state = self.lock();
+        let mut out: Vec<ManagedChatLive> = state
+            .channels
+            .values()
+            .filter(|channel| !channel.reopen_on_send)
+            .map(|channel| ManagedChatLive {
+                channel_id: channel.id.clone(),
+                session_id: channel.session_id.clone(),
+                status: channel.status(),
+                status_since_ms: Some(channel.status_since_ms),
+                cwd: crate::sessions::normalise_dir(&channel.cwd),
+                adapter: channel.adapter,
+                source: channel.adapter.source_name().to_owned(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+        out
+    }
+
     /// Close the chats that have had no turn running and no card pending for
     /// [`IDLE_CLOSE_MS`], so their `claude` and MCP servers end. They reopen on their next send.
     pub fn sweep_idle(&self, now: Instant) {
         let idle_for = Duration::from_millis(IDLE_CLOSE_MS);
-        let mut state = self.lock();
-        let State {
-            channels,
-            helper,
-            closing,
-            queries,
-            ..
-        } = &mut *state;
-        for channel in channels.values_mut() {
-            let idle = !channel.reopen_on_send
-                && !channel.running
-                && channel.requests.is_empty()
-                && now.saturating_duration_since(channel.last_activity) >= idle_for;
-            if !idle {
-                continue;
+        let mut out = Outbox::default();
+        {
+            let mut state = self.lock();
+            let State {
+                channels,
+                helper,
+                closing,
+                queries,
+                ..
+            } = &mut *state;
+            for channel in channels.values_mut() {
+                let idle = !channel.reopen_on_send
+                    && channel.status() == ChatStatus::Idle
+                    && now.saturating_duration_since(channel.last_activity) >= idle_for;
+                if !idle {
+                    continue;
+                }
+                // A message cancelled unread whose frame was the last one heard goes back now.
+                channel.flush_requeue(&mut out);
+                let close = HostCommand::Close {
+                    channel_id: channel.id.clone(),
+                };
+                if send_to(helper, &close).is_ok() {
+                    closing.insert(channel.id.clone());
+                }
+                channel.put_away();
+                fail_queries(queries, Some(&channel.id), "The chat was closed.");
+                channel.emit(
+                    &mut out,
+                    ChatEvent::Closed {
+                        reason: "idle".into(),
+                    },
+                );
+                out.bus.push(RuntimeEvent::ChatClosed {
+                    channel_id: channel.id.clone(),
+                    session_id: channel.session_id.clone(),
+                });
+                channel.sync_status(&mut out);
             }
-            let close = HostCommand::Close {
-                channel_id: channel.id.clone(),
-            };
-            if send_to(helper, &close).is_ok() {
-                closing.insert(channel.id.clone());
-            }
-            channel.put_away();
-            fail_queries(queries, Some(&channel.id), "The chat was closed.");
-            channel.emit(
-                &*self.emit,
-                ChatEvent::Closed {
-                    reason: "idle".into(),
-                },
-            );
-            channel.sync_status(&*self.emit);
+            self.sync_busy_count(&state);
         }
+        self.dispatch(out);
     }
 
     /// App exit: tell the helper to close its chats and exit, give it up to `grace`, then end
@@ -838,7 +1304,9 @@ impl Channels {
             }
             fail_queries(&mut state.queries, None, STOPPED);
             state.closing.clear();
-            state.helper.take()
+            let live = state.helper.take();
+            self.sync_busy_count(&state);
+            live
         };
         if let Some(live) = live {
             live.link.shutdown(grace);
@@ -851,17 +1319,27 @@ impl Channels {
     }
 
     /// Start the helper if it is not running, and the thread that hears what it says.
-    fn ensure_helper(self: &Arc<Self>, state: &mut State) -> Result<(), String> {
-        if state.helper.is_some() {
+    /// Never holds `self.state` while spawning the helper process.
+    fn ensure_helper(self: &Arc<Self>) -> Result<(), String> {
+        if self.lock().helper.is_some() {
+            return Ok(());
+        }
+        let _spawning = self.spawning.lock().unwrap_or_else(|e| e.into_inner());
+        if self.lock().helper.is_some() {
             return Ok(());
         }
         let (link, events) =
             (self.spawn)().map_err(|e| format!("The chat helper could not start: {e}"))?;
-        state.generation += 1;
-        let generation = state.generation;
-        log::info!("chat helper started, pid {}", link.pid());
-        state.helper = Some(Live { link, generation });
-        state.closing.clear();
+        let pid = link.pid();
+        let generation = {
+            let mut state = self.lock();
+            state.generation += 1;
+            let generation = state.generation;
+            log::info!("chat helper started, pid {pid}");
+            state.helper = Some(Live { link, generation });
+            state.closing.clear();
+            generation
+        };
         let channels = Arc::clone(self);
         let listening = std::thread::Builder::new()
             .name("agent-host-events".into())
@@ -871,8 +1349,20 @@ impl Channels {
                 }
             });
         if let Err(err) = listening {
-            // A helper nobody listens to is no use; dropping it ends it.
-            state.helper = None;
+            // A helper nobody listens to is no use; dropping it outside `state` ends it.
+            let dead = {
+                let mut state = self.lock();
+                if state
+                    .helper
+                    .as_ref()
+                    .is_some_and(|h| h.generation == generation)
+                {
+                    state.helper.take()
+                } else {
+                    None
+                }
+            };
+            drop(dead);
             return Err(format!("The chat helper could not start: {err}"));
         }
         self.start_sweeper();
@@ -900,59 +1390,73 @@ impl Channels {
 
     /// One thing helper number `generation` said. Nothing an earlier helper says counts.
     fn handle(&self, generation: u64, event: HelperEvent) {
+        let mut out = Outbox::default();
+        let mut dead_helper = None;
         {
             let mut state = self.lock();
             let current = state.helper.as_ref().map(|live| live.generation);
             if current == Some(generation) {
                 match event {
-                    HelperEvent::Exited => self.helper_exited(&mut state),
-                    HelperEvent::Event(event) => self.on_event(&mut state, event),
+                    HelperEvent::Exited => {
+                        dead_helper = self.helper_exited(&mut state, &mut out);
+                    }
+                    HelperEvent::Event(event) => self.on_event(&mut state, &mut out, event),
                 }
+                self.sync_busy_count(&state);
             }
         }
+        // Drop dead helper and emit events strictly outside `self.state`.
+        drop(dead_helper);
+        self.dispatch(out);
         #[cfg(test)]
-        self.handled
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.handled.fetch_add(1, AtomicOrdering::SeqCst);
     }
 
     /// The helper died. Its job goes at once, and everything in it; every card is withdrawn, and
     /// every chat reopens on its next send.
-    fn helper_exited(&self, state: &mut State) {
-        if let Some(dead) = state.helper.take() {
+    fn helper_exited(&self, state: &mut State, out: &mut Outbox) -> Option<Live> {
+        let dead = state.helper.take();
+        if let Some(dead) = dead.as_ref() {
             log::warn!("the chat helper (pid {}) stopped", dead.link.pid());
-            drop(dead);
         }
         state.closing.clear();
         fail_queries(&mut state.queries, None, STOPPED);
         for channel in state.channels.values_mut() {
-            let mid_turn = channel.running;
+            let was_open = !channel.reopen_on_send;
+            let mid_turn = channel.status() != ChatStatus::Idle;
             let waiting = !channel.requests.is_empty();
-            channel.withdraw_all(&*self.emit, WithdrawReason::HelperRestarted);
+            channel.withdraw_all(out, WithdrawReason::HelperRestarted);
             if mid_turn {
                 // A withdrawn card already tells the failure band that the turn stopped.
                 if !waiting {
                     channel.emit(
-                        &*self.emit,
+                        out,
                         ChatEvent::Error {
                             message: HELPER_STOPPED_MID_TURN.into(),
                         },
                     );
                 }
                 channel.emit(
-                    &*self.emit,
+                    out,
                     ChatEvent::Closed {
                         reason: "error".into(),
                     },
                 );
             }
-            channel.requeue_held(&*self.emit);
+            channel.requeue_unread(out);
             channel.put_away();
-            channel.sync_status(&*self.emit);
+            if was_open {
+                out.bus.push(RuntimeEvent::ChatClosed {
+                    channel_id: channel.id.clone(),
+                    session_id: channel.session_id.clone(),
+                });
+            }
+            channel.sync_status(out);
         }
+        dead
     }
 
-    fn on_event(&self, state: &mut State, event: HostEvent) {
-        let emit = &*self.emit;
+    fn on_event(&self, state: &mut State, out: &mut Outbox, event: HostEvent) {
         let State {
             channels,
             closing,
@@ -973,7 +1477,15 @@ impl Channels {
             } => {
                 if let Some(channel) = channels.get_mut(&channel_id) {
                     channel.last_activity = Instant::now();
-                    channel.on_sdk(emit, &message);
+                    // Messages cancelled together go back together: a run of `cancelled` frames
+                    // is told at the first other event.
+                    let cancelled = message.get("type").and_then(Value::as_str)
+                        == Some("command_lifecycle")
+                        && message.get("state").and_then(Value::as_str) == Some("cancelled");
+                    if !cancelled {
+                        channel.flush_requeue(out);
+                    }
+                    channel.on_sdk(out, &message);
                 }
             }
             card @ (HostEvent::Permission { .. } | HostEvent::Question { .. }) => {
@@ -989,8 +1501,8 @@ impl Channels {
                     } else {
                         ChatEvent::Permission { request }
                     };
-                    channel.emit(emit, event);
-                    channel.sync_status(emit);
+                    channel.emit(out, event);
+                    channel.sync_status(out);
                 }
             }
             HostEvent::Withdrawn {
@@ -1000,17 +1512,20 @@ impl Channels {
                 if let Some(channel) = channels.get_mut(&channel_id) {
                     if channel.requests.withdraw(&request_id) {
                         let why = WithdrawReason::Aborted;
-                        channel.emit(emit, ChatEvent::Withdrawn { request_id, why });
-                        channel.sync_status(emit);
+                        channel.emit(out, ChatEvent::Withdrawn { request_id, why });
+                        channel.sync_status(out);
                     }
                 }
             }
             HostEvent::StillQueued { channel_id, uuids } => {
                 if let Some(channel) = channels.get_mut(&channel_id) {
-                    channel.held.retain(|uuid| !uuids.contains(uuid));
-                    if !uuids.is_empty() {
-                        channel.emit(emit, ChatEvent::Requeue { uuids });
+                    for sent in &mut channel.sent {
+                        if !sent.started && uuids.contains(&sent.uuid) {
+                            sent.cancelled = true;
+                        }
                     }
+                    channel.flush_requeue(out);
+                    channel.sync_status(out);
                 }
             }
             HostEvent::QueryResult {
@@ -1042,7 +1557,7 @@ impl Channels {
                 }
                 fail_queries(queries, Some(&channel_id), "The chat has ended.");
                 if let Some(channel) = channels.get_mut(&channel_id) {
-                    channel.ended(emit, reason, error);
+                    channel.ended(out, reason, error);
                 }
             }
             HostEvent::Pid { channel_id, pid } => {
@@ -1056,7 +1571,7 @@ impl Channels {
                 channel_id,
                 message,
             } => match channel_id.and_then(|id| channels.get_mut(&id)) {
-                Some(channel) => channel.emit(emit, ChatEvent::Error { message }),
+                Some(channel) => channel.emit(out, ChatEvent::Error { message }),
                 None => log::warn!("chat helper: {message}"),
             },
         }
@@ -1067,11 +1582,13 @@ impl Channels {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::sync::atomic::Ordering;
 
     const P01: &str = include_str!("../../../agent-host/samples/p01-queue-interrupt.ndjson");
     /// The session p01 ran in.
     const P01_SESSION: &str = "81c4c586-1939-4d56-9bc4-f4c007346592";
+    const P12: &str = include_str!("../../../agent-host/samples/p12-priority.ndjson");
 
     /// What the helper would have said for a probe's recorded lines: its SDK messages, its
     /// permission requests and what `interrupt` returned.
@@ -1111,6 +1628,66 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The lines of one `__part` of a probe's sample.
+    fn part(text: &str, name: &str) -> String {
+        let mut inside = false;
+        let mut out = String::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).unwrap();
+            if let Some(p) = v["msg"]["__part"].as_str() {
+                inside = p == name;
+                continue;
+            }
+            if inside {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        assert!(!out.is_empty(), "no part {name}");
+        out
+    }
+
+    /// Plays a probe's sample through the chats: what the probe sent is sent (with its priority as
+    /// the delivery), its card answers are answered, and what the helper said is fed.
+    fn replay(chats: &Arc<Channels>, fake: &Fake, text: &str, channel: &str) {
+        replay_with(chats, fake, text, channel, |_, _| {});
+    }
+
+    fn replay_with(
+        chats: &Arc<Channels>,
+        fake: &Fake,
+        text: &str,
+        channel: &str,
+        mut before: impl FnMut(&Arc<Channels>, &Value),
+    ) {
+        let mut card = String::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).unwrap();
+            before(chats, &v);
+            let msg = &v["msg"];
+            if v["dir"] == "in" {
+                if msg["type"] == "user" {
+                    let delivery = if msg["priority"] == "later" {
+                        Delivery::Queue
+                    } else {
+                        Delivery::Steer
+                    };
+                    let said = msg["message"]["content"].as_str().unwrap();
+                    let uuid = msg["uuid"].as_str().unwrap();
+                    chats.send(channel, uuid, said, delivery).unwrap();
+                } else if let Some(answer) = msg.get("__canUseToolAnswer") {
+                    let _ = chats.answer(channel, &card, answer.clone());
+                }
+                continue;
+            }
+            if let Some(p) = msg.get("__canUseTool") {
+                card = p["requestId"].as_str().unwrap_or_default().to_owned();
+            }
+            let one = format!("{line}\n");
+            fake.feed(chats, sample(&one, channel).into_iter().map(event));
+        }
     }
 
     /// The helpers started so far: what each was sent, and the test's end of its events.
@@ -1237,8 +1814,13 @@ mod tests {
             cwd: "C:/work".into(),
             permission_mode: PermissionMode::Auto,
             claude_path: "C:/claude.exe".into(),
-            env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+            env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
+            remove_env: Vec::new(),
             profile_id: "claude".into(),
+            keyed: false,
+            adapter: AdapterKind::Claude,
+            args: Vec::new(),
+            model: None,
         }
     }
 
@@ -1274,6 +1856,23 @@ mod tests {
             channel,
             json!({"type": "system", "subtype": "init", "session_id": session}),
         )
+    }
+
+    fn lifecycle(channel: &str, uuid: &str, state: &str) -> HelperEvent {
+        sdk(
+            channel,
+            json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state}),
+        )
+    }
+
+    fn unread_uuids(chats: &Channels, channel: &str) -> Vec<String> {
+        chats
+            .attach(channel)
+            .unwrap()
+            .unread
+            .into_iter()
+            .map(|m| m.uuid)
+            .collect()
     }
 
     fn closed(channel: &str, reason: ClosedReason, error: Option<&str>) -> HelperEvent {
@@ -1318,7 +1917,10 @@ mod tests {
                 cwd: "C:/work".into(),
                 permission_mode: PermissionMode::Auto,
                 claude_path: "C:/claude.exe".into(),
-                env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+                adapter: AdapterKind::Claude,
+                args: Vec::new(),
+                env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
+                remove_env: Vec::new(),
                 model: None,
             }
         );
@@ -1351,7 +1953,7 @@ mod tests {
         let (chats, fake) = host();
         chats.open(open_req("a", P01_SESSION)).unwrap();
         chats.open(open_req("b", "s-b")).unwrap();
-        chats.send("a", "u1", "hello").unwrap();
+        chats.send("a", "u1", "hello", Delivery::Steer).unwrap();
         let replay = sample(P01, "a");
         assert!(replay.len() > 50, "{}", replay.len());
         fake.feed(&chats, replay.into_iter().take(60).map(event));
@@ -1483,7 +2085,8 @@ mod tests {
     fn status_is_waiting_while_a_request_is_pending() {
         let (chats, fake) = host();
         chats.open(open_req("a", P01_SESSION)).unwrap();
-        chats.send("a", "u1", "go").unwrap();
+        chats.send("a", "u1", "go", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started")]);
         fake.feed(&chats, [permission("a", "r1")]);
         assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Waiting);
         let pending = chats.attach("a").unwrap().pending;
@@ -1533,7 +2136,8 @@ mod tests {
     fn an_interrupted_turn_ends_without_a_failure() {
         let (chats, fake) = host();
         chats.open(open_req("a", P01_SESSION)).unwrap();
-        chats.send("a", "u1", "go").unwrap();
+        chats.send("a", "u1", "go", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started")]);
         let aborted = sample(P01, "a")
             .into_iter()
             .find(|e| {
@@ -1584,29 +2188,227 @@ mod tests {
                 channel_id: "a".into()
             })
         );
-        let replay = sample(P01, "a");
-        let cancelled = replay
-            .iter()
-            .find_map(|e| match e {
-                HostEvent::StillQueued { uuids, .. } => Some(uuids.clone()),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(cancelled.len(), 2);
-        fake.feed(&chats, replay.into_iter().map(event));
+        fake.forget_events();
+        replay(&chats, &fake, P01, "a");
         let requeued: Vec<ChatEvent> = fake
             .events("a")
             .into_iter()
             .filter(|e| matches!(e, ChatEvent::Requeue { .. }))
             .collect();
-        assert_eq!(requeued, [ChatEvent::Requeue { uuids: cancelled }]);
+        // Only the two Esc took back unread, once each and together, in the order they were
+        // sent; not the prompt of the interrupted turn, which its `cancelled` frame also names.
+        assert_eq!(
+            requeued,
+            [ChatEvent::Requeue {
+                uuids: vec![
+                    "e6bfa6b9-58da-4b45-b91e-e3b6a31a02ca".into(),
+                    "b1233d46-c224-408b-bf71-55a1897ce075".into()
+                ],
+                texts: vec!["QUEUED-FIVE: say five".into(), "QUEUED-SIX: say six".into()]
+            }]
+        );
+        assert!(unread_uuids(&chats, "a").is_empty());
+    }
+
+    /// p12, part `next`: a message sent while a command runs is read after it, in the same turn.
+    #[test]
+    fn a_steer_is_read_after_the_running_step_in_the_same_turn() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        replay(&chats, &fake, &part(P12, "next"), "a");
+        let steer = "513eb5df-fd78-463d-9b2a-2ad26553286f";
+        let events = fake.events("a");
+        let at = |want: &dyn Fn(&ChatEvent) -> bool| events.iter().position(want).unwrap();
+        let delivery = |state: DeliveryState| move |e: &ChatEvent| matches!(e, ChatEvent::Delivery { uuid, state: s } if uuid == steer && *s == state);
+        let queued = at(&delivery(DeliveryState::Queued));
+        let started = at(&delivery(DeliveryState::Started));
+        let completed = at(&delivery(DeliveryState::Completed));
+        let tool_result = at(&|e| match e {
+            ChatEvent::Message { entries, .. } => serde_json::to_string(entries)
+                .unwrap()
+                .contains("tool_result"),
+            _ => false,
+        });
+        let turn_end = at(&|e| matches!(e, ChatEvent::Usage { .. }));
+        assert!(queued < tool_result, "queued while the command ran");
+        assert!(tool_result < started, "read once the command ended");
+        assert!(
+            started < turn_end && completed <= turn_end + 1,
+            "in the same turn"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, ChatEvent::Usage { .. }))
+                .count(),
+            1,
+            "one turn"
+        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Requeue { .. })));
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+    }
+
+    /// p12, part `later`: a queued message waits for the turn to end, and the chat stays running
+    /// in between.
+    #[test]
+    fn a_queued_message_waits_for_the_end_of_the_turn_and_keeps_the_chat_running() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        fake.forget_events();
+        let queued = "477db77d-a9eb-4417-a244-5046730d18a8";
+        let mut unread_mid_turn = Vec::new();
+        replay_with(&chats, &fake, &part(P12, "later"), "a", |chats, line| {
+            if line["msg"]["type"] == "result" && unread_mid_turn.is_empty() {
+                let snapshot = chats.attach("a").unwrap();
+                unread_mid_turn = snapshot.unread;
+            }
+        });
+        assert_eq!(
+            unread_mid_turn,
+            [UnreadMessage {
+                uuid: queued.into(),
+                text: "Reply with the single word MARKLATER and nothing else.".into(),
+                delivery: Delivery::Queue
+            }],
+            "still unread when the first turn ends"
+        );
+        let events = fake.events("a");
+        let first_end = events
+            .iter()
+            .position(|e| matches!(e, ChatEvent::Usage { .. }))
+            .unwrap();
+        let started = events
+            .iter()
+            .position(|e| matches!(e, ChatEvent::Delivery { uuid, state: DeliveryState::Started } if uuid == queued))
+            .unwrap();
+        assert!(first_end < started, "read only after the turn ended");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, ChatEvent::Usage { .. }))
+                .count(),
+            2,
+            "a turn of its own"
+        );
+        // Running from the first send to the last turn's end: never idle in between.
+        let mut statuses: Vec<ChatStatus> = fake
+            .statuses("a")
+            .into_iter()
+            .filter(|s| *s != ChatStatus::Waiting)
+            .collect();
+        statuses.dedup();
+        assert_eq!(statuses, [ChatStatus::Running, ChatStatus::Idle]);
+        assert!(fake
+            .sent(0)
+            .iter()
+            .any(|c| matches!(c, HostCommand::Send { uuid, delivery: Delivery::Queue, .. } if uuid == queued)));
+    }
+
+    #[test]
+    fn unread_messages_come_back_when_the_helper_dies_but_read_ones_do_not() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "first", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started"), init("a", "s")]);
+        chats.send("a", "u2", "second", Delivery::Steer).unwrap();
+        chats.send("a", "u3", "third", Delivery::Queue).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u2", "queued")]);
+        fake.forget_events();
+        fake.feed(&chats, [HelperEvent::Exited]);
+        let requeued: Vec<ChatEvent> = fake
+            .events("a")
+            .into_iter()
+            .filter(|e| matches!(e, ChatEvent::Requeue { .. }))
+            .collect();
+        assert_eq!(
+            requeued,
+            [ChatEvent::Requeue {
+                uuids: vec!["u2".into(), "u3".into()],
+                texts: vec!["second".into(), "third".into()]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_send_cancelled_before_its_turn_starts_leaves_the_chat_idle() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Steer).unwrap();
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Running);
+        fake.feed(
+            &chats,
+            [event(HostEvent::StillQueued {
+                channel_id: "a".into(),
+                uuids: vec!["u1".into()],
+            })],
+        );
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+    }
+
+    #[test]
+    fn a_cli_without_lifecycle_frames_finishes_its_messages_at_the_turns_end() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Steer).unwrap();
+        fake.feed(
+            &chats,
+            [
+                init("a", "s"),
+                sdk("a", json!({"type": "result", "subtype": "success"})),
+            ],
+        );
+        assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Idle);
+    }
+
+    #[test]
+    fn a_cancelled_frame_heard_last_still_requeues_before_an_idle_close() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Queue).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "cancelled")]);
+        fake.forget_events();
+        let later = Instant::now() + Duration::from_millis(IDLE_CLOSE_MS) + Duration::from_secs(1);
+        chats.sweep_idle(later);
+        assert!(fake.events("a").contains(&ChatEvent::Requeue {
+            uuids: vec!["u1".into()],
+            texts: vec!["one".into()]
+        }));
+    }
+
+    #[test]
+    fn a_cancelled_frame_requeues_an_unread_message_once() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        chats.send("a", "u1", "one", Delivery::Queue).unwrap();
+        fake.forget_events();
+        fake.feed(
+            &chats,
+            [
+                lifecycle("a", "u1", "queued"),
+                lifecycle("a", "u1", "cancelled"),
+                event(HostEvent::StillQueued {
+                    channel_id: "a".into(),
+                    uuids: vec!["u1".into()],
+                }),
+                closed("a", ClosedReason::Ended, None),
+            ],
+        );
+        let requeues = fake
+            .events("a")
+            .into_iter()
+            .filter(|e| matches!(e, ChatEvent::Requeue { .. }))
+            .count();
+        assert_eq!(requeues, 1);
     }
 
     #[test]
     fn a_channel_that_ends_withdraws_its_cards_as_aborted() {
         let (chats, fake) = host();
         chats.open(open_req("a", "s")).unwrap();
-        chats.send("a", "u1", "go").unwrap();
+        chats.send("a", "u1", "go", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started")]);
         fake.feed(&chats, [init("a", "s"), permission("a", "r1")]);
         fake.forget_events();
         fake.feed(
@@ -1632,7 +2434,7 @@ mod tests {
         );
         assert_eq!(chats.answer("a", "r1", json!({})), Ok(AnswerOutcome::Stale));
         // The next send opens it again, resuming the session.
-        chats.send("a", "u2", "again").unwrap();
+        chats.send("a", "u2", "again", Delivery::Steer).unwrap();
         let sent = fake.sent(0);
         assert!(
             matches!(
@@ -1648,7 +2450,8 @@ mod tests {
         let (chats, fake) = host();
         chats.open(open_req("a", "s-a")).unwrap();
         chats.open(open_req("b", "s-b")).unwrap();
-        chats.send("a", "u1", "go").unwrap();
+        chats.send("a", "u1", "go", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started")]);
         fake.feed(
             &chats,
             [
@@ -1702,7 +2505,8 @@ mod tests {
         let (chats, fake) = host();
         chats.open(open_req("a", "s-a")).unwrap();
         chats.open(open_req("b", "s-b")).unwrap();
-        chats.send("a", "u1", "go").unwrap();
+        chats.send("a", "u1", "go", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started")]);
         fake.feed(&chats, [init("a", "s-a")]);
         fake.forget_events();
 
@@ -1739,11 +2543,84 @@ mod tests {
             chats.open(open_req(id, session)).unwrap();
         }
         assert_eq!(chats.busy_count(), 0);
-        chats.send("a", "u1", "go").unwrap();
+        chats.send("a", "u1", "go", Delivery::Steer).unwrap();
         fake.feed(&chats, [init("b", "s-b"), permission("b", "r1")]);
         assert_eq!(chats.busy_count(), 2);
         fake.feed(&chats, [HelperEvent::Exited]);
         assert_eq!(chats.busy_count(), 0);
+    }
+
+    /// MODEL PROVIDERS: a keyed chat keeps no key; each reopen is built from the saved profile,
+    /// so a replaced key is the one the next open uses.
+    #[test]
+    fn a_keyed_chat_keeps_no_key_and_reopens_with_the_key_as_it_is_now() {
+        let (chats, fake) = host();
+        let key = Arc::new(Mutex::new("sk-FAKE-first".to_owned()));
+        let now = Arc::clone(&key);
+        chats.set_keyed_reopen(Box::new(move |profile, cwd| {
+            assert_eq!((profile, cwd), ("claude", "C:/work"));
+            let mut env = RedactedEnv::default();
+            env.insert("ANTHROPIC_AUTH_TOKEN", now.lock().unwrap().clone());
+            Ok((
+                "C:/claude2.exe".into(),
+                env,
+                vec!["ANTHROPIC_API_KEY".into()],
+            ))
+        }));
+        let mut req = open_req("a", "s-a");
+        req.keyed = true;
+        req.env.insert("ANTHROPIC_AUTH_TOKEN", "sk-FAKE-first");
+        req.remove_env = vec!["ANTHROPIC_API_KEY".into()];
+        chats.open(req).unwrap();
+        let first = format!("{:?}", fake.sent(0));
+        assert!(!first.contains("sk-FAKE"), "Debug prints no key: {first}");
+        match &fake.sent(0)[0] {
+            HostCommand::Open {
+                env, remove_env, ..
+            } => {
+                assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some("sk-FAKE-first"));
+                assert_eq!(remove_env, &["ANTHROPIC_API_KEY"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        {
+            let state = chats.lock();
+            assert!(
+                state.channels["a"].env.is_empty(),
+                "the channel keeps no key"
+            );
+            assert!(state.channels["a"].remove_env.is_empty());
+        }
+        fake.feed(&chats, [init("a", "s-a")]);
+        fake.feed(&chats, [HelperEvent::Exited]);
+        *key.lock().unwrap() = "sk-FAKE-second".into();
+        chats.send("a", "u2", "again", Delivery::Steer).unwrap();
+        match &fake.sent(1)[0] {
+            HostCommand::Open {
+                env,
+                remove_env,
+                claude_path,
+                resume,
+                ..
+            } => {
+                assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some("sk-FAKE-second"));
+                assert_eq!(remove_env, &["ANTHROPIC_API_KEY"]);
+                assert_eq!(claude_path, "C:/claude2.exe");
+                assert!(resume);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_keyed_chat_does_not_reopen_without_a_way_to_read_its_keys() {
+        let (chats, fake) = host();
+        let mut req = open_req("a", "s-a");
+        req.keyed = true;
+        chats.open(req).unwrap();
+        fake.feed(&chats, [init("a", "s-a"), HelperEvent::Exited]);
+        let err = chats.send("a", "u2", "again", Delivery::Steer).unwrap_err();
+        assert!(err.contains("keys"), "{err}");
     }
 
     #[test]
@@ -1756,7 +2633,7 @@ mod tests {
         fake.feed(&chats, [HelperEvent::Exited]);
         assert_eq!(fake.helpers(), 1, "a crash alone starts nothing");
 
-        chats.send("a", "u2", "again").unwrap();
+        chats.send("a", "u2", "again", Delivery::Steer).unwrap();
         assert_eq!(fake.helpers(), 2);
         assert_eq!(
             fake.sent(1),
@@ -1768,17 +2645,21 @@ mod tests {
                     cwd: "C:/work".into(),
                     permission_mode: PermissionMode::AcceptEdits,
                     claude_path: "C:/claude.exe".into(),
-                    env: BTreeMap::from([("A".to_owned(), "b".to_owned())]),
+                    adapter: AdapterKind::Claude,
+                    args: Vec::new(),
+                    env: BTreeMap::from([("A".to_owned(), "b".to_owned())]).into(),
+                    remove_env: Vec::new(),
                     model: Some("opus".into()),
                 },
                 HostCommand::Send {
                     channel_id: "a".into(),
                     uuid: "u2".into(),
-                    text: "again".into()
+                    text: "again".into(),
+                    delivery: Delivery::Steer,
                 },
             ]
         );
-        assert_eq!(chats.lock().channels["a"].held, ["u2"]);
+        assert_eq!(unread_uuids(&chats, "a"), ["u2"]);
 
         // The resume fails before the session starts: the message is not lost.
         fake.forget_events();
@@ -1787,15 +2668,16 @@ mod tests {
             [closed("a", ClosedReason::Error, Some("no such session"))],
         );
         assert!(fake.events("a").contains(&ChatEvent::Requeue {
-            uuids: vec!["u2".into()]
+            uuids: vec!["u2".into()],
+            texts: vec!["again".into()]
         }));
 
-        // Sent again, and this time the session starts: the message is no longer held.
-        chats.send("a", "u3", "again").unwrap();
+        // Sent again, and this time the session reads it: it is no longer unread.
+        chats.send("a", "u3", "again", Delivery::Steer).unwrap();
         assert_eq!(fake.helpers(), 2, "the helper is still running");
-        assert_eq!(chats.lock().channels["a"].held, ["u3"]);
-        fake.feed(&chats, [init("a", "s-a")]);
-        assert!(chats.lock().channels["a"].held.is_empty());
+        assert_eq!(unread_uuids(&chats, "a"), ["u3"]);
+        fake.feed(&chats, [lifecycle("a", "u3", "started"), init("a", "s-a")]);
+        assert!(unread_uuids(&chats, "a").is_empty());
         fake.forget_events();
         fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
         assert!(!fake
@@ -1808,13 +2690,13 @@ mod tests {
     fn a_chat_whose_session_never_started_is_not_resumed() {
         let (chats, fake) = host();
         chats.open(open_req("a", "s-a")).unwrap();
-        chats.send("a", "u1", "hi").unwrap();
+        chats.send("a", "u1", "hi", Delivery::Steer).unwrap();
         fake.feed(
             &chats,
             [closed("a", ClosedReason::Error, Some("bad config"))],
         );
 
-        chats.send("a", "u2", "hi").unwrap();
+        chats.send("a", "u2", "hi", Delivery::Steer).unwrap();
         let sent = fake.sent(0);
         assert!(
             matches!(
@@ -1832,7 +2714,7 @@ mod tests {
             chats.open(open_req(channel, session)).unwrap();
         }
         fake.feed(&chats, [permission("asking", "r1")]);
-        chats.send("busy", "u1", "work").unwrap();
+        chats.send("busy", "u1", "work", Delivery::Steer).unwrap();
         let closes = |fake: &Fake| -> Vec<String> {
             fake.sent(0)
                 .into_iter()
@@ -1868,7 +2750,7 @@ mod tests {
         assert_eq!(closes(&fake), ["idle"], "closed once");
 
         // The next send reopens it.
-        chats.send("idle", "u2", "back").unwrap();
+        chats.send("idle", "u2", "back", Delivery::Steer).unwrap();
         let sent = fake.sent(0);
         assert!(
             matches!(
@@ -1887,17 +2769,18 @@ mod tests {
         chats.open(open_req("a", "s")).unwrap();
         let later = Instant::now() + Duration::from_millis(IDLE_CLOSE_MS) + Duration::from_secs(1);
         chats.sweep_idle(later);
-        chats.send("a", "u1", "back").unwrap();
+        chats.send("a", "u1", "back", Delivery::Steer).unwrap();
         fake.forget_events();
         // The old instance's stream had ended on its own just as it was asked to close.
         fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
         assert!(fake.events("a").is_empty(), "{:?}", fake.events("a"));
-        assert_eq!(chats.lock().channels["a"].held, ["u1"]);
+        assert_eq!(unread_uuids(&chats, "a"), ["u1"]);
         assert_eq!(chats.attach("a").unwrap().status, ChatStatus::Running);
         // The new instance's own end is the chat's.
         fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
         assert!(fake.events("a").contains(&ChatEvent::Requeue {
-            uuids: vec!["u1".into()]
+            uuids: vec!["u1".into()],
+            texts: vec!["back".into()]
         }));
     }
 
@@ -2006,7 +2889,7 @@ mod tests {
         assert!(chats.attach("a").is_err());
         assert!(chats.list().is_empty());
         assert!(chats.live_pids().is_empty());
-        assert!(chats.send("a", "u", "x").is_err());
+        assert!(chats.send("a", "u", "x", Delivery::Steer).is_err());
         // Closing what is not there is no error.
         chats.close("a");
     }
@@ -2160,5 +3043,251 @@ mod tests {
         assert_eq!(chats.helper_pid(), None);
         assert!(chats.attach("a").unwrap().pending.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_count_is_lock_free_while_state_mutex_is_held() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.send("a", "u1", "working", Delivery::Steer).unwrap();
+        assert_eq!(chats.busy_count(), 1);
+
+        // Hold `state` on this thread and read `busy_count()` from another thread: if it locked
+        // `state`, joining the thread would deadlock.
+        let _guard = chats.lock();
+        let reader = Arc::clone(&chats);
+        let count = std::thread::spawn(move || reader.busy_count())
+            .join()
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(_guard);
+
+        fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
+        assert_eq!(chats.busy_count(), 0);
+    }
+
+    #[test]
+    fn state_lock_is_not_held_across_spawn_reopen_emit_or_bus_callbacks() {
+        let chats_cell: Arc<OnceLock<Arc<Channels>>> = Arc::new(OnceLock::new());
+        let fake = Arc::new(Fake::default());
+
+        let (spawn_fake, spawn_cell) = (Arc::clone(&fake), Arc::clone(&chats_cell));
+        let (emit_fake, emit_cell) = (Arc::clone(&fake), Arc::clone(&chats_cell));
+
+        let chats = Channels::new(
+            Box::new(move || {
+                // Re-acquiring `state` via `list()` inside `spawn` would deadlock if held!
+                if let Some(ch) = spawn_cell.get() {
+                    let _ = ch.list();
+                }
+                let (tx, rx) = mpsc::channel();
+                let mut sent = spawn_fake.sent.lock().unwrap();
+                sent.push(Vec::new());
+                spawn_fake.feeds.lock().unwrap().push(tx);
+                let link = FakeLink {
+                    fake: Arc::clone(&spawn_fake),
+                    n: sent.len() - 1,
+                };
+                Ok((Box::new(link) as Box<dyn HelperLink>, rx))
+            }),
+            Box::new(move |envelope| {
+                // Re-acquiring `state` via `list()` inside `emit` would deadlock if held!
+                if let Some(ch) = emit_cell.get() {
+                    let _ = ch.list();
+                }
+                emit_fake.envelopes.lock().unwrap().push(envelope);
+            }),
+        );
+        let _ = chats_cell.set(Arc::clone(&chats));
+
+        let reopen_chats = Arc::clone(&chats);
+        chats.set_keyed_reopen(Box::new(move |_, _| {
+            // Re-acquiring `state` inside `keyed_reopen` would deadlock if held!
+            let _ = reopen_chats.list();
+            Ok(("C:/claude.exe".into(), RedactedEnv::default(), Vec::new()))
+        }));
+
+        let bus = RuntimeBus::new();
+        let bus_chats = Arc::clone(&chats);
+        let bus_events = Arc::new(Mutex::new(Vec::new()));
+        let seen_bus = Arc::clone(&bus_events);
+        bus.subscribe(move |ev| {
+            // Re-acquiring `state` inside a RuntimeBus subscriber would deadlock if held!
+            let _ = bus_chats.list();
+            let _ = bus_chats.busy_count();
+            seen_bus.lock().unwrap().push(ev.clone());
+        });
+        chats.set_bus(Arc::clone(&bus));
+
+        let mut req = open_req("a", "s-a");
+        req.keyed = true;
+        chats.open(req).unwrap();
+        chats.send("a", "u1", "hi", Delivery::Steer).unwrap();
+        fake.feed(&chats, [HelperEvent::Exited]);
+        // Reopening a keyed chat exercises `keyed_reopen` + `spawn` + `emit` + `bus`!
+        chats.send("a", "u2", "reopen", Delivery::Steer).unwrap();
+        chats.close("a");
+
+        assert!(
+            !bus_events.lock().unwrap().is_empty(),
+            "RuntimeBus received lifecycle events"
+        );
+    }
+
+    #[test]
+    fn requeue_before_attach_is_preserved_in_snapshot_and_cleared_once_handed_off() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats
+            .send("a", "u1", "first draft", Delivery::Steer)
+            .unwrap();
+        chats
+            .send("a", "u2", "second draft", Delivery::Queue)
+            .unwrap();
+        // Requeue happens before any window has called `attach()`.
+        fake.feed(
+            &chats,
+            [event(HostEvent::StillQueued {
+                channel_id: "a".into(),
+                uuids: vec!["u1".into(), "u2".into()],
+            })],
+        );
+
+        let snap1 = chats.attach("a").unwrap();
+        assert_eq!(snap1.requeued, vec!["first draft", "second draft"]);
+        let snap1_json = serde_json::to_value(&snap1).unwrap();
+        assert_eq!(
+            snap1_json["requeued"],
+            json!(["first draft", "second draft"])
+        );
+
+        // Cleared once handed off, and omitted from JSON when empty.
+        let snap2 = chats.attach("a").unwrap();
+        assert!(snap2.requeued.is_empty());
+        let snap2_json = serde_json::to_value(&snap2).unwrap();
+        assert!(snap2_json.get("requeued").is_none(), "{snap2_json}");
+    }
+
+    #[test]
+    fn runtime_bus_receives_chat_lifecycle_events_in_order() {
+        let (chats, fake) = host();
+        let bus = RuntimeBus::new();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&recorded);
+        bus.subscribe(move |ev| sink.lock().unwrap().push(ev.clone()));
+        chats.set_bus(Arc::clone(&bus));
+
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.send("a", "u1", "hi", Delivery::Steer).unwrap();
+        fake.feed(
+            &chats,
+            [lifecycle("a", "u1", "started"), permission("a", "r1")],
+        );
+        chats
+            .answer("a", "r1", json!({"behavior": "allow"}))
+            .unwrap();
+        fake.feed(
+            &chats,
+            [sdk("a", json!({"type": "result", "subtype": "success"}))],
+        );
+        chats.close("a");
+
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![
+                RuntimeEvent::ChatOpened {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                },
+                RuntimeEvent::ChatStatusChanged {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                    status: ChatStatus::Running,
+                },
+                RuntimeEvent::ChatStatusChanged {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                    status: ChatStatus::Waiting,
+                },
+                RuntimeEvent::ChatStatusChanged {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                    status: ChatStatus::Running,
+                },
+                RuntimeEvent::TurnCompleted {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                },
+                RuntimeEvent::ChatStatusChanged {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                    status: ChatStatus::Idle,
+                },
+                RuntimeEvent::ChatClosed {
+                    channel_id: "a".into(),
+                    session_id: "s-a".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn cancel_sends_host_command_and_requeues_cancelled_message() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s-a")).unwrap();
+        chats.send("a", "u1", "first", Delivery::Steer).unwrap();
+        fake.feed(&chats, [lifecycle("a", "u1", "started")]);
+        chats.send("a", "u2", "cancel me", Delivery::Queue).unwrap();
+        chats.cancel("a", "u2").unwrap();
+        assert_eq!(
+            fake.sent(0).last(),
+            Some(&HostCommand::Cancel {
+                channel_id: "a".into(),
+                uuid: "u2".into(),
+            })
+        );
+        fake.feed(
+            &chats,
+            [event(HostEvent::StillQueued {
+                channel_id: "a".into(),
+                uuids: vec!["u2".into()],
+            })],
+        );
+        assert!(fake.events("a").contains(&ChatEvent::Requeue {
+            uuids: vec!["u2".into()],
+            texts: vec!["cancel me".into()],
+        }));
+        assert!(chats.cancel("missing", "u2").is_err());
+    }
+
+    #[test]
+    fn live_sessions_reports_active_claude_and_acp_channels_and_omits_closed_ones() {
+        let (chats, fake) = host();
+        chats.open(open_req("claude-ch", "s-claude")).unwrap();
+        let mut acp = open_req("neon-ch", "s-neon");
+        acp.adapter = AdapterKind::Acp;
+        acp.profile_id = "antigravity".into();
+        acp.cwd = r"D:\work\proj".into();
+        chats.open(acp).unwrap();
+        chats
+            .send("neon-ch", "u1", "hello", Delivery::Steer)
+            .unwrap();
+
+        let live = chats.live_sessions();
+        assert_eq!(live.len(), 2);
+        assert_eq!(live[0].channel_id, "claude-ch");
+        assert_eq!(live[0].source, crate::sessions::CLAUDE_CODE);
+        assert_eq!(live[0].status, ChatStatus::Idle);
+        assert_eq!(live[1].channel_id, "neon-ch");
+        assert_eq!(live[1].session_id, "s-neon");
+        assert_eq!(live[1].source, crate::antigravity::ANTIGRAVITY);
+        assert_eq!(live[1].status, ChatStatus::Running);
+        assert_eq!(live[1].cwd, "D:/work/proj");
+
+        // Closing one in helper (idle/ended) drops it from `live_sessions`.
+        fake.feed(&chats, [closed("claude-ch", ClosedReason::Ended, None)]);
+        let live2 = chats.live_sessions();
+        assert_eq!(live2.len(), 1);
+        assert_eq!(live2[0].channel_id, "neon-ch");
     }
 }

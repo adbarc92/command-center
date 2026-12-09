@@ -77,6 +77,21 @@ test('agy: planner steps, each step once', () => {
   assert.equal(s.models[0].input, 150);
   assert.equal(s.models[0].cache_read, 14);
   assert.equal(s.wall_seconds, 11);
+  assert.deepEqual(s.unpriced, []);
+});
+
+test('costOf resolves reasoning-effort suffixes identically to metrics.ts', () => {
+  const table = L.loadPrices();
+  const base = { fast: false, input: 1_000_000, output: 100_000, cache_read: 0, cache_write: 0, write5m: 0, write1h: 0 };
+  // gemini-4-neon: $3/M input + $15/M output => $4.50
+  assert.equal(L.costOf({ ...base, model: 'gemini-4-neon-high' }, table), 4.5);
+  assert.equal(L.costOf({ ...base, model: 'gemini-4-neon-xhigh' }, table), 4.5);
+  assert.equal(L.costOf({ ...base, model: 'gemini-4-neon-low' }, table), 4.5);
+  // claude-opus-5-5: $4/M input + $20/M output => $6.00
+  assert.equal(L.costOf({ ...base, model: 'claude-opus-5-5-high' }, table), 6);
+  assert.equal(L.costOf({ ...base, model: 'claude-opus-5-5-2026-12-01' }, table), 6);
+  // fast mode stays unpriced
+  assert.equal(L.costOf({ ...base, fast: true, model: 'claude-opus-5-5-high' }, table), null);
 });
 
 test('transcripts are found per provider', () => {

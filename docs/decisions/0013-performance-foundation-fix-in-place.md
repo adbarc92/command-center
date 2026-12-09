@@ -2,7 +2,7 @@
 
 ## Current state
 
-Status: decided 2026-12-06; not yet implemented.
+Status: decided 2026-12-06; partially implemented (PR #171 landed hidden-view mount cap, multi-turn memoization, rAF layout coalescing, and bounded `ChatChannel.live`; this PR adds the Decision 0013 record, scaling counter tests, and `tools/perf/` soak harness).
 
 **Decision:** Keep Tauri and Svelte. Find and fix what makes the UI burn CPU and leak memory at idle,
 and add automated performance budgets that fail the build when broken (idle CPU and memory, memory

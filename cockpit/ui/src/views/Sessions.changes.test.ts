@@ -297,4 +297,51 @@ describe('while the Changes view is open', () => {
     await openChanges();
     expect(workbench.store!.isShown('live')).toBe(false);
   });
+
+  it('can dock beside chat without blocking the composer, expand back, and quote a diff into the composer draft', async () => {
+    const prevUa = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    });
+    try {
+      const w = await mountWithChanges();
+      await openKept('past');
+      await settle();
+      const composer = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: /message/i });
+      expect(composer.value).toBe('');
+
+      await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+      await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+      expect(workbench.cover?.command).toBe('changes');
+
+      // Dock beside chat: modal closes, side-pane renders, and workbench.cover is cleared.
+      await fireEvent.click(screen.getByTestId('changes-dock'));
+      await waitFor(() => expect(screen.getByTestId('changes-dock-pane')).toBeTruthy());
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(workbench.cover).toBeNull();
+
+      // Quote the selected diff while docked: inserts markdown diff into composer and stays docked.
+      await fireEvent.click(screen.getByTestId('changes-quote'));
+      await waitFor(() => expect(composer.value).toContain('`docs/notes.md`'));
+      expect(composer.value).toContain('```diff');
+      expect(composer.value).toContain('+# Notes');
+      expect(screen.getByTestId('changes-dock-pane')).toBeTruthy();
+
+      // Expand returns to the modal dialog; quoting from modal closes modal and appends to existing draft.
+      await fireEvent.click(screen.getByTestId('changes-dock'));
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+      await fireEvent.click(fileButton('src/server.ts'));
+      await waitFor(() => expect(rows().length).toBe(5));
+      await fireEvent.click(screen.getByTestId('changes-quote'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(composer.value).toContain('`docs/notes.md`');
+      expect(composer.value).toContain('`src/server.ts`');
+      expect(composer.value).toContain("+res.end('fine')");
+      expect(w.api.callsTo('gitChanges')).toHaveLength(1);
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: prevUa });
+    }
+  });
 });

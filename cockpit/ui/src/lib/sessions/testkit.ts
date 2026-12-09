@@ -186,10 +186,12 @@ export interface FakeApi extends SessionsApi {
   handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
   changesImpl: (folder: string) => Promise<GitChanges>;
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
+  createWorktreeImpl: (folder: string, name: string) => Promise<{ path: string; branch: string }>;
   openImpl: (path: string, line?: number, col?: number, cwd?: string) => Promise<OpenedFile>;
   chatOpenImpl: (req: ChatOpenRequest) => Promise<void>;
   chatsListImpl: () => Promise<ChatListing[]>;
   chatSendImpl: (channelId: string, uuid: string, text: string) => Promise<void>;
+  chatCancelImpl: (channelId: string, uuid: string) => Promise<void>;
   chatAnswerImpl: () => Promise<AnswerOutcome>;
   attachImpl: (channelId: string) => Promise<ChatSnapshot>;
   queryImpl: () => Promise<unknown>;
@@ -198,12 +200,15 @@ export interface FakeApi extends SessionsApi {
   /** Emits output at the pty's stream position, or at `offset` to replay an earlier chunk. */
   emitData(ptyId: string, text: string, offset?: number): void;
   emitExit(ptyId: string, exitCode: number | null): void;
+  /** Says the window has been shown, or hidden to the tray or minimised (`window-shown`). */
+  showWindow(shown: boolean): void;
 }
 
 export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; now?: () => number } = {}): FakeApi {
   const dataHandlers = new Set<(e: PtyDataEvent) => void>();
   const exitHandlers = new Set<(e: PtyExitEvent) => void>();
   const chatHandlers = new Set<(e: ChatEnvelope) => void>();
+  const shownHandlers = new Set<(shown: boolean) => void>();
   const now = init.now ?? (() => T0);
   const chatCall = (name: string, ...args: unknown[]) => void api.calls.push({ name, args });
   const b64 = (text: string) => encodeBase64(new TextEncoder().encode(text));
@@ -254,10 +259,24 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       if (!diff) throw new Error(`no diff for ${path}`);
       return structuredClone(diff);
     },
+    createWorktreeImpl: async (folder, name) => {
+      const slug =
+        name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'lane-1';
+      const clean = folder.replace(/\\/g, '/').replace(/\/+$/, '');
+      const cut = clean.lastIndexOf('/');
+      const parent = cut > 0 ? clean.slice(0, cut) : '';
+      const repo = cut >= 0 ? clean.slice(cut + 1) : clean;
+      return { path: `${parent ? `${parent}/` : ''}${repo}-wt/${slug}`, branch: `feat/${slug}` };
+    },
     openImpl: async () => ({ with: 'editor', note: null }),
     chatOpenImpl: async () => {},
     chatsListImpl: async () => [],
     chatSendImpl: async () => {},
+    chatCancelImpl: async () => {},
     chatAnswerImpl: async () => 'ok',
     attachImpl: async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] }),
     queryImpl: async () => null,
@@ -281,19 +300,28 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'sessionsLive', args: [] });
       return api.liveImpl();
     },
-    async sessionTranscript(storeKey, id, maxEntries) {
-      api.calls.push({ name: 'sessionTranscript', args: [storeKey, id, maxEntries] });
+    async sessionTranscript(storeKey, id, maxEntries, source) {
+      api.calls.push({
+        name: 'sessionTranscript',
+        args: source === undefined ? [storeKey, id, maxEntries] : [storeKey, id, maxEntries, source],
+      });
       // As Rust's validate_component does.
       if (!storeKey) throw `invalid store key: ""`;
       return api.transcripts[id] ?? [];
     },
-    async sessionAgents(storeKey, id) {
-      api.calls.push({ name: 'sessionAgents', args: [storeKey, id] });
+    async sessionAgents(storeKey, id, source) {
+      api.calls.push({
+        name: 'sessionAgents',
+        args: source === undefined ? [storeKey, id] : [storeKey, id, source],
+      });
       if (!storeKey) throw `invalid store key: ""`;
       return api.agents[id] ?? [];
     },
-    async sessionMetrics(storeKey, id) {
-      api.calls.push({ name: 'sessionMetrics', args: [storeKey, id] });
+    async sessionMetrics(storeKey, id, source) {
+      api.calls.push({
+        name: 'sessionMetrics',
+        args: source === undefined ? [storeKey, id] : [storeKey, id, source],
+      });
       if (!storeKey) throw `invalid store key: ""`;
       return api.metricsImpl(storeKey, id);
     },
@@ -354,6 +382,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       api.calls.push({ name: 'gitDiff', args: [folder, path, untracked] });
       return api.diffImpl(folder, path, untracked);
     },
+    createWorktree(folder, name) {
+      api.calls.push({ name: 'createWorktree', args: [folder, name] });
+      return api.createWorktreeImpl(folder, name);
+    },
     onPtyData(handler) {
       dataHandlers.add(handler);
       return () => dataHandlers.delete(handler);
@@ -366,9 +398,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       chatCall('chatOpen', req);
       return api.chatOpenImpl(req);
     },
-    chatSend(channelId, uuid, text) {
-      chatCall('chatSend', channelId, uuid, text);
+    chatSend(channelId, uuid, text, delivery) {
+      chatCall('chatSend', channelId, uuid, text, ...(delivery === undefined ? [] : [delivery]));
       return api.chatSendImpl(channelId, uuid, text);
+    },
+    chatCancel(channelId, uuid) {
+      chatCall('chatCancel', channelId, uuid);
+      return api.chatCancelImpl(channelId, uuid);
     },
     async chatInterrupt(channelId) {
       chatCall('chatInterrupt', channelId);
@@ -401,6 +437,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     onChatEvent(handler) {
       chatHandlers.add(handler);
       return () => chatHandlers.delete(handler);
+    },
+    onWindowShown(handler) {
+      shownHandlers.add(handler);
+      return () => shownHandlers.delete(handler);
+    },
+    showWindow(shown) {
+      for (const h of shownHandlers) h(shown);
     },
     async ready() {},
   };

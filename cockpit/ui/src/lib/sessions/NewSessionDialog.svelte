@@ -1,14 +1,24 @@
 <script lang="ts">
   // Pick a folder and a launch profile, then start. The folder field has the keyboard, with the
   // folder of what is in front chosen: Enter starts there, and typing searches.
+  import { invoke } from '@tauri-apps/api/core';
   import Folder from '@lucide/svelte/icons/folder';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
   import { onDestroy, onMount, tick } from 'svelte';
+  import { inTauri } from '../config.svelte';
+  import {
+    antigravityProfileTemplate,
+    discoverProviders,
+    fetchProviderModels,
+    modelFromProfile,
+    providerMeta,
+    type ModelOption,
+  } from '../model-catalog';
   import { badgeFor } from './badges';
   import { displayText } from './display';
   import { errorText, folderName, normalizePath, projectKey } from './format';
   import Modal from './Modal.svelte';
-  import { folderOptions, type FolderOption } from './new-session';
+  import { discoveryRoots, folderOptions, type FolderOption } from './new-session';
   import ProfileBadge from './ProfileBadge.svelte';
   import type { SessionsStore } from './store.svelte';
   import { intoView } from './switcher-go';
@@ -17,12 +27,14 @@
     store: SessionsStore;
     /** A folder to start with, when the dialog was opened from a project row. */
     folder?: string;
+    /** A launch profile source (e.g. `'antigravity'`) to ensure and preselect. */
+    profileSource?: string;
     /** The dialog is done with. Not called once it is gone, when another may be open. */
     onclose: () => void;
     /** A session asked for here did not start, and by then the dialog was gone. */
     onlatefailure?: (message: string) => void;
   }
-  let { store, folder: initialFolder, onclose, onlatefailure }: Props = $props();
+  let { store, folder: initialFolder, profileSource, onclose, onlatefailure }: Props = $props();
 
   const uid = $props.id();
   /** Folders drawn; more are found by typing. */
@@ -31,6 +43,8 @@
 
   /** Folders picked with Browse in this dialog, which the project list does not know yet. */
   let browsed = $state<string[]>([]);
+  /** Unseen local folders discovered under the configured and known parent roots (N1). */
+  let discovered = $state<string[]>([]);
   const known = $derived(store.groups.filter((g) => g.path && !g.hidden).map((g) => ({ path: g.path, name: g.name })));
 
   /**
@@ -50,7 +64,7 @@
   /** What is typed to search by; null while the field shows the chosen folder. */
   let typed = $state<string | null>(null);
 
-  const source = $derived({ known, extra: [...browsed, initialFolder ?? '', lead] });
+  const source = $derived({ known, extra: [...browsed, initialFolder ?? '', lead], discovered });
   const all = $derived(folderOptions(typed, source));
   const options = $derived.by(() => {
     if (typed !== null) return all.slice(0, SHOWN);
@@ -61,17 +75,74 @@
   const at = $derived(folder ? options.findIndex((o) => o.key === projectKey(folder)) : -1);
 
   // svelte-ignore state_referenced_locally
-  let profileId = $state(store.profile(store.config.defaultProfileId)?.id ?? store.profiles[0]?.id ?? '');
+  let profileId = $state(
+    (profileSource ? store.profiles.find((p) => p.source === profileSource)?.id : undefined) ??
+      store.profile(store.config.defaultProfileId)?.id ??
+      store.profiles[0]?.id ??
+      '',
+  );
+  let selectedModel = $state('');
+  let liveModels = $state.raw<ModelOption[] | null>(null);
+  let agyAvailable = $state(false);
+  let useWorktree = $state(false);
+  let worktreeName = $state('');
   let starting = $state(false);
   let error = $state<string | null>(null);
   let input: HTMLInputElement;
 
   let gone = false;
-  onMount(() => input.select());
+  onMount(() => {
+    input.select();
+    if (profileSource === 'antigravity' && !store.profiles.some((p) => p.source === 'antigravity')) {
+      profileId = store.ensureProfile(antigravityProfileTemplate());
+    }
+    void discoverProviders().then((list) => {
+      if (gone) return;
+      agyAvailable = list.some((p) => p.id === 'antigravity' && p.available);
+    });
+    if (inTauri()) {
+      const roots = discoveryRoots(store.prefs.defaultFolder, [
+        ...known.map((g) => g.path),
+        ...store.workspaces.map((w) => w.path),
+      ]);
+      if (roots.length > 0) {
+        void invoke<string[]>('folders_discover', { roots })
+          .then((list) => {
+            if (!gone && Array.isArray(list)) discovered = list;
+          })
+          .catch(() => {
+            // Discovery is best-effort: keep working with known and browsed folders.
+          });
+      }
+    }
+  });
   onDestroy(() => (gone = true));
 
   const chosenProfile = $derived(store.profile(profileId));
+  const chosenSource = $derived(chosenProfile?.source ?? null);
+  const modelOptions = $derived<readonly ModelOption[]>(
+    liveModels ?? providerMeta(chosenSource)?.fallbackModels ?? [],
+  );
+  const hasAntigravity = $derived(store.profiles.some((p) => p.source === 'antigravity'));
   const shownName = $derived(typed ?? (folder ? (options[at]?.name ?? folderName(folder)) : ''));
+
+  $effect(() => {
+    const src = chosenSource;
+    selectedModel = modelFromProfile(chosenProfile) ?? '';
+    liveModels = null;
+    if (!src || !providerMeta(src)) return;
+    let active = true;
+    void fetchProviderModels(src).then((list) => {
+      if (active && list.length > 0) liveModels = list;
+    });
+    return () => {
+      active = false;
+    };
+  });
+
+  function enableAntigravity() {
+    profileId = store.ensureProfile(antigravityProfileTemplate());
+  }
 
   function oninput(event: Event & { currentTarget: HTMLInputElement }) {
     typed = event.currentTarget.value;
@@ -128,14 +199,26 @@
     }
   }
 
-  async function start(event: SubmitEvent) {
-    event.preventDefault();
+  async function launch(side = false) {
     if (!folder || !profileId || starting) return;
     starting = true;
     error = null;
-    const cwd = folder;
+    let cwd = folder;
+    let picked = browsed.includes(cwd);
+    const model = selectedModel.trim() || undefined;
     try {
-      await store.startSession({ cwd, profileId, picked: browsed.includes(cwd) });
+      if (useWorktree && store.api.createWorktree) {
+        const wt = await store.api.createWorktree(cwd, worktreeName);
+        cwd = normalizePath(wt.path);
+        picked = true;
+      }
+      await store.startSession({
+        cwd,
+        profileId,
+        picked,
+        ...(model ? { model } : {}),
+        ...(side ? { side: true } : {}),
+      });
       if (!gone) onclose();
     } catch (err) {
       if (gone) onlatefailure?.(`Could not start a session in ${displayText(cwd)}: ${displayText(errorText(err))}`);
@@ -143,6 +226,11 @@
     } finally {
       starting = false;
     }
+  }
+
+  async function start(event: SubmitEvent) {
+    event.preventDefault();
+    await launch(false);
   }
 </script>
 
@@ -215,8 +303,44 @@
             {#if badge}<span aria-hidden="true"><ProfileBadge {badge} name={p.label} /></span>{/if}
           </label>
         {/each}
+        {#if agyAvailable && !hasAntigravity}
+          <button type="button" class="profile quick-add" data-testid="add-antigravity" onclick={enableAntigravity}>
+            + Antigravity (Neon)
+          </button>
+        {/if}
       </div>
     </fieldset>
+    {#if modelOptions.length > 0}
+      <div class="model-row">
+        <label class="ui-label" for="{uid}-model">Model</label>
+        <select id="{uid}-model" class="ui-select" data-testid="new-session-model" bind:value={selectedModel}>
+          <option value="">Profile default</option>
+          {#each modelOptions as m (m.value)}
+            <option value={m.value}>{m.displayName}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
+    {#if store.api.createWorktree}
+      <div class="worktree-row">
+        <label class="worktree-opt">
+          <input type="checkbox" data-testid="new-session-worktree" bind:checked={useWorktree} />
+          Start in a new sibling git worktree
+        </label>
+        {#if useWorktree}
+          <input
+            type="text"
+            class="ui-input"
+            data-testid="new-session-worktree-name"
+            placeholder="Branch / lane name (optional, e.g. neon-audit)"
+            spellcheck="false"
+            autocomplete="off"
+            bind:value={worktreeName}
+          />
+          <p class="hint">Creates a sibling folder outside this repo on a new <span class="mono">feat/</span> branch.</p>
+        {/if}
+      </div>
+    {/if}
     <p class="note">
       {#if chosenProfile && !chosenProfile.source}
         A plain terminal: no session is recorded, so there is no cache or status to show.
@@ -233,6 +357,17 @@
 
     <div class="buttons">
       <button type="button" class="ui-btn ghost" onclick={onclose}>Cancel</button>
+      {#if store.tabs.length > 0}
+        <button
+          type="button"
+          class="ui-btn"
+          data-testid="start-to-side"
+          disabled={!folder || !profileId || starting}
+          onclick={() => void launch(true)}
+        >
+          Start to the side
+        </button>
+      {/if}
       <button type="submit" class="ui-btn primary" disabled={!folder || !profileId || starting}>
         {starting ? 'Starting…' : 'Start'}
       </button>
@@ -334,6 +469,39 @@
     outline-offset: -2px;
   }
   .profile input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .quick-add {
+    border-style: dashed;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-sm);
+  }
+  .model-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+  }
+  .model-row .ui-select {
+    max-width: 100%;
+  }
+  .worktree-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+  }
+  .worktree-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-sm);
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .worktree-opt input {
     margin: 0;
     accent-color: var(--accent);
   }

@@ -1,0 +1,241 @@
+[
+  {
+    "type": "status",
+    "status": "idle",
+    "mode": "auto"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto"
+  },
+  {
+    "type": "delivery",
+    "uuid": "d2e2054f-219c-4813-8a70-423fe8f0f62b",
+    "state": "queued"
+  },
+  {
+    "type": "delivery",
+    "uuid": "d2e2054f-219c-4813-8a70-423fe8f0f62b",
+    "state": "started"
+  },
+  {
+    "type": "sessionChanged",
+    "sessionId": "4c0d0071-da4f-4bb2-b000-d349c2b8d6eb"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "70dcad8a-dccc-4686-95c6-322a97354a16",
+        "timestampMs": 1796513772198,
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "blocks": [
+          {
+            "kind": "tool_use",
+            "id": "toolu_01AyivhnfkDGCe43S8GDCE7v",
+            "name": "Bash",
+            "inputPreview": "{\"command\":\"ping -n 10 127.0.0.1\",\"description\":\"Ping localhost 10 times in foreground\"}",
+            "tool": "command",
+            "target": "ping -n 10 127.0.0.1",
+            "questions": []
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "70dcad8a-dccc-4686-95c6-322a97354a16"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChjTTHbcFNajVzZ4adfUY"
+  },
+  {
+    "type": "permission",
+    "request": {
+      "requestId": "9b49af65-4952-42f8-9b68-32d8ab9c1a8f",
+      "kind": "permission",
+      "toolUseId": "toolu_01AyivhnfkDGCe43S8GDCE7v",
+      "toolName": "Bash",
+      "input": {
+        "command": "ping -n 10 127.0.0.1",
+        "description": "Ping localhost 10 times in foreground"
+      },
+      "reason": "This command requires approval",
+      "suggestions": [
+        {
+          "behavior": "allow",
+          "destination": "localSettings",
+          "rules": [
+            {
+              "ruleContent": "ping -n 10 127.0.0.1",
+              "toolName": "Bash"
+            }
+          ],
+          "type": "addRules"
+        }
+      ]
+    }
+  },
+  {
+    "type": "status",
+    "status": "waiting",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "status",
+    "status": "running",
+    "mode": "auto",
+    "sdk": "requesting"
+  },
+  {
+    "type": "delivery",
+    "uuid": "477db77d-a9eb-4417-a244-5046730d18a8",
+    "state": "queued"
+  },
+  {
+    "type": "task",
+    "task": {
+      "description": "Ping localhost 10 times in foreground",
+      "is_backgrounded": false,
+      "run_id": "0mxb1x2z0-12334304",
+      "session_id": "4c0d0071-da4f-4bb2-b000-d349c2b8d6eb",
+      "subtype": "task_started",
+      "task_id": "b1sgavl7c",
+      "task_type": "local_bash",
+      "tool_use_id": "toolu_01AyivhnfkDGCe43S8GDCE7v",
+      "type": "system",
+      "uuid": "f205af62-5a45-4fb8-8895-9ebdb84198e9",
+      "written_at": "2026-12-05T23:36:18.253Z"
+    }
+  },
+  {
+    "type": "task",
+    "task": {
+      "duration_ms": 9284,
+      "output_file": "",
+      "run_id": "0mxb1x2z0-12334304",
+      "session_id": "4c0d0071-da4f-4bb2-b000-d349c2b8d6eb",
+      "status": "completed",
+      "subtype": "task_notification",
+      "summary": "Ping localhost 10 times in foreground",
+      "task_id": "b1sgavl7c",
+      "tool_use_id": "toolu_01AyivhnfkDGCe43S8GDCE7v",
+      "type": "system",
+      "uuid": "3d5e7743-7d1d-4c8a-85f1-9f95582f7485",
+      "written_at": "2026-12-05T23:36:24.525Z"
+    }
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "37679857-6a8b-4eee-9dc1-1b7bfd4f1b2e",
+        "timestampMs": 1796513784596,
+        "role": "user",
+        "model": null,
+        "blocks": [
+          {
+            "kind": "tool_result",
+            "toolUseId": "toolu_01AyivhnfkDGCe43S8GDCE7v",
+            "preview": "Pinging 127.0.0.1 with 32 bytes of data:\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\n\r\nPing statistics for 127.0.0.1:\r\n    Packets: Sent = 10, Received = 10, Lost = 0 (0% loss),\r\nApproximate round trip times in milli-seconds:\r\n    Minimum = 0ms, Maximum = 0ms, Average = 0ms",
+            "isError": false
+          }
+        ],
+        "stopReason": null,
+        "userKind": "other",
+        "apiError": false,
+        "key": "toolu_01AyivhnfkDGCe43S8GDCE7v"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": null
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "1f51f8c0-06b6-4e92-935c-00a85482481f",
+        "timestampMs": 1796513785325,
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "blocks": [
+          {
+            "kind": "text",
+            "text": "The ping ran in the foreground and completed: 10 packets sent, 10 received, 0% loss.\n\ndone"
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "1f51f8c0-06b6-4e92-935c-00a85482481f"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChjTUHH3Cyx7XSVFuxjd7"
+  },
+  {
+    "type": "delivery",
+    "uuid": "d2e2054f-219c-4813-8a70-423fe8f0f62b",
+    "state": "completed"
+  },
+  {
+    "type": "usage",
+    "model": "claude-haiku-5-5",
+    "contextUsed": 52453,
+    "contextMax": 1000000
+  },
+  {
+    "type": "delivery",
+    "uuid": "477db77d-a9eb-4417-a244-5046730d18a8",
+    "state": "started"
+  },
+  {
+    "type": "message",
+    "entries": [
+      {
+        "uuid": "02caf5a0-7c3d-43e8-8a59-1aa4c64d993a",
+        "timestampMs": 1796513787078,
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "blocks": [
+          {
+            "kind": "text",
+            "text": "MARKLATER"
+          }
+        ],
+        "stopReason": null,
+        "userKind": null,
+        "apiError": false,
+        "key": "02caf5a0-7c3d-43e8-8a59-1aa4c64d993a"
+      }
+    ],
+    "parentToolUseId": null,
+    "messageId": "msg_011ChjTUQjFwesKcG8ZrgcEq"
+  },
+  {
+    "type": "delivery",
+    "uuid": "477db77d-a9eb-4417-a244-5046730d18a8",
+    "state": "completed"
+  },
+  {
+    "type": "usage",
+    "model": "claude-haiku-5-5",
+    "contextUsed": 52507,
+    "contextMax": 1000000
+  },
+  {
+    "type": "status",
+    "status": "idle",
+    "mode": "auto",
+    "sdk": "requesting"
+  }
+]

@@ -8,8 +8,6 @@
 //! Prints one line per helper event and answers every permission request with allow. Runs until
 //! it is killed, or until the helper ends.
 
-use std::collections::BTreeMap;
-
 use app_lib::protocol::{HostCommand, HostEvent, PermissionMode};
 use app_lib::{find_node, helper_dir, AgentHost, HelperEvent};
 use serde_json::{json, Value};
@@ -27,7 +25,7 @@ fn main() {
     };
     let node = find_node().expect("node is not on PATH");
     let (helper, events) =
-        AgentHost::spawn(&helper_dir(), &node, log.as_ref()).expect("spawn the helper");
+        AgentHost::spawn(&helper_dir(None), &node, log.as_ref()).expect("spawn the helper");
     println!(
         "probe pid {} helper pid {}",
         std::process::id(),
@@ -42,13 +40,17 @@ fn main() {
         cwd: cwd.clone(),
         permission_mode: PermissionMode::AcceptEdits,
         claude_path: claude_path.clone(),
-        env: BTreeMap::new(),
+        adapter: Default::default(),
+        args: Vec::new(),
+        env: Default::default(),
+        remove_env: Vec::new(),
         model: None,
     });
     send(HostCommand::Send {
         channel_id: CHANNEL.into(),
         uuid: "00000000-0000-4000-8000-000000000006".into(),
         text: PROMPT.into(),
+        delivery: Default::default(),
     });
 
     for event in events.iter() {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ChatChannel, STALE_SHOWN_MS, WINDOW_ASKS } from './chat.svelte';
+import { ChatChannel, runningTool, STALE_SHOWN_MS, WINDOW_ASKS } from './chat.svelte';
 import type { ChatEvent, ChatSnapshot, KeyedEntry } from './chat-types';
 import { GAP } from './turns';
 import { fakeApi, type FakeApi } from './testkit';
@@ -7,10 +7,14 @@ import p01 from './testing/chat-events/p01-queue-interrupt.json';
 import p02 from './testing/chat-events/p02-exit-plan-mode.json';
 import p08 from './testing/chat-events/p08-identity.json';
 import p10 from './testing/chat-events/p10-failure-usage.json';
+import p12later from './testing/chat-events/p12-later.json';
+import p12next from './testing/chat-events/p12-next.json';
 
 const CH = 'ch-1';
 const events = (fixture: unknown) => fixture as ChatEvent[];
-const [P01, P02, P08, P10] = [p01, p02, p08, p10].map(events);
+const [P01, P02, P08, P10, P12_NEXT, P12_LATER] = [p01, p02, p08, p10, p12next, p12later].map(events);
+/** Where in a recording the operator sent the message under test: after the card was answered. */
+const sentAt = (list: ChatEvent[]) => list.findIndex((e, at) => at > 0 && e.type === 'delivery' && e.state === 'queued' && list.slice(0, at).some((x) => x.type === 'permission'));
 
 async function attached(snapshot: Partial<ChatSnapshot> = {}) {
   const api = fakeApi();
@@ -118,10 +122,14 @@ describe('ChatChannel', () => {
     await sending;
     play(P08.slice(0, 1));
     await chat.send('Also BANANA');
+    // Unread, it waits outside the turn; once read, it is in it.
+    expect(chat.live).toHaveLength(1);
+    expect(chat.unread).toMatchObject([{ uuid: midTurn, text: 'Also BANANA' }]);
+    play([{ type: 'delivery', uuid: midTurn, state: 'started' }]);
     expect(chat.live[1]).toMatchObject({ key: midTurn, userKind: 'queued' });
     expect(api.callsTo('chatSend')).toEqual([
-      [CH, typed, 'Run ping'],
-      [CH, midTurn, 'Also BANANA'],
+      [CH, typed, 'Run ping', 'steer'],
+      [CH, midTurn, 'Also BANANA', 'steer'],
     ]);
     const file = [line(typed, 'Run ping'), line(midTurn, 'Also BANANA', 'be761f0e-2ec7-454d-952b-37964e6bf29e')];
     expect(chat.merge(file)).toEqual(file);
@@ -156,6 +164,73 @@ describe('ChatChannel', () => {
     await chat.send('the last one');
     const file = [line('u2', `${long.slice(0, 60)}\n[… truncated]`)];
     expect(chat.merge(file).map((e) => e.key)).toEqual(['u2']);
+  });
+
+  it('a steer sent while a tool runs waits below the turn, then is read inside it (p12 next)', async () => {
+    const { api, chat, play } = await attached();
+    const at = sentAt(P12_NEXT);
+    uuids('88c58a09-285d-4aab-a1a7-52ae7d1efbf8', '513eb5df-fd78-463d-9b2a-2ad26553286f');
+    await chat.send('Run ping');
+    play(P12_NEXT.slice(0, at));
+    expect(chat.status).toBe('running');
+    await chat.send('Reply with the single word MARKNEXT and nothing else.');
+    expect(api.callsTo('chatSend').at(-1)).toEqual([CH, '513eb5df-fd78-463d-9b2a-2ad26553286f', 'Reply with the single word MARKNEXT and nothing else.', 'steer']);
+    expect(chat.unread).toEqual([{ uuid: '513eb5df-fd78-463d-9b2a-2ad26553286f', text: 'Reply with the single word MARKNEXT and nothing else.', delivery: 'steer' }]);
+    expect(runningTool(chat.live)).toBe('Bash');
+    expect(chat.live.some((e) => e.key === '513eb5df-fd78-463d-9b2a-2ad26553286f')).toBe(false);
+    const started = P12_NEXT.findIndex((e, i) => i > at && e.type === 'delivery' && e.state === 'started');
+    play(P12_NEXT.slice(at, started));
+    expect(chat.unread).toHaveLength(1);
+    play(P12_NEXT.slice(started));
+    expect(chat.unread).toEqual([]);
+    expect(chat.live.find((e) => e.key === '513eb5df-fd78-463d-9b2a-2ad26553286f')?.userKind).toBe('queued');
+    expect(chat.status).toBe('idle');
+  });
+
+  it('a queued message waits for the end of the turn and starts a turn of its own (p12 later)', async () => {
+    const { api, chat, play } = await attached();
+    const at = sentAt(P12_LATER);
+    uuids('d2e2054f-219c-4813-8a70-423fe8f0f62b', '477db77d-a9eb-4417-a244-5046730d18a8');
+    await chat.send('Run ping');
+    play(P12_LATER.slice(0, at));
+    await chat.send('Reply with the single word MARKLATER and nothing else.', 'queue');
+    expect(api.callsTo('chatSend').at(-1)?.at(-1)).toBe('queue');
+    const firstEnd = P12_LATER.findIndex((e) => e.type === 'usage');
+    play(P12_LATER.slice(at, firstEnd + 1));
+    // The turn has ended and the message is still unread; the chat is still running.
+    expect(chat.unread.map((m) => m.delivery)).toEqual(['queue']);
+    expect(chat.status).toBe('running');
+    play(P12_LATER.slice(firstEnd + 1));
+    expect(chat.unread).toEqual([]);
+    expect(chat.live.find((e) => e.key === '477db77d-a9eb-4417-a244-5046730d18a8')?.userKind).toBe('operator');
+  });
+
+  it('the running tool is of the current turn only', () => {
+    const call = (id: string, name: string): KeyedEntry => ({ uuid: id, key: id, timestampMs: 1, role: 'assistant', model: null, blocks: [{ kind: 'tool_use', name, inputPreview: '', id }] });
+    expect(runningTool([call('t1', 'Bash'), line('k2', 'next')])).toBeNull();
+    expect(runningTool([call('t1', 'Bash'), line('k2', 'next'), call('t2', 'Read')])).toBe('Read');
+  });
+
+  it('a steer that its turn ended before reading starts a turn of its own', async () => {
+    const { chat, play } = await attached({ status: 'running' });
+    uuids('s1');
+    await chat.send('late steer');
+    play([
+      { type: 'usage', model: null, contextUsed: null, contextMax: null },
+      { type: 'delivery', uuid: 's1', state: 'started' },
+    ]);
+    expect(chat.live.find((e) => e.key === 's1')?.userKind).toBe('operator');
+  });
+
+  it('unread messages come back from the snapshot after a reload, and a requeue with texts returns them', async () => {
+    const { chat, play } = await attached({
+      status: 'running',
+      unread: [{ uuid: 'u9', text: 'later please', delivery: 'queue' }],
+    });
+    expect(chat.unread).toEqual([{ uuid: 'u9', text: 'later please', delivery: 'queue' }]);
+    play([{ type: 'requeue', uuids: ['u9', 'u10'], texts: ['later please', 'from elsewhere'] }]);
+    expect(chat.unread).toEqual([]);
+    expect(chat.requeued).toEqual(['later please', 'from elsewhere']);
   });
 
   it('a send that fails takes the message back', async () => {
@@ -386,5 +461,165 @@ describe('ChatChannel', () => {
       ['chatQuery', CH, 'toggleMcpServer', ['probestub', false]],
       ['chatClose', CH],
     ]);
+  });
+
+  it('trimSettled prunes entries covered by transcript, including interrupted multi-message queues', async () => {
+    const { chat, play } = await attached();
+    const [u1, u2, u3] = ['u1', 'u2', 'u3'];
+    uuids(u1, u2, u3);
+    await chat.send('first separate');
+    await chat.send('queued alpha');
+    await chat.send('queued beta');
+    play([
+      {
+        type: 'message',
+        entries: [{ ...line('a1', 'reply'), role: 'assistant' }],
+        parentToolUseId: null,
+        messageId: 'm1',
+      },
+    ]);
+    expect(chat.live.map((e) => e.key)).toEqual([u1, u2, u3, 'a1']);
+
+    // Disk writes the merged batch (keyed by u3) and the reply, but not u1 yet.
+    const file = [line(u3, 'queued alpha\nqueued beta'), { ...line('a1', 'reply'), role: 'assistant' as const }];
+    chat.trimSettled(file);
+    expect(chat.live.map((e) => e.key)).toEqual([u1]);
+    expect(chat.merge(file).map((e) => e.key)).toEqual([u3, 'a1', u1]);
+
+    // Once u1 is filed too, live becomes empty.
+    const full = [line(u1, 'first separate'), ...file];
+    chat.trimSettled(full);
+    expect(chat.live).toEqual([]);
+  });
+
+  it('trimSettled respects truncated merged batches and skips ACP channels while liveSinceMs is set', async () => {
+    const { chat } = await attached();
+    uuids('b1', 'b2', 'b3');
+    const long = 'z'.repeat(80);
+    await chat.send(long);
+    await chat.send('second');
+    await chat.send('third');
+    chat.trimSettled([line('b3', `${long.slice(0, 50)}\n[… truncated]`)]);
+    expect(chat.live).toEqual([]);
+
+    // ACP channel: liveSinceMs !== null must skip trimming so live turns are never dropped.
+    const api = fakeApi();
+    api.attachImpl = async () => ({ seq: 0, sessionId: 'acp-1', status: 'running', mode: 'auto', pending: [], adapter: 'acp' });
+    const acp = new ChatChannel(api, 'acp-1', 'ch-acp', { adapter: 'acp' });
+    await acp.attach();
+    expect(acp.liveSinceMs).not.toBeNull();
+    api.emitChat('ch-acp', 1, { type: 'message', entries: [line('k1', 'live acp')], parentToolUseId: null, messageId: null });
+    acp.trimSettled([line('k1', 'live acp')]);
+    expect(acp.live.map((e) => e.key)).toEqual(['k1']);
+  });
+
+  it('trimSettled preserves an unanswered tool call while running so runningTool stays accurate', async () => {
+    const { chat, play } = await attached({ status: 'running' });
+    const toolUse: KeyedEntry = {
+      uuid: 'tu-1',
+      key: 'tu-1',
+      timestampMs: 10,
+      role: 'assistant',
+      model: null,
+      blocks: [{ kind: 'tool_use', name: 'Bash', inputPreview: '{}', id: 'tu-1' }],
+    };
+    const toolRes: KeyedEntry = {
+      uuid: 'tr-1',
+      key: 'tr-1',
+      timestampMs: 20,
+      role: 'user',
+      model: null,
+      userKind: 'other',
+      blocks: [{ kind: 'tool_result', toolUseId: 'tu-1', preview: 'ok', isError: false }],
+    };
+    play([{ type: 'message', entries: [toolUse], parentToolUseId: null, messageId: 'm1' }]);
+    chat.trimSettled([toolUse]);
+    expect(runningTool(chat.live)).toBe('Bash');
+
+    // Once the result is on disk, trimming clears it.
+    chat.trimSettled([toolUse, toolRes]);
+    expect(chat.live).toEqual([]);
+  });
+
+  it('replaces existing live entries in place via O(1) key index and updates reactivity', async () => {
+    const { chat, play } = await attached();
+    const first = line('k1', 'v1');
+    const second = line('k2', 'v2');
+    const updated = line('k1', 'v1-updated');
+    play([{ type: 'message', entries: [first, second], parentToolUseId: null, messageId: null }]);
+    const refBefore = chat.live;
+    play([{ type: 'message', entries: [updated], parentToolUseId: null, messageId: null }]);
+    expect(chat.live).not.toBe(refBefore);
+    expect(chat.live.map((e) => [e.key, (e.blocks[0] as { text: string }).text])).toEqual([
+      ['k1', 'v1-updated'],
+      ['k2', 'v2'],
+    ]);
+  });
+
+  it('detach stops listening and clears stale timers without calling chatClose', async () => {
+    vi.useFakeTimers();
+    const { api, chat, play } = await attached();
+    play(P02);
+    api.chatAnswerImpl = async () => 'stale';
+    await chat.answer(chat.pending[0].requestId, { behavior: 'allow' });
+    chat.detach();
+    expect(api.callsTo('chatClose')).toEqual([]);
+    api.emitChat(CH, 99, { type: 'task', task: 42 });
+    expect(chat.tasks).toEqual([]);
+    vi.advanceTimersByTime(STALE_SHOWN_MS * 2);
+    // Timer was cleared, so pending card was not mutated after detach.
+    expect(chat.pending).toHaveLength(1);
+  });
+
+  it('cancel forwards to chatCancel and attach restores snapshot.requeued', async () => {
+    const { api, chat } = await attached({ requeued: ['missed one', 'missed two'] });
+    expect(chat.requeued).toEqual(['missed one', 'missed two']);
+    await chat.cancel('msg-uuid-1');
+    expect(api.callsTo('chatCancel')).toEqual([[CH, 'msg-uuid-1']]);
+  });
+
+  it('tracks activeSubagents from tasks and unmatched Agent/Task calls, returning 0 once resolved or closed', async () => {
+    const { chat, play } = await attached({ status: 'idle' });
+    expect(chat.activeSubagents).toBe(0);
+
+    // Background agent task starts; foreground local_bash task does not count as a subagent.
+    play([
+      { type: 'task', task: { subtype: 'task_started', task_id: 't1', tool_use_id: 'toolu_a', description: 'Research', task_type: 'local_agent' } },
+      { type: 'task', task: { subtype: 'task_started', task_id: 'b1', description: 'Echo', task_type: 'local_bash', is_backgrounded: false } },
+    ]);
+    expect(chat.activeSubagents).toBe(1);
+
+    // Matching live Agent tool_use with the same tool_use_id is deduplicated; a second Agent call adds 1.
+    const agentCall = (id: string, name: 'Agent' | 'Task'): KeyedEntry => ({
+      uuid: id,
+      key: id,
+      timestampMs: 10,
+      role: 'assistant',
+      model: null,
+      blocks: [{ kind: 'tool_use', name, tool: 'agent', inputPreview: '{}', id }],
+    });
+    play([{ type: 'message', entries: [agentCall('toolu_a', 'Agent'), agentCall('toolu_b', 'Task')], parentToolUseId: null, messageId: 'm1' }]);
+    expect(chat.activeSubagents).toBe(2);
+
+    // Resolving toolu_b drops count back to 1.
+    play([
+      {
+        type: 'message',
+        entries: [{ uuid: 'r1', key: 'r1', timestampMs: 20, role: 'user', userKind: 'other', model: null, blocks: [{ kind: 'tool_result', toolUseId: 'toolu_b', preview: 'done', isError: false }] }],
+        parentToolUseId: null,
+        messageId: null,
+      },
+    ]);
+    expect(chat.activeSubagents).toBe(1);
+
+    // Completing task t1 drops count to 0.
+    play([{ type: 'task', task: { subtype: 'task_notification', task_id: 't1', status: 'completed', summary: 'Finished' } }]);
+    expect(chat.activeSubagents).toBe(0);
+
+    // Closing a channel with an active subagent resets activeSubagents to 0.
+    play([{ type: 'task', task: { subtype: 'task_started', task_id: 't2', description: 'Worker', task_type: 'local_agent' } }]);
+    expect(chat.activeSubagents).toBe(1);
+    play([{ type: 'closed', reason: 'ended' }]);
+    expect(chat.activeSubagents).toBe(0);
   });
 });

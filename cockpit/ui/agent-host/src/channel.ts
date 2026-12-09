@@ -1,14 +1,15 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { query, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import { buildChildEnv, type AgentChannel } from './adapter.js';
 import { InputQueue } from './input-queue.js';
 import { QUERY_METHODS } from './protocol.js';
-import type { HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
+import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
 
 type Emit = (e: HostEvent) => void;
 
 /** One open chat: one SDK `query()`, its input queue and its pending permission requests. */
-export class Channel {
+export class Channel implements AgentChannel {
   private input = new InputQueue();
   private q: any;
   private pending = new Map<string, (r: PermissionResult) => void>();
@@ -33,7 +34,7 @@ export class Channel {
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
       pathToClaudeCodeExecutable: c.claudePath,
-      env: { ...process.env, ...c.env, NoDefaultCurrentDirectoryInExePath: '1' },
+      env: buildChildEnv(process.env, c.env, c.removeEnv),
       canUseTool: (toolName: string, input: Record<string, unknown>, o: any) => this.canUseTool(toolName, input, o),
       spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
     };
@@ -105,12 +106,35 @@ export class Channel {
     return true;
   }
 
-  send(uuid: string, text: string): void {
-    const msg: SDKUserMessage = {
+  /**
+   * Typed by the operator, so it carries the human origin (the SDK asks a host wrapping keyboard
+   * input to say so). A steer is read after the current step; a queued one after the turn.
+   */
+  send(uuid: string, text: string, delivery: Delivery = 'steer'): void {
+    const msg = {
       type: 'user', uuid: uuid as SDKUserMessage['uuid'], parent_tool_use_id: null,
       message: { role: 'user', content: text },
+      priority: delivery === 'queue' ? 'later' : 'next',
+      origin: { kind: 'human' },
     } as SDKUserMessage;
     this.input.push(msg);
+  }
+
+  async cancel(uuid: string): Promise<void> {
+    const fn = (this.q as any)?.cancelAsyncMessage;
+    if (typeof fn !== 'function') return;
+    try {
+      const res = await fn.call(this.q, uuid);
+      if (res?.cancelled === true) {
+        this.emit({ type: 'stillQueued', channelId: this.id, uuids: [uuid] });
+      }
+    } catch (err) {
+      this.emit({
+        type: 'error',
+        channelId: this.id,
+        message: `cancel failed: ${err instanceof Error ? err.message : err}`,
+      });
+    }
   }
 
   async interrupt(): Promise<void> {

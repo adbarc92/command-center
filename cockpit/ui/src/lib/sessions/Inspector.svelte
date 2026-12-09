@@ -104,7 +104,7 @@
       </p>
     {/if}
     {#if summary?.storeKey}
-      <UsageSection {store} storeKey={summary.storeKey} sessionId={summary.id} />
+      <UsageSection {store} storeKey={summary.storeKey} sessionId={summary.id} source={summary.source} />
     {/if}
   {/if}
 

@@ -217,3 +217,96 @@ describe('GraphPaneLayout', () => {
     expect(config.saved().ui).toEqual({ other: { keep: true }, graph: { open: false, width: GRAPH_MAX } });
   });
 });
+
+describe('GraphPane: external sources (O5)', () => {
+  it('shows a source’s mark beside the node’s own state, and opens its linked session when the node names none', async () => {
+    const view = new WorkGraphView(disk(A_TODO).read);
+    await view.load('C:/work/alpha');
+    const opened: [string, boolean][] = [];
+    render(GraphPane, {
+      props: {
+        view,
+        open: true,
+        ontoggle: () => {},
+        onopen: (id: string, pointer: boolean) => void opened.push([id, pointer]),
+        external: (id: string) =>
+          id === 'B'
+            ? { marks: [{ sourceKey: 'k1', label: 'Runs', status: 'waiting' }], tip: 'Runs: waiting · Show the pane', session: { source: 'claude-code', id: 's9' } }
+            : undefined,
+      },
+    });
+    await settle();
+    const b = screen.getAllByTestId('graph-node').find((li) => li.dataset.nodeId === 'B')!;
+    expect(b.querySelector('[data-mark]')!.getAttribute('data-mark')).toBe(states().B);
+    expect(b.querySelector<HTMLElement>('[data-testid="graph-external-mark"]')!.dataset.status).toBe('waiting');
+    expect(b.querySelector('button')!.title).toMatch('Runs: waiting');
+    await fireEvent.click(b.querySelector('button')!);
+    expect(opened.map(([id]) => id)).toEqual(['s9']);
+    expect(screen.getAllByTestId('graph-external-mark')).toHaveLength(1);
+  });
+});
+
+describe('GraphPane: constellation view', () => {
+  it('toggles to Constellation SVG view, highlights details, opens linked sessions, and toggles back to List view', async () => {
+    const withDetails = graph([
+      { id: 'A', title: 'Build the parser', kind: 'task', status: 'done', done_when: 'Parser tests pass' },
+      { id: 'B', title: 'Show the pane', kind: 'task', status: 'doing', deps: [{ on: 'A' }], session: 'sess-b', done_when: 'Pane renders' },
+      { id: 'G', title: 'Owner signs off', kind: 'gate', status: 'todo', deps: [{ on: 'B' }], done_when: 'The owner approves' },
+    ]);
+    const view = new WorkGraphView(disk(withDetails).read);
+    await view.load('C:/work/alpha');
+    const { opened } = mount(view);
+
+    // Defaults to list view.
+    expect(screen.queryByTestId('graph-constellation')).toBeNull();
+    expect(screen.getAllByTestId('graph-node')).toHaveLength(3);
+
+    const viewToggle = screen.getByTestId('graph-view-toggle');
+    expect(viewToggle.getAttribute('aria-pressed')).toBe('false');
+    await fireEvent.click(viewToggle);
+
+    // Constellation renders SVG nodes and edges for the full graph.
+    expect(viewToggle.getAttribute('aria-pressed')).toBe('true');
+    const map = screen.getByTestId('graph-constellation');
+    const nodes = screen.getAllByTestId('constellation-node');
+    const edges = screen.getAllByTestId('constellation-edge');
+    expect(nodes.map((n) => n.dataset.nodeId)).toEqual(['A', 'B', 'G']);
+    expect(edges).toHaveLength(2);
+    expect(screen.queryAllByTestId('graph-node')).toEqual([]);
+
+    // Clicking a non-openable node selects it and shows its inspector details without opening a session.
+    const nodeG = nodes.find((n) => n.dataset.nodeId === 'G')!;
+    await fireEvent.click(nodeG, { detail: 1 });
+    expect(opened).toEqual([]);
+    const inspector = screen.getByTestId('constellation-inspector');
+    expect(inspector.textContent).toContain('G');
+    expect(inspector.textContent).toContain('Owner signs off');
+    expect(inspector.textContent).toContain('Needs: B');
+    expect(inspector.textContent).toContain('Done when: The owner approves');
+    // Unrelated node A is dimmed while G and its direct dependency B stay highlighted.
+    expect(nodes.find((n) => n.dataset.nodeId === 'A')!.classList.contains('dimmed')).toBe(true);
+    expect(nodes.find((n) => n.dataset.nodeId === 'B')!.classList.contains('dimmed')).toBe(false);
+
+    // Clicking an openable node selects it AND invokes onopen.
+    const nodeB = nodes.find((n) => n.dataset.nodeId === 'B')!;
+    await fireEvent.click(nodeB, { detail: 1 });
+    expect(opened).toEqual([['sess-b', true]]);
+    expect(screen.getByTestId('constellation-inspector').textContent).toContain('Open session');
+
+    // Zoom controls scale smoothly and Fit resets.
+    await fireEvent.click(screen.getByTestId('graph-zoom-in'));
+    expect(map.dataset.zoom).toBe('1.2');
+    await fireEvent.click(screen.getByTestId('graph-zoom-out'));
+    expect(map.dataset.zoom).toBe('1');
+    await fireEvent.click(screen.getByTestId('graph-zoom-out'));
+    expect(map.dataset.zoom).toBe('0.8');
+    await fireEvent.click(screen.getByTestId('graph-zoom-fit'));
+    expect(map.dataset.zoom).toBe('1');
+
+    // Toggling back restores the list view.
+    await fireEvent.click(viewToggle);
+    expect(viewToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByTestId('graph-constellation')).toBeNull();
+    expect(screen.getAllByTestId('graph-node')).toHaveLength(3);
+  });
+});

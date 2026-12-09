@@ -1,6 +1,6 @@
 # Performance foundation: measure the real app, fix the chat-view hot path, make speed a tested budget
 
-Status: proposed; approved provisionally 2026-12-06 by Alex ("Yes to both provisionally"); step 1 measures the running daily copy.
+Status: proposed; approved provisionally 2026-12-06 by Alex ("Yes to both provisionally"); PR #171 landed suspects 1, 2 (multi-turn), 4, and rAF scroll coalescing; single-turn tail grouping, Markdown rAF cadence, and the `-SkipSoak` daily gate remain follow-ups.
 Decision: [0013](../../decisions/0013-performance-foundation-fix-in-place.md) (option A, decided by Alex 2026-12-06).
 
 ## Intent

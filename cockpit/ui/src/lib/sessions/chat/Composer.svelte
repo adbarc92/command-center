@@ -1,10 +1,13 @@
 <script lang="ts">
   // Where a chat is written to. It always takes input, and starts nothing by itself: `onsend` opens
   // the channel where there is none. What is written here stays until it has been sent.
+  import Square from '@lucide/svelte/icons/square';
   import { untrack } from 'svelte';
   import type { ChatChannel } from '../chat.svelte';
-  import type { PermissionMode } from '../chat-types';
+  import type { Delivery, PermissionMode } from '../chat-types';
+  import { platformOf } from '../keys';
   import ModeChip from './ModeChip.svelte';
+  import ModelPicker from './ModelPicker.svelte';
   import SlashPanel from './SlashPanel.svelte';
   import {
     buildMenu,
@@ -21,12 +24,33 @@
   interface Props {
     channel: ChatChannel | null;
     cwd: string;
-    onsend: (text: string) => Promise<void>;
+    onsend: (text: string, delivery?: Delivery) => Promise<void>;
     /** The mode a session starts in, shown while there is no channel. */
     startMode?: PermissionMode;
+    /** While the agent works, Ctrl+Enter (Cmd+Enter on macOS) and Queue hold a message for the end of the turn. */
+    steering?: boolean;
+    /** Display name of the agent in status hints ("Claude", "Neon", etc.). */
+    agentName?: string;
+    /** Session source id (`claude-code`, `antigravity`, ...) for the inline model picker. */
+    providerSource?: string | null;
+    /** Active or pre-selected model id for the inline model picker. */
+    model?: string | null;
+    /** Shows the inline model picker when provided. */
+    onselectmodel?: (model: string) => void;
     text?: string;
   }
-  let { channel, cwd, onsend, startMode = 'auto', text = $bindable('') }: Props = $props();
+  let {
+    channel,
+    cwd,
+    onsend,
+    startMode = 'auto',
+    steering = true,
+    agentName = 'Claude',
+    providerSource = null,
+    model = null,
+    onselectmodel,
+    text = $bindable(''),
+  }: Props = $props();
 
   const uid = $props.id();
   let field = $state<HTMLTextAreaElement | null>(null);
@@ -38,6 +62,9 @@
   let active = $state(0);
 
   const busy = $derived(channel !== null && channel.status !== 'idle');
+  const queues = $derived(busy && steering);
+  const mac = platformOf() === 'mac';
+  const queueKey = mac ? 'Cmd+Enter' : 'Ctrl+Enter';
   const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   // ── the menu ───────────────────────────────────────────────────────────────
@@ -107,7 +134,7 @@
     if (!was && typing && channel) void load(channel, cwd);
   }
 
-  function submit() {
+  function submit(delivery?: Delivery) {
     const value = text.trim();
     if (!value || sending) return;
     const name = /^\/\S*/.exec(value)?.[0] ?? '';
@@ -118,15 +145,15 @@
       note = `${name} is not in chat yet.`;
     } else {
       write('');
-      void send(value);
+      void send(value, delivery);
     }
   }
 
-  async function send(value: string) {
+  async function send(value: string, delivery?: Delivery) {
     if (sending) return;
     sending = true;
     try {
-      await onsend(value);
+      await (delivery ? onsend(value, delivery) : onsend(value));
     } catch (error) {
       text = [value, text].filter(Boolean).join('\n\n');
       note = `Not sent: ${said(error)}`;
@@ -179,6 +206,16 @@
         if (item) choose(item);
         else submit();
       }
+    } else if (
+      steering &&
+      !menu &&
+      event.key === 'Enter' &&
+      (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
+      // While the agent works it waits for the end of the turn; while it is idle it is sent.
+      if (!event.repeat) submit(queues ? 'queue' : undefined);
     } else return;
     event.preventDefault();
   }
@@ -227,12 +264,50 @@
       oninput={(e) => oninput(e.currentTarget.value)}
       {onkeydown}
     ></textarea>
+    {#if onselectmodel}
+      <ModelPicker
+        {channel}
+        {providerSource}
+        {model}
+        onselect={onselectmodel}
+        onerror={(message) => (note = `The model was not changed: ${message}`)}
+      />
+    {/if}
     <ModeChip mode={channel?.mode ?? startMode} disabled={!channel} onchange={setMode} />
+    {#if busy}
+      <button
+        type="button"
+        class="ui-btn danger stop"
+        data-testid="stop"
+        aria-label="Stop"
+        title="Stop this turn (Esc)"
+        onclick={() => (interrupt(), field?.focus())}
+      >
+        <Square size={12} aria-hidden="true" />Stop
+      </button>
+    {/if}
+    {#if queues}
+      <button
+        type="button"
+        class="ui-btn"
+        data-testid="queue"
+        title="Run it after this turn ({queueKey})"
+        disabled={!text.trim() || sending}
+        onclick={() => (submit('queue'), field?.focus())}>Queue</button
+      >
+    {/if}
     <button type="button" class="ui-btn primary" disabled={!text.trim() || sending} onclick={() => (submit(), field?.focus())}>
       {sending ? 'Sending…' : 'Send'}
     </button>
   </div>
-  <p class="hint" role="status">{note ?? (busy ? 'Claude will read this after its current step' : '')}</p>
+  <p class="hint" role="status">
+    {note ??
+      (queues
+        ? `Enter: ${agentName} reads it after its current step · ${queueKey}: after this turn · Esc: stop`
+        : busy
+          ? `${agentName} will read this after its current step`
+          : '')}
+  </p>
 </div>
 
 <style>
@@ -338,5 +413,11 @@
   }
   .hint:empty {
     padding: 0;
+  }
+  .stop {
+    flex: none;
+  }
+  .stop :global(svg) {
+    fill: currentColor;
   }
 </style>

@@ -24,6 +24,7 @@ export type CommandId =
   | 'back'
   | 'forward'
   | 'newSession'
+  | 'newNeonSession'
   | 'resume'
   | 'setAside'
   | 'details'
@@ -40,6 +41,7 @@ export type CommandId =
   | 'leave'
   | 'explorer'
   | 'toggleExplorer'
+  | 'toggleGraph'
   | 'filter'
   | 'settings';
 
@@ -83,6 +85,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'back', label: 'Back', scope: 'app', chord: { mac: 'Meta+BracketLeft', other: 'Ctrl+Shift+BracketLeft' } },
   { id: 'forward', label: 'Forward', scope: 'app', chord: { mac: 'Meta+BracketRight', other: 'Ctrl+Shift+BracketRight' } },
   { id: 'newSession', label: 'New session', scope: 'app', chord: shifted('N') },
+  { id: 'newNeonSession', label: 'New Antigravity (Neon) session', scope: 'app', chord: both('') },
   { id: 'resume', label: 'Resume this session', scope: 'sessions', chord: shifted('R') },
   { id: 'setAside', label: 'Archive, or unarchive', scope: 'sessions', chord: shifted('S') },
   { id: 'details', label: 'Show or hide details', scope: 'sessions', chord: shifted('D') },
@@ -112,6 +115,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'leave', label: 'From a terminal to its tab', scope: 'sessions', chord: both('Ctrl+Shift+L'), locked: true },
   { id: 'explorer', label: 'Go to the explorer', scope: 'sessions', chord: shifted('E') },
   { id: 'toggleExplorer', label: 'Show or hide the explorer', scope: 'sessions', chord: shifted('B') },
+  { id: 'toggleGraph', label: 'Show or hide the work graph', scope: 'sessions', chord: both('') },
   {
     id: 'filter',
     label: 'Filter the explorer',

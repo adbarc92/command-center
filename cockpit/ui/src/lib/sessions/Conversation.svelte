@@ -12,7 +12,7 @@
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import AgentsPanel from './AgentsPanel.svelte';
-  import { mergeLive, partialEntries } from './chat.svelte';
+  import { mergeLiveParts, partialEntries } from './chat.svelte';
   import type { ChatStatus } from './chat-types';
   import { displayText } from './display';
   import { formatTokens, relativeTime } from './format';
@@ -23,7 +23,7 @@
   import { sessionTab, type ByPointer, type SessionsStore } from './store.svelte';
   import { agentState, boundEntries, isWhole, mergeEntries, numberOf, partsShown, reason, shownError, UNIT_PARTS, withTasks, type TalkView, type Unit } from './talk';
   import { newTranscriptPlace, type TranscriptPlace } from './transcript-place';
-  import { agentsOf, GAP, groupTurns, type ToolCall, type Turn } from './turns';
+  import { agentsOf, GAP, groupTurns, groupTurnsWithTail, type ToolCall, type Turn } from './turns';
   import TurnView from './TurnView.svelte';
   import type { PtyInfo, SessionAgent, SessionSummary, TranscriptEntry } from './types';
   import ReplyBox from './ReplyBox.svelte';
@@ -48,6 +48,8 @@
       partials: Map<string, string>;
       tasks?: () => SessionAgent[];
       status?: () => ChatStatus;
+      liveSinceMs?: () => number | null;
+      onSettledRead?: (entries: readonly TranscriptEntry[]) => void;
     };
     /** What is written in, in place of the reply box. */
     composer?: Snippet;
@@ -83,14 +85,25 @@
   let lines = $state(UNIT_PARTS);
 
   // ── what there is ──────────────────────────────────────────────────────────
+  const EMPTY_ENTRIES: readonly TranscriptEntry[] = [];
   const chatStatus = $derived(extra?.status?.() ?? null);
   const allAgents = $derived(withTasks(agents, extra?.tasks?.() ?? []));
   // Null without a chat, and then nothing here reads anything anew.
-  const heard = $derived(extra ? { live: extra.live(), partial: partialEntries(extra.partials) } : null);
+  const heard = $derived(extra ? { live: extra.live(), liveSinceMs: extra.liveSinceMs?.() ?? null } : null);
+  const partials = $derived(extra ? partialEntries(extra.partials) : null);
+  const merged = $derived.by(() => {
+    const disk = entries ?? EMPTY_ENTRIES;
+    return heard ? mergeLiveParts(disk, heard.live, { liveSinceMs: heard.liveSinceMs }) : { settled: disk, live: EMPTY_ENTRIES };
+  });
   const grouped = $derived.by((): { turns: Turn[]; count: number; error: string | null } => {
     try {
-      const all = heard ? [...mergeLive(entries ?? [], heard.live), ...heard.partial] : (entries ?? []);
-      return { turns: groupTurns(all, allAgents, running), count: all.length, error: null };
+      const { settled, live } = merged;
+      const arriving = partials ?? EMPTY_ENTRIES;
+      const turns =
+        heard || arriving.length > 0
+          ? groupTurnsWithTail(settled, live, arriving, allAgents, running)
+          : groupTurns(settled, allAgents, running);
+      return { turns, count: settled.length + live.length + arriving.length, error: null };
     } catch (err) {
       return { turns: [], count: entries?.length ?? 0, error: reason(err) };
     }
@@ -228,6 +241,10 @@
     gone = true;
     if (timer) clearTimeout(timer);
     if (lookBack) clearTimeout(lookBack);
+    if (streamFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(streamFrame);
+      streamFrame = null;
+    }
   });
 
   async function pump() {
@@ -291,9 +308,12 @@
   async function ask(number: number | null): Promise<TranscriptEntry[]> {
     // A session started here that no scan has returned: it has no file yet, so nothing to read.
     if (!summary.storeKey) return [];
-    const list: unknown = await (number === null
-      ? store.api.sessionTranscript(summary.storeKey, summary.id)
-      : store.api.sessionTranscript(summary.storeKey, summary.id, number));
+    const src = summary.source && summary.source !== 'claude-code' ? summary.source : undefined;
+    const list: unknown = await (src
+      ? store.api.sessionTranscript(summary.storeKey, summary.id, number ?? undefined, src)
+      : number === null
+        ? store.api.sessionTranscript(summary.storeKey, summary.id)
+        : store.api.sessionTranscript(summary.storeKey, summary.id, number));
     if (!Array.isArray(list)) throw new Error('The answer was not a list of entries.');
     return list;
   }
@@ -357,12 +377,20 @@
       // A turn that has grown past what was asked for: its start is worth the rest.
       count = MAX_ENTRIES;
       want.entries = true;
-    } else if (first && asked === null) lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+    } else if (first && asked === null) {
+      if (lookBack) clearTimeout(lookBack);
+      lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+    }
   }
 
   /** The first read ends where the last turn begins. Whether the session does too is to be known. */
   function wantBack() {
-    if (gone || lookedBack || !canAsk || !isVisible()) return;
+    if (gone || lookedBack || !canAsk) return;
+    if (!isVisible()) {
+      // Out of sight, in the tray or minimised, it looks once it can be seen.
+      lookBack = setTimeout(wantBack, LOOK_BACK_MS);
+      return;
+    }
     lookedBack = true;
     want.back = true;
     void pump();
@@ -389,7 +417,12 @@
     const started = performance.now();
     const read = identity;
     try {
-      const list: unknown = summary.storeKey ? await store.api.sessionAgents(summary.storeKey, summary.id) : [];
+      const src = summary.source && summary.source !== 'claude-code' ? summary.source : undefined;
+      const list: unknown = summary.storeKey
+        ? src
+          ? await store.api.sessionAgents(summary.storeKey, summary.id, src)
+          : await store.api.sessionAgents(summary.storeKey, summary.id)
+        : [];
       // What is being put on screen is put in its place first.
       await showing;
       if (gone || !Array.isArray(list) || read !== identity) return;
@@ -523,6 +556,7 @@
 
     const held = partsHeld();
     entries = list;
+    extra?.onSettledRead?.(list);
     holdParts(held);
     // The last turn stays open when another one begins under it, and those before it while something is read.
     if (before && last?.key !== before.key && turns.some(({ key }) => key === before.key)) {
@@ -566,7 +600,11 @@
   /** How many parts of each open turn and fold to show, now that they may have grown. */
   function fitParts() {
     const all = units();
-    shown = partsShown(all, shown, sizes, at.shown);
+    const next = partsShown(all, shown, sizes, at.shown);
+    const same =
+      Object.keys(next).length === Object.keys(shown).length &&
+      Object.keys(next).every((k) => next[k] === shown[k]);
+    if (!same) shown = next;
     sizes = Object.fromEntries(all.map(({ key, size }) => [key, size]));
   }
 
@@ -755,20 +793,33 @@
     });
   });
 
-  // What a chat hears comes without a read, and is followed like one.
+  // What a chat hears comes without a read, and is followed like one (coalesced per frame).
+  let streamFrame: number | null = null;
+  let streamQueued = false;
+  function scheduleStreamPlace() {
+    if (streamFrame !== null || streamQueued) return;
+    const run = () => {
+      streamFrame = null;
+      streamQueued = false;
+      if (gone || !scroller || !talk || showing) return;
+      if (following && spot !== null) land();
+      else notePlace();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      streamFrame = requestAnimationFrame(run);
+    } else {
+      streamQueued = true;
+      void tick().then(run);
+    }
+  }
   $effect.pre(() => {
     if (!extra) return;
     void grouped;
     untrack(() => {
       if (!talk || showing) return;
-      const from = following ? spotNow() : null;
       // What it adds to a turn or a fold is shown with what was there, as a read's is.
       fitParts();
-      void tick().then(() => {
-        if (gone) return;
-        if (from !== null) land();
-        else notePlace();
-      });
+      scheduleStreamPlace();
     });
   });
 
@@ -776,7 +827,7 @@
   const inFront = $derived(store.tabGroups.some((group) => group.selected?.key === key));
 
   function isVisible(): boolean {
-    if (document.hidden) return false;
+    if (!store.windowShown) return false;
     return root?.checkVisibility?.({ visibilityProperty: true }) ?? true;
   }
   /** The operator has it before them. */

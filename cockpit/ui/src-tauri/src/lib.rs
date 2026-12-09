@@ -34,24 +34,33 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 //  - `recovery`: bringing the main window's page back after the web view's processes have died.
 mod agent_host;
 mod agents;
+mod antigravity;
 mod changes;
 mod config;
 // Opening a file named in a terminal or a conversation in the operator's editor.
 mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
 mod external;
+// Feeds written by programs outside Vantage, shown in the sidebar (O5).
+mod external_sources;
+// Local project folder discovery for New session (N1).
+mod folders;
 // A repository's work graph, docs/work-graph.json, read for the graph pane.
 mod graph;
 // Handoff briefs in the known folders that are ready to be picked up.
 mod handoffs;
+// Claude Code session hook health inspection (O10).
+mod hooks_health;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 // What a session used, in tokens per model, read from its saved transcripts (the metrics view).
 mod metrics;
+mod providers;
 mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
 mod recovery;
+mod runtime_bus;
 mod sessions;
 mod tray;
 
@@ -61,12 +70,32 @@ mod tray;
 pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperEvent, HelperProcess};
 
 /// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
-/// ending the app does not): end whatever is still running. After the teardown below has run,
-/// that is nothing.
-fn end_sessions_on_exit(host: &pty::PtyHost, event: &tauri::RunEvent) {
+/// ending the app does not): end whatever is still running in this process. After the teardown
+/// below has run, that is nothing. Terminals in the session daemon carry on.
+fn end_sessions_on_exit(host: &pty::Terminals, event: &tauri::RunEvent) {
     if matches!(event, tauri::RunEvent::Exit) {
-        host.kill_all();
+        host.on_exit();
     }
+}
+
+/// SESSION DAEMON: quitting while the daemon keeps sessions running says so, since after it
+/// there is no window and no tray icon to show them.
+fn tell_sessions_keep_running(app: &tauri::AppHandle, terminals: &pty::Terminals) {
+    use tauri_plugin_notification::NotificationExt;
+    let live = terminals.live_count();
+    if !terminals.keeps_sessions() || live == 0 {
+        return;
+    }
+    let sessions = match live {
+        1 => "1 session keeps running".to_owned(),
+        n => format!("{n} sessions keep running"),
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .title("Vantage")
+        .body(format!("{sessions}. Open Vantage to see or end them."))
+        .show();
 }
 
 /// CHAT VIEW: the same for the chats. There is no time left to wait for the helper; ending its
@@ -133,9 +162,9 @@ pub fn run() {
         // config writer lock and the tray's menu handle. `Arc` where a command hands the state
         // to the blocking pool.
         .manage(Arc::new(sessions::SessionIndex::default()))
-        .manage(Arc::new(pty::PtyHost::default()))
         .manage(Arc::new(handoffs::HandoffIndex::default()))
         .manage(config::ConfigStore::default())
+        .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
@@ -165,14 +194,30 @@ pub fn run() {
             config::config_get,
             config::config_set,
             config::pick_folder,
+            folders::folders_discover,
+            hooks_health::hooks_health_check,
+            providers::provider_key_set,
+            providers::provider_key_status,
+            providers::provider_key_delete,
+            providers::profile_keyed_set,
+            providers::providers_discover,
+            providers::provider_models,
             external::open_external,
+            external_sources::external_sources_list,
+            external_sources::external_source_add,
+            external_sources::external_source_set,
+            external_sources::external_source_remove,
+            external_sources::external_sources_read,
             changes::git_changes,
             changes::git_diff,
+            changes::git_worktree_create,
             tray::tray_set_waiting,
+            tray::window_is_shown,
             editor::open_in_editor,
             // CHAT VIEW (contract: the chat view's wire contract; events on `chat://event`).
             agent_host::commands::chat_open,
             agent_host::commands::chat_send,
+            agent_host::commands::chat_cancel,
             agent_host::commands::chat_interrupt,
             agent_host::commands::chat_set_mode,
             agent_host::commands::chat_set_model,
@@ -195,6 +240,19 @@ pub fn run() {
 
             recovery::start(app.handle());
 
+            // RUNTIME BUS: internal lifecycle events across Rust subsystems. Managed before chats
+            // so `agent_host::commands::manage` binds to it and tray updates follow chat state.
+            let bus = runtime_bus::RuntimeBus::new();
+            {
+                let tray_app = app.handle().clone();
+                bus.subscribe(move |_| tray::refresh(&tray_app));
+            }
+            app.manage(bus);
+
+            // MODEL PROVIDERS: the credential store, named after this build's identifier, and
+            // the native confirmation. Before the chats, which read keys through it.
+            app.manage(providers::manage(app.handle()));
+
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.
             app.manage(agent_host::commands::manage(app.handle()));
@@ -207,12 +265,19 @@ pub fn run() {
                 )?;
             }
 
+            // SESSIONS: who hosts the terminals, this process or the session daemon, decided
+            // once from the `sessionDaemon` setting. After the log, which says why the app hosts
+            // them if the setting is on and it does.
+            app.manage(Arc::new(pty::Terminals::new(app.handle())));
+
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            end_sessions_on_exit(&app_handle.state::<Arc<pty::PtyHost>>(), &event);
+            if let Some(terminals) = app_handle.try_state::<Arc<pty::Terminals>>() {
+                end_sessions_on_exit(&terminals, &event);
+            }
             end_chats_on_exit(app_handle, &event);
             // The Dock icon of an app whose window is hidden.
             #[cfg(target_os = "macos")]
@@ -238,9 +303,13 @@ pub fn run() {
                 let chats_ending = chats.map(|chats| {
                     std::thread::spawn(move || chats.shutdown(agent_host::commands::QUIT_GRACE))
                 });
-                // End every live terminal's process tree, so no agent CLI outlives the app.
-                // Bounded: about a second.
-                app_handle.state::<Arc<pty::PtyHost>>().kill_all();
+                // End every live terminal's process tree that this app hosts, so no agent CLI
+                // outlives it. Bounded: about a second. The session daemon's keep running,
+                // unless the operator chose to end them.
+                if let Some(terminals) = app_handle.try_state::<Arc<pty::Terminals>>() {
+                    tell_sessions_keep_running(app_handle, &terminals);
+                    terminals.on_quit();
+                }
                 if let Some(ending) = chats_ending {
                     let _ = ending.join();
                 }
@@ -289,6 +358,60 @@ mod shutdown_guard_tests {
             !guard.should_prevent_exit(),
             "every later exit request must also be allowed through"
         );
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct Nothing;
+    impl pty::PtyEvents for Nothing {
+        fn data(&self, _: &str, _: u64, _: &[u8]) {}
+        fn exit(&self, _: &str, _: Option<i64>) {}
+    }
+
+    /// Not every way out passes through `ExitRequested` first (macOS ending the app does not).
+    #[test]
+    fn the_exit_event_ends_every_terminal_the_app_hosts_however_the_app_got_there() {
+        let terminals = pty::Terminals::default();
+        let args: Vec<String> = if cfg!(windows) {
+            [
+                "-NoLogo",
+                "-NoProfile",
+                "-Command",
+                "Start-Sleep -Seconds 600",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        } else {
+            vec!["-c".into(), "sleep 600".into()]
+        };
+        let env = cfg!(unix).then(|| HashMap::from([("SHELL".to_owned(), "/bin/sh".to_owned())]));
+        let request = pty::PtySpawnRequest {
+            pty_id: "p1".into(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            program: String::new(),
+            args,
+            env,
+            cols: 80.0,
+            rows: 24.0,
+            session_id: None,
+            profile_id: None,
+            title: None,
+            resume: false,
+            prompt: None,
+        };
+        terminals.spawn(request, Arc::new(Nothing)).unwrap();
+        end_sessions_on_exit(&terminals, &tauri::RunEvent::Ready);
+        assert_eq!(terminals.live_count(), 1);
+
+        end_sessions_on_exit(&terminals, &tauri::RunEvent::Exit);
+        assert_eq!(terminals.live_count(), 0);
+        assert_eq!(terminals.local().list().len(), 1);
+        // After the teardown that `ExitRequested` runs, it is one more call that does nothing.
+        end_sessions_on_exit(&terminals, &tauri::RunEvent::Exit);
     }
 }
 

@@ -5,7 +5,7 @@
 
 import { cacheLabel, COLD_READOUT_WINDOW_MS } from './cache';
 import { relativeTime } from './format';
-import type { StatusInfo } from './status';
+import { subagentReason, type StatusInfo } from './status';
 import type { CacheInfo, LiveSession, PtyInfo, SessionSummary } from './types';
 
 /**
@@ -71,6 +71,8 @@ export interface StandingInput {
   live: Pick<LiveSession, 'status' | 'statusSinceMs'> | null;
   /** What it waits on is a chat's question, not a permission. */
   question?: boolean;
+  /** Background subagents spawned by this session that are still running (O20). */
+  activeSubagents?: number;
   status: StatusInfo;
   elsewhere: boolean;
   /** When the operator archived it, if it still is. */
@@ -109,9 +111,17 @@ function cacheOf(cache: CacheInfo | null, working: boolean, running: boolean, no
 }
 
 export function standingOf(input: StandingInput): Standing {
-  const { summary, pty, live, status, elsewhere, nowMs } = input;
+  const { summary, pty, live, elsewhere, nowMs } = input;
   const here = !!pty?.alive;
-  const need = needOf(input);
+  const rawNeed = needOf(input);
+  const rawSubagents = input.activeSubagents ?? 0;
+  const subagents = Number.isFinite(rawSubagents) && rawSubagents > 0 ? Math.floor(rawSubagents) : 0;
+  const explicitAsk = rawNeed === 'approval' || rawNeed === 'question' || (input.status.status === 'waiting' && !!input.question);
+  const status: StatusInfo =
+    subagents > 0 && input.status.status !== 'working' && !explicitAsk
+      ? { status: 'working', reason: subagentReason(subagents) }
+      : input.status;
+  const need = status.status === 'waiting' ? rawNeed : null;
   const archived = input.archivedAtMs !== null && status.status !== 'working';
   const ready = here && need === 'turn' && (summary === null || summary.lastActivityMs < pty!.startedAtMs);
   let section: SectionId | null;

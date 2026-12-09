@@ -176,6 +176,34 @@ describe('the chat view', () => {
     expect(api.calls.map((c) => c.name).filter((n) => n === 'chatAnswer' || n === 'chatSetMode')).toEqual(['chatAnswer', 'chatSetMode']);
   });
 
+  it('unread messages wait below the conversation with their tag, and move into it once read', async () => {
+    const { channel, play } = await mount([operator('Hi')], { status: 'running' });
+    await play(message(calls({ id: 'tu-1' })));
+    await channel.send('steer this');
+    await channel.send('queue this', 'queue');
+    await flush();
+    const lines = screen.getAllByTestId('unread');
+    expect(lines.map((li) => li.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'steer this Steer · waiting for Bash to finish',
+      'queue this Queued · runs after this turn',
+    ]);
+    const steer = channel.unread[0].uuid;
+    await play({ type: 'delivery', uuid: steer, state: 'started' });
+    expect(screen.getAllByTestId('unread')).toHaveLength(1);
+    expect(screen.getByText('steer this')).toBeTruthy();
+  });
+
+  it('a message queued from the composer goes to the running channel with its delivery, even with onsend', async () => {
+    const { api, rerender } = await mount([operator('Hi')], { status: 'running' });
+    const sent: string[] = [];
+    await rerender({ onsend: async (text: string) => void sent.push(text) });
+    await fireEvent.input(screen.getByRole('textbox'), { target: { value: 'after this turn' } });
+    await fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(api.callsTo('chatSend').at(-1)?.slice(2)).toEqual(['after this turn', 'queue']);
+  });
+
   it('failure band shows text and Retry calls channel.retry', async () => {
     const { api, channel, play } = await mount([operator('Hi')]);
     expect(screen.queryByTestId('failure')).toBeNull();
@@ -260,5 +288,26 @@ describe('the chat view', () => {
   it('a reload re-renders pending cards from attach', async () => {
     await mount([operator('Ping')], { seq: 7, status: 'waiting', pending: [request] });
     expect(screen.getByTestId('chat-card').textContent).toContain('ping -n 16 127.0.0.1');
+  });
+
+  it('cancel button on unread items calls chatCancel and surfaces errors', async () => {
+    const { api, channel } = await mount([operator('Hi')], { status: 'running' });
+    await channel.send('steer one');
+    await channel.send('queue two', 'queue');
+    await flush();
+
+    const buttons = screen.getAllByTestId('cancel-unread');
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].getAttribute('aria-label')).toBe('Cancel message');
+    await fireEvent.click(buttons[1]);
+    await flush();
+    expect(api.callsTo('chatCancel')).toEqual([[CH, channel.unread[1].uuid]]);
+
+    api.chatCancelImpl = async () => {
+      throw new Error('Already read by the agent.');
+    };
+    await fireEvent.click(buttons[0]);
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Already read by the agent.');
   });
 });

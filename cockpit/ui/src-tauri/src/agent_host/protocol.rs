@@ -2,10 +2,30 @@
 //! line, `HostCommand`s on its stdin and `HostEvent`s on its stdout. Field names are camelCase on
 //! the wire.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Which agent runtime protocol a chat channel speaks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AdapterKind {
+    #[default]
+    Claude,
+    Acp,
+}
+
+impl AdapterKind {
+    pub fn is_claude(&self) -> bool {
+        matches!(self, AdapterKind::Claude)
+    }
+
+    pub fn source_name(&self) -> &'static str {
+        match self {
+            AdapterKind::Claude => crate::sessions::CLAUDE_CODE,
+            AdapterKind::Acp => crate::antigravity::ANTIGRAVITY,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +48,16 @@ pub enum QueryMethod {
     ToggleMcpServer,
 }
 
+/// How a message sent while the agent works reaches it: `steer` is read after the current step,
+/// in the same turn (`priority: 'next'`); `queue` waits for the end of the turn (`'later'`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    #[default]
+    Steer,
+    Queue,
+}
+
 /// Rust to helper. The first line written is always [`HostCommand::Go`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -44,14 +74,28 @@ pub enum HostCommand {
         cwd: String,
         permission_mode: PermissionMode,
         claude_path: String,
-        env: BTreeMap<String, String>,
+        /// May hold a profile's key: `Debug` prints the names only.
+        env: crate::providers::RedactedEnv,
+        /// Inherited variables the helper deletes from the child environment before applying `env`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove_env: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "AdapterKind::is_claude")]
+        adapter: AdapterKind,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
     },
     Send {
         channel_id: String,
         uuid: String,
         text: String,
+        #[serde(default)]
+        delivery: Delivery,
+    },
+    Cancel {
+        channel_id: String,
+        uuid: String,
     },
     Interrupt {
         channel_id: String,
@@ -192,13 +236,51 @@ mod tests {
             cwd: "C:/w".into(),
             permission_mode: PermissionMode::Auto,
             claude_path: "C:/claude.exe".into(),
-            env: BTreeMap::new(),
+            env: Default::default(),
+            remove_env: Vec::new(),
             model: None,
+            adapter: AdapterKind::Claude,
+            args: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(open).unwrap(),
             json!({"type": "open", "channelId": "c1", "sessionId": "s1", "resume": false,
                    "cwd": "C:/w", "permissionMode": "auto", "claudePath": "C:/claude.exe", "env": {}})
+        );
+        let open_remove = HostCommand::Open {
+            channel_id: "c1".into(),
+            session_id: "s1".into(),
+            resume: false,
+            cwd: "C:/w".into(),
+            permission_mode: PermissionMode::Auto,
+            claude_path: "C:/claude.exe".into(),
+            env: Default::default(),
+            remove_env: vec!["ANTHROPIC_API_KEY".into()],
+            model: None,
+            adapter: AdapterKind::Claude,
+            args: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(open_remove).unwrap()["removeEnv"],
+            json!(["ANTHROPIC_API_KEY"])
+        );
+        let send = HostCommand::Send {
+            channel_id: "c1".into(),
+            uuid: "u1".into(),
+            text: "t".into(),
+            delivery: Delivery::Queue,
+        };
+        assert_eq!(
+            serde_json::to_value(send).unwrap(),
+            json!({"type": "send", "channelId": "c1", "uuid": "u1", "text": "t", "delivery": "queue"})
+        );
+        let cancel = HostCommand::Cancel {
+            channel_id: "c1".into(),
+            uuid: "u1".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(cancel).unwrap(),
+            json!({"type": "cancel", "channelId": "c1", "uuid": "u1"})
         );
         let query = HostCommand::Query {
             channel_id: "c1".into(),

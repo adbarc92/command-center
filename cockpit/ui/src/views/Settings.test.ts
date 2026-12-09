@@ -62,8 +62,19 @@ describe('Settings: loading and errors', () => {
   });
 
   it('groups the form under sentence-case headings', () => {
-    const { getAllByRole } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
+    const { getAllByRole, getByTestId } = render(Settings);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Launch profiles',
+      'Opening sessions',
+      'Appearance',
+      'Notifications',
+      'Opening files',
+      'External sources',
+      'Claude session hooks',
+      'Holding keys',
+      'Keyboard',
+    ]);
+    expect(getByTestId('settings-hooks-health')).toBeTruthy();
   });
 });
 
@@ -71,7 +82,17 @@ describe('Settings: getting around', () => {
   it('goes to a section from the list on the left, which marks it', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
-    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual(['Launch profiles', 'Opening sessions', 'Appearance', 'Notifications', 'Opening files', 'Holding keys', 'Keyboard']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual([
+      'Launch profiles',
+      'Opening sessions',
+      'Appearance',
+      'Notifications',
+      'Opening files',
+      'External sources',
+      'Claude session hooks',
+      'Holding keys',
+      'Keyboard',
+    ]);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
     expect(getByTestId('settings-nav').querySelectorAll('[aria-current]')).toHaveLength(1);
@@ -523,7 +544,12 @@ describe('Settings: keyboard', () => {
     expect(listed.sort()).toEqual(COMMANDS.map((c) => c.id).sort());
     for (const { id, label } of COMMANDS) {
       expect(keyRow(id).querySelector('th')!.textContent).toContain(label);
-      const none = id === 'recent' || id === 'recentBack' || id === 'toggleView';
+      const none =
+        id === 'recent' ||
+        id === 'recentBack' ||
+        id === 'newNeonSession' ||
+        id === 'toggleGraph' ||
+        id === 'toggleView';
       expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);
       expect(keyRow(id).textContent!.includes('None'), id).toBe(none);
     }

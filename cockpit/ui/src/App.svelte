@@ -5,10 +5,12 @@
   //   Sessions  (views/Sessions.svelte)   the default; always mounted, because it hosts
   //                                        live terminals, and merely hidden when not in front
   //   Settings  (views/Settings.svelte)   mounted while in front
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
-  import { Preferences } from './lib/preferences.svelte';
+  import { linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
+  import { externalSources } from './lib/external/store.svelte';
+  import { sharedPreferences } from './lib/preferences.svelte';
   import { waiterOf } from './lib/sessions/alerts';
   import { errorText } from './lib/sessions/format';
   import { defaultAlertPort } from './lib/shell/alert-port';
@@ -22,7 +24,7 @@
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
-  const prefs = new Preferences(appConfig);
+  const prefs = sharedPreferences(appConfig);
   workbench.show('sessions');
   const view = $derived(workbench.view);
   /** Tells the operator, outside the window, that a session has started waiting for them. */
@@ -60,9 +62,17 @@
         ? {
             waiting: store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id)))),
             isShown: (id: string) => store.isShown(id),
+            // The external sources' waiting items add at most 1 each to the tray's count.
+            extra: trayExtra(waitingRows(prefs.externalSources ? externalSources.feeds : [], linkWaiting(store.byId, store.sections.waiting), Date.now())),
           }
         : null;
     alerts.update(now, settings);
+  });
+  // External sources (O5) are read while their setting is on, and forgotten at once when it goes off.
+  $effect(() => {
+    const on = appConfig.loaded && prefs.externalSources;
+    untrack(() => (on ? externalSources.start() : externalSources.stop()));
+    return () => untrack(() => externalSources.stop());
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
   // is while they cannot be read, unless one is chosen meanwhile. The colours and the density

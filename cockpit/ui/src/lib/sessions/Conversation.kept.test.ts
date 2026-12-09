@@ -317,6 +317,20 @@ describe('earlier messages', () => {
     expect(counts).toHaveLength(2);
   });
 
+  it('are looked for once the window comes back from the tray or from being minimised', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const opened = mount(file.slice(2));
+    await vi.advanceTimersByTimeAsync(100);
+    const { api, counts } = await opened;
+    api.showWindow(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(counts).toEqual([undefined]);
+    api.showWindow(true);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(counts).toEqual([undefined, 22]);
+    expect(earlier()).toBeNull();
+  });
+
   it('are offered, and not shown, when it is found that there are some', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const opened = mount(file);

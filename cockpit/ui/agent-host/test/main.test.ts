@@ -70,11 +70,11 @@ describe('main', () => {
     const h = harness();
     h.send({ type: 'go' });
     h.send(openCmd());
-    h.send({ type: 'send', channelId: 'c1', uuid: 'u1', text: 'hi' });
+    h.send({ type: 'send', channelId: 'c1', uuid: 'u1', text: 'hi', delivery: 'queue' });
     h.stdin.write('not json\n');
     h.send({ type: 'send', channelId: 'nope', uuid: 'u2', text: 'hi' });
     await tick();
-    expect(h.fake.calls[0].query.received[0].uuid).toBe('u1');
+    expect(h.fake.calls[0].query.received[0]).toMatchObject({ uuid: 'u1', priority: 'later' });
     expect(h.lines.filter((l) => l.type === 'error')).toHaveLength(2);
     h.send({ type: 'close', channelId: 'c1' });
     await tick();
@@ -149,6 +149,18 @@ describe('main', () => {
     h.send({ type: 'go' });
     await tick();
     expect(h.lines.filter((l) => l.type === 'ready')).toHaveLength(1);
+    h.stdin.end();
+    await h.done;
+  });
+
+  it('routes cancel to the channel', async () => {
+    const h = harness();
+    h.send({ type: 'go' });
+    h.send(openCmd());
+    h.send({ type: 'cancel', channelId: 'c1', uuid: 'u-drop' });
+    await tick();
+    expect(h.fake.calls[0].query.cancelArgs).toEqual(['u-drop']);
+    expect(h.lines).toContainEqual({ type: 'stillQueued', channelId: 'c1', uuids: ['u-drop'] });
     h.stdin.end();
     await h.done;
   });

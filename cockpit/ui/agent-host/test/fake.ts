@@ -25,6 +25,8 @@ export class FakeQuery {
   received: any[] = [];
   interruptArgs: any[] = [];
   interruptResult: any = { still_queued: [], cancelled: [] };
+  cancelArgs: string[] = [];
+  cancelResult: any = { cancelled: true };
   methods: Record<string, (...a: any[]) => Promise<any>> = {};
   private gate!: () => void;
   private gated = new Promise<void>((r) => (this.gate = r));
@@ -40,6 +42,7 @@ export class FakeQuery {
     await this.gated;
   }
   async interrupt(opts?: any) { this.interruptArgs.push(opts); return this.interruptResult; }
+  async cancelAsyncMessage(uuid: string) { this.cancelArgs.push(uuid); return this.cancelResult; }
   async setPermissionMode(_m: string) {}
   async setModel(_m?: string) {}
   async supportedCommands() { return [{ name: 'clear' }]; }

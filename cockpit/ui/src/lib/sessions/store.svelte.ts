@@ -10,7 +10,7 @@
 //             here hosts: after /clear or /resume in one, its tab and its row follow. Without it
 //             (the agent does not say, the call fails) everything goes by the transcripts.
 // Clock       One `now` for every countdown. It ticks each second while the view is in front
-//             and the document is visible; otherwise it only moves when a poll finishes.
+//             and the window is shown; otherwise it only moves when a poll finishes.
 // Terminals   `ptys` is the registry of terminals the backend holds for this app. Their
 //             output goes through a channel per pty, so bytes that arrive before the terminal
 //             widget exists are kept, and a terminal that was already running (the webview
@@ -33,15 +33,17 @@
 // Guard       Arriving by keyboard where an answer is awaited holds the keys of that terminal
 //             until the operator lets them through (guard.ts). Nothing held is ever sent. Showing a
 //             terminal by keyboard is such an arrival too; a conversation has no keys to hold.
-// Chats       On Windows, a Claude session shows as a chat (Settings, `prefs.showAs`) unless a
+// Chats       A Claude or Antigravity session shows as a chat (Settings, `prefs.showAs`) unless a
 //             terminal here runs it, the operator switched it to one, or its profile or folder cannot
 //             be a chat. Opening its tab starts nothing: the first send opens its channel, after
 //             asking, as a resume does, when it runs elsewhere. `hostOf` says whether a terminal or a
 //             chat of this app runs a session.
 
 import { appConfig } from '../config.svelte';
-import { Preferences } from '../preferences.svelte';
+import { modelFromProfile } from '../model-catalog';
+import { Preferences, sharedPreferences } from '../preferences.svelte';
 import { resumeProfileFor, substituteArgs, type ArgVars } from './args';
+import { keyedStart } from '../providers';
 import type { SessionsApi } from './api';
 import { buildSections, solidAt, standingOf, staysArchived, type Sections, type SolidPlace, type Standing } from './attention';
 import { badgeFor, type Badge } from './badges';
@@ -115,12 +117,19 @@ import type {
   Workspace,
 } from './types';
 import { advance, nextTarget, renameOrigin, type Place, type Walk } from './walk';
+import { UI_PERSIST_DELAY_MS, UiPersistence, type SessionView, type SessionsUiState } from './ui-persistence';
+
+export type { SessionView } from './ui-persistence';
 
 interface StartOptions {
   cwd: string;
   profileId: string;
   /** The operator chose the folder in the system's own dialog. */
   picked?: boolean;
+  /** Model override selected when starting the session. */
+  model?: string;
+  /** Open the new session beside the active tab when a tab is already open. */
+  side?: boolean;
   /** Tells this start from others in the same folder with the same profile. */
   tag?: string;
   /** The arguments, instead of the profile's own for a new session. */
@@ -182,6 +191,8 @@ export interface ConfigPort {
   update(change: (draft: AppConfig) => void): void;
   /** Calls `fn` when the saved config is read after all, following a failure. */
   onRecovered?(fn: () => void): () => void;
+  /** Resolves once every change is saved: the backend reads the saved profile at a start. */
+  settled?(): Promise<void>;
 }
 
 export interface SessionsStoreOptions {
@@ -190,25 +201,12 @@ export interface SessionsStoreOptions {
   config?: ConfigPort;
   /** Makes session and pty ids. Defaults to `crypto.randomUUID()`. */
   newId?: () => string;
-  /** Chats run on Windows only. Defaults to what the browser says it runs on. */
+  /** Whether this platform runs chats (Windows, macOS, and Linux). Defaults to what the browser/WebView reports. */
+  chatsSupported?: boolean;
+  /** Alias for `chatsSupported`, kept for existing callers and tests. */
   windows?: boolean;
-}
-
-/** What this view keeps under `config.ui.sessions`. */
-interface SessionsUiState {
-  sidebarWidth: number;
-  explorerOpen: boolean;
-  /** Folders, by project key. */
-  collapsed: string[];
-  collapsedSections: string[];
-  /** When each session was archived. */
-  archived: Record<string, number>;
-  /** What was chosen by hand to be shown of each session. */
-  views: Record<string, SessionView>;
-  layout: Layout;
-  /** What is in `layout`, as versions without groups read it. */
-  openTabs: string[];
-  selectedTab: string | null;
+  /** Debounce window for transient UI persistence; defaults to 500ms on appConfig, 0 in tests. */
+  persistDelayMs?: number;
 }
 
 /** `parsed`, when given, is to be called once these bytes have been processed. */
@@ -242,11 +240,13 @@ export interface SessionHost {
   alive: boolean;
 }
 
-/** A Claude session shown as a chat. It has a channel from its first send on. */
+/** A session shown as a chat (Claude Code or Antigravity). It has a channel from its first send on. */
 interface ChatHost {
   channel: ChatChannel | null;
   cwd: string;
   profileId: string;
+  /** Model selected before opening the channel (or pinned by the profile). */
+  model?: string | null;
   /** Started here and not sent to yet: there is no transcript to resume. */
   fresh: boolean;
   /** When it was started or opened, and when its channel last told its status. */
@@ -389,9 +389,8 @@ export interface ChangesTarget {
 }
 
 const NOT_AGREED = 'This folder is on another computer, and connecting to it was not allowed.';
-
-/** What a session with a terminal here shows of itself. */
-export type SessionView = 'conversation' | 'terminal';
+/** Desktop platforms whose backend supports chat channels (Windows, macOS, Linux — O18). */
+const CHAT_PLATFORMS = /\b(?:Windows|Macintosh|Mac OS X|Linux)\b/;
 
 export const sessionTab = (sessionId: string): string => `s:${sessionId}`;
 export const terminalTab = (ptyId: string): string => `t:${ptyId}`;
@@ -484,6 +483,7 @@ export class SessionsStore {
   readonly prefs: Preferences;
   #clock: Clock;
   #config: ConfigPort;
+  #uiPersistence: UiPersistence;
   #newId: () => string;
 
   /** Every session the scans have returned, in no particular order. */
@@ -581,6 +581,8 @@ export class SessionsStore {
   #pollHandle: unknown = null;
   #tickHandle: unknown = null;
   #active = $state(true);
+  /** What the backend last said of the window (`onWindowShown`). See `windowShown`. */
+  #windowShown = $state(true);
   #started = false;
   #stopped = false;
   #restored = false;
@@ -601,9 +603,13 @@ export class SessionsStore {
   /** Hosts the operator has agreed to contact. Never saved. */
   #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
-  readonly #windows: boolean;
-  /** Claude sessions shown as chats, by session id. */
+  readonly #chatsSupported: boolean;
+  /** Sessions shown as chats, by session id. */
   #chatHosts = $state.raw<ReadonlyMap<string, ChatHost>>(new Map());
+  /** O(1) index from active chat channelId to sessionId. */
+  #channelToSession = new Map<string, string>();
+  /** Model overrides chosen for past chat sessions before their channel opens, by session id. */
+  #pendingModels = $state.raw<ReadonlyMap<string, string>>(new Map());
   /** Sessions whose chat could not be opened, and why. They are terminals until the app restarts. */
   #noChat = $state.raw<ReadonlyMap<string, string>>(new Map());
   /** Sessions the operator switched to their terminal. */
@@ -615,8 +621,13 @@ export class SessionsStore {
     this.#clock = options.clock ?? systemClock;
     this.#config = options.config ?? appConfig;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
-    this.#windows = options.windows ?? (typeof navigator !== 'undefined' && /\bWindows\b/.test(navigator.userAgent));
-    this.prefs = new Preferences(this.#config);
+    this.#chatsSupported =
+      options.chatsSupported ??
+      options.windows ??
+      (typeof navigator !== 'undefined' && CHAT_PLATFORMS.test(navigator.userAgent));
+    this.prefs = this.#config === appConfig ? sharedPreferences(this.#config) : new Preferences(this.#config);
+    const persistDelayMs = options.persistDelayMs ?? (this.#config === appConfig ? UI_PERSIST_DELAY_MS : 0);
+    this.#uiPersistence = new UiPersistence(this.#config, persistDelayMs);
     this.now = this.#clock.now();
     this.dataNow = this.now;
   }
@@ -866,9 +877,10 @@ export class SessionsStore {
     const pty = this.hostBySession.get(sessionId) ?? null;
     const live = this.#liveOf(sessionId, pty);
     const summary = this.byId.get(sessionId) ?? null;
-    const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live);
-    const archivedAt = this.#archived.get(sessionId);
     const chat = this.#chatOf(sessionId);
+    const activeSubagents = chat?.channel?.activeSubagents ?? 0;
+    const status = deriveStatus(summary, this.#host(sessionId, pty), this.now, live, activeSubagents);
+    const archivedAt = this.#archived.get(sessionId);
     return standingOf({
       id: sessionId,
       summary,
@@ -876,6 +888,7 @@ export class SessionsStore {
       pty: chat ? { alive: true, startedAtMs: chat.startedAtMs } : pty,
       live,
       question: chat?.channel?.pending[0]?.kind === 'question',
+      activeSubagents,
       status,
       elsewhere: this.runningElsewhere(sessionId),
       archivedAtMs: archivedAt !== undefined && staysArchived(archivedAt, status.status, summary, live) ? archivedAt : null,
@@ -1031,7 +1044,14 @@ export class SessionsStore {
 
   #host(sessionId: string, pty: PtyInfo | null | undefined): HostState {
     const chat = this.#chatOf(sessionId);
-    if (chat) return { hostedHere: true, alive: true, startedAtMs: chat.startedAtMs };
+    if (chat) {
+      return {
+        hostedHere: true,
+        alive: true,
+        startedAtMs: chat.startedAtMs,
+        activeSubagents: chat.channel?.activeSubagents ?? 0,
+      };
+    }
     return {
       hostedHere: !!pty,
       alive: !!pty?.alive,
@@ -1118,17 +1138,67 @@ export class SessionsStore {
 
   /** Sessions of this profile are to be chats, as far as the operator and the platform go. */
   #wantsChat(profile: LaunchProfile | null): boolean {
-    return this.#windows && this.prefs.showAs === 'chat' && profile?.source === 'claude-code';
+    return (
+      this.#chatsSupported &&
+      this.prefs.showAs === 'chat' &&
+      (profile?.source === 'claude-code' || profile?.source === 'antigravity')
+    );
   }
 
   /** Why a chat cannot be opened with this profile in this folder; null when nothing here says so. */
   #chatRefusal(profile: LaunchProfile, cwd: string): string | null {
-    // As the backend's `chat_args`: the chat sets the session's id itself, and takes no other argument.
-    const own = ['--session-id', '--resume', '{sessionId}'];
-    const other = [...profile.newArgs, ...(profile.resumeArgs ?? [])].find((arg) => !own.includes(arg));
-    if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    if (profile.source === 'antigravity') {
+      const other = extraAcpArg(profile.newArgs) ?? extraAcpArg(profile.resumeArgs ?? []);
+      if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    } else {
+      // As the backend's `chat_args`: the chat sets the session's id itself, and takes no other argument.
+      const own = ['--session-id', '--resume', '{sessionId}'];
+      const other = [...profile.newArgs, ...(profile.resumeArgs ?? [])].find((arg) => !own.includes(arg));
+      if (other !== undefined) return `The profile ${profile.label} passes \`${other}\`, so it opens in the terminal.`;
+    }
     if (networkHost(cwd) !== null) return 'This folder is on another computer, so it opens in the terminal.';
     return null;
+  }
+
+  /** Model currently active or pre-selected for a session. */
+  activeModelOf(sessionId: string): string | null {
+    const chat = this.#chatHosts.get(sessionId);
+    if (chat?.channel?.activeModel) return chat.channel.activeModel;
+    if (chat?.model) return chat.model;
+    const pending = this.#pendingModels.get(sessionId);
+    if (pending) return pending;
+    const summary = this.byId.get(sessionId);
+    if (summary?.model) return summary.model;
+    return modelFromProfile(this.profileOf(sessionId));
+  }
+
+  /** Sets a model before the chat channel opens (or updates it live if already open). */
+  setPendingModel(sessionId: string, model: string): void {
+    const channel = this.chatFor(sessionId);
+    if (channel) {
+      void channel.setModel(model);
+      return;
+    }
+    const chat = this.#chatHosts.get(sessionId);
+    if (chat) {
+      this.#setChat(sessionId, { ...chat, model });
+    } else {
+      this.#pendingModels = new Map([...this.#pendingModels, [sessionId, model]]);
+    }
+  }
+
+  /** Ensures a built-in provider profile exists in config, adding it once if missing, and returns its id. */
+  ensureProfile(template: LaunchProfile): string {
+    const existing = this.profiles.find(
+      (p) => p.id === template.id || (template.source !== null && p.source === template.source),
+    );
+    if (existing) return existing.id;
+    this.#config.update((draft) => {
+      if (!draft.profiles.some((p) => p.id === template.id)) {
+        draft.profiles.push(structuredClone(template));
+      }
+    });
+    return template.id;
   }
 
   profile(id: string | null | undefined): LaunchProfile | null {
@@ -1180,14 +1250,20 @@ export class SessionsStore {
       this.api.onPtyExit((e) => this.#onExit(e)),
       this.api.onChatEvent((e) => this.#onChat(e)),
     );
+    const onVisibility = () => {
+      this.#syncTick();
+      if (this.windowShown) this.#lookForHandoffs(true);
+    };
     if (typeof document !== 'undefined') {
-      const onVisibility = () => {
-        this.#syncTick();
-        if (!document.hidden) this.#lookForHandoffs(true);
-      };
       document.addEventListener('visibilitychange', onVisibility);
       this.#unsubs.push(() => document.removeEventListener('visibilitychange', onVisibility));
     }
+    const offShown = this.api.onWindowShown?.((shown) => {
+      if (shown === this.#windowShown) return;
+      this.#windowShown = shown;
+      onVisibility();
+    });
+    if (offShown) this.#unsubs.push(offShown);
 
     await this.#config.load();
     if (this.#stopped) return;
@@ -1213,13 +1289,23 @@ export class SessionsStore {
     this.#pruneTabs();
   }
 
+  /**
+   * Whether the operator can see the window: not hidden to the tray, not minimised, and the
+   * document not hidden. The first two the backend says; the page is not told of them.
+   */
+  get windowShown(): boolean {
+    return this.#windowShown && (typeof document === 'undefined' || !document.hidden);
+  }
+
   stop(): void {
     this.#stopped = true;
+    this.#uiPersistence.stop();
     if (this.#pollHandle !== null) this.#clock.clearInterval(this.#pollHandle);
     if (this.#tickHandle !== null) this.#clock.clearInterval(this.#tickHandle);
     this.#pollHandle = this.#tickHandle = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
+    for (const chat of this.#chatHosts.values()) chat.channel?.detach();
     for (const prompt of [...this.#networkPrompts, ...this.#resumePrompts, ...this.#switchPrompts]) prompt.answer(false);
   }
 
@@ -1238,8 +1324,7 @@ export class SessionsStore {
 
   #syncTick(): void {
     if (!this.#started || this.#stopped) return;
-    const visible = typeof document === 'undefined' || !document.hidden;
-    const shouldTick = this.#active && visible;
+    const shouldTick = this.#active && this.windowShown;
     if (shouldTick && this.#tickHandle === null) {
       this.now = this.#clock.now();
       this.#tickHandle = this.#clock.setInterval(() => {
@@ -1754,6 +1839,7 @@ export class SessionsStore {
     // The channel exists before the process does, so its first output has somewhere to go.
     this.#channel(ptyId).unseen = true;
     try {
+      await this.#config.settled?.();
       const info = this.#withExit(await this.api.ptySpawn({ ...req, ptyId, ...this.#lastSize }));
       this.ptys = [...this.ptys.filter((p) => p.ptyId !== info.ptyId), info];
       return info;
@@ -1806,7 +1892,7 @@ export class SessionsStore {
    * again while that is still under way, it starts nothing more and shares the outcome.
    * `picked` says the operator chose the folder in the system's own dialog.
    */
-  startSession(opts: { cwd: string; profileId: string; picked?: boolean }): Promise<void> {
+  startSession(opts: { cwd: string; profileId: string; picked?: boolean; model?: string; side?: boolean }): Promise<void> {
     return this.#startOnce(opts).then(() => undefined);
   }
 
@@ -1831,9 +1917,12 @@ export class SessionsStore {
       // A chat: nothing starts until its first message.
       const sessionId = this.#newId();
       const now = this.#clock.now();
-      this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, fresh: true, startedAtMs: now, statusSinceMs: now });
+      const model = opts.model ?? modelFromProfile(profile);
+      this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, model, fresh: true, startedAtMs: now, statusSinceMs: now });
       this.#unhide(cwd);
-      this.#openStarted(sessionTab(sessionId), at);
+      const tabKey = sessionTab(sessionId);
+      if (opts.side && this.tabs.length > 0) this.openToSide(tabKey);
+      else this.#openStarted(tabKey, at);
       return sessionId;
     }
     if (!opts.picked && !(await this.#mayUseFolder(cwd))) {
@@ -1841,6 +1930,7 @@ export class SessionsStore {
     }
     const sessionId = profile.source ? this.#newId() : null;
     const info = await this.#spawnNew(profile, cwd, sessionId, opts.args, at);
+    if (opts.side && this.tabs.length > 1) this.openToSide(this.#tabOf(info));
     if (refused !== null) this.tabErrors = { ...this.tabErrors, [this.#tabOf(info)]: refused };
     return sessionId;
   }
@@ -1851,14 +1941,17 @@ export class SessionsStore {
     let info: PtyInfo;
     this.#markUses(at);
     try {
+      const vars = { sessionId: sessionId ?? '', cwd };
+      const argv = (args ?? ((p, v) => substituteArgs(p.newArgs, v)))(profile, vars);
       info = await this.#spawn({
         cwd,
         program: profile.program,
-        args: (args ?? ((p, vars) => substituteArgs(p.newArgs, vars)))(profile, { sessionId: sessionId ?? '', cwd }),
+        args: argv,
         env: profile.env,
         sessionId,
         profileId: profile.id,
         title: sessionId ? 'New session' : profile.label,
+        ...keyedStart(profile, false, argv, substituteArgs(profile.newArgs, vars)),
       });
     } finally {
       if (sessionId) this.#launching.delete(sessionId);
@@ -1897,16 +1990,27 @@ export class SessionsStore {
     }
     const fresh = !!chat?.fresh;
     const channelId = this.#newId();
+    const chosenModel = chat?.model ?? this.#pendingModels.get(sessionId) ?? modelFromProfile(profile) ?? undefined;
     try {
       const permissionMode = this.prefs.startMode;
-      await this.api.chatOpen({ channelId, sessionId, resume: !fresh, cwd, profileId: profile.id, permissionMode });
+      await this.#config.settled?.();
+      await this.api.chatOpen({
+        channelId,
+        sessionId,
+        resume: !fresh,
+        cwd,
+        profileId: profile.id,
+        permissionMode,
+        ...(chosenModel ? { model: chosenModel } : {}),
+      });
     } catch (err) {
       if (this.#stopped) throw new Error(CLOSING);
       return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
     }
     // Stopped while it opened: nothing more starts, and an open channel is the next page's to take back.
     if (this.#stopped) throw new Error(CLOSING);
-    const channel = new ChatChannel(this.api, sessionId, channelId);
+    const adapter = profile.source === 'antigravity' ? 'acp' : 'claude';
+    const channel = new ChatChannel(this.api, sessionId, channelId, { adapter, model: chosenModel ?? null });
     try {
       await channel.attach();
     } catch (err) {
@@ -1917,9 +2021,17 @@ export class SessionsStore {
       if (fresh) return this.#refuseChat(sessionId, errorText(err), { profile, cwd, fresh, text, at });
       throw err;
     }
-    if (this.#stopped) throw new Error(CLOSING);
+    if (this.#stopped) {
+      channel.detach();
+      throw new Error(CLOSING);
+    }
     const now = this.#clock.now();
-    this.#setChat(sessionId, { channel, cwd, profileId: profile.id, fresh: false, startedAtMs: now, statusSinceMs: now });
+    this.#setChat(sessionId, { channel, cwd, profileId: profile.id, model: chosenModel ?? null, fresh: false, startedAtMs: now, statusSinceMs: now });
+    if (this.#pendingModels.has(sessionId)) {
+      const next = new Map(this.#pendingModels);
+      next.delete(sessionId);
+      this.#pendingModels = next;
+    }
     this.#keepArchived(sessionId, null);
     await channel.send(text);
   }
@@ -2005,11 +2117,17 @@ export class SessionsStore {
   }
 
   #setChat(sessionId: string, chat: ChatHost): void {
+    const prev = this.#chatHosts.get(sessionId)?.channel?.channelId;
+    const next = chat.channel?.channelId;
+    if (prev && prev !== next) this.#channelToSession.delete(prev);
+    if (next) this.#channelToSession.set(next, sessionId);
     this.#chatHosts = new Map([...this.#chatHosts, [sessionId, chat]]);
   }
 
   #dropChat(sessionId: string): void {
-    if (!this.#chatHosts.has(sessionId)) return;
+    const existing = this.#chatHosts.get(sessionId);
+    if (!existing) return;
+    if (existing.channel) this.#channelToSession.delete(existing.channel.channelId);
     const hosts = new Map(this.#chatHosts);
     hosts.delete(sessionId);
     this.#chatHosts = hosts;
@@ -2017,11 +2135,16 @@ export class SessionsStore {
 
   /** What the store follows of a chat's events: since when its status is, and the session it is on. */
   #onChat({ channelId, event }: ChatEnvelope): void {
-    const found = [...this.#chatHosts].find(([, chat]) => chat.channel?.channelId === channelId);
-    if (!found) return;
-    const [sessionId, chat] = found;
-    if (event.type === 'status') this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
-    if (event.type !== 'sessionChanged' || event.sessionId === sessionId) return;
+    if (event.type !== 'status' && event.type !== 'sessionChanged') return;
+    const sessionId = this.#channelToSession.get(channelId);
+    if (!sessionId) return;
+    const chat = this.#chatHosts.get(sessionId);
+    if (!chat) return;
+    if (event.type === 'status') {
+      this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
+      return;
+    }
+    if (event.sessionId === sessionId) return;
     // After /clear the chat goes on in a new session; its tab goes with it. The one it left ended
     // here now: what was written to it before does not make it seem to run in another window.
     this.#endedAt = new Map(this.#endedAt).set(sessionId, this.#clock.now());
@@ -2032,12 +2155,16 @@ export class SessionsStore {
 
   /** Takes back the chats that were open before the window was reloaded. */
   async #adoptChats(): Promise<void> {
-    if (!this.#windows) return;
+    if (!this.#chatsSupported) return;
     try {
       for (const { channelId, sessionId, profileId } of await this.api.chatsList()) {
         if (this.#chatHosts.has(sessionId)) continue;
         const channel = new ChatChannel(this.api, sessionId, channelId);
         await channel.attach();
+        if (this.#stopped) {
+          channel.detach();
+          return;
+        }
         const now = this.#clock.now();
         this.#setChat(sessionId, { channel, cwd: '', profileId, fresh: false, startedAtMs: now, statusSinceMs: now });
       }
@@ -2260,6 +2387,7 @@ export class SessionsStore {
         sessionId,
         profileId: profile.id,
         title: sessionTitle(summary),
+        ...keyedStart(profile, true, [], []),
       });
       for (const old of ended) void this.forget(old.ptyId);
       this.#unhide(cwd);
@@ -2764,6 +2892,7 @@ export class SessionsStore {
   // ── persistence ────────────────────────────────────────────────────────────
 
   #restoreUi(): void {
+    this.#uiPersistence.cancel();
     const saved = (this.#config.value.ui?.sessions ?? {}) as Partial<Record<keyof SessionsUiState, unknown>>;
     // A reload can come before the last change was saved. The tabs then still are as remembered.
     const remembered = this.#restored ? null : this.#remembered;
@@ -2818,9 +2947,7 @@ export class SessionsStore {
       openTabs: this.tabs,
       selectedTab: this.selectedTab,
     };
-    this.#config.update((draft) => {
-      draft.ui = { ...draft.ui, sessions: ui };
-    });
+    this.#uiPersistence.save(ui);
     this.#remember();
   }
 
@@ -2839,4 +2966,29 @@ export class SessionsStore {
       // Only a reload of the window would have used it.
     }
   }
+}
+
+/** First argument in an Antigravity profile that cannot be passed through the ACP chat adapter. */
+function extraAcpArg(args: readonly string[]): string | undefined {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === '--model' || arg === '-m') {
+      if (args[i + 1] === undefined) return arg;
+      i += 2;
+      continue;
+    }
+    if (
+      arg.startsWith('--model=') ||
+      arg === '--conversation' ||
+      arg === '-r' ||
+      arg === '--resume' ||
+      arg === '{sessionId}'
+    ) {
+      i += 1;
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
 }
