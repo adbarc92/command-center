@@ -23,7 +23,6 @@ _No agent-ready tasks._
 - **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open).
 - **O17-q** (decision) Spinoff: the owner answers the O17 spec's open questions — The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation
 - **LEDGER-q** (decision) Token ledger: two low-stakes follow-ups (decision 0011) — Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.; Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read.
-- **O15-q** (decision) Untrusted worker lanes: answer the O15 design's open questions — Placement: integrate Fenced Worker lanes as a dispatch mode in the O11/O14b graph pane (Recommended) or as an O5 external-source adapter?; Quota pacing defaults: 0.85 pace / 0.92 stop for aggressive subscription burn (Recommended) or 0.45 / 0.50?; Default verifier provider: Antigravity/Gemini when available with fallback to operator review (Recommended)?
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -33,8 +32,8 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O14-q, C7b, R1, O8b, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q, O15-q
-- Wave 2: O2c, O2e, O14b, O17b, O22, R2, S3, S6B, HB-pub, Certs, History, O15a
+- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O14-q, C7b, R1, O8b, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q, O15a
+- Wave 2: O2c, O2e, O14b, O17b, O22, R2, S3, S6B, HB-pub, Certs, History
 - Wave 3: O21, R3, R4, HB-inst, G-release, P-gc
 - Wave 4: R-build, P-release
 
@@ -84,7 +83,6 @@ flowchart LR
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
   O17_q{{"O17-q: Spinoff: the owner answers the O17 spec's open questions"}}:::ready
   LEDGER_q{{"LEDGER-q: Token ledger: two low-stakes follow-ups (decision 0011)"}}:::ready
-  O15_q{{"O15-q: Untrusted worker lanes: answer the O15 design's open questions"}}:::ready
   O15a["O15a: Fenced untrusted worker lanes and quota pacing in Vantage"]:::blocked
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
@@ -109,6 +107,7 @@ flowchart LR
   O8a["O8a: Metrics view over saved transcripts"]:::done
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
+  O15_q{{"O15-q: Untrusted worker lanes: answer the O15 design's open questions"}}:::done
   O13d["O13d: Steering: per-message cancel and the O13c review's follow-ups"]:::done
   O9c["O9c: Model providers: the O9b review follow-ups"]:::done
   O10["O10: Build the chosen session hooks into the system"]:::done
@@ -1189,9 +1188,9 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O15-q — Untrusted worker lanes: answer the O15 design's open questions
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#O15
-- **Open:** Placement: integrate Fenced Worker lanes as a dispatch mode in the O11/O14b graph pane (Recommended) or as an O5 external-source adapter?; Quota pacing defaults: 0.85 pace / 0.92 stop for aggressive subscription burn (Recommended) or 0.45 / 0.50?; Default verifier provider: Antigravity/Gemini when available with fallback to operator review (Recommended)?
+- **Open:** Answered 2026-12-09 (decision 0014): adopt the three recommended defaults as tunable starting points and keep focus on testing Vantage.
 
 ### O15a — Fenced untrusted worker lanes and quota pacing in Vantage
 
