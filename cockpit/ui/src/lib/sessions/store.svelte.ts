@@ -1175,14 +1175,16 @@ export class SessionsStore {
   /** Sets a model before the chat channel opens (or updates it live if already open). */
   setPendingModel(sessionId: string, model: string): void {
     const channel = this.chatFor(sessionId);
+    const chat = this.#chatHosts.get(sessionId);
+    if (chat && chat.model !== model) {
+      this.#setChat(sessionId, { ...chat, model });
+    }
     if (channel) {
-      void channel.setModel(model);
+      // ModelPicker already calls channel.setModel before firing onselect; avoid a duplicate IPC call.
+      if (channel.activeModel !== model) void channel.setModel(model);
       return;
     }
-    const chat = this.#chatHosts.get(sessionId);
-    if (chat) {
-      this.#setChat(sessionId, { ...chat, model });
-    } else {
+    if (!chat) {
       this.#pendingModels = new Map([...this.#pendingModels, [sessionId, model]]);
     }
   }
