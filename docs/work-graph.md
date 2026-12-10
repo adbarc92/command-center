@@ -30,7 +30,7 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13d, O14-q, O18, O20, N1, C7b, O4b, R1, O8b, O9c, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q
+- Wave 1: O19-watch, O2b, O2d, O2f, O11-trial, O13d, O14-q, O18, O20, N1, C7b, O4b, R1, O8b, O9c, O10, S3-conn, S6B-ext, G-HB, G-history, O17-q, LEDGER-q, O15a
 - Wave 2: O2c, O2e, O14b, O17b, O22, O6b, R2, S3, S6B, HB-pub, Certs, History
 - Wave 3: O21, R3, R4, HB-inst, G-release, P-gc
 - Wave 4: R-build, P-release
@@ -89,6 +89,7 @@ flowchart LR
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
   O17_q{{"O17-q: Spinoff: the owner answers the O17 spec's open questions"}}:::ready
   LEDGER_q{{"LEDGER-q: Token ledger: two low-stakes follow-ups (decision 0011)"}}:::ready
+  O15a["O15a: Fenced untrusted worker lanes and quota pacing in Vantage"]:::blocked
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
@@ -113,6 +114,7 @@ flowchart LR
   O10_q{{"O10-q: Session hooks: choose which to build in"}}:::done
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
+  O15_q{{"O15-q: Untrusted worker lanes: answer the O15 design's open questions"}}:::done
   O19 --> O19_watch
   O2a --> O2b
   O2b --> O2c
@@ -234,6 +236,12 @@ flowchart LR
   P_rename --> History
   History --> P_gc
   O17a --> O17_q
+  O15_q --> O15a
+  O14b -.-> O15a
+  O13d -.-> O15a
+  O9c -.-> O15a
+  O8b -.-> O15a
+  O10 -.-> O15a
   O7 -.-> P_rename
   C8 -.-> P_rename
   O7 -.-> C8
@@ -1142,6 +1150,28 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** ROADMAP.md#O8
 - **Open:** Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.; Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read.
 
+### O15-q — Untrusted worker lanes: answer the O15 design's open questions
+
+- **Kind / status:** decision · done
+- **Source:** ROADMAP.md#O15
+- **Open:** Answered 2026-12-09 (decision 0014): adopt the three recommended defaults as tunable starting points and keep focus on testing Vantage.
+
+### O15a — Fenced untrusted worker lanes and quota pacing in Vantage
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#O15
+- **Depends on:**
+  - O15-q (hard): builds to the answered O15 design
+  - O14b (soft): reuses project-mode graph lane dispatch when present
+  - O13d (soft): shares Tauri command registration in cockpit/ui/src-tauri/src/lib.rs
+  - O9c (soft): shares provider configuration and lib.rs wiring
+  - O8b (soft): shares lib.rs wiring
+  - O10 (soft): shares lib.rs wiring
+- **Writes:** cockpit/ui/src/lib/workers/, cockpit/ui/src/lib/graph/workerDispatch*, cockpit/ui/src-tauri/src/workers/, cockpit/ui/src-tauri/src/lib.rs
+- **Done when:** Vantage dispatches a fenced worker lane (restricted/sandbox-shell/audit) via claude-worker.report.v1, enforces freeze/scope/check exit codes (0/1/2/3/75/124), surfaces five-hour and seven-day quota pacing bands, and passes all five L0 acceptance criteria (AC-1 to AC-5) on fakes
+- **Verify:** `CI green including "cargo test (workspace)" and vitest on fake-worker fixtures covering tamper (exit 2), scope violation (exit 3), independent check fail (exit 1), and quota stop (exit 75)`
+- **Undo:** wide
+
 ## Learned constraints
 
 Fed back from finished work; the next split must respect these.
@@ -1162,7 +1192,6 @@ Fed back from finished work; the next split must respect these.
 - **C4 (watch, type into and take over a running agent)** the roadmap says it is largely answered by hosted sessions in O1, which O2 verifies
 - **Issue #56 (design overhaul)** item D is done; closing the issue is housekeeping on the owner's word
 - **Issue #54 (retire spike branches)** housekeeping about removed features
-- **O15 (cross-provider verification and convergence, Gemini first)** postponed by the owner 2026-12-03 until the initial feature set is in use
 - **O16 (owner's idea list after the full-time switch)** conditional: the owner holds it until working in Vantage full time; an unordered list with no done-when, several entries overlap O11, O14, O19 and R
 
 ## Validation
