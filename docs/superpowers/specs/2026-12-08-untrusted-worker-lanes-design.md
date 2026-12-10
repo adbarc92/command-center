@@ -28,9 +28,10 @@ Split every dispatched work-graph lane into two distinct roles from different mo
 ## Vantage Integration Surfaces
 
 1. **Dispatch profile (`cockpit/ui` Graph Pane + `src-tauri`):**
-   - Add a **Fenced Worker** lane mode on work-graph nodes (alongside standard interactive sessions and O14b project-mode lanes).
+   - Add a **Fenced Worker** lane mode on work-graph nodes (alongside standard interactive sessions and O14b project-mode lanes), extending `GraphNode` (`cockpit/ui/src/lib/graph/parse.ts:16`) and `parseGraph` (`cockpit/ui/src/lib/graph/parse.ts:87`).
    - Node dispatch form binds: `{ mode: 'restricted' | 'sandbox-shell' | 'audit', workerProvider, verifierProvider, freezePaths[], allowPaths[], checkCommands[], maxRepairTurns: 2 }`, pre-populated from the node's `writes` and `verify` fields in `docs/work-graph.json`.
 2. **Runner & Artifact Contract (`src-tauri` → `claude-worker` CLI):**
+   - Register worker-lane Tauri commands inside `run()` (`cockpit/ui/src-tauri/src/lib.rs:143`) via `.invoke_handler(tauri::generate_handler![...])` (`cockpit/ui/src-tauri/src/lib.rs:177`).
    - Invoke `claude-worker run ... --report <run-log-dir>/<node>-worker.json` (zero-dep JSON contract `claude-worker.report.v1`).
    - Map exit codes directly to lane states in the graph pane and run log:
      - `0` (`PASS`) → ready for cross-family diff review & ship
