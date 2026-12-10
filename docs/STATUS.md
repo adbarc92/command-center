@@ -18,24 +18,26 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 <!-- repo-state:summary — rewritten by `repo-state wrap`; delete this line to keep a hand-written summary -->
 
-- **Updated:** 2026-12-06 (evening)
-- **Branch:** `main`
-- **Focus:** fan-out under the speed policy (decision 0011): landed O5b (#152), O13c (#155), O9b (#153), R-probe
-  (#160) and the read-while-hidden fix (#163); Remote Control is being built (R1 lane).
-- **Active handoff:** [`handoffs/31fabd3c-e361-43f1-a4ff-81322e0da77a.md`](handoffs/31fabd3c-e361-43f1-a4ff-81322e0da77a.md)
-  (R1, closing pass 3). Perf work (decision 0013, `feat/perf-foundation`, worktree `vantage-wt/perf`): its handoff
-  is outside git at `%TEMP%\vantage-lanes\perf\HANDOFF.md`.
-- **In flight:** R1 listener, pairing and sign-in (`feat/r1-remote-listener`; decision 0011 item 7 lets agents
-  merge clean off-by-default security builds, to be confirmed by the owner directly); #156 O4b, #154 O2b checklist,
-  o2c-pkg packaging fix (session 8da77011's lanes); perf foundation (decision 0013).
-- **Next steps:**
-  - Finish R1, Gemini + Opus security review, merge per 0011 item 7; then R2, R3, R4, and the owner's phone smoke.
-  - O2b watched Windows run once the packaging fix lands (decision 0012: fix packaging first).
-  - Agent-runnable after that: O13d (steering follow-ups), queued behind O9b, O8b and O10.
-- **Open questions:** see `node tools/owner-inbox.mjs inbox`. New: LEDGER-q (two low-stakes ledger follow-ups);
-  still open: publish `workgraph.mjs` (decision 0012 item 3); O17-q; O14-q.
+- **Updated:** 2026-12-09
+- **Branch:** `main` (`e081933`)
+- **Focus:** Consolidated and verified the full multi-provider, performance, hardening, and UX wave (`#154`, `#156`, `#162`, `#167`–`#174`, `#168`, `#176`–`#180`), added consolidated requirements (`docs/testing/REQUIREMENTS.md`) and a CI-wired Playwright E2E + Rust IPC contract suite (`#180`), and security-reviewed Remote Control R1–R4 (`#175`).
+- **Open PRs:**
+  - **#175** (`feat/remote-control`, worktree `vantage-wt/remote-control`): Remote Control R1–R4. Deep security review completed; 2 blockers and 5 should-fix items fixed (`c16982a`); all CI checks (Win/macOS/Linux) pass. **Held for owner merge** per security-sensitive merge rule and pending direct owner confirmation of decision 0011 item 7 + Opus review.
+- **Worktrees / cleanup:** Removed 12 merged/superseded worktrees and 18 merged local branches. Active worktrees: primary checkout, `vantage-wt/remote-control` (PR `#175`), `vantage-wt/daily` (owner's daily copy), and `vantage-wt/claude-worker-integration`. Leftover untracked folder `vantage-wt/o9b` remains locked by an external process.
+- **Next steps (all remaining work awaits owner gates/decisions):**
+  - Merge PR **#175** (and confirm decision 0011 item 7 directly) -> run **R-build** phone smoke.
+  - Run **O2b** watched Windows smoke against the packaged build (`docs/testing/o2-watched-run.md`).
+  - Review the 12 batched UX/policy suggestions in [`runs/2026-12-06-overnight-multi-provider-review.md`](runs/2026-12-06-overnight-multi-provider-review.md).
+  - Answer open decision nodes (`O17-q`, `O14-q`, `O15-q`, `LEDGER-q`, `O11-trial`, `O19-watch`, `G-HB`, `G-history`).
+- **Open questions:** see `node tools/owner-inbox.mjs inbox` (includes `O15-q`, `O17-q`, `O14-q`, `LEDGER-q`, and `workgraph.mjs` publication per decision 0012 item 3).
 
 ## Session log
+
+### 2026-12-09 — PR reconciliation, #175 security hardening, #163 live verification, and CI-wired E2E suite
+- **Branch:** `docs/coordinator-sync-2026-12-09`
+- **Merged:** #168 (`feat/perf-foundation` reconciled with #171 scaling tests + soak harness), #176 (live Windows hidden-desktop verification of #163 read-while-hidden fix; all 3 cases passed), #177 (fix narrow-pane composer wrap overflow caught by E2E), #179 (deduplicate `chat_set_model` IPC call from inline `ModelPicker` caught by E2E), #180 (`docs/testing/REQUIREMENTS.md`, 29-test Playwright E2E suite, Rust `ipc_contract` test closing GAP-069, CI `agent-host tests`, `playwright e2e` on `ubuntu-24.04`, and staged `agent-host` bundle guard closing GAP-132). Also landed on `main`: #178 (`O15` untrusted worker lanes spec & graph nodes).
+- **Reviewed & held:** PR #175 (`feat/remote-control`): fixed keyed-terminal `--settings '{"disableRemoteControl":true}'`, restored accidentally deleted review packet, fixed UTF-8 log rotation, hardened Web Push client (`https_only`, no redirects), hardened `CardText` re-check & multi-select `AskUserQuestion`, and restored 4 security regression tests; 100% CI green, held for owner merge.
+- **Graph & handoffs:** Marked `O4b`, `O6b`, `O13d`, `O18`, `O20`, `N1`, `O9c`, `O10` done (with K10 soft edges applied, 0 conflicts), marked `R1`–`R4` `doing` (`#175`), closed `31fabd3c` and `spinoff-verify-hidden-window-fix` handoffs.
 
 ### 2026-12-06 — Successor of the fan-out (session 31fabd3c): O5b, R split and probes, guard and kit fixes
 - **Branch:** `docs/closing-2026-12-06`
@@ -52,12 +54,5 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - Decision 0010 (#144)
 - claude-kit spinoff skill (#59)
 - work graph O17-q, O17b, O21 (#151)
-
-### 2026-12-06 — Fan-out, wave 2, and the evaluation
-- **Branch:** `docs/fanout-2-results`
-- Owner: "work on the graph until you run out of work or context fills ... then evaluate".
-- Wave 2: O8a (#141, merged by an agent after Neon found 5 blockers, all fixed, and a Claude review found none) and R-spec (#140, security design, left for the owner).
-- Stopped because every remaining node waits on an owner answer, a gate, a paid benchmark or the watched run.
-- Evaluation, with automation proposals for each snag: [`runs/2026-12-06-fanout.md`](runs/2026-12-06-fanout.md). Graph constraint K10 learned.
 
 _Older entries are in `git log -- <this file>`._
