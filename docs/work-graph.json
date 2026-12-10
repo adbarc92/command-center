@@ -1,7 +1,7 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "e081933",
+  "built_from": "74d2d16",
   "updated": "2026-12-09",
   "constraints": [
     {
@@ -1543,7 +1543,7 @@
       "title": "Remote Control: the listener, pairing and sign-in",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "G-R",
@@ -1597,7 +1597,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "The app listens only on the private network's address when Remote Control is on; a phone pairs once at the desk and signs in with its passkey; an unpaired device, a wrong token, a wrong Host or Origin and a public bind are refused",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's Rust refusal tests (cargo test), including a software authenticator",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's Rust refusal tests (cargo test), including a software authenticator Done: merged in PR #175 (4389adb) with owner go-ahead; security review blockers fixed (c16982a), CI green.",
       "undo": "wide",
       "size": "M",
       "branch": "feat/remote-control"
@@ -1607,7 +1607,7 @@
       "title": "Remote Control: the phone page",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "R1",
@@ -1623,7 +1623,7 @@
         "cockpit/ui/src-tauri/tauri.conf.json"
       ],
       "done_when": "A signed-in phone sees which sessions wait and reads their chats; the remote bundle imports nothing from @tauri-apps or answers.ts and renders agent text as text",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's UI tests (npx vitest run)",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the spec's UI tests (npx vitest run) Done: merged in PR #175 (4389adb); phone PWA page, plain-text rendering, remote bundle isolation tests passing.",
       "undo": "wide",
       "size": "M",
       "branch": "feat/remote-control"
@@ -1633,7 +1633,7 @@
       "title": "Remote Control: remote actions and re-checks",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "R2",
@@ -1647,7 +1647,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "The phone can do exactly the spec's action table, each at its level, with a re-check where the table asks; everything else is refused",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the action table as a test (every row at its level), and the hidden-desktop run with a virtual authenticator",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; the action table as a test (every row at its level), and the hidden-desktop run with a virtual authenticator Done: merged in PR #175 (4389adb); remote action table, re-checks, and refusal tests passing.",
       "undo": "wide",
       "size": "M",
       "branch": "feat/remote-control"
@@ -1657,7 +1657,7 @@
       "title": "Remote Control: push",
       "kind": "task",
       "source": "ROADMAP.md#R",
-      "status": "doing",
+      "status": "done",
       "deps": [
         {
           "on": "R2",
@@ -1676,7 +1676,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "A wait unanswered for 2 minutes while the desk is idle or locked sends one Web Push in Vantage's own words; agent text never appears in a push",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; push timing and the canary test from the spec",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; push timing and the canary test from the spec Done: merged in PR #175 (4389adb); Web Push client hardened (https_only, no redirects), timing and canary tests passing.",
       "undo": "wide",
       "size": "S",
       "branch": "feat/remote-control"
