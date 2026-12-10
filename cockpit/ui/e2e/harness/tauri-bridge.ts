@@ -765,6 +765,71 @@ export class VantageHarness {
         delete this.state.chats[String(args.channelId ?? '')];
         return ok(null);
       }
+
+      // Remote Control (PR #175 — off by default)
+      case 'remote_status':
+      case 'remote_turn_off':
+      case 'remote_pair_cancel':
+      case 'remote_device_revoke':
+      case 'remote_set_push_project_names':
+        return ok({
+          enabled: false,
+          listening: false,
+          problem: null,
+          name: null,
+          address: null,
+          port: null,
+          certPath: null,
+          keyPath: null,
+          certExpires: null,
+          certExpiresSoon: false,
+          pushProjectNames: Boolean(args.enabled ?? false),
+          devices: [],
+          signedIn: [],
+          pairing: null,
+          addresses: ['100.64.0.1'],
+          log: [],
+        });
+      case 'remote_turn_on':
+        return ok({
+          enabled: true,
+          listening: true,
+          problem: null,
+          name: String(args.name ?? 'desk.tailnet.ts.net'),
+          address: String(args.address ?? '100.64.0.1'),
+          port: Number(args.port ?? 8443),
+          certPath: '/certs/desk.crt',
+          keyPath: '/certs/desk.key',
+          certExpires: Math.floor(Date.now() / 1000) + 86400 * 60,
+          certExpiresSoon: false,
+          pushProjectNames: false,
+          devices: [],
+          signedIn: [],
+          pairing: null,
+          addresses: ['100.64.0.1'],
+          log: [],
+        });
+      case 'remote_pair_start':
+        return ok({
+          enabled: true,
+          listening: true,
+          problem: null,
+          name: 'desk.tailnet.ts.net',
+          address: '100.64.0.1',
+          port: 8443,
+          certPath: '/certs/desk.crt',
+          keyPath: '/certs/desk.key',
+          certExpires: Math.floor(Date.now() / 1000) + 86400 * 60,
+          certExpiresSoon: false,
+          pushProjectNames: false,
+          devices: [],
+          signedIn: [],
+          pairing: { url: 'https://desk.tailnet.ts.net:8443/#pair=test', qrSvg: '<svg></svg>', expiresInSeconds: 300 },
+          addresses: ['100.64.0.1'],
+          log: [],
+        });
+      case 'remote_publish_sessions':
+        return ok(null);
       default:
         this.state.unhandledCommands.push(cmd);
         return { ok: false, error: `Unhandled Tauri command in E2E harness: ${cmd}` };

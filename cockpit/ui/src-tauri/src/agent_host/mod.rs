@@ -861,6 +861,7 @@ mod log_and_canary_tests {
             model: None,
             adapter: protocol::AdapterKind::Claude,
             args: Vec::new(),
+            disable_remote_control: true,
         };
 
         // 1. Debug output never reveals the secret value.

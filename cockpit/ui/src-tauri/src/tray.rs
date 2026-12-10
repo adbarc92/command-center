@@ -57,6 +57,9 @@ pub struct TrayState {
     waiting: AtomicUsize,
     asking: Asking,
     told: Told,
+    /// Spec (Remote Control): notify the operator once the first time closing hides/minimises
+    /// only because Remote Control is on.
+    remote_keep_notified: AtomicBool,
 }
 
 /// The Quit item's label: it says what quitting will cost.
@@ -78,14 +81,30 @@ pub fn keep_label(live_sessions: usize) -> String {
 }
 
 /// The Quit item's label, as this app hosts its sessions. With the session daemon, the count is
-/// of its terminals: chats still end with the app.
+/// of its terminals: chats still end with the app. When Remote Control is on, say that Quit stops
+/// it too.
 fn quit_text(app: &AppHandle, live_sessions: usize) -> String {
-    match app
+    let remote = crate::remote::is_listening(app);
+    let base = match app
         .try_state::<Arc<Terminals>>()
         .filter(|terminals| terminals.keeps_sessions())
     {
         Some(terminals) => keep_label(terminals.live_count()),
         None => quit_label(live_sessions),
+    };
+    quit_label_with_remote(base, remote)
+}
+
+pub fn quit_label_with_remote(base: String, remote_on: bool) -> String {
+    if !remote_on {
+        return base;
+    }
+    if base == "Quit" {
+        "Quit (stops Remote Control)".to_owned()
+    } else if let Some(inner) = base.strip_suffix(')') {
+        format!("{inner}, stops Remote Control)")
+    } else {
+        format!("{base} (stops Remote Control)")
     }
 }
 
@@ -159,6 +178,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         _ => return,
     };
     let live = live_sessions(app);
+    let keep_for_remote = crate::remote::is_listening(app);
     let hide = || {
         let _ = window.hide();
         tell_page(app);
@@ -169,18 +189,54 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         })
     };
     let replacing = recovery::is_replacing(app);
-    match on_close(live, replacing, TRAY_IS_CERTAIN, hide, show_tray) {
+    match on_close(
+        live,
+        keep_for_remote,
+        replacing,
+        TRAY_IS_CERTAIN,
+        hide,
+        show_tray,
+    ) {
         OnClose::Close => {}
         OnClose::Exit => {
             api.prevent_close();
             app.exit(0);
         }
-        OnClose::Hide => api.prevent_close(),
+        OnClose::Hide => {
+            api.prevent_close();
+            if keep_for_remote && live == 0 {
+                notify_remote_keeps_running(app);
+            }
+        }
+        OnClose::Minimize => {
+            api.prevent_close();
+            let _ = window.minimize();
+            tell_page(app);
+            if keep_for_remote {
+                notify_remote_keeps_running(app);
+            }
+        }
         OnClose::Ask => {
             // Staying hidden could strand the window, and refusing could strand the operator.
             api.prevent_close();
             ask_to_quit(window, live);
         }
+    }
+}
+
+fn notify_remote_keeps_running(app: &AppHandle) {
+    if !app
+        .state::<TrayState>()
+        .remote_keep_notified
+        .swap(true, Ordering::SeqCst)
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title(APP_NAME)
+            .body("Vantage keeps running while Remote Control is on.")
+            .show();
     }
 }
 
@@ -193,6 +249,8 @@ enum OnClose {
     Exit,
     /// Keep the sessions running behind a tray icon, whose menu quits.
     Hide,
+    /// Remote Control is on and there is no reliable tray: minimise without asking.
+    Minimize,
     /// No tray icon to rely on, so nothing else quits either: ask.
     Ask,
 }
@@ -202,12 +260,13 @@ enum OnClose {
 /// library is installed. Where the answer is to ask, the window may have been hidden.
 fn on_close<E>(
     live: usize,
+    keep_for_remote: bool,
     replacing: bool,
     tray_is_certain: bool,
     hide: impl FnOnce(),
     show_tray: impl FnOnce() -> Result<(), E>,
 ) -> OnClose {
-    if live == 0 {
+    if live == 0 && !keep_for_remote {
         return if replacing {
             OnClose::Exit
         } else {
@@ -220,6 +279,8 @@ fn on_close<E>(
     };
     if may_hide(tray_shown, tray_is_certain) {
         OnClose::Hide
+    } else if keep_for_remote {
+        OnClose::Minimize
     } else {
         OnClose::Ask
     }
@@ -424,7 +485,7 @@ fn create_tray(app: &AppHandle, live: usize) -> tauri::Result<TrayIcon> {
     Ok(tray)
 }
 
-fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+pub(crate) fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(&recovery::main_window(app))
 }
 
@@ -576,18 +637,59 @@ mod tests {
         // Nothing to keep alive: the window closes and the app exits, and no icon is made.
         let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
         let no_hide = || panic!("the window must not be hidden");
-        assert_eq!(on_close(0, false, true, no_hide, no_tray), OnClose::Close);
-        assert_eq!(on_close(0, false, false, no_hide, no_tray), OnClose::Close);
+        assert_eq!(
+            on_close(0, false, false, true, no_hide, no_tray),
+            OnClose::Close
+        );
+        assert_eq!(
+            on_close(0, false, false, false, no_hide, no_tray),
+            OnClose::Close
+        );
         // The operator can always get back, and quit, from the icon's menu.
         assert_eq!(
-            on_close(2, false, true, || {}, || Ok::<(), ()>(())),
+            on_close(2, false, false, true, || {}, || Ok::<(), ()>(())),
             OnClose::Hide
         );
         // No icon: the close button is the only way to quit, so it offers to.
-        assert_eq!(on_close(2, false, true, || {}, || Err(())), OnClose::Ask);
+        assert_eq!(
+            on_close(2, false, false, true, || {}, || Err(())),
+            OnClose::Ask
+        );
         // Where an icon proves nothing none is made: on Linux, making one without an indicator
         // library panics, and takes every session with it.
-        assert_eq!(on_close(2, false, false, no_hide, no_tray), OnClose::Ask);
+        assert_eq!(
+            on_close(2, false, false, false, no_hide, no_tray),
+            OnClose::Ask
+        );
+    }
+
+    #[test]
+    fn closing_with_remote_control_on_hides_or_minimises_even_with_nothing_busy() {
+        let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
+        let no_hide = || panic!("the window must not be hidden");
+        // With tray: hides even when live == 0.
+        assert_eq!(
+            on_close(0, true, false, true, || {}, || Ok::<(), ()>(())),
+            OnClose::Hide
+        );
+        // Without tray (Linux) or when tray fails: minimises without asking.
+        assert_eq!(
+            on_close(0, true, false, false, no_hide, no_tray),
+            OnClose::Minimize
+        );
+        assert_eq!(
+            on_close(0, true, false, true, || {}, || Err(())),
+            OnClose::Minimize
+        );
+        assert_eq!(
+            quit_label_with_remote("Quit".into(), true),
+            "Quit (stops Remote Control)"
+        );
+        assert_eq!(
+            quit_label_with_remote("Quit (ends 2 live sessions)".into(), true),
+            "Quit (ends 2 live sessions, stops Remote Control)"
+        );
+        assert_eq!(quit_label_with_remote("Quit".into(), false), "Quit");
     }
 
     #[test]
@@ -595,12 +697,18 @@ mod tests {
         let no_tray = || -> Result<(), ()> { panic!("the tray must not be touched") };
         let no_hide = || panic!("the window must not be hidden");
         // The window that is to replace it would keep the app running.
-        assert_eq!(on_close(0, true, true, no_hide, no_tray), OnClose::Exit);
         assert_eq!(
-            on_close(2, true, true, || {}, || Ok::<(), ()>(())),
+            on_close(0, false, true, true, no_hide, no_tray),
+            OnClose::Exit
+        );
+        assert_eq!(
+            on_close(2, false, true, true, || {}, || Ok::<(), ()>(())),
             OnClose::Hide
         );
-        assert_eq!(on_close(2, true, true, || {}, || Err(())), OnClose::Ask);
+        assert_eq!(
+            on_close(2, false, true, true, || {}, || Err(())),
+            OnClose::Ask
+        );
     }
 
     #[test]
@@ -614,7 +722,7 @@ mod tests {
             Ok::<(), ()>(())
         };
         assert_eq!(
-            on_close(1, false, true, || hidden.set(true), show_tray),
+            on_close(1, false, false, true, || hidden.set(true), show_tray),
             OnClose::Hide
         );
         assert!(hidden.get());

@@ -292,7 +292,7 @@ impl Default for SessionIndex {
 }
 
 impl SessionIndex {
-    fn scan(&self, modified_since_ms: Option<i64>) -> Vec<SessionSummary> {
+    pub(crate) fn scan(&self, modified_since_ms: Option<i64>) -> Vec<SessionSummary> {
         let mut all: Vec<SessionSummary> = self
             .sources
             .iter()
@@ -304,7 +304,7 @@ impl SessionIndex {
 
     /// Finds the configured source by id, defaulting to Claude Code when omitted for backward
     /// compatibility with callers that do not pass `source`.
-    fn source_for(&self, source_id: Option<&str>) -> Result<&dyn SessionSource, String> {
+    pub(crate) fn source_for(&self, source_id: Option<&str>) -> Result<&dyn SessionSource, String> {
         let wanted = source_id.filter(|s| !s.is_empty()).unwrap_or(CLAUDE_CODE);
         self.sources
             .iter()

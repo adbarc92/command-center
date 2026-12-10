@@ -1,0 +1,10 @@
+{
+  "name": "Vantage Remote",
+  "short_name": "Vantage",
+  "description": "See which coding-agent sessions need you and answer them from your phone.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111317",
+  "theme_color": "#111317"
+}

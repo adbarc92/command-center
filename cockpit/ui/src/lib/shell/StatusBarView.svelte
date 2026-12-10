@@ -7,6 +7,7 @@
   import { tick } from 'svelte';
   import { byPointer } from '../sessions/guard';
   import NextReturn from '../sessions/NextReturn.svelte';
+  import { remoteDesk } from '../remote/state.svelte';
   import { workbench } from './workbench.svelte';
 
   const inSettings = $derived(workbench.view === 'settings');
@@ -52,6 +53,17 @@
   <div class="group" data-testid="status-left">
     {#if workbench.store}<NextReturn store={workbench.store} />{/if}
   </div>
+  {#if remoteDesk.signedIn.length > 0}
+    <button
+      type="button"
+      class="remote-pill"
+      data-testid="status-remote"
+      title="Remote Control — signed in from {remoteDesk.signedIn.join(', ')}"
+      onclick={(event) => workbench.show('settings', { pointer: byPointer(event) })}
+    >
+      Remote: {remoteDesk.signedIn.join(', ')}
+    </button>
+  {/if}
 </footer>
 
 <style>
@@ -78,5 +90,18 @@
     gap: 2px;
     min-width: 0;
     padding: 0 calc(var(--gutter) - var(--sp-2));
+  }
+  .remote-pill {
+    margin-left: auto;
+    margin-right: var(--sp-3);
+    padding: 2px var(--sp-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface-0);
+    color: var(--fg);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    white-space: nowrap;
   }
 </style>

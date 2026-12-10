@@ -21,6 +21,8 @@ export type OpenCommand = {
   adapter?: AdapterKind;
   /** Arguments for adapters that spawn a CLI directly (e.g. `['acp', '--stdio']`). */
   args?: string[];
+  /** Keyed chats never enable Claude's own Remote Control (spec R + Probe 2). */
+  disableRemoteControl?: boolean;
 };
 
 /**
