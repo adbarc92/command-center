@@ -324,7 +324,9 @@ jobs:
   # ---------------------------------------------------------------------------
   e2e-ui:
     name: playwright e2e (cockpit/ui)
-    runs-on: ubuntu-latest
+    # Pinned to ubuntu-24.04 because Playwright's `--with-deps` requests font packages
+    # (`xfonts-cyrillic`, `fonts-freefont-ttf`) removed from Ubuntu 26.04 during the `ubuntu-latest` rollout.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
