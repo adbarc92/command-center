@@ -35,6 +35,9 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 mod agent_host;
 mod agents;
 mod antigravity;
+// The benchmark runner (O8b): a fixed prompt set run against one profile, only after the operator
+// confirms in a native dialog. Its results are read by the metrics view.
+mod benchmark;
 mod changes;
 mod config;
 // Opening a file named in a terminal or a conversation in the operator's editor.
@@ -252,6 +255,12 @@ pub fn run() {
             // FENCED WORKER LANES (O15a).
             workers::worker_quota,
             workers::worker_dispatch,
+            // BENCHMARK RUNNER (O8b): nothing starts without the operator's native confirmation.
+            benchmark::benchmark_plan,
+            benchmark::benchmark_confirm,
+            benchmark::benchmark_start,
+            benchmark::benchmark_stop,
+            benchmark::benchmark_runs,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -282,6 +291,10 @@ pub fn run() {
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.
             app.manage(agent_host::commands::manage(app.handle()));
+
+            // BENCHMARK RUNNER: after the chats and the providers, which it uses. It starts
+            // nothing either.
+            app.manage(benchmark::manage(app.handle()));
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(

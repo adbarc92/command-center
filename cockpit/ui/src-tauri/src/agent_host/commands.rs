@@ -498,12 +498,19 @@ pub async fn chat_attach(
     chats.attach(&channel_id)
 }
 
-/// `chats_list -> {channelId, sessionId, status, profileId}[]`
+/// `chats_list -> {channelId, sessionId, status, profileId}[]`. A benchmark's agent is not a chat
+/// tab's, so a reloaded page is not given it to take back.
 #[tauri::command]
 pub async fn chats_list(
     chats: tauri::State<'_, Arc<Channels>>,
 ) -> Result<Vec<ChatListing>, String> {
-    Ok(chats.list())
+    Ok(tabs_chats(chats.list()))
+}
+
+/// The chats that belong to chat tabs.
+pub fn tabs_chats(mut chats: Vec<ChatListing>) -> Vec<ChatListing> {
+    chats.retain(|chat| !crate::benchmark::is_benchmark_channel(&chat.channel_id));
+    chats
 }
 
 #[cfg(test)]
