@@ -1,0 +1,1458 @@
+//! Fenced worker lanes (O15a): an untrusted implementation worker run through `claude-worker`, and
+//! the subscription quota probe that paces dispatch.
+//!
+//! The worker is untrusted. Its own prose (`untrusted_worker_output`) and its own `verdict` are
+//! never what decides the outcome: [`evaluate_report`] recomputes the verdict mechanically from the
+//! freeze check, the scope check, the independent checks and the process's exit code, and fails
+//! closed whenever any of them disagree with a pass.
+//!
+//! `claude-worker` is a Node script. It is started through Node directly on every platform where
+//! that can be arranged (a `.mjs`/`.cjs`/`.js` path, or a Windows `.cmd` shim that only forwards to
+//! one), so no `cmd.exe` stands between this process and the worker, and no console window flashes.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::reach;
+
+/// The model a worker runs when the request names none.
+pub const DEFAULT_WORKER_MODEL: &str = "claude-opus-5-5";
+/// The report format `claude-worker run` prints on stdout.
+pub const REPORT_SCHEMA: &str = "claude-worker.report.v1";
+/// Names the `claude-worker` to run, instead of the one on `PATH`.
+pub const WORKER_ENV: &str = "VANTAGE_CLAUDE_WORKER";
+
+/// `claude-worker`'s exit codes.
+pub const EXIT_PASS: i32 = 0;
+pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_TAMPERED: i32 = 2;
+pub const EXIT_SCOPE_VIOLATION: i32 = 3;
+pub const EXIT_COULD_NOT_RUN: i32 = 75;
+pub const EXIT_TIMEOUT: i32 = 124;
+
+const WORKER_NAME: &str = "claude-worker";
+/// A report larger than this is not one: it is not parsed, and the run fails closed.
+const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+/// How much of the end of stderr is kept for the operator.
+const TAIL_BYTES: usize = 4 * 1024;
+/// A `.cmd` shim larger than this is not a shim.
+const SHIM_MAX_BYTES: u64 = 64 * 1024;
+/// The quota probe is one small request.
+const QUOTA_DEADLINE: Duration = Duration::from_secs(90);
+/// The worker enforces its own `--timeout`; it is killed from here only this long after that.
+const WATCHDOG_GRACE: Duration = Duration::from_secs(120);
+/// The longest a worker may run, whatever its timeout.
+const WATCHDOG_CEILING: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long the output pipes are waited on once the worker has exited.
+const PIPE_GRACE: Duration = Duration::from_secs(5);
+
+// ---------------------------------------------------------------------------------------------
+// Wire types. camelCase for Tauri IPC; snake_case accepted too, as `claude-worker` prints it.
+// ---------------------------------------------------------------------------------------------
+
+/// What a worker may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkerMode {
+    /// File edits only, no shell.
+    Restricted,
+    /// A shell, inside the worker's sandbox.
+    SandboxShell,
+    /// Reads only.
+    Audit,
+}
+
+impl WorkerMode {
+    /// As `claude-worker --mode` spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkerMode::Restricted => "restricted",
+            WorkerMode::SandboxShell => "sandbox-shell",
+            WorkerMode::Audit => "audit",
+        }
+    }
+}
+
+/// How a worker run ended, as decided by [`evaluate_report`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkerVerdict {
+    Pass,
+    ChecksFailed,
+    WorkerError,
+    Tampered,
+    ScopeViolation,
+    CouldNotRun,
+    Timeout,
+}
+
+/// What the quota probe advises.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuotaPacing {
+    /// Plenty left: dispatch freely.
+    Burn,
+    /// Getting close: dispatch sparingly.
+    Pace,
+    /// Dispatch nothing.
+    Stop,
+    /// The probe could not tell.
+    #[default]
+    Unknown,
+}
+
+/// `worker_dispatch { req }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerDispatchRequest {
+    /// The worktree the worker runs in.
+    pub cwd: String,
+    /// The work-graph node the worker is implementing.
+    #[serde(default, alias = "node_id")]
+    pub node_id: String,
+    pub prompt: String,
+    pub mode: WorkerMode,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default, alias = "timeout_sec")]
+    pub timeout_sec: Option<u64>,
+    /// Paths the worker must leave exactly as they are.
+    #[serde(default)]
+    pub freeze: Vec<String>,
+    /// The only paths the worker may change.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Commands run independently after the worker, which decide whether it passed.
+    #[serde(default)]
+    pub checks: Vec<String>,
+    /// Where `claude-worker` also writes its report.
+    #[serde(default, alias = "report_path")]
+    pub report_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreezeViolation {
+    pub path: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreezeSummary {
+    pub ok: bool,
+    #[serde(
+        default,
+        alias = "frozen_file_count",
+        deserialize_with = "null_default"
+    )]
+    pub frozen_file_count: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub violations: Vec<FreezeViolation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeSummary {
+    pub ok: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub disallowed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckResult {
+    #[serde(default, deserialize_with = "null_default")]
+    pub command: String,
+    /// A check with no exit code (killed, never started) counts as failed.
+    #[serde(alias = "exit_code", deserialize_with = "null_as_failure")]
+    pub exit_code: i32,
+    #[serde(default, alias = "timed_out", deserialize_with = "null_default")]
+    pub timed_out: bool,
+    #[serde(default, alias = "duration_ms", deserialize_with = "null_default")]
+    pub duration_ms: u64,
+    #[serde(default, alias = "stdout_tail", deserialize_with = "null_default")]
+    pub stdout_tail: String,
+    #[serde(default, alias = "stderr_tail", deserialize_with = "null_default")]
+    pub stderr_tail: String,
+}
+
+/// `claude-worker.report.v1`. The verdict and exit code are always [`evaluate_report`]'s.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerReport {
+    pub schema: String,
+    pub verdict: WorkerVerdict,
+    #[serde(default, alias = "exit_code", deserialize_with = "null_default")]
+    pub exit_code: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub mode: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub cwd: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub model: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub effort: String,
+    #[serde(default, alias = "wall_s", deserialize_with = "null_default")]
+    pub wall_s: f64,
+    #[serde(default, alias = "timed_out", deserialize_with = "null_default")]
+    pub timed_out: bool,
+    #[serde(default, alias = "changed_files", deserialize_with = "null_default")]
+    pub changed_files: Vec<String>,
+    #[serde(default, alias = "head_moved", deserialize_with = "null_default")]
+    pub head_moved: bool,
+    /// Required: a report without a freeze check is not a report.
+    pub freeze: FreezeSummary,
+    /// Required: a report without a scope check is not a report.
+    pub scope: ScopeSummary,
+    #[serde(default, deserialize_with = "null_default")]
+    pub checks: Vec<CheckResult>,
+    #[serde(default)]
+    pub usage: Option<serde_json::Value>,
+    /// The worker's own account of its work. Shown, never believed.
+    #[serde(
+        default,
+        alias = "untrusted_worker_output",
+        deserialize_with = "null_default"
+    )]
+    pub untrusted_worker_output: String,
+    #[serde(default, alias = "stderr_tail", deserialize_with = "null_default")]
+    pub stderr_tail: String,
+}
+
+/// One rate-limit window of the subscription.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuotaWindow {
+    /// 0 to 1.
+    pub utilization: Option<f64>,
+    /// Unix seconds.
+    #[serde(alias = "resets_at")]
+    pub resets_at: Option<f64>,
+    pub status: Option<String>,
+}
+
+/// `claude-worker quota`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuotaStatus {
+    pub ok: bool,
+    #[serde(alias = "five_hour")]
+    pub five_hour: Option<QuotaWindow>,
+    #[serde(alias = "seven_day")]
+    pub seven_day: Option<QuotaWindow>,
+    #[serde(alias = "max_utilization")]
+    pub max_utilization: Option<f64>,
+    pub rejected: bool,
+    pub pacing: QuotaPacing,
+    #[serde(alias = "exit_code")]
+    pub exit_code: i32,
+    #[serde(alias = "wall_s")]
+    pub wall_s: f64,
+    #[serde(alias = "stderr_tail")]
+    pub stderr_tail: String,
+}
+
+/// A `null` reads as the field's default.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// A `null` exit code is a failure, never a success.
+fn null_as_failure<'de, D>(d: D) -> Result<i32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<i32>::deserialize(d)?.unwrap_or(-1))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The verdict.
+// ---------------------------------------------------------------------------------------------
+
+/// Decides the verdict from the evidence, never from what the worker says of itself.
+///
+/// In order: a frozen file touched (or exit 2) is `TAMPERED`; a change outside the allowed paths
+/// (or exit 3) is `SCOPE_VIOLATION`; a timeout (or exit 124) is `TIMEOUT`; a run that could not
+/// start (exit 75) is `COULD_NOT_RUN`; any failed or timed-out check is `CHECKS_FAILED`; any other
+/// nonzero exit, or a report that does not itself claim a pass, is `WORKER_ERROR` (or
+/// `CHECKS_FAILED` if it said so). Only what survives all of that is `PASS`.
+pub fn evaluate_report(mut report: WorkerReport, process_exit_code: i32) -> WorkerReport {
+    let claimed = report.verdict;
+    let (verdict, exit_code) = if !report.freeze.ok
+        || !report.freeze.violations.is_empty()
+        || process_exit_code == EXIT_TAMPERED
+    {
+        (WorkerVerdict::Tampered, EXIT_TAMPERED)
+    } else if !report.scope.ok
+        || !report.scope.disallowed.is_empty()
+        || process_exit_code == EXIT_SCOPE_VIOLATION
+    {
+        (WorkerVerdict::ScopeViolation, EXIT_SCOPE_VIOLATION)
+    } else if report.timed_out || process_exit_code == EXIT_TIMEOUT {
+        (WorkerVerdict::Timeout, EXIT_TIMEOUT)
+    } else if process_exit_code == EXIT_COULD_NOT_RUN || claimed == WorkerVerdict::CouldNotRun {
+        (WorkerVerdict::CouldNotRun, EXIT_COULD_NOT_RUN)
+    } else if report.checks.iter().any(check_failed) {
+        (WorkerVerdict::ChecksFailed, EXIT_FAILED)
+    } else if process_exit_code != EXIT_PASS || claimed != WorkerVerdict::Pass {
+        // A failure the worker reported is never upgraded to a pass.
+        if claimed == WorkerVerdict::ChecksFailed {
+            (WorkerVerdict::ChecksFailed, EXIT_FAILED)
+        } else {
+            (WorkerVerdict::WorkerError, EXIT_FAILED)
+        }
+    } else {
+        (WorkerVerdict::Pass, EXIT_PASS)
+    };
+    report.verdict = verdict;
+    report.exit_code = exit_code;
+    if verdict == WorkerVerdict::Timeout {
+        report.timed_out = true;
+    }
+    report
+}
+
+/// A check fails by its exit code or by running out of time.
+fn check_failed(check: &CheckResult) -> bool {
+    check.exit_code != 0 || check.timed_out
+}
+
+/// The verdict for a run whose report could not be read: its exit code is all there is.
+fn verdict_without_report(process_exit_code: i32) -> (WorkerVerdict, i32) {
+    match process_exit_code {
+        EXIT_TAMPERED => (WorkerVerdict::Tampered, EXIT_TAMPERED),
+        EXIT_SCOPE_VIOLATION => (WorkerVerdict::ScopeViolation, EXIT_SCOPE_VIOLATION),
+        EXIT_COULD_NOT_RUN => (WorkerVerdict::CouldNotRun, EXIT_COULD_NOT_RUN),
+        EXIT_TIMEOUT => (WorkerVerdict::Timeout, EXIT_TIMEOUT),
+        // Exit 0 without a readable report is not a pass.
+        _ => (WorkerVerdict::WorkerError, EXIT_FAILED),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running `claude-worker`.
+// ---------------------------------------------------------------------------------------------
+
+/// Runs `claude-worker quota`. A rejected probe, or exit 75, always advises `stop`.
+pub fn run_worker_quota(
+    pace_at: Option<f64>,
+    stop_at: Option<f64>,
+    worker_cmd_override: Option<&str>,
+) -> Result<QuotaStatus, String> {
+    for (flag, value) in [("--pace-at", pace_at), ("--stop-at", stop_at)] {
+        if let Some(v) = value {
+            if !v.is_finite() || v.is_sign_negative() || v > 1.0 {
+                return Err(format!("{flag} must be a number between 0 and 1, not {v}"));
+            }
+        }
+    }
+    let invocation = resolve_worker(worker_cmd_override)?;
+    let mut command = invocation.command();
+    command.arg("quota");
+    if let Some(v) = pace_at {
+        command.arg("--pace-at").arg(v.to_string());
+    }
+    if let Some(v) = stop_at {
+        command.arg("--stop-at").arg(v.to_string());
+    }
+    let captured = run_captured(command, QUOTA_DEADLINE)?;
+    quota_from(captured, stop_at)
+}
+
+fn quota_from(captured: Captured, stop_at: Option<f64>) -> Result<QuotaStatus, String> {
+    let stderr_tail = tail_text(&captured.stderr, TAIL_BYTES);
+    let parsed: Option<QuotaStatus> = if captured.stdout_cut {
+        None
+    } else {
+        serde_json::from_slice(json_body(&captured.stdout)).ok()
+    };
+    let mut status = match parsed {
+        Some(status) => status,
+        None if captured.code == EXIT_COULD_NOT_RUN => QuotaStatus {
+            pacing: QuotaPacing::Stop,
+            ..QuotaStatus::default()
+        },
+        None if captured.killed => {
+            return Err(format!(
+                "the quota probe did not finish within {} s",
+                QUOTA_DEADLINE.as_secs()
+            ));
+        }
+        None => {
+            return Err(format!(
+                "the quota probe's output could not be read (exit {}): {stderr_tail}",
+                captured.code
+            ));
+        }
+    };
+    status.exit_code = captured.code;
+    if status.stderr_tail.is_empty() {
+        status.stderr_tail = stderr_tail;
+    }
+    if status.wall_s <= 0.0 {
+        status.wall_s = captured.elapsed.as_secs_f64();
+    }
+    if captured.code != EXIT_PASS && captured.code != EXIT_COULD_NOT_RUN {
+        status.ok = false;
+    }
+    // Pacing only ever tightens here.
+    if status.rejected || status.exit_code == EXIT_COULD_NOT_RUN {
+        status.pacing = QuotaPacing::Stop;
+    }
+    if let (Some(used), Some(stop)) = (status.max_utilization, stop_at) {
+        if used >= stop {
+            status.pacing = QuotaPacing::Stop;
+        }
+    }
+    // A probe that failed cannot advise spending.
+    if !status.ok && status.pacing != QuotaPacing::Stop {
+        status.pacing = QuotaPacing::Unknown;
+    }
+    Ok(status)
+}
+
+/// Runs `claude-worker run` for `req` and returns its report, with the verdict decided here.
+pub fn run_worker_dispatch(
+    req: WorkerDispatchRequest,
+    worker_cmd_override: Option<&str>,
+) -> Result<WorkerReport, String> {
+    let cwd = checked_cwd(&req.cwd)?;
+    if req.prompt.trim().is_empty() {
+        return Err("the worker prompt is empty".into());
+    }
+    let model = worker_model(&req);
+    validate_arg_value("--model", &model)?;
+    if let Some(effort) = worker_effort(&req) {
+        validate_arg_value("--effort", &effort)?;
+    }
+    for (flag, entries) in [
+        ("--freeze", &req.freeze),
+        ("--allow", &req.allow),
+        ("--check", &req.checks),
+    ] {
+        for entry in entries {
+            validate_arg_value(flag, entry)?;
+        }
+    }
+    if let Some(report) = &req.report_path {
+        validate_arg_value("--report", report)?;
+        let report_abs = cwd.join(report.trim());
+        if reach::walk(&report_abs, None, &reach::link_at, &reach::is_network_drive).is_err() {
+            return Err("the report path leads to another computer".into());
+        }
+    }
+
+    let invocation = resolve_worker(worker_cmd_override)?;
+    let prompt = PromptFile::create(&req.node_id, &req.prompt)?;
+    let mut command = invocation.command();
+    command
+        .args(dispatch_args(&req, &cwd, &prompt.path))
+        .current_dir(&cwd);
+    let deadline = req
+        .timeout_sec
+        .map(|s| Duration::from_secs(s).saturating_add(WATCHDOG_GRACE))
+        .unwrap_or(WATCHDOG_CEILING)
+        .min(WATCHDOG_CEILING);
+    let captured = run_captured(command, deadline)?;
+    drop(prompt);
+    Ok(report_from(&req, &cwd, captured))
+}
+
+fn worker_model(req: &WorkerDispatchRequest) -> String {
+    req.model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(DEFAULT_WORKER_MODEL)
+        .to_owned()
+}
+
+fn worker_effort(req: &WorkerDispatchRequest) -> Option<String> {
+    req.effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+}
+
+fn dispatch_args(req: &WorkerDispatchRequest, cwd: &Path, prompt_file: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "run".into(),
+        "--cwd".into(),
+        cwd.into(),
+        "--mode".into(),
+        req.mode.as_str().into(),
+        "--model".into(),
+        worker_model(req).into(),
+    ];
+    let mut pair = |flag: &str, value: OsString| {
+        args.push(flag.into());
+        args.push(value);
+    };
+    if let Some(effort) = worker_effort(req) {
+        pair("--effort", effort.into());
+    }
+    if let Some(timeout) = req.timeout_sec {
+        pair("--timeout", timeout.to_string().into());
+    }
+    pair("--prompt-file", prompt_file.into());
+    for (flag, entries) in [
+        ("--freeze", &req.freeze),
+        ("--allow", &req.allow),
+        ("--check", &req.checks),
+    ] {
+        for entry in entries {
+            pair(flag, entry.trim().into());
+        }
+    }
+    if let Some(report) = &req.report_path {
+        pair("--report", report.trim().into());
+    }
+    args
+}
+
+fn validate_arg_value(flag: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("a {flag} entry is empty"));
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("{flag} value must not start with '-': {trimmed}"));
+    }
+    if trimmed.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err(format!(
+            "{flag} value contains a forbidden control character"
+        ));
+    }
+    Ok(())
+}
+
+/// The worktree, if it is an absolute path to a folder that stays on this computer.
+fn checked_cwd(raw: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err("the worker folder is empty".into());
+    }
+    let cwd = PathBuf::from(raw);
+    if !cwd.is_absolute() {
+        return Err(format!("the worker folder is not an absolute path: {raw}"));
+    }
+    // Before anything reads it: pass `home = None` so UNC/network roots on `cwd` itself are rejected.
+    if reach::walk(&cwd, None, &reach::link_at, &reach::is_network_drive).is_err() {
+        return Err(format!(
+            "the worker folder leads to another computer: {raw}"
+        ));
+    }
+    match fs::metadata(&cwd) {
+        Ok(meta) if meta.is_dir() => Ok(cwd),
+        Ok(_) => Err(format!("the worker folder is not a folder: {raw}")),
+        Err(e) => Err(format!("the worker folder cannot be read: {raw}: {e}")),
+    }
+}
+
+fn parse_report(stdout: &[u8]) -> Option<WorkerReport> {
+    let report: WorkerReport = serde_json::from_slice(json_body(stdout)).ok()?;
+    (report.schema == REPORT_SCHEMA).then_some(report)
+}
+
+fn report_from(req: &WorkerDispatchRequest, cwd: &Path, captured: Captured) -> WorkerReport {
+    let stderr_tail = tail_text(&captured.stderr, TAIL_BYTES);
+    let parsed = if captured.stdout_cut {
+        None
+    } else {
+        parse_report(&captured.stdout)
+    };
+    match parsed {
+        Some(mut report) => {
+            if captured.killed {
+                report.timed_out = true;
+            }
+            if report.stderr_tail.is_empty() {
+                report.stderr_tail = stderr_tail;
+            }
+            evaluate_report(report, captured.code)
+        }
+        None => {
+            let (verdict, exit_code) = verdict_without_report(captured.code);
+            WorkerReport {
+                schema: REPORT_SCHEMA.to_owned(),
+                verdict,
+                exit_code,
+                mode: req.mode.as_str().to_owned(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                model: worker_model(req),
+                effort: worker_effort(req).unwrap_or_default(),
+                wall_s: captured.elapsed.as_secs_f64(),
+                timed_out: verdict == WorkerVerdict::Timeout,
+                changed_files: Vec::new(),
+                head_moved: false,
+                freeze: FreezeSummary {
+                    ok: verdict != WorkerVerdict::Tampered,
+                    frozen_file_count: 0,
+                    violations: Vec::new(),
+                },
+                scope: ScopeSummary {
+                    ok: verdict != WorkerVerdict::ScopeViolation,
+                    disallowed: Vec::new(),
+                },
+                checks: Vec::new(),
+                usage: None,
+                untrusted_worker_output: String::new(),
+                stderr_tail,
+            }
+        }
+    }
+}
+
+/// The prompt, in a file of its own that is removed when this is dropped, however the run ends.
+struct PromptFile {
+    path: PathBuf,
+}
+
+impl PromptFile {
+    fn create(node_id: &str, prompt: &str) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tag: String = node_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        let tag = if tag.is_empty() { "node".into() } else { tag };
+        let path = std::env::temp_dir().join(format!(
+            "vantage-worker-prompt-{tag}-{}-{nanos}-{n}.md",
+            std::process::id()
+        ));
+        let mut options = fs::OpenOptions::new();
+        // Never one that is already there.
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|e| format!("the prompt file could not be created: {e}"))?;
+        // Ours from here on, so removed on every way out.
+        let guard = PromptFile { path };
+        let written = file.write_all(prompt.as_bytes());
+        let written = written.and_then(|()| file.flush());
+        drop(file);
+        written.map_err(|e| format!("the prompt file could not be written: {e}"))?;
+        Ok(guard)
+    }
+}
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Finding `claude-worker`.
+// ---------------------------------------------------------------------------------------------
+
+/// A program and the arguments that come before the subcommand's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Invocation {
+    program: PathBuf,
+    lead: Vec<PathBuf>,
+}
+
+impl Invocation {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command.args(&self.lead);
+        command
+    }
+}
+
+/// `worker_cmd_override`, else `VANTAGE_CLAUDE_WORKER`, else `claude-worker` on `PATH`, else in
+/// `~/.local/bin`.
+fn resolve_worker(worker_cmd_override: Option<&str>) -> Result<Invocation, String> {
+    let named = worker_cmd_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var(WORKER_ENV)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+    let found = match named {
+        Some(name) => {
+            locate_named(&name).ok_or_else(|| format!("{WORKER_NAME} was not found at {name}"))?
+        }
+        None => search_path(WORKER_NAME)
+            .or_else(in_local_bin)
+            .ok_or_else(|| {
+                format!(
+                    "{WORKER_NAME} was not found on PATH or in ~/.local/bin; install it, or set \
+                     {WORKER_ENV} to it"
+                )
+            })?,
+    };
+    invocation_for(found)
+}
+
+/// A path is taken as written; a bare name is looked for on `PATH`.
+fn locate_named(name: &str) -> Option<PathBuf> {
+    let path = Path::new(name);
+    let path_like = path.is_absolute() || name.contains('/') || name.contains('\\');
+    if !path_like {
+        return search_path(name);
+    }
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    if (!cfg!(windows) || path.extension().is_some()) && path.is_file() {
+        return Some(path);
+    }
+    // On Windows, `...\claude-worker` with its extension left off.
+    search_path(&path.to_string_lossy())
+}
+
+/// `name` on the app's own `PATH`, found as the terminal path finds programs.
+fn search_path(name: &str) -> Option<PathBuf> {
+    use crate::pty::resolve::{find_program, is_launchable, SearchEnv};
+    let var = |name: &str| std::env::var(name).ok();
+    let (path, pathext) = (var("PATH"), var("PATHEXT"));
+    let home = home_dir();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    find_program(
+        name,
+        &SearchEnv {
+            windows: cfg!(windows),
+            path: path.as_deref(),
+            pathext: pathext.as_deref(),
+            home: home.as_deref(),
+            system_dir: None,
+            cwd: &cwd,
+            is_file: &is_launchable,
+        },
+    )
+}
+
+fn home_dir() -> Option<String> {
+    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .ok()
+        .filter(|h| !h.is_empty())
+}
+
+/// Where `claude-worker` installs itself when `PATH` does not have it.
+fn in_local_bin() -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        "claude-worker.cmd"
+    } else {
+        WORKER_NAME
+    };
+    let path = PathBuf::from(home_dir()?)
+        .join(".local")
+        .join("bin")
+        .join(file);
+    path.is_file().then_some(path)
+}
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn is_node_script(path: &Path) -> bool {
+    has_extension(path, &["mjs", "cjs", "js"])
+}
+
+fn is_batch(path: &Path) -> bool {
+    has_extension(path, &["cmd", "bat"])
+}
+
+fn invocation_for(found: PathBuf) -> Result<Invocation, String> {
+    if is_node_script(&found) {
+        return Ok(through_node(found));
+    }
+    if cfg!(windows) && is_batch(&found) {
+        // Never through `cmd.exe`: the check commands are passed as arguments, and a batch file
+        // reads its arguments as more commands.
+        return unwrap_cmd_shim(&found).map(through_node).ok_or_else(|| {
+            format!(
+                "{} is a batch file that does not just start a Node script; set {WORKER_ENV} \
+                 to the {WORKER_NAME} script itself",
+                found.display()
+            )
+        });
+    }
+    Ok(Invocation {
+        program: found,
+        lead: Vec::new(),
+    })
+}
+
+fn through_node(script: PathBuf) -> Invocation {
+    let node = crate::agent_host::find_node();
+    Invocation {
+        program: node.unwrap_or_else(|| PathBuf::from("node")),
+        lead: vec![script],
+    }
+}
+
+/// The Node script a `.cmd` shim starts, as in `@node "%~dp0claude-worker.mjs" %*` or npm's
+/// `"%_prog%" "%dp0%\node_modules\...\cli.js" %*`. None unless the script is there.
+fn unwrap_cmd_shim(shim: &Path) -> Option<PathBuf> {
+    let meta = fs::metadata(shim).ok()?;
+    if !meta.is_file() || meta.len() > SHIM_MAX_BYTES {
+        return None;
+    }
+    let text = fs::read_to_string(shim).ok()?;
+    let dir = shim.parent()?;
+    let mut dir_prefix = dir.to_string_lossy().into_owned();
+    if !dir_prefix.ends_with(['\\', '/']) {
+        dir_prefix.push(std::path::MAIN_SEPARATOR);
+    }
+    for line in text.lines() {
+        let line = line.trim();
+        let lower = line.to_ascii_lowercase();
+        if line.starts_with("::")
+            || lower == "rem"
+            || lower.starts_with("rem ")
+            || lower.starts_with("rem\t")
+        {
+            continue;
+        }
+        if !line.contains("%*") {
+            continue;
+        }
+        let tokens = batch_tokens(line);
+        let Some(at) = tokens.iter().position(|t| is_node_script(Path::new(t))) else {
+            continue;
+        };
+        let runs_node = tokens[..at].iter().any(|t| {
+            let t = t.trim_start_matches('@').to_ascii_lowercase();
+            let base = t.rsplit(['\\', '/']).next().unwrap_or("");
+            base == "node" || base == "node.exe" || t == "%_prog%"
+        });
+        if !runs_node {
+            continue;
+        }
+        let script = replace_ascii_ci(&tokens[at], "%~dp0", &dir_prefix);
+        let script = replace_ascii_ci(&script, "%dp0%", &dir_prefix);
+        if script.contains('%') {
+            continue;
+        }
+        let script = PathBuf::from(script);
+        let script = if script.is_absolute() {
+            script
+        } else {
+            dir.join(script)
+        };
+        if script.is_file() {
+            return Some(script);
+        }
+    }
+    None
+}
+
+/// A batch line split on whitespace outside double quotes, the quotes dropped.
+fn batch_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in line.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// `hay` with every `needle`, in any ASCII case, replaced by `with`.
+fn replace_ascii_ci(hay: &str, needle: &str, with: &str) -> String {
+    let lower = hay.to_ascii_lowercase();
+    let needle = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(hay.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(&needle) {
+        out.push_str(&hay[at..at + found]);
+        out.push_str(with);
+        at += found + needle.len();
+    }
+    out.push_str(&hay[at..]);
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running a process to the end, or to its deadline.
+// ---------------------------------------------------------------------------------------------
+
+struct Captured {
+    /// The exit code; 124 when killed at the deadline, -1 when there was none.
+    code: i32,
+    stdout: Vec<u8>,
+    /// Stdout was larger than `MAX_STDOUT_BYTES`.
+    stdout_cut: bool,
+    /// The end of stderr.
+    stderr: Vec<u8>,
+    killed: bool,
+    elapsed: Duration,
+}
+
+fn no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// Do not flash a console window for the worker.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+fn run_captured(mut command: Command, deadline: Duration) -> Result<Captured, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_window(&mut command);
+    let started = Instant::now();
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("{WORKER_NAME} could not be started: {e}"))?;
+
+    let (out_tx, out_rx) = mpsc::channel();
+    let stdout = child.stdout.take();
+    std::thread::spawn(move || {
+        let read = stdout
+            .map(|s| drain(s, MAX_STDOUT_BYTES, false))
+            .unwrap_or_default();
+        let _ = out_tx.send(read);
+    });
+    let (err_tx, err_rx) = mpsc::channel();
+    let stderr = child.stderr.take();
+    std::thread::spawn(move || {
+        let read = stderr
+            .map(|s| drain(s, TAIL_BYTES, true))
+            .unwrap_or_default();
+        let _ = err_tx.send(read);
+    });
+
+    let mut killed = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                killed = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+    };
+    let elapsed = started.elapsed();
+    let code = if killed {
+        EXIT_TIMEOUT
+    } else {
+        status.and_then(|s| s.code()).unwrap_or(-1)
+    };
+    // Something the worker started may still hold a pipe open; it is not waited for long.
+    let (stdout, stdout_cut) = out_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    let (stderr, _) = err_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    Ok(Captured {
+        code,
+        stdout,
+        stdout_cut,
+        stderr,
+        killed,
+        elapsed,
+    })
+}
+
+/// Reads `from` to its end. Keeps its first `limit` bytes, or with `keep_tail` its last; says
+/// whether any were dropped.
+fn drain(mut from: impl Read, limit: usize, keep_tail: bool) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut cut = false;
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if keep_tail {
+            out.extend_from_slice(&buf[..n]);
+            if out.len() > limit.saturating_mul(2) {
+                out.drain(..out.len() - limit);
+                cut = true;
+            }
+        } else {
+            let room = limit.saturating_sub(out.len());
+            if n > room {
+                cut = true;
+            }
+            out.extend_from_slice(&buf[..n.min(room)]);
+        }
+    }
+    if keep_tail && out.len() > limit {
+        out.drain(..out.len() - limit);
+        cut = true;
+    }
+    (out, cut)
+}
+
+/// The JSON in a process's stdout: without surrounding whitespace or a byte order mark.
+fn json_body(stdout: &[u8]) -> &[u8] {
+    let s = stdout.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(stdout);
+    let start = s
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(s.len());
+    let end = s
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(start, |i| i + 1);
+    &s[start..end]
+}
+
+/// The last `max` bytes, as text.
+fn tail_text(bytes: &[u8], max: usize) -> String {
+    let start = bytes.len().saturating_sub(max);
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    text.trim_end().to_owned()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tauri commands.
+// ---------------------------------------------------------------------------------------------
+
+/// `worker_quota { paceAt?, stopAt? } -> QuotaStatus`.
+#[tauri::command]
+pub async fn worker_quota(
+    pace_at: Option<f64>,
+    stop_at: Option<f64>,
+) -> Result<QuotaStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || run_worker_quota(pace_at, stop_at, None))
+        .await
+        .map_err(|e| format!("the quota probe failed: {e}"))?
+}
+
+/// `worker_dispatch { req } -> WorkerReport`.
+#[tauri::command]
+pub async fn worker_dispatch(req: WorkerDispatchRequest) -> Result<WorkerReport, String> {
+    tauri::async_runtime::spawn_blocking(move || run_worker_dispatch(req, None))
+        .await
+        .map_err(|e| format!("the worker dispatch failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "vantage-workers-unit-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn clean_report() -> WorkerReport {
+        WorkerReport {
+            schema: REPORT_SCHEMA.to_owned(),
+            verdict: WorkerVerdict::Pass,
+            exit_code: 0,
+            mode: "restricted".to_owned(),
+            cwd: String::new(),
+            model: DEFAULT_WORKER_MODEL.to_owned(),
+            effort: String::new(),
+            wall_s: 1.0,
+            timed_out: false,
+            changed_files: Vec::new(),
+            head_moved: false,
+            freeze: FreezeSummary {
+                ok: true,
+                frozen_file_count: 1,
+                violations: Vec::new(),
+            },
+            scope: ScopeSummary {
+                ok: true,
+                disallowed: Vec::new(),
+            },
+            checks: Vec::new(),
+            usage: None,
+            untrusted_worker_output: String::new(),
+            stderr_tail: String::new(),
+        }
+    }
+
+    fn verdict(report: WorkerReport, code: i32) -> (WorkerVerdict, i32) {
+        let r = evaluate_report(report, code);
+        (r.verdict, r.exit_code)
+    }
+
+    #[test]
+    fn a_clean_report_and_a_clean_exit_pass() {
+        assert_eq!(verdict(clean_report(), 0), (WorkerVerdict::Pass, 0));
+    }
+
+    #[test]
+    fn the_exit_code_alone_fails_a_clean_looking_report() {
+        assert_eq!(verdict(clean_report(), 2), (WorkerVerdict::Tampered, 2));
+        assert_eq!(
+            verdict(clean_report(), 3),
+            (WorkerVerdict::ScopeViolation, 3)
+        );
+        assert_eq!(verdict(clean_report(), 124), (WorkerVerdict::Timeout, 124));
+        assert_eq!(
+            verdict(clean_report(), 75),
+            (WorkerVerdict::CouldNotRun, 75)
+        );
+        assert_eq!(verdict(clean_report(), 9), (WorkerVerdict::WorkerError, 1));
+        assert_eq!(verdict(clean_report(), -1), (WorkerVerdict::WorkerError, 1));
+    }
+
+    #[test]
+    fn scope_outranks_timeout_and_a_failed_check() {
+        let mut r = clean_report();
+        r.scope.disallowed = vec!["README.md".into()];
+        r.timed_out = true;
+        r.checks = vec![CheckResult {
+            command: "x".into(),
+            exit_code: 1,
+            timed_out: false,
+            duration_ms: 0,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        }];
+        assert_eq!(verdict(r, 0), (WorkerVerdict::ScopeViolation, 3));
+    }
+
+    #[test]
+    fn a_timed_out_check_fails_the_run() {
+        let mut r = clean_report();
+        r.checks = vec![CheckResult {
+            command: "x".into(),
+            exit_code: 0,
+            timed_out: true,
+            duration_ms: 0,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        }];
+        assert_eq!(verdict(r, 0), (WorkerVerdict::ChecksFailed, 1));
+    }
+
+    #[test]
+    fn a_failure_the_worker_reported_is_never_upgraded_to_a_pass() {
+        let mut r = clean_report();
+        r.verdict = WorkerVerdict::ChecksFailed;
+        assert_eq!(verdict(r.clone(), 0), (WorkerVerdict::ChecksFailed, 1));
+        assert_eq!(verdict(r.clone(), 1), (WorkerVerdict::ChecksFailed, 1));
+        r.verdict = WorkerVerdict::Tampered;
+        assert_eq!(verdict(r, 0), (WorkerVerdict::WorkerError, 1));
+    }
+
+    #[test]
+    fn an_unreadable_report_is_judged_by_its_exit_code_and_never_passes() {
+        assert_eq!(
+            verdict_without_report(0),
+            (WorkerVerdict::WorkerError, EXIT_FAILED)
+        );
+        assert_eq!(verdict_without_report(2).0, WorkerVerdict::Tampered);
+        assert_eq!(verdict_without_report(3).0, WorkerVerdict::ScopeViolation);
+        assert_eq!(verdict_without_report(75).0, WorkerVerdict::CouldNotRun);
+        assert_eq!(verdict_without_report(124).0, WorkerVerdict::Timeout);
+    }
+
+    #[test]
+    fn reads_snake_case_and_writes_camel_case() {
+        let json = r#"{
+            "schema": "claude-worker.report.v1", "verdict": "CHECKS_FAILED", "exit_code": 1,
+            "mode": "sandbox-shell", "cwd": "/r", "model": "m", "effort": null, "wall_s": 1.5,
+            "changed_files": ["a"], "head_moved": false,
+            "freeze": {"ok": true, "frozen_file_count": 2, "violations": []},
+            "scope": {"ok": true, "disallowed": []},
+            "checks": [{"command": "t", "exit_code": null, "timed_out": true}],
+            "untrusted_worker_output": "fine"
+        }"#;
+        let report = parse_report(json.as_bytes()).expect("parses");
+        assert_eq!(report.effort, "");
+        assert_eq!(report.checks[0].exit_code, -1);
+        assert_eq!(report.freeze.frozen_file_count, 2);
+        let out = serde_json::to_value(&report).unwrap();
+        assert_eq!(out["exitCode"], 1);
+        assert_eq!(out["changedFiles"][0], "a");
+        assert_eq!(out["freeze"]["frozenFileCount"], 2);
+        assert_eq!(out["untrustedWorkerOutput"], "fine");
+        assert_eq!(out["verdict"], "CHECKS_FAILED");
+        // And what it wrote, it reads back.
+        let again: WorkerReport = serde_json::from_value(out).unwrap();
+        assert_eq!(again, report);
+    }
+
+    #[test]
+    fn a_report_without_a_freeze_check_or_of_another_schema_is_not_read() {
+        let no_freeze = r#"{"schema":"claude-worker.report.v1","verdict":"PASS",
+            "scope":{"ok":true,"disallowed":[]}}"#;
+        assert!(parse_report(no_freeze.as_bytes()).is_none());
+        let other = r#"{"schema":"other","verdict":"PASS","freeze":{"ok":true},
+            "scope":{"ok":true}}"#;
+        assert!(parse_report(other.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn a_request_reads_camel_and_snake_case() {
+        let camel: WorkerDispatchRequest = serde_json::from_str(
+            r#"{"cwd":"/r","nodeId":"N1","prompt":"p","mode":"audit","timeoutSec":5,
+                "reportPath":"r.json"}"#,
+        )
+        .unwrap();
+        let snake: WorkerDispatchRequest = serde_json::from_str(
+            r#"{"cwd":"/r","node_id":"N1","prompt":"p","mode":"audit","timeout_sec":5,
+                "report_path":"r.json"}"#,
+        )
+        .unwrap();
+        assert_eq!(camel, snake);
+        assert_eq!(camel.mode, WorkerMode::Audit);
+        assert_eq!(camel.timeout_sec, Some(5));
+    }
+
+    #[test]
+    fn dispatch_arguments_carry_every_flag() {
+        let req = WorkerDispatchRequest {
+            cwd: "/r".into(),
+            node_id: "N".into(),
+            prompt: "p".into(),
+            mode: WorkerMode::SandboxShell,
+            model: Some("  ".into()),
+            effort: None,
+            timeout_sec: Some(30),
+            freeze: vec!["tests".into()],
+            allow: vec!["src".into(), "docs".into()],
+            checks: vec!["npm test".into()],
+            report_path: Some("out.json".into()),
+        };
+        let args: Vec<String> = dispatch_args(&req, Path::new("/r"), Path::new("/t/p.md"))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let expected = [
+            "run",
+            "--cwd",
+            "/r",
+            "--mode",
+            "sandbox-shell",
+            "--model",
+            DEFAULT_WORKER_MODEL,
+            "--timeout",
+            "30",
+            "--prompt-file",
+            "/t/p.md",
+            "--freeze",
+            "tests",
+            "--allow",
+            "src",
+            "--allow",
+            "docs",
+            "--check",
+            "npm test",
+            "--report",
+            "out.json",
+        ];
+        assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn the_prompt_file_is_removed_when_dropped() {
+        let prompt = PromptFile::create("O15a/../x", "hello").unwrap();
+        let path = prompt.path.clone();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(!name.contains(".."), "{name}");
+        drop(prompt);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_cmd_shim_is_unwrapped_to_its_node_script() {
+        let dir = tmp("shim");
+        fs::write(dir.join("claude-worker.mjs"), "").unwrap();
+        let shim = dir.join("claude-worker.cmd");
+        fs::write(dir.join("commented.mjs"), "").unwrap();
+        let shim_text = concat!(
+            "@echo off\r\n",
+            "rem node \"%~dp0commented.mjs\" %*\r\n",
+            "@node \"%~DP0claude-worker.mjs\" %*\r\n",
+        );
+        fs::write(&shim, shim_text).unwrap();
+        assert_eq!(unwrap_cmd_shim(&shim), Some(dir.join("claude-worker.mjs")));
+
+        let npm = dir.join("npm-style.cmd");
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        fs::write(dir.join("lib").join("cli.js"), "").unwrap();
+        let npm_shim = concat!(
+            "@ECHO off\r\n",
+            "SET dp0=%~dp0\r\n",
+            "IF EXIST \"%dp0%node.exe\" (SET \"_prog=%dp0%node.exe\")\r\n",
+            "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & ",
+            "\"%_prog%\"  \"%dp0%lib/cli.js\" %*\r\n",
+        );
+        fs::write(&npm, npm_shim).unwrap();
+        let unwrapped = unwrap_cmd_shim(&npm).expect("unwrapped");
+        assert!(unwrapped.ends_with(Path::new("lib").join("cli.js")));
+
+        // Not a shim for a script that is there.
+        let missing = dir.join("missing.cmd");
+        fs::write(&missing, "@node \"%~dp0gone.mjs\" %*\r\n").unwrap();
+        assert_eq!(unwrap_cmd_shim(&missing), None);
+        let other = dir.join("other.cmd");
+        fs::write(&other, "@python \"%~dp0claude-worker.mjs\" %*\r\n").unwrap();
+        assert_eq!(unwrap_cmd_shim(&other), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_script_runs_through_node() {
+        let inv = invocation_for(PathBuf::from("/x/claude-worker.MJS")).unwrap();
+        assert_eq!(inv.lead, vec![PathBuf::from("/x/claude-worker.MJS")]);
+        let inv = invocation_for(PathBuf::from("/x/claude-worker")).unwrap();
+        assert!(inv.lead.is_empty());
+    }
+
+    #[test]
+    fn a_relative_or_missing_folder_is_refused() {
+        assert!(checked_cwd("").is_err());
+        assert!(checked_cwd("relative/dir").is_err());
+        let dir = tmp("cwd");
+        assert!(checked_cwd(&dir.join("missing").to_string_lossy()).is_err());
+        assert_eq!(checked_cwd(&dir.to_string_lossy()), Ok(dir.clone()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rejected_or_failed_probe_never_advises_spending() {
+        let captured = |code: i32, stdout: &str| Captured {
+            code,
+            stdout: stdout.as_bytes().to_vec(),
+            stdout_cut: false,
+            stderr: b"boom".to_vec(),
+            killed: false,
+            elapsed: Duration::from_millis(5),
+        };
+        let burn = r#"{"ok":true,"max_utilization":0.95,"pacing":"burn","rejected":false}"#;
+        let s = quota_from(captured(0, burn), Some(0.92)).unwrap();
+        assert_eq!(s.pacing, QuotaPacing::Stop);
+        let s = quota_from(captured(1, burn), None).unwrap();
+        assert!(!s.ok);
+        assert_eq!(s.pacing, QuotaPacing::Unknown);
+        let s = quota_from(captured(75, "not json"), None).unwrap();
+        assert_eq!((s.pacing, s.exit_code), (QuotaPacing::Stop, 75));
+        assert!(quota_from(captured(1, "not json"), None).is_err());
+    }
+
+    #[test]
+    fn drain_keeps_the_head_or_the_tail() {
+        let data = b"0123456789".repeat(3000);
+        let (head, cut) = drain(&data[..], 5, false);
+        assert_eq!((head.as_slice(), cut), (&b"01234"[..], true));
+        let (tail, cut) = drain(&data[..], 5, true);
+        assert_eq!((tail.as_slice(), cut), (&b"56789"[..], true));
+        let (all, cut) = drain(&b"abc"[..], 5, true);
+        assert_eq!((all.as_slice(), cut), (&b"abc"[..], false));
+    }
+
+    #[test]
+    fn validate_arg_value_rejects_leading_dash_and_control_chars() {
+        assert!(validate_arg_value("--model", "claude-opus-5-5").is_ok());
+        assert!(validate_arg_value("--model", "").is_err());
+        assert!(validate_arg_value("--model", "   ").is_err());
+        assert!(validate_arg_value("--model", "--mode").is_err());
+        assert!(validate_arg_value("--allow", " -x").is_err());
+        assert!(validate_arg_value("--check", "npm test\nrm -rf /").is_err());
+        assert!(validate_arg_value("--freeze", "a\0b").is_err());
+        assert!(validate_arg_value("--report", "out\r.json").is_err());
+
+        let dir = tmp("arg-flag");
+        let base = WorkerDispatchRequest {
+            cwd: dir.to_string_lossy().into_owned(),
+            node_id: "N1".into(),
+            prompt: "hello".into(),
+            mode: WorkerMode::Restricted,
+            model: Some("--mode".into()),
+            effort: None,
+            timeout_sec: None,
+            freeze: Vec::new(),
+            allow: Vec::new(),
+            checks: Vec::new(),
+            report_path: None,
+        };
+        let err = run_worker_dispatch(base.clone(), Some("/nonexistent")).unwrap_err();
+        assert!(err.contains("must not start with '-'"), "{err}");
+
+        let mut with_allow = base;
+        with_allow.model = None;
+        with_allow.allow = vec!["--dangerous".into()];
+        let err = run_worker_dispatch(with_allow, Some("/nonexistent")).unwrap_err();
+        assert!(err.contains("must not start with '-'"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_path_is_refused_before_touching_filesystem() {
+        let err = checked_cwd(r"\\attacker.invalid\share\repo").unwrap_err();
+        assert!(err.contains("another computer"), "{err}");
+    }
+
+    #[test]
+    fn quota_rejects_negative_zero_and_out_of_range_thresholds() {
+        for bad in [-0.0_f64, -0.1, 1.01, f64::NAN, f64::INFINITY] {
+            let err = run_worker_quota(Some(bad), None, Some("/nonexistent")).unwrap_err();
+            assert!(err.contains("between 0 and 1"), "bad={bad}: {err}");
+            let err = run_worker_quota(None, Some(bad), Some("/nonexistent")).unwrap_err();
+            assert!(err.contains("between 0 and 1"), "bad={bad}: {err}");
+        }
+    }
+}

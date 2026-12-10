@@ -29,11 +29,11 @@ test.describe('Work Graph — List & Constellation DAG (WG-1..WG-3)', () => {
 
     // Unlinked node button has aria-disabled="true"
     await expect(
-      graphPane.locator('[data-testid="graph-node"][data-node-id="N-GATE"] button'),
+      graphPane.locator('[data-testid="graph-node"][data-node-id="N-GATE"] button.node'),
     ).toHaveAttribute('aria-disabled', 'true');
 
     // Clicking a linked node opens its session
-    await graphPane.locator('[data-testid="graph-node"][data-node-id="N-READY"] button').click();
+    await graphPane.locator('[data-testid="graph-node"][data-node-id="N-READY"] button.node').click();
     await expect(page.locator('[data-tab-key="s:sess-neon-past"] [role="tab"]')).toHaveAttribute('aria-selected', 'true');
 
     // Toggle to 2D Constellation Map view
