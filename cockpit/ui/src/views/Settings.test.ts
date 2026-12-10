@@ -73,6 +73,7 @@ describe('Settings: loading and errors', () => {
       'Claude session hooks',
       'Holding keys',
       'Keyboard',
+      'Remote Control',
     ]);
     expect(getByTestId('settings-hooks-health')).toBeTruthy();
   });
@@ -92,6 +93,7 @@ describe('Settings: getting around', () => {
       'Claude session hooks',
       'Holding keys',
       'Keyboard',
+      'Remote Control',
     ]);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');

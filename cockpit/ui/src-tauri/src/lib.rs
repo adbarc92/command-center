@@ -60,6 +60,8 @@ mod pty;
 // Whether reading a path could connect to another computer.
 mod reach;
 mod recovery;
+// Remote Control: reach Vantage sessions from a paired phone over the operator's private network.
+mod remote;
 mod runtime_bus;
 mod sessions;
 mod tray;
@@ -83,6 +85,7 @@ fn end_sessions_on_exit(host: &pty::Terminals, event: &tauri::RunEvent) {
 fn tell_sessions_keep_running(app: &tauri::AppHandle, terminals: &pty::Terminals) {
     use tauri_plugin_notification::NotificationExt;
     let live = terminals.live_count();
+    let remote_on = remote::is_listening(app);
     if !terminals.keeps_sessions() || live == 0 {
         return;
     }
@@ -90,11 +93,18 @@ fn tell_sessions_keep_running(app: &tauri::AppHandle, terminals: &pty::Terminals
         1 => "1 session keeps running".to_owned(),
         n => format!("{n} sessions keep running"),
     };
+    let remote_note = if remote_on {
+        " Remote Control has stopped until Vantage is opened again."
+    } else {
+        ""
+    };
     let _ = app
         .notification()
         .builder()
         .title("Vantage")
-        .body(format!("{sessions}. Open Vantage to see or end them."))
+        .body(format!(
+            "{sessions}. Open Vantage to see or end them.{remote_note}"
+        ))
         .show();
 }
 
@@ -166,6 +176,7 @@ pub fn run() {
         .manage(config::ConfigStore::default())
         .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
+        .manage(remote::RemoteControl::default())
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
@@ -226,6 +237,15 @@ pub fn run() {
             agent_host::commands::chat_close,
             agent_host::commands::chat_attach,
             agent_host::commands::chats_list,
+            // REMOTE CONTROL (off by default; spec: docs/superpowers/specs/remote-control-design.md).
+            remote::remote_status,
+            remote::remote_turn_on,
+            remote::remote_turn_off,
+            remote::remote_pair_start,
+            remote::remote_pair_cancel,
+            remote::remote_device_revoke,
+            remote::remote_set_push_project_names,
+            remote::remote_publish_sessions,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -270,6 +290,11 @@ pub fn run() {
             // them if the setting is on and it does.
             app.manage(Arc::new(pty::Terminals::new(app.handle())));
 
+            // REMOTE CONTROL: subscribe to live chat events and RuntimeBus, then start the
+            // listener if the operator has turned it on.
+            remote::attach_runtime(app.handle());
+            remote::start_if_on(app.handle());
+
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -294,6 +319,8 @@ pub fn run() {
                 }
                 api.prevent_exit();
                 recovery::stop(app_handle);
+                // REMOTE CONTROL: stop the listener after notifying about daemon sessions.
+                let remote_stopping = app_handle.clone();
                 // CHAT VIEW: the chat helper is told to close its chats and given up to
                 // `QUIT_GRACE` to exit, alongside the terminals' teardown rather than after it.
                 // Then its job ends whatever is left.
@@ -310,6 +337,7 @@ pub fn run() {
                     tell_sessions_keep_running(app_handle, &terminals);
                     terminals.on_quit();
                 }
+                remote::stop_at_quit(&remote_stopping);
                 if let Some(ending) = chats_ending {
                     let _ = ending.join();
                 }

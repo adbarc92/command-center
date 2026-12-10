@@ -39,6 +39,7 @@ export class Channel implements AgentChannel {
       spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
     };
     if (c.model) options.model = c.model;
+    if (c.disableRemoteControl) options.settings = { disableRemoteControl: true };
     if (c.resume) options.resume = c.sessionId;
     else options.sessionId = c.sessionId;
     this.q = this.queryFn({ prompt: this.input, options } as any);

@@ -4,6 +4,7 @@
   // opens no channel: `onsend` does, where there is none.
   import X from '@lucide/svelte/icons/x';
   import { agentDisplayName } from '../../model-catalog';
+  import { remoteDesk } from '../../remote/state.svelte';
   import { runningTool, type ChatChannel } from '../chat.svelte';
   import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
   import Conversation from '../Conversation.svelte';
@@ -46,6 +47,7 @@
   const providerSource = $derived(profile?.source ?? summary.source ?? null);
   const agentName = $derived(agentDisplayName(profile, providerSource));
   const activeModel = $derived(store.activeModelOf(summary.id));
+  const lastRemoteAction = $derived(channel ? remoteDesk.lastActionByChannel.get(channel.channelId) ?? null : null);
 
   const extra = $derived.by(() => {
     const from = channel;
@@ -113,6 +115,11 @@
         </div>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+      {#if lastRemoteAction}
+        <p class="remote-attribution" data-testid="remote-attribution">
+          Last remote action ({lastRemoteAction.action}) from {lastRemoteAction.device}
+        </p>
+      {/if}
       {#if from.unread.length > 0}
         {@const tool = runningTool(from.live)}
         <ul class="unread" aria-label="Sent, not read yet">
@@ -219,5 +226,14 @@
     margin: 0;
     font-size: var(--fs-sm);
     color: var(--st-error);
+  }
+  .remote-attribution {
+    margin: 0 auto;
+    padding: 0 var(--gutter);
+    width: 100%;
+    max-width: var(--talk-w);
+    box-sizing: border-box;
+    font-size: var(--fs-sm);
+    color: var(--fg-subtle);
   }
 </style>

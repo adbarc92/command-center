@@ -37,6 +37,12 @@ describe('Channel', () => {
     expect(params.options.resume).toBe('s1');
     expect(params.options.sessionId).toBeUndefined();
     expect(params.options.model).toBe('m1');
+    expect(params.options.settings).toBeUndefined();
+  });
+
+  it('passes settings.disableRemoteControl on keyed chats', () => {
+    const { params } = setup([], openCmd({ disableRemoteControl: true }));
+    expect(params.options.settings).toEqual({ disableRemoteControl: true });
   });
 
   it('open with an unknown option still opens', () => {
