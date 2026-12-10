@@ -11,6 +11,7 @@ import type { AgentChannel } from './adapter.js';
 import { Channel } from './channel.js';
 import { resolveClaude } from './claude-path.js';
 import type { HostCommand, HostEvent } from './protocol.js';
+import { usageMain } from './usage.js';
 
 export interface Versions { sdkVersion: string; claudeVersion: string | null }
 
@@ -70,6 +71,9 @@ export async function main(deps: MainDeps = {}): Promise<void> {
   // Stdout carries only NDJSON: every console method goes to stderr.
   const toErr = (...a: unknown[]) => { process.stderr.write(a.map(String).join(' ') + '\n'); };
   console.log = console.info = console.debug = toErr;
+
+  // PLAN USAGE (C7b): one reading of the plan's windows, then out. No channels, no `go`.
+  if (deps.argv?.includes('--usage')) { await usageMain(stdin, stdout, queryFn, spawnFn); return; }
 
   const emit = (e: HostEvent) => { stdout.write(JSON.stringify(e) + '\n'); };
   const channels = new Map<string, AgentChannel>();
