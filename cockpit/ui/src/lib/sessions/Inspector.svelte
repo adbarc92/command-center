@@ -2,6 +2,7 @@
   // What is known about a session and does not change while one works: the contents of Details. The
   // strip over the terminal says what does.
   import X from '@lucide/svelte/icons/x';
+  import BenchmarkSection from '../benchmark/BenchmarkSection.svelte';
   import { cacheWords, glyphOf } from './attention';
   import { platformShell, resumeCommand, type ShellKind } from './args';
   import { lifetimeLabel } from './cache';
@@ -106,6 +107,7 @@
     {#if summary?.storeKey}
       <UsageSection {store} storeKey={summary.storeKey} sessionId={summary.id} source={summary.source} />
     {/if}
+    <BenchmarkSection {store} />
   {/if}
 
   <div class="ui-section-title">{tab.kind === 'session' ? 'Session' : 'Terminal'}</div>
