@@ -254,6 +254,9 @@ jobs:
       - name: Build Tauri app (unsigned)
         run: npm run tauri build
 
+      - name: Verify staged agent-host helper exists (GAP-132 / #162 guard)
+        run: node -e "const fs=require('fs'),p='agent-host/stage/dist/main.js'; if(!fs.existsSync(p)) throw new Error('missing staged '+p); console.log('verified '+p);"
+
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:
@@ -288,3 +291,77 @@ jobs:
 
       - name: Run owner-inbox and ledger tests
         run: node --test tools/owner-inbox.test.mjs tools/ledger.test.mjs
+
+  # ---------------------------------------------------------------------------
+  # Agent-host TypeScript unit tests (cockpit/ui/agent-host).
+  # ---------------------------------------------------------------------------
+  test-agent-host:
+    name: agent-host tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cockpit/ui/agent-host
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: cockpit/ui/agent-host/package-lock.json
+
+      - name: Install agent-host dependencies
+        run: npm ci
+
+      - name: Build and test agent-host
+        run: npm run build && npm test
+
+  # ---------------------------------------------------------------------------
+  # Fully-automated Playwright E2E suite against the compiled production bundle
+  # (`dist/` via `vite preview`) with the Node-backed Tauri v2 IPC bridge and
+  # standalone browser preview scale smoke.
+  # ---------------------------------------------------------------------------
+  e2e-ui:
+    name: playwright e2e (cockpit/ui)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cockpit/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: cockpit/ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('cockpit/ui/package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production frontend bundle
+        run: npm run build
+
+      - name: Run Playwright E2E suite
+        run: npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: cockpit/ui/playwright-report
+          retention-days: 7

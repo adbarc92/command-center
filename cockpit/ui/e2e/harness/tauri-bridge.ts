@@ -1,0 +1,858 @@
+// Node-backed Tauri v2 IPC harness for Playwright E2E tests.
+// Runs the exact compiled production bundle (`dist/`) with `inTauri() === true` and survives
+// `page.reload()` just like the real Rust backend.
+
+import { test as base, expect, type Page } from '@playwright/test';
+import {
+  defaultGitChanges,
+  defaultGitDiffs,
+  defaultHandoffs,
+  defaultSeedConfig,
+  defaultSeedSessions,
+  defaultWorkGraph,
+  PROJECT_ALPHA,
+  PROJECT_BETA,
+  PROJECT_SCRATCH,
+  type SeedLive,
+  type SeedSession,
+  type SeedTranscriptEntry,
+} from './fixtures';
+
+export interface RecordedCall {
+  cmd: string;
+  args: Record<string, unknown>;
+}
+
+export interface ChatState {
+  channelId: string;
+  sessionId: string;
+  cwd: string;
+  profileId: string;
+  source: string;
+  status: 'idle' | 'running' | 'waiting';
+  mode: string;
+  model: string | null;
+  seq: number;
+  pending: Array<Record<string, unknown>>;
+  unread: Array<{ uuid: string; text: string; delivery: string; sentAtMs: number }>;
+  requeued: string[];
+  activeSubagents: number;
+}
+
+export interface PtyState {
+  ptyId: string;
+  program: string;
+  cwd: string;
+  sessionId: string | null;
+  profileId: string | null;
+  cols: number;
+  rows: number;
+  alive: boolean;
+  exitCode: number | null;
+  chunks: string[];
+  offset: number;
+}
+
+export interface BackendState {
+  config: ReturnType<typeof defaultSeedConfig>;
+  sessions: SeedSession[];
+  live: SeedLive[];
+  transcripts: Record<string, SeedTranscriptEntry[]>;
+  agents: Record<string, Array<Record<string, unknown>>>;
+  metrics: Record<string, Record<string, unknown>>;
+  workGraphs: Record<string, unknown>;
+  gitChanges: Record<string, unknown>;
+  gitDiffs: Record<string, Record<string, unknown>>;
+  handoffs: Array<Record<string, unknown>>;
+  handoffBodies: Record<string, string>;
+  hooksHealth: { settingsPath: string; checkedHooks: number; issues: Array<Record<string, string>> };
+  externalSources: Array<Record<string, unknown>>;
+  externalFeeds: Array<Record<string, unknown>>;
+  discoveredFolders: string[];
+  discoveredProviders: Array<Record<string, unknown>>;
+  providerModels: Record<string, Array<Record<string, unknown>>>;
+  savedKeys: Record<string, boolean>;
+  chats: Record<string, ChatState>;
+  ptys: Record<string, PtyState>;
+  windowShown: boolean;
+  pickFolderQueue: Array<string | null>;
+  answerOutcome: 'ok' | 'stale';
+  failNext: Record<string, string>;
+  unhandledCommands: string[];
+  calls: RecordedCall[];
+}
+
+export function createInitialBackendState(now = Date.now()): BackendState {
+  const { sessions, live, transcripts } = defaultSeedSessions(now);
+  return {
+    config: defaultSeedConfig(),
+    sessions,
+    live,
+    transcripts,
+    agents: {},
+    metrics: {
+      'sess-past-alpha': {
+        models: [
+          {
+            model: 'claude-opus-4-6',
+            requests: 4,
+            inputTokens: 1200,
+            cacheWriteTokens: 18_000,
+            cacheReadTokens: 40_000,
+            outputTokens: 2100,
+          },
+        ],
+        totalCostUsd: 0.31,
+      },
+    },
+    workGraphs: {
+      [PROJECT_ALPHA]: defaultWorkGraph(),
+      [PROJECT_BETA]: null,
+      [PROJECT_SCRATCH]: null,
+    },
+    gitChanges: {
+      [PROJECT_ALPHA]: defaultGitChanges(),
+      [PROJECT_SCRATCH]: { repo: false, root: PROJECT_SCRATCH, branch: null, files: [] },
+    },
+    gitDiffs: {
+      [PROJECT_ALPHA]: defaultGitDiffs(),
+    },
+    handoffs: defaultHandoffs(now),
+    handoffBodies: {
+      'docs/handoffs/e2e-handoff.md':
+        '---\nstatus: open\ngoal: Finish token refresh hardening\nbranch: fix/token-race\n---\n\n# Handoff — Token Refresh\n\nComplete the backoff unit tests and run `cargo test`.\n',
+    },
+    hooksHealth: {
+      settingsPath: '~/.claude/settings.json',
+      checkedHooks: 3,
+      issues: [],
+    },
+    externalSources: [],
+    externalFeeds: [],
+    discoveredFolders: ['/work/discovered-gamma'],
+    discoveredProviders: [
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        program: 'claude',
+        source: 'claude-code',
+        available: true,
+        resolvedPath: '/usr/local/bin/claude',
+        supportsChat: true,
+        defaultModel: 'claude-sonnet-4-6',
+      },
+      {
+        id: 'antigravity',
+        label: 'Antigravity (Neon)',
+        program: 'agy',
+        source: 'antigravity',
+        available: true,
+        resolvedPath: '/usr/local/bin/agy',
+        supportsChat: true,
+        defaultModel: 'gemini-4-neon-high',
+      },
+    ],
+    providerModels: {
+      'claude-code': [
+        { value: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', description: 'Deep reasoning' },
+        { value: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', description: 'Balanced' },
+        { value: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', description: 'Fast' },
+      ],
+      antigravity: [
+        { value: 'gemini-4-neon-xhigh', displayName: 'Gemini 4 Neon (XHigh)', description: 'Max reasoning' },
+        { value: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', description: 'Default Neon' },
+        { value: 'gemini-4-carbon-high', displayName: 'Gemini 4 Carbon (High)', description: 'Fast coding' },
+      ],
+    },
+    savedKeys: {},
+    chats: {},
+    ptys: {},
+    windowShown: true,
+    pickFolderQueue: [],
+    answerOutcome: 'ok',
+    failNext: {},
+    unhandledCommands: [],
+    calls: [],
+  };
+}
+
+function norm(p: unknown): string {
+  return String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+export class VantageHarness {
+  readonly state: BackendState;
+  readonly page: Page;
+  private pageErrors: string[] = [];
+  private consoleErrors: string[] = [];
+  private allowConsoleErrors = false;
+
+  constructor(page: Page, state: BackendState) {
+    this.page = page;
+    this.state = state;
+  }
+
+  allowErrors() {
+    this.allowConsoleErrors = true;
+  }
+
+  async install() {
+    this.page.on('pageerror', (err) => this.pageErrors.push(String(err)));
+    this.page.on('console', (msg) => {
+      if (msg.type() === 'error') this.consoleErrors.push(msg.text());
+    });
+
+    await this.page.exposeFunction('__vantageBackendInvoke', async (cmd: string, args: Record<string, unknown> = {}) => {
+      return this.handleInvoke(cmd, args);
+    });
+
+    await this.page.addInitScript(() => {
+      let nextCbId = 1;
+      const callbacks = new Map<number, { fn: (val: unknown) => void; once: boolean }>();
+      const listeners = new Map<string, Map<number, number>>();
+      let nextEventId = 1;
+
+      const emitEvent = (event: string, payload: unknown) => {
+        const map = listeners.get(event);
+        if (!map) return;
+        for (const [id, cbId] of [...map.entries()]) {
+          const entry = callbacks.get(cbId);
+          if (!entry) continue;
+          if (entry.once) {
+            callbacks.delete(cbId);
+            map.delete(id);
+          }
+          entry.fn({ event, id, payload });
+        }
+      };
+
+      (window as unknown as Record<string, unknown>).__vantageEmit = emitEvent;
+
+      (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener(event: string, eventId: number) {
+          const map = listeners.get(event);
+          if (!map) return;
+          const cbId = map.get(eventId);
+          map.delete(eventId);
+          if (cbId !== undefined) callbacks.delete(cbId);
+        },
+      };
+
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main', windowLabel: 'main' },
+        },
+        transformCallback(callback: (val: unknown) => void, once = false) {
+          const id = nextCbId++;
+          callbacks.set(id, { fn: callback, once });
+          return id;
+        },
+        unregisterCallback(id: number) {
+          callbacks.delete(id);
+        },
+        convertFileSrc(filePath: string) {
+          return filePath;
+        },
+        async invoke(cmd: string, args: Record<string, unknown> = {}) {
+          if (cmd === 'plugin:event|listen') {
+            const ev = String(args.event ?? '');
+            const cbId = Number(args.handler);
+            const eventId = nextEventId++;
+            if (!listeners.has(ev)) listeners.set(ev, new Map());
+            listeners.get(ev)!.set(eventId, cbId);
+            return eventId;
+          }
+          if (cmd === 'plugin:event|unlisten') {
+            const ev = String(args.event ?? '');
+            const eventId = Number(args.eventId);
+            listeners.get(ev)?.delete(eventId);
+            return null;
+          }
+          if (cmd === 'plugin:event|emit') {
+            emitEvent(String(args.event ?? ''), args.payload);
+            return null;
+          }
+          const fn = (window as unknown as Record<string, (c: string, a: Record<string, unknown>) => Promise<{ ok: boolean; value?: unknown; error?: string }>>)
+            .__vantageBackendInvoke;
+          const res = await fn(cmd, args ?? {});
+          if (!res.ok) throw new Error(res.error ?? `Command ${cmd} failed`);
+          return res.value;
+        },
+      };
+    });
+  }
+
+  private async handleInvoke(cmd: string, args: Record<string, unknown>): Promise<{ ok: boolean; value?: unknown; error?: string }> {
+    this.state.calls.push({ cmd, args });
+
+    if (cmd in this.state.failNext) {
+      const msg = this.state.failNext[cmd];
+      delete this.state.failNext[cmd];
+      return { ok: false, error: msg };
+    }
+
+    const ok = (value: unknown = null) => ({ ok: true, value });
+
+    switch (cmd) {
+      // Tauri plugin commands
+      case 'plugin:notification|is_permission_granted':
+        return ok(true);
+      case 'plugin:notification|request_permission':
+        return ok('granted');
+      case 'plugin:notification|notify':
+      case 'plugin:window|request_user_attention':
+      case 'plugin:window|set_focus':
+      case 'plugin:window|show':
+      case 'plugin:window|unminimize':
+        return ok(null);
+      case 'plugin:window|is_visible':
+        return ok(this.state.windowShown);
+      case 'plugin:window|is_minimized':
+        return ok(!this.state.windowShown);
+
+      // Config
+      case 'config_get':
+        return ok(structuredClone(this.state.config));
+      case 'config_set': {
+        this.state.config = structuredClone(args.config as BackendState['config']);
+        return ok(structuredClone(this.state.config));
+      }
+      case 'pick_folder':
+        return ok(this.state.pickFolderQueue.length ? this.state.pickFolderQueue.shift() : null);
+
+      // Sessions & transcripts
+      case 'sessions_scan':
+        return ok(structuredClone(this.state.sessions));
+      case 'sessions_live': {
+        const liveList = [...this.state.live];
+        for (const ch of Object.values(this.state.chats)) {
+          if (!liveList.some((l) => l.sessionId === ch.sessionId)) {
+            liveList.push({
+              sessionId: ch.sessionId,
+              status: ch.status === 'running' ? 'busy' : ch.status === 'waiting' ? 'waiting' : 'idle',
+              statusSinceMs: Date.now(),
+              cwd: ch.cwd,
+              entrypoint: 'sdk-ts',
+              ptyId: null,
+              hostKind: 'chat',
+              channelId: ch.channelId,
+              source: ch.source,
+            });
+          }
+        }
+        return ok(liveList);
+      }
+      case 'session_transcript': {
+        const id = String(args.id ?? '');
+        const list = this.state.transcripts[id] ?? [];
+        const max = typeof args.maxEntries === 'number' ? args.maxEntries : undefined;
+        return ok(structuredClone(max !== undefined ? list.slice(-max) : list));
+      }
+      case 'session_agents': {
+        const id = String(args.id ?? '');
+        return ok(structuredClone(this.state.agents[id] ?? []));
+      }
+      case 'session_metrics': {
+        const id = String(args.id ?? '');
+        return ok(structuredClone(this.state.metrics[id] ?? { models: [], totalCostUsd: 0 }));
+      }
+
+      // Handoffs & Work Graph
+      case 'handoffs_scan':
+        return ok(structuredClone(this.state.handoffs));
+      case 'handoff_read': {
+        const file = String(args.file ?? '');
+        return ok(this.state.handoffBodies[file] ?? '# Handoff\n');
+      }
+      case 'work_graph_read': {
+        const folder = norm(args.folder);
+        if (folder in this.state.workGraphs) {
+          const val = this.state.workGraphs[folder];
+          if (val instanceof Error) return { ok: false, error: val.message };
+          return ok(structuredClone(val));
+        }
+        return ok(null);
+      }
+
+      // Git Changes & Worktrees
+      case 'git_changes': {
+        const folder = norm(args.folder);
+        return ok(
+          structuredClone(
+            this.state.gitChanges[folder] ?? { repo: false, root: folder, branch: null, unborn: false, more: false, files: [] },
+          ),
+        );
+      }
+      case 'git_diff': {
+        const folder = norm(args.folder);
+        const filePath = String(args.path ?? '');
+        const diff = this.state.gitDiffs[folder]?.[filePath] ?? { path: filePath, text: '', binary: false, truncated: false };
+        return ok(structuredClone(diff));
+      }
+      case 'git_worktree_create': {
+        const folder = norm(args.folder);
+        const name = String(args.name ?? 'lane').replace(/[^a-zA-Z0-9._-]+/g, '-');
+        const base = folder.split('/').pop() || 'repo';
+        const parent = folder.split('/').slice(0, -1).join('/') || '/work';
+        const wtPath = `${parent}/${base}-wt/${name}`;
+        return ok({ path: wtPath, branch: `feat/${name}` });
+      }
+
+      // Folders & Editor & External
+      case 'folders_discover':
+        return ok(structuredClone(this.state.discoveredFolders));
+      case 'open_in_editor':
+        return ok({ path: String(args.path ?? ''), editor: 'code' });
+      case 'open_external':
+        return ok(null);
+
+      // Hooks & Providers
+      case 'hooks_health_check':
+        return ok(structuredClone(this.state.hooksHealth));
+      case 'providers_discover':
+        return ok(structuredClone(this.state.discoveredProviders));
+      case 'provider_models': {
+        const source = String(args.provider ?? args.source ?? 'claude-code');
+        return ok(structuredClone(this.state.providerModels[source] ?? []));
+      }
+      case 'provider_key_status': {
+        const key = `${args.profileId}:${args.variable}`;
+        return ok({ saved: Boolean(this.state.savedKeys[key]), store: 'mock-keystore' });
+      }
+      case 'provider_key_set': {
+        const profileId = String(args.profileId ?? '');
+        const variable = String(args.variable ?? '');
+        this.state.savedKeys[`${profileId}:${variable}`] = true;
+        const prof = this.state.config.profiles.find((p) => p.id === profileId) as Record<string, unknown> | undefined;
+        if (prof) {
+          const sec = (prof.secretEnv as Record<string, string> | undefined) ?? {};
+          sec[variable] = `key:${profileId}:${variable}`;
+          prof.secretEnv = sec;
+        }
+        return ok(structuredClone(this.state.config));
+      }
+      case 'provider_key_delete': {
+        const profileId = String(args.profileId ?? '');
+        const variable = String(args.variable ?? '');
+        delete this.state.savedKeys[`${profileId}:${variable}`];
+        const prof = this.state.config.profiles.find((p) => p.id === profileId) as Record<string, unknown> | undefined;
+        if (prof && prof.secretEnv) {
+          delete (prof.secretEnv as Record<string, string>)[variable];
+        }
+        return ok(structuredClone(this.state.config));
+      }
+      case 'profile_keyed_set': {
+        const incoming = args.profile as Record<string, unknown>;
+        const idx = this.state.config.profiles.findIndex((p) => p.id === incoming.id);
+        if (idx >= 0) this.state.config.profiles[idx] = structuredClone(incoming) as never;
+        else this.state.config.profiles.push(structuredClone(incoming) as never);
+        return ok(structuredClone(this.state.config));
+      }
+
+      // External sources (O5b)
+      case 'external_sources_list':
+        return ok(structuredClone(this.state.externalSources));
+      case 'external_source_add': {
+        const entry = {
+          key: `ext-${this.state.externalSources.length + 1}`,
+          label: 'Build Watch',
+          path: '/work/feeds/build-watch.json',
+          enabled: true,
+          attention: true,
+        };
+        this.state.externalSources.push(entry);
+        return ok(structuredClone(entry));
+      }
+      case 'external_source_set': {
+        const entry = this.state.externalSources.find((s) => s.key === args.key);
+        if (!entry) return { ok: false, error: 'source not found' };
+        if ('enabled' in args) entry.enabled = args.enabled;
+        if ('attention' in args) entry.attention = args.attention;
+        if ('label' in args) entry.label = args.label;
+        return ok(structuredClone(entry));
+      }
+      case 'external_source_remove': {
+        this.state.externalSources = this.state.externalSources.filter((s) => s.key !== args.key);
+        this.state.externalFeeds = this.state.externalFeeds.filter((f) => f.key !== args.key);
+        return ok(null);
+      }
+      case 'external_sources_read':
+        return ok(structuredClone(this.state.externalFeeds));
+
+      // Tray & Window
+      case 'tray_set_waiting':
+        return ok(null);
+      case 'window_is_shown':
+        return ok(this.state.windowShown);
+
+      // PTY
+      case 'pty_spawn': {
+        const req = (args.req ?? args) as Record<string, unknown>;
+        const ptyId = String(req.ptyId ?? `pty-${Object.keys(this.state.ptys).length + 1}`);
+        const pty: PtyState = {
+          ptyId,
+          program: String(req.program ?? 'pwsh'),
+          cwd: String(req.cwd ?? PROJECT_ALPHA),
+          sessionId: (req.sessionId as string | null) ?? null,
+          profileId: (req.profileId as string | null) ?? null,
+          cols: Number(req.cols ?? 80),
+          rows: Number(req.rows ?? 24),
+          alive: true,
+          exitCode: null,
+          chunks: [],
+          offset: 0,
+        };
+        this.state.ptys[ptyId] = pty;
+        return ok({
+          ptyId: pty.ptyId,
+          program: pty.program,
+          args: [],
+          cwd: pty.cwd,
+          sessionId: pty.sessionId,
+          profileId: pty.profileId,
+          title: 'Terminal',
+          startedAtMs: Date.now(),
+          alive: pty.alive,
+          exitCode: pty.exitCode,
+        });
+      }
+      case 'pty_write': {
+        const pty = this.state.ptys[String(args.ptyId ?? '')];
+        if (pty && pty.alive) {
+          const data = String(args.data ?? '');
+          pty.chunks.push(data);
+          pty.offset += data.length;
+          // Echo back asynchronously so xterm renders it
+          setTimeout(() => {
+            void this.emitPtyData(pty.ptyId, data);
+          }, 10);
+        }
+        return ok(null);
+      }
+      case 'pty_resize': {
+        const pty = this.state.ptys[String(args.ptyId ?? '')];
+        if (pty) {
+          pty.cols = Number(args.cols ?? pty.cols);
+          pty.rows = Number(args.rows ?? pty.rows);
+        }
+        return ok(null);
+      }
+      case 'pty_kill': {
+        const pty = this.state.ptys[String(args.ptyId ?? '')];
+        if (pty) {
+          pty.alive = false;
+          pty.exitCode = 0;
+          setTimeout(() => {
+            void this.emitPtyExit(pty.ptyId, 0);
+          }, 10);
+        }
+        return ok(null);
+      }
+      case 'pty_forget': {
+        delete this.state.ptys[String(args.ptyId ?? '')];
+        return ok(null);
+      }
+      case 'pty_list':
+        return ok(
+          Object.values(this.state.ptys).map((p) => ({
+            ptyId: p.ptyId,
+            program: p.program,
+            args: [],
+            cwd: p.cwd,
+            sessionId: p.sessionId,
+            profileId: p.profileId,
+            title: 'Terminal',
+            startedAtMs: Date.now(),
+            alive: p.alive,
+            exitCode: p.exitCode,
+          })),
+        );
+      case 'pty_snapshot': {
+        const pty = this.state.ptys[String(args.ptyId ?? '')];
+        const data = pty ? pty.chunks.join('') : '';
+        return ok({
+          dataB64: Buffer.from(data, 'utf8').toString('base64'),
+          endOffset: pty?.offset ?? 0,
+        });
+      }
+
+      // Chat View
+      case 'chat_open': {
+        const channelId = String(args.channelId ?? '');
+        const sessionId = String(args.sessionId ?? '');
+        const profileId = String(args.profileId ?? 'claude');
+        const prof = this.state.config.profiles.find((p) => p.id === profileId);
+        const source = prof?.source ?? 'claude-code';
+        const mode = String(args.permissionMode ?? 'auto');
+        const model = (args.model as string | null) ?? null;
+        const cwd = String(args.cwd ?? PROJECT_ALPHA);
+        this.state.chats[channelId] = {
+          channelId,
+          sessionId,
+          cwd,
+          profileId,
+          source,
+          status: 'idle',
+          mode,
+          model,
+          seq: 0,
+          pending: [],
+          unread: [],
+          requeued: [],
+          activeSubagents: 0,
+        };
+        if (!this.state.sessions.some((s) => s.id === sessionId)) {
+          const now = Date.now();
+          this.state.sessions.push({
+            id: sessionId,
+            source,
+            storeKey: source === 'antigravity' ? 'ag-alpha' : 'alpha-repo',
+            projectDir: cwd,
+            title: null,
+            lastPrompt: null,
+            gitBranch: 'main',
+            model: model ?? (source === 'antigravity' ? 'gemini-4-neon-high' : 'claude-sonnet-4-6'),
+            permissionMode: mode,
+            startedAtMs: now,
+            lastActivityMs: now,
+            fileMtimeMs: now,
+            fileSizeBytes: 0,
+            lastEntry: null,
+            lastStopReason: null,
+            cache: null,
+            contextTokens: null,
+            totalCostUsd: null,
+          });
+        }
+        return ok(null);
+      }
+      case 'chat_attach': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        if (!ch) return { ok: false, error: 'chat not found' };
+        return ok({
+          seq: ch.seq,
+          sessionId: ch.sessionId,
+          status: ch.status,
+          mode: ch.mode,
+          model: ch.model,
+          pending: structuredClone(ch.pending),
+          unread: structuredClone(ch.unread),
+          requeued: structuredClone(ch.requeued),
+          activeSubagents: ch.activeSubagents,
+        });
+      }
+      case 'chats_list':
+        return ok(
+          Object.values(this.state.chats).map((ch) => ({
+            channelId: ch.channelId,
+            sessionId: ch.sessionId,
+            cwd: ch.cwd,
+            profileId: ch.profileId,
+            source: ch.source,
+            status: ch.status,
+            mode: ch.mode,
+            model: ch.model,
+          })),
+        );
+      case 'chat_send': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        if (ch) {
+          const uuid = String(args.uuid ?? '');
+          const text = String(args.text ?? '');
+          const delivery = String(args.delivery ?? 'steer');
+          if (ch.status === 'running') {
+            ch.unread.push({ uuid, text, delivery, sentAtMs: Date.now() });
+          } else {
+            ch.status = 'running';
+          }
+        }
+        return ok(null);
+      }
+      case 'chat_cancel': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        const uuid = String(args.uuid ?? '');
+        if (ch) {
+          const idx = ch.unread.findIndex((u) => u.uuid === uuid);
+          if (idx >= 0) {
+            const [removed] = ch.unread.splice(idx, 1);
+            ch.requeued.push(removed.text);
+            setTimeout(() => {
+              void this.emitChat(ch.channelId, {
+                type: 'requeue',
+                uuids: [removed.uuid],
+                texts: [removed.text],
+              });
+            }, 10);
+          }
+        }
+        return ok(null);
+      }
+      case 'chat_interrupt': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        if (ch) {
+          const unread = ch.unread.splice(0);
+          ch.status = 'idle';
+          if (unread.length) {
+            setTimeout(() => {
+              void this.emitChat(ch.channelId, {
+                type: 'requeue',
+                uuids: unread.map((u) => u.uuid),
+                texts: unread.map((u) => u.text),
+              });
+              void this.emitChat(ch.channelId, { type: 'status', status: 'idle', mode: ch.mode });
+            }, 10);
+          } else {
+            setTimeout(() => {
+              void this.emitChat(ch.channelId, { type: 'status', status: 'idle', mode: ch.mode });
+            }, 10);
+          }
+        }
+        return ok(null);
+      }
+      case 'chat_set_mode': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        if (ch) {
+          ch.mode = String(args.mode ?? ch.mode);
+          setTimeout(() => {
+            void this.emitChat(ch.channelId, { type: 'status', status: ch.status, mode: ch.mode });
+          }, 10);
+        }
+        return ok(null);
+      }
+      case 'chat_set_model': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        if (ch) ch.model = String(args.model ?? '');
+        return ok(null);
+      }
+      case 'chat_answer': {
+        const ch = this.state.chats[String(args.channelId ?? '')];
+        const requestId = String(args.requestId ?? '');
+        const outcome = this.state.answerOutcome;
+        if (ch && outcome === 'ok') {
+          ch.pending = ch.pending.filter((p) => p.requestId !== requestId);
+          ch.status = 'running';
+        }
+        return ok(outcome);
+      }
+      case 'chat_query': {
+        const method = String(args.method ?? '');
+        if (method === 'supportedModels') {
+          const ch = this.state.chats[String(args.channelId ?? '')];
+          return ok(this.state.providerModels[ch?.source ?? 'claude-code'] ?? []);
+        }
+        if (method === 'supportedCommands') {
+          return ok([
+            { name: 'compact', description: 'Compact conversation history' },
+            { name: 'clear', description: 'Clear conversation' },
+          ]);
+        }
+        if (method === 'mcpServerStatus') {
+          return ok([{ name: 'context7', status: 'connected' }]);
+        }
+        if (method === 'getContextUsage') {
+          return ok({
+            categories: [{ name: 'System', tokens: 12000 }],
+            totalTokens: 32000,
+            maxTokens: 200000,
+            percentage: 16,
+            model: 'claude-sonnet-4-6',
+          });
+        }
+        return ok([]);
+      }
+      case 'chat_close': {
+        delete this.state.chats[String(args.channelId ?? '')];
+        return ok(null);
+      }
+      default:
+        this.state.unhandledCommands.push(cmd);
+        return { ok: false, error: `Unhandled Tauri command in E2E harness: ${cmd}` };
+    }
+  }
+
+  async boot(url = '/') {
+    await this.page.goto(url, { waitUntil: 'domcontentloaded' });
+    await expect(this.page.getByTestId('explorer')).toBeVisible();
+  }
+
+  ipcCalls(cmd?: string): RecordedCall[] {
+    return cmd ? this.state.calls.filter((c) => c.cmd === cmd) : [...this.state.calls];
+  }
+
+  clearIpcCalls() {
+    this.state.calls.length = 0;
+  }
+
+  async emit(event: string, payload: unknown) {
+    await this.page.evaluate(
+      ([ev, data]) => {
+        const fn = (window as unknown as Record<string, (e: string, p: unknown) => void>).__vantageEmit;
+        fn?.(ev, data);
+      },
+      [event, payload] as const,
+    );
+  }
+
+  async emitChat(channelId: string, event: Record<string, unknown>) {
+    const ch = this.state.chats[channelId];
+    const seq = ch ? ++ch.seq : 1;
+    if (ch) {
+      if (event.type === 'status') {
+        ch.status = event.status as ChatState['status'];
+        if (typeof event.mode === 'string') ch.mode = event.mode;
+      } else if (event.type === 'permission' || event.type === 'question') {
+        if (event.request && typeof event.request === 'object') {
+          ch.pending.push(event.request as Record<string, unknown>);
+        }
+        ch.status = 'waiting';
+      } else if (event.type === 'withdrawn') {
+        ch.pending = ch.pending.filter((p) => p.requestId !== event.requestId);
+      }
+    }
+    await this.emit('chat://event', { channelId, seq, event });
+  }
+
+  async emitPtyData(ptyId: string, text: string) {
+    const pty = this.state.ptys[ptyId];
+    const bytes = Buffer.from(text, 'utf8');
+    const offset = pty ? Math.max(0, pty.offset - bytes.length) : 0;
+    await this.emit('pty://data', { ptyId, dataB64: bytes.toString('base64'), offset });
+  }
+
+  async emitPtyExit(ptyId: string, exitCode: number | null) {
+    await this.emit('pty://exit', { ptyId, exitCode });
+  }
+
+  async emitWindowShown(shown: boolean) {
+    this.state.windowShown = shown;
+    await this.emit('window-shown', shown);
+  }
+
+  async emitTrayWaiting() {
+    await this.emit('tray-waiting', null);
+  }
+
+  async emitFileDrop(paths: string[], x: number, y: number) {
+    await this.emit('tauri://drag-drop', { paths, position: { x, y } });
+  }
+
+  assertClean() {
+    expect(this.state.unhandledCommands, 'unhandled Tauri IPC commands').toEqual([]);
+    expect(this.pageErrors, 'uncaught page errors').toEqual([]);
+    if (!this.allowConsoleErrors) {
+      expect(this.consoleErrors, 'console.error messages').toEqual([]);
+    }
+  }
+}
+
+export const test = base.extend<{ vantage: VantageHarness }>({
+  vantage: async ({ page }, use) => {
+    const harness = new VantageHarness(page, createInitialBackendState());
+    await harness.install();
+    await use(harness);
+    harness.assertClean();
+  },
+});
+
+export { expect };
