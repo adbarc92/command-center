@@ -2311,13 +2311,11 @@
       "title": "Untrusted worker lanes: answer the O15 design's open questions",
       "kind": "decision",
       "source": "ROADMAP.md#O15",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner has answered the three questions in docs/superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md (graph-pane dispatch vs O5 adapter, quota pacing thresholds, default verifier provider)",
       "open": [
-        "Placement: integrate Fenced Worker lanes as a dispatch mode in the O11/O14b graph pane (Recommended) or as an O5 external-source adapter?",
-        "Quota pacing defaults: 0.85 pace / 0.92 stop for aggressive subscription burn (Recommended) or 0.45 / 0.50?",
-        "Default verifier provider: Antigravity/Gemini when available with fallback to operator review (Recommended)?"
+        "Answered 2026-12-09 (decision 0014): adopt the three recommended defaults as tunable starting points and keep focus on testing Vantage."
       ]
     },
     {
