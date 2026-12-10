@@ -93,6 +93,13 @@ describe('multi-provider simultaneous Claude + Antigravity (Neon) sessions', () 
     expect(store.chatFor('id-1')?.adapter).toBe('claude');
     expect(store.chatFor('id-2')?.adapter).toBe('acp');
     expect(store.chatFor('id-2')?.activeModel).toBe('gemini-4-neon-xhigh');
+
+    // Live model switch via ModelPicker calls channel.setModel first and then store.setPendingModel:
+    // store.setPendingModel must not emit a duplicate chat_set_model IPC call.
+    await store.chatFor('id-2')!.setModel('gemini-4-carbon-high');
+    store.setPendingModel('id-2', 'gemini-4-carbon-high');
+    expect(api.callsTo('chatSetModel')).toEqual([['id-4', 'gemini-4-carbon-high']]);
+    expect(store.activeModelOf('id-2')).toBe('gemini-4-carbon-high');
   });
 
   it('routes non-Claude session transcripts and agents with the session source', async () => {
