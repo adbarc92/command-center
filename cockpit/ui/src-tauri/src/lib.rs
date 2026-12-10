@@ -180,6 +180,8 @@ pub fn run() {
         .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
         .manage(remote::RemoteControl::default())
+        // PLAN USAGE (C7b): lets one reading run at a time. Nothing runs while the setting is off.
+        .manage(Arc::new(agent_host::usage::PlanUsageGate::default()))
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
@@ -252,6 +254,8 @@ pub fn run() {
             // FENCED WORKER LANES (O15a).
             workers::worker_quota,
             workers::worker_dispatch,
+            // PLAN USAGE (C7b; off by default; spec: docs/research/2026-12-06-c7a-plan-usage-source.md).
+            agent_host::usage::plan_usage_read,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -273,6 +277,8 @@ pub fn run() {
                 let tray_app = app.handle().clone();
                 bus.subscribe(move |_| tray::refresh(&tray_app));
             }
+            // PLAN USAGE (C7b): a chat's `rate_limit_event` tells the page to read the usage again.
+            agent_host::usage::forward_rate_limits(app.handle(), &bus);
             app.manage(bus);
 
             // MODEL PROVIDERS: the credential store, named after this build's identifier, and
