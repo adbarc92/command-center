@@ -4,6 +4,8 @@ import { flushSync } from 'svelte';
 import { defaultConfig } from '../config.svelte';
 import { Preferences } from '../preferences.svelte';
 import type { SessionsStore } from '../sessions/store.svelte';
+import { highestRow, rowsOf } from '../usage/logic';
+import type { PlanUsageReading, PlanWindow } from '../usage/types';
 import StatusBarView from './StatusBarView.svelte';
 import { workbench } from './workbench.svelte';
 
@@ -63,5 +65,55 @@ describe('StatusBarView.svelte', () => {
   it('has nothing else of its own', () => {
     const { getByTestId } = render(StatusBarView);
     expect(getByTestId('status-bar').textContent!.trim()).toBe('');
+  });
+
+  // Plan usage (C7b). The figures are made up.
+  describe('plan usage', () => {
+    const NOW = new Date(2030, 0, 1, 12, 0, 0).getTime();
+    const window = (kind: PlanWindow['kind'], utilization: number): PlanWindow => ({ kind, label: null, utilization, utilizationPrecise: null, resetsAtMs: NOW + 2 * 3_600_000 });
+    function usageOf(windows: PlanWindow[] | null, rejected: string[] = []) {
+      const rows = rowsOf(windows ?? [], { nowMs: NOW, rejected: new Set(rejected), burn: new Map() });
+      const reading: PlanUsageReading | null = windows ? { state: 'windows', windows, readAtMs: NOW } : null;
+      return { running: windows !== null, reading, loading: false, rows, highest: highestRow(rows), refresh: async () => {} };
+    }
+
+    it('while the setting is off, is only the way to the panel, which says how to turn it on', async () => {
+      const { getByTestId, queryByTestId } = render(StatusBarView, { usage: usageOf(null) });
+      const button = getByTestId('status-plan-usage');
+      expect([button.textContent!.trim(), button.getAttribute('aria-label'), button.getAttribute('aria-expanded'), button.dataset.level]).toEqual(['', 'Plan usage (off)', 'false', 'none']);
+      expect(queryByTestId('plan-usage-panel')).toBeNull();
+      await fireEvent.click(button);
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      expect(getByTestId('plan-usage-off')).toBeTruthy();
+      // Outside the bar, which clips what is in it.
+      expect(getByTestId('status-bar').contains(getByTestId('plan-usage-panel'))).toBe(false);
+      await fireEvent.click(getByTestId('plan-usage-open-settings'));
+      expect(queryByTestId('plan-usage-panel')).toBeNull();
+      expect(workbench.view).toBe('settings');
+    });
+
+    it('shows the most used window, plainly under 80%', async () => {
+      const { getByTestId, getAllByTestId, queryByTestId } = render(StatusBarView, { usage: usageOf([window('fiveHour', 42), window('sevenDay', 79)]) });
+      const button = getByTestId('status-plan-usage');
+      expect([button.textContent!.trim(), button.dataset.level]).toEqual(['79%', 'neutral']);
+      expect(button.getAttribute('aria-label')).toBe('Plan usage: Week 79% used, resets in 2 h');
+      await fireEvent.click(button);
+      expect(getAllByTestId('plan-usage-row')).toHaveLength(2);
+      await fireEvent.click(button);
+      expect(queryByTestId('plan-usage-panel')).toBeNull();
+    });
+
+    it('says "80%+" from 80%, and "limit" at the limit or when the window refuses requests', () => {
+      const said = (usage: ReturnType<typeof usageOf>) => {
+        const { getByTestId, unmount } = render(StatusBarView, { usage });
+        const button = getByTestId('status-plan-usage');
+        const told = [button.textContent!.replace(/\s+/g, ' ').trim(), button.dataset.level];
+        unmount();
+        return told;
+      };
+      expect(said(usageOf([window('fiveHour', 80), window('sevenDay', 12)]))).toEqual(['80% 80%+', 'warning']);
+      expect(said(usageOf([window('fiveHour', 100), window('sevenDay', 12)]))).toEqual(['100% limit', 'limit']);
+      expect(said(usageOf([window('fiveHour', 30), window('sevenDay', 95)], ['fiveHour']))).toEqual(['30% limit', 'limit']);
+    });
   });
 });
