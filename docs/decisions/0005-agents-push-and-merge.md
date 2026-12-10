@@ -2,22 +2,22 @@
 
 ## Current state
 
-Status: implemented 2026-12-05: agents merged #106, #110 and #109 under it; branch protection no longer requires a PR to be up to date with `main`. Design:
+Status: amended 2026-12-09 by the owner's own words (quoted below); implemented 2026-12-05 (agents merged #106, #110, #109, and subsequent work-graph PRs; branch protection no longer requires a PR to be up to date with `main`). Design:
 [`../superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](../superpowers/specs/2026-12-05-project-mode-orchestration-design.md)
 (open question A2, and the section "Automated review").
 
-**Decision:** agents working through the work graph push their branches and merge their pull requests
-once CI and an automated review pass. The owner no longer gives the word for each push or merge, and the
-review itself is automated. Standing rule K6 of the work graph ("Push and merge only on the owner's word")
-is withdrawn. Changes still reach `main` through a merged pull request, not a direct push.
+**Decision:** agents working through the work graph push their branches and merge their pull requests once CI passes and the PR has been reviewed in two stages:
+1. **Cross-provider review:** reviewed by a strong agent from **another provider** (until the owner's Anthropic credits are consumed — e.g., Claude Opus reviewing Antigravity/Gemini work, or Gemini 4 Neon reviewing Claude work).
+2. **Independent specialized review:** then reviewed by an **independent, specialized reviewer** (e.g., security, Rust/Tauri, UI/UX, or domain-focused reviewer).
 
-**Mechanics (2026-12-05):** no force-push: a pushed branch is brought up to date by merging `main` into
-it. A pull request need not be up to date with `main` to merge (branch protection's strict check is off). The cross-family reviewer is Gemini 4 Neon, run unattended through the
-Antigravity CLI: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s`.
+Changes still reach `main` through a merged pull request, never a direct push. Standing rule K6 ("Push and merge only on the owner's word") remains withdrawn.
+
+**Mechanics (2026-12-05, amended 2026-12-09):** no force-push: a pushed branch is brought up to date by merging `main` into it. A pull request need not be up to date with `main` to merge (branch protection's strict check is off). For Gemini reviews via CLI: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --print-timeout 600s`; for Claude reviews while Anthropic credits remain: `claude-worker` / Claude Opus.
 
 **Open questions:**
 
-- None. Hard-to-undo or security-sensitive changes still wait for the owner, to be monitored (below).
+- Whether `claude-kit`'s global `AGENTS.global.md` should also be updated to match this two-stage review rule (raised 2026-12-09; not yet confirmed as global vs Vantage-only).
+- What happens to hard-to-undo release/repo gates (`G-HB`, `G-history`, `G-release`) stays unchanged: those still wait on explicit owner approval.
 
 ## History
 
@@ -69,3 +69,9 @@ Antigravity CLI: `agy -p "<prompt>" --model gemini-4-neon-high --mode plan --pri
   review, without the owner's word. The session turned off branch protection's "Require branches to be up to
   date before merging" on `main` (required check: `cargo test (workspace)`, `strict: false`).
 - Evidence: the owner's words: "I give you permission to relax the branch permission."
+
+### 2026-12-09 — amended: two-stage merge review gate (cross-provider + independent specialized reviewer)
+
+- Who: the owner decided directly in session `0b42397d-fb2c-47dc-ae3a-fadbd47e5eea`.
+- What: approved merging PR `#175` (Remote Control R1–R4, merged as `4389adb`) and updated the merge review gate: work can be merged after review by a strong agent from another provider (until the owner's Anthropic credits are consumed), followed by an independent, specialized reviewer. Also cross-referenced in [`0011-speed-policy-2026-12-06.md`](0011-speed-policy-2026-12-06.md).
+- Evidence: the owner's words: "Go ahead and merge 175. Work can be merged when it has been reviewed by a strong agent from another provider (until my Anthropic credits are consumed), then by an independent, specialized reviewer."
