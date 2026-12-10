@@ -264,41 +264,43 @@
       oninput={(e) => oninput(e.currentTarget.value)}
       {onkeydown}
     ></textarea>
-    {#if onselectmodel}
-      <ModelPicker
-        {channel}
-        {providerSource}
-        {model}
-        onselect={onselectmodel}
-        onerror={(message) => (note = `The model was not changed: ${message}`)}
-      />
-    {/if}
-    <ModeChip mode={channel?.mode ?? startMode} disabled={!channel} onchange={setMode} />
-    {#if busy}
-      <button
-        type="button"
-        class="ui-btn danger stop"
-        data-testid="stop"
-        aria-label="Stop"
-        title="Stop this turn (Esc)"
-        onclick={() => (interrupt(), field?.focus())}
-      >
-        <Square size={12} aria-hidden="true" />Stop
+    <div class="actions">
+      {#if onselectmodel}
+        <ModelPicker
+          {channel}
+          {providerSource}
+          {model}
+          onselect={onselectmodel}
+          onerror={(message) => (note = `The model was not changed: ${message}`)}
+        />
+      {/if}
+      <ModeChip mode={channel?.mode ?? startMode} disabled={!channel} onchange={setMode} />
+      {#if busy}
+        <button
+          type="button"
+          class="ui-btn danger stop"
+          data-testid="stop"
+          aria-label="Stop"
+          title="Stop this turn (Esc)"
+          onclick={() => (interrupt(), field?.focus())}
+        >
+          <Square size={12} aria-hidden="true" />Stop
+        </button>
+      {/if}
+      {#if queues}
+        <button
+          type="button"
+          class="ui-btn"
+          data-testid="queue"
+          title="Run it after this turn ({queueKey})"
+          disabled={!text.trim() || sending}
+          onclick={() => (submit('queue'), field?.focus())}>Queue</button
+        >
+      {/if}
+      <button type="button" class="ui-btn primary" disabled={!text.trim() || sending} onclick={() => (submit(), field?.focus())}>
+        {sending ? 'Sending…' : 'Send'}
       </button>
-    {/if}
-    {#if queues}
-      <button
-        type="button"
-        class="ui-btn"
-        data-testid="queue"
-        title="Run it after this turn ({queueKey})"
-        disabled={!text.trim() || sending}
-        onclick={() => (submit('queue'), field?.focus())}>Queue</button
-      >
-    {/if}
-    <button type="button" class="ui-btn primary" disabled={!text.trim() || sending} onclick={() => (submit(), field?.focus())}>
-      {sending ? 'Sending…' : 'Send'}
-    </button>
+    </div>
   </div>
   <p class="hint" role="status">
     {note ??
@@ -321,6 +323,7 @@
   }
   .box {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--sp-2);
     min-width: 0;
@@ -331,12 +334,21 @@
     border-radius: var(--reply-radius);
     background: var(--reply-bg);
   }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-left: auto;
+    max-width: 100%;
+  }
   .box:focus-within {
     border-color: var(--accent);
   }
   textarea {
-    flex: 1;
-    min-width: 0;
+    flex: 1 1 180px;
+    min-width: min(100%, 160px);
     align-self: center;
     box-sizing: border-box;
     field-sizing: content;
