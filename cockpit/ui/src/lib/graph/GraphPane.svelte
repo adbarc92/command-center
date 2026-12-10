@@ -5,6 +5,11 @@
   // strip of their marks. Each node in the open pane is a button, so the keyboard reaches it too;
   // selecting one that names a session (its `session` field) hands that id to `onopen`, and one that
   // names none does nothing.
+  //
+  // Given a `workers` store (O15a), the open pane also shows the subscription's quota pacing, and each
+  // task node a button that opens a fenced worker for it, beside the node and apart from it: the node
+  // itself still only opens its session. The quota is read when the operator asks, never on its own.
+  import Bot from '@lucide/svelte/icons/bot';
   import GitFork from '@lucide/svelte/icons/git-fork';
   import List from '@lucide/svelte/icons/list';
   import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
@@ -14,11 +19,15 @@
   import ItemMark, { statusWords } from '../external/ItemMark.svelte';
   import type { NodeMarks } from '../external/logic';
   import { displayText } from '../sessions/format';
+  import { shownError } from '../sessions/talk';
   import { byPointer } from '../sessions/guard';
   import GraphConstellation from './GraphConstellation.svelte';
   import NodeMark, { MARK_WORDS, markOf, type Mark } from './NodeMark.svelte';
+  import type { WorkerLaneStore } from '../workers/store.svelte';
+  import type { QuotaPacing } from '../workers/types';
   import type { GraphNode } from './parse';
   import type { WorkGraphView } from './pane.svelte';
+  import WorkerDispatchPanel, { LANE_BADGE } from './WorkerDispatchPanel.svelte';
 
   interface Props {
     view: WorkGraphView;
@@ -30,8 +39,40 @@
     canOpen?: (sessionId: string) => boolean;
     /** The external sources' marks on a node (O5), shown beside its own state. */
     external?: (nodeId: string) => NodeMarks | undefined;
+    /** Fenced worker lanes (O15a); without it the pane offers no workers. */
+    workers?: WorkerLaneStore;
   }
-  let { view, open, ontoggle, onopen, canOpen = () => true, external = () => undefined }: Props = $props();
+  let { view, open, ontoggle, onopen, canOpen = () => true, external = () => undefined, workers }: Props = $props();
+
+  /** The node whose worker panel is open, if any; closes when switching repositories. */
+  let workerNodeId = $state<string | null>(null);
+  let lastFolder: string | undefined;
+  $effect(() => {
+    const folder = view.folder;
+    if (lastFolder !== undefined && folder !== lastFolder) {
+      workerNodeId = null;
+    }
+    lastFolder = folder;
+  });
+  const PACING: Record<QuotaPacing, { text: string; tone: 'ok' | 'waiting' | 'error' | 'info' }> = {
+    burn: { text: 'Burn', tone: 'ok' },
+    pace: { text: 'Pace', tone: 'waiting' },
+    stop: { text: 'Stop', tone: 'error' },
+    unknown: { text: 'Unknown', tone: 'info' },
+  };
+  const percent = (u: number | null | undefined) => (typeof u === 'number' && Number.isFinite(u) ? `${Math.round(u * 100)}%` : '—');
+  const quota = $derived(workers?.quota ?? null);
+  const pacing = $derived(PACING[quota?.pacing ?? 'unknown'] ?? PACING.unknown);
+  const quotaTip = $derived.by(() => {
+    if (!workers) return '';
+    if (workers.quotaError) return `The quota could not be read: ${shownError(workers.quotaError)}`;
+    if (!quota) return 'Not read yet: refresh to probe the quota';
+    return [
+      `5-hour window: ${percent(quota.fiveHour?.utilization)}`,
+      `7-day window: ${percent(quota.sevenDay?.utilization)}`,
+      `Pace from ${percent(workers.paceAt)}, stop from ${percent(workers.stopAt)}`,
+    ].join('\n');
+  });
   /** The node's own `session` wins; else the newest session an external item links it to. */
   const sessionOf = (n: GraphNode): string | undefined => n.session || external(n.id)?.session?.id;
   const opens = (n: GraphNode) => {
@@ -133,6 +174,28 @@
         <PanelRightClose size={15} aria-hidden="true" />
       </button>
     </header>
+    {#if workers}
+      <div class="quota" data-testid="worker-quota-strip" data-pacing={quota?.pacing ?? 'unknown'} title={quotaTip}>
+        <span class="ui-subtle">Quota</span>
+        <span class="pct">{percent(quota?.maxUtilization)}</span>
+        <span class="ui-badge" data-tone={pacing.tone}>{pacing.text}</span>
+        {#if workers.quotaError}
+          <span class="quota-error" role="alert">Could not read</span>
+        {/if}
+        <span class="ui-spacer"></span>
+        <button
+          type="button"
+          class="ui-icon-btn"
+          aria-label="Refresh the worker quota"
+          title="Probe the subscription quota again"
+          data-testid="worker-quota-refresh"
+          disabled={workers.quotaLoading}
+          onclick={() => void workers?.refreshQuota().catch(() => undefined)}
+        >
+          <RefreshCw size={13} aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
     <div class="body" class:map-body={mode === 'map' && graph !== null}>
       {#if view.error}
         <p class="note error" role="alert" data-testid="graph-error">{view.error}</p>
@@ -144,7 +207,7 @@
           {#each layers as layer, i (i)}
             <ol class="layer" aria-label={`Layer ${i + 1}`}>
               {#each layer as n (n.id)}
-                <li data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node">
+                <li data-node-id={n.id} data-state={view.states.get(n.id)} data-testid="graph-node" class:lane-row={!!workers}>
                   <button
                     type="button"
                     class="node"
@@ -164,6 +227,32 @@
                       </span>
                     {/each}
                   </button>
+                  {#if workers && n.kind === 'task'}
+                    {@const lane = workers.laneOf(n.id)}
+                    {#if lane && lane.status !== 'idle'}
+                      <span class="ui-badge lane" data-tone={LANE_BADGE[lane.status].tone} data-testid={`worker-lane-${n.id}`} title={`Worker: ${LANE_BADGE[lane.status].text}`}>
+                        {LANE_BADGE[lane.status].text}
+                      </span>
+                    {/if}
+                    <button
+                      type="button"
+                      class="ui-icon-btn worker-open"
+                      aria-label={`Dispatch fenced worker for ${n.id}`}
+                      aria-expanded={workerNodeId === n.id}
+                      title="Dispatch fenced worker"
+                      data-testid={`worker-open-${n.id}`}
+                      onclick={() => (workerNodeId = workerNodeId === n.id ? null : n.id)}
+                    >
+                      <Bot size={13} aria-hidden="true" />
+                    </button>
+                    {#if workerNodeId === n.id}
+                      <div class="lane-panel">
+                        {#key `${view.folder}:${n.id}`}
+                          <WorkerDispatchPanel node={n} cwd={view.folder} {workers} onclose={() => (workerNodeId = null)} />
+                        {/key}
+                      </div>
+                    {/if}
+                  {/if}
                 </li>
               {/each}
             </ol>
@@ -308,6 +397,53 @@
   }
   .legend-mark {
     display: inline-flex;
+  }
+  /* ── fenced worker lanes (O15a) ── */
+  .quota {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 2px var(--sp-2) 2px var(--gutter);
+    border-bottom: 1px solid var(--border);
+    font-size: var(--fs-xs);
+  }
+  .pct {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .quota-error {
+    color: var(--st-error);
+  }
+  .lane-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .lane-row > .node {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .lane {
+    flex: none;
+    height: 16px;
+    font-size: var(--fs-xs);
+  }
+  .worker-open {
+    flex: none;
+    margin-right: var(--sp-1);
+    opacity: 0.45;
+  }
+  .lane-row:hover .worker-open,
+  .worker-open:focus-visible,
+  .worker-open[aria-expanded='true'] {
+    opacity: 1;
+  }
+  .lane-panel {
+    flex: 0 0 100%;
+    min-width: 0;
   }
   .strip {
     flex: 1;

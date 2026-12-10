@@ -63,6 +63,9 @@ mod recovery;
 mod runtime_bus;
 mod sessions;
 mod tray;
+// Fenced worker lanes (O15a): an untrusted worker run through `claude-worker`, its verdict decided
+// here from the evidence, and the quota probe that paces dispatch.
+pub mod workers;
 
 /// CHAT VIEW: the agent helper, for `examples/job_probe.rs`, which starts it outside the app to
 /// check that a hard kill ends everything under it.
@@ -226,6 +229,9 @@ pub fn run() {
             agent_host::commands::chat_close,
             agent_host::commands::chat_attach,
             agent_host::commands::chats_list,
+            // FENCED WORKER LANES (O15a).
+            workers::worker_quota,
+            workers::worker_dispatch,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired

@@ -55,6 +55,8 @@
   import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
   import type { Handoff, SessionSummary } from '../lib/sessions/types';
   import { workbench } from '../lib/shell/workbench.svelte';
+  import { defaultWorkersApi } from '../lib/workers/api';
+  import { WorkerLaneStore } from '../lib/workers/store.svelte';
 
   interface Props {
     /** False while another view is in front. The view stays mounted so its terminals keep
@@ -161,6 +163,8 @@
     const listed = (link: { source: string; id: string }) => store?.byId.get(link.id)?.source === link.source;
     return graphMarks(store?.prefs.externalSources ? externalSources.feeds : [], graphView.graph?.repo, Date.now(), listed);
   });
+  /** Fenced worker lanes on the graph's nodes (O15a). The quota is read only when the operator asks. */
+  const workerLanes = new WorkerLaneStore(defaultWorkersApi());
   /** Before the first scan the store takes any id for a session; so nothing opens until then. */
   function canOpenNodeSession(sessionId: string): boolean {
     return !!store?.ready && !!store.viewOf(sessionTab(sessionId));
@@ -886,7 +890,7 @@
       </div>
     {/if}
     <div class="graph-col" class:open={graphLayout.open} bind:this={graphCol} style:width={graphLayout.open ? `${graphLayout.width}px` : undefined}>
-      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} external={(id) => graphExternal.get(id)} />
+      <GraphPane view={graphView} open={graphLayout.open} ontoggle={(open) => graphLayout.setOpen(open)} onopen={openNodeSession} canOpen={canOpenNodeSession} external={(id) => graphExternal.get(id)} workers={workerLanes} />
     </div>
 
     {#if store.cycling}
