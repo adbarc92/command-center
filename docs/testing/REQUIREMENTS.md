@@ -1,0 +1,88 @@
+# Vantage — Consolidated Requirements & E2E Traceability Matrix
+
+_Canonical requirements specification derived from the vision doc (`docs/command-center-vision.md`), accepted ADRs (`docs/decisions/0001`–`0013`), approved design specs (`docs/superpowers/specs/`), `docs/ROADMAP.md`, and the `O2` test checklists (`docs/testing/o2-watched-run.md`, `docs/testing/o2-windows.md`). Every shipped requirement below is locked in by an automated E2E spec in `cockpit/ui/e2e/specs/` or a Rust/CI contract test._
+
+## Coverage Map
+
+| Area | IDs | Primary Automated Verification |
+|---|---|---|
+| **A. Workbench & Navigation** | `WB-1`..`WB-7` | `cockpit/ui/e2e/specs/01-workbench-navigation.spec.ts` |
+| **B. Explorer, Attention & Archive** | `SL-1`..`SL-10` | `cockpit/ui/e2e/specs/02-explorer-attention-archive.spec.ts` |
+| **C. Cache & Design Invariants** | `SL-4`, `DS-1`..`DS-4` | `cockpit/ui/e2e/specs/03-cache-and-design-invariants.spec.ts`, `src/app.css.test.ts` |
+| **D. Native Chat, Streaming & Steering** | `CH-1`..`CH-8` | `cockpit/ui/e2e/specs/04-native-chat-streaming-steering.spec.ts` |
+| **E. Held-Keys Guard & Terminals** | `CH-1`, `CH-6`, `CH-7`, `PF-3` | `cockpit/ui/e2e/specs/05-held-keys-and-terminals.spec.ts` |
+| **F. Multi-Provider (Claude + Neon) & Models** | `MP-1`..`MP-3` | `cockpit/ui/e2e/specs/06-multi-provider-neon-models.spec.ts` |
+| **G. Changes Pane & Sibling Worktrees** | `CG-1`..`CG-3` | `cockpit/ui/e2e/specs/07-changes-pane-and-worktrees.spec.ts` |
+| **H. Work Graph (List + Constellation)** | `WG-1`..`WG-3` | `cockpit/ui/e2e/specs/08-work-graph-list-and-constellation.spec.ts` |
+| **I. Settings, Hooks, Providers & External** | `ST-1`..`ST-5` | `cockpit/ui/e2e/specs/09-settings-hooks-providers-external.spec.ts` |
+| **J. Hidden-Window, Scale & Preview** | `PF-1`..`PF-4`, `HD-1`..`HD-3` | `cockpit/ui/e2e/specs/10-hidden-window-scale-and-preview.spec.ts`, `src-tauri/tests/ipc_contract.rs`, `cockpit/sessiond/tests/daemon.rs` |
+| **K. Remote Control (PR #175)** | `HD-4` | `src-tauri/src/remote/server_tests.rs`, `src/remote/remote.test.ts` |
+
+---
+
+## A. Core Workbench & Navigation
+
+- **WB-1** Single-window, cross-platform (Windows/macOS/Linux), local-only Tauri + Svelte desktop app ("Vantage"); no cloud account or sign-in required. *(Vision, O2)*
+- **WB-2** Two views only: `Sessions` (stays mounted when hidden so live terminals/chats survive) and `Settings` (mounted on demand inside an error boundary so Settings errors never kill Sessions). *(Vision, O1, `App.svelte`)*
+- **WB-3** IDE-like three-pane Workbench layout: top bar (toggle explorer, Back/Forward, `Go to` field), collapsible/resizable left Explorer, central tab-group stage (up to 3 split groups, drag tabs between groups, `Alt+Click` opens to side), collapsible/resizable right Work Graph pane, bottom Status bar (`Next:` / `Return to`), Settings gear at bottom-left. *(Roadmap D, Decision 0001, Quickstart)*
+- **WB-4** Not an IDE: no code editor. Clicking file links or `Open` in Changes invokes `open_in_editor` with the configured editor and cwd, never a system default handler. *(Vision)*
+- **WB-5** Switcher & Command Palette: `Ctrl+K` opens `Go to` (sessions, folders, commands); `Ctrl+Shift+P` opens with `>` (commands only, including `New Antigravity (Neon) session` and `Show or hide the work graph`); `Ctrl+Shift+Y` opens History with text, folder, and tool filters. *(Quickstart, O2, PR #173)*
+- **WB-6** Single-clicking a past session opens an italic preview tab (replaced by next single-click); double-clicking pins it. One session never duplicates across two tabs. *(Quickstart, O2)*
+- **WB-7** Zero horizontal overflow at `1440x900` and min window size `980x640`; resizing side panes respects main-sheet floor width. *(O2, `tauri.conf.json`)*
+
+## B. Session Lifecycle, Folders, Status, Cache & Attention
+
+- **SL-1** Explorer section ordering: `Waiting on you` (most urgent cache first), `Running`, `Idle` (empty sections omitted), `Ready to resume` (handoff briefs, hidden if empty), `External` (only when enabled), `Folders` (pinned at top, 5 recent past sessions + `Show all`, inactive >14d folded, collapsed `Archived` fold, `All history`). *(Quickstart, Decision 0003, O19)*
+- **SL-2** Sidebar quick-filter pills (`All | Waiting | Running` + automatic provider filter pills when >1 provider exists) and text filter (`Ctrl+Shift+F`, matching title/folder/branch/model and searching inside `Archived`). *(PR #172, Decision 0003)*
+- **SL-3** Accurate session statuses (`Needs your answer`, `May need your approval`, `Your turn`, `Working`, `Idle`, `in another window`, `Past session`) with **O20 subagent gating**: a session with `activeSubagents > 0` stays `Running`/`Working`, never `Waiting on you`, until all subagents finish. *(O1, O20, PR #169/#173)*
+- **SL-4** Prompt-cache countdown for 5m (`300s`) and 1h (`3600s`) TTLs (`M:SS left`, `Nm left`, `cold … ago`) with shrinking fuse bar; urgency triggers in the last 1m of 5m or last 5m of 1h. *(Decision 0002, Quickstart)*
+- **SL-5** `Next` (`Ctrl+Shift+J`) walks `Waiting on you` most-urgent first (`Next: … 1 of N`); `Return` (`Ctrl+Shift+H`) returns to pre-walk tab; manual navigation clears the walk. *(Roadmap D, O2)*
+- **SL-6** Archive / Unarchive (`Ctrl+Shift+S`): hides non-working sessions into collapsed `Archived` fold without deleting disk files; blocks archiving working sessions; auto-unarchives on new activity/resume; persisted cap 1,000 IDs. *(Decision 0003)*
+- **SL-7** Folders persist across restarts (`config.workspaces`), pinned at top even when empty (`No sessions here yet.`), support Pin/Unpin/Hide, and `NewSessionDialog` runs bounded local folder discovery (`N1`). *(Quickstart, PR #169)*
+- **SL-8** Closing a tab (`Ctrl+Shift+W`) never ends a running session; `End` asks confirmation before terminating; resuming an external-window session prompts `"Already running in another window"`. *(Quickstart, O2)*
+- **SL-9** Handoffs (`O19`): `Ready to resume` lists `open`/`active` `docs/handoffs/*.md` briefs; click opens read-only Markdown modal; `Pick up` starts successor in winning folder with claim prompt. *(O19)*
+- **SL-10** Desktop alerts (`C8`): OS notification (`<folder> is waiting for you`), taskbar flash, and `tray_set_waiting` fire when a sure wait starts while not visible, respecting Settings; `tray-waiting` jumps straight to the waiter. *(O3/C8, O2)*
+
+## C. Native Chat, Streaming, Permissions, Steering & Terminals
+
+- **CH-1** Native Chat View is default for Claude Code and Antigravity (Neon) on Windows, macOS, and Linux (`O18`); `Ctrl+Shift+T` toggles terminal view; plain `Terminal` profile launches default shell. *(Decision 0001, PR #170/#173)*
+- **CH-2** Turn layout: closing summary is largest (`16-20px`, > `--fs-read`); tool work folded into expandable `WorkFold`; **edit diffs are never shown inline**; earlier turns collapse to one line; per-turn model badge; copy buttons on assistant prose, summary cards, and `<pre><code>` blocks. *(Decision 0001, O7, PR #172/#173)*
+- **CH-3** Structured cards (`PermissionCard`, `QuestionCard`, `PlanCard`) survive reload via `chat_attach`; first-answer-wins handles `stale` (`answeredElsewhere`); `defaultToNo` disallows single-key approval. *(Decision 0001, O12)*
+- **CH-4** Mid-turn steering (`O13c`/`O13d`): while busy, `Enter` steers (`delivery: 'steer'`), `Ctrl+Enter` queues (`delivery: 'queue'`); unread items show per-message cancel `×` returning text to composer; visible Stop button + `Esc` call `chat_interrupt` and requeue unread text. *(O13 spec, PR #170/#171/#172)*
+- **CH-5** Permission mode chip (`auto | plan | default | acceptEdits`), `/` completion menu with native `/model`, `/context`, `/mcp`, `/agents` panels, `FailureBand` with Retry, and `StatusLine`. *(Decision 0001, O12)*
+- **CH-6** Held-keys guard: keyboard jump into a waiting chat or terminal holds keys (`guard.ts`), drops stray keys (`y`/`1`) until >600ms pause + `Enter` or mouse click; mouse click holds nothing. *(Roadmap D, O2)*
+- **CH-7** XSS sanitization (zero `<script>`, `<iframe>`, `<object>`, `<embed>` in rendered Markdown); safe external links only; file drag-drop inserts quoted paths. *(O2)*
+- **CH-8** Details panel (`Ctrl+Shift+D`) shows cache TTL/at-stake, model, cost, branch, folder, resume command, and per-model token/cost breakdown (`O8a` + `LEDGER-q` Claude/Gemini/OpenAI pricing). *(O8a, PR #169)*
+
+## D. Multi-Provider (Claude + Neon) & Model Picker
+
+- **MP-1** Antigravity (Gemini 4 Neon) ACP adapter + zero-SQLite session source (`O6b`), supporting simultaneous side-by-side Claude + Neon tabs with zero silent context sharing. *(Vision, PR #167)*
+- **MP-2** Inline and New Session `ModelPicker` merging live `provider_models` with curated catalogs and invoking `chat_set_model` / `chat_open(model)`. *(PR #167)*
+- **MP-3** Distinct agent display names (`Claude`, `Neon`), 2-char profile badges (`AG`, `>_`), and per-turn model badges. *(PR #167/#173)*
+
+## E. Changes Pane & Worktrees
+
+- **CG-1** Read-only Changes view (`Ctrl+Shift+A`) lists staged/unstaged/untracked diffs (`git_changes`, `git_diff`), handles binary/non-repo states, manual refresh, and `Open` -> `open_in_editor`. *(Quickstart)*
+- **CG-2** Dockable Changes side-pane toggle keeps live chat interactive; `"Quote to composer"` inserts a bounded (`<=40` lines) markdown diff fence. *(PR #173)*
+- **CG-3** Opt-in sibling Git worktree checkbox in `NewSessionDialog` (OFF by default) invokes `git_worktree_create` -> `<parent>/<repo>-wt/<slug>`. *(PR #173)*
+
+## F. Work Graph (List + Constellation)
+
+- **WG-1** Right-hand read-only Work Graph pane reads `docs/work-graph.json` (`work_graph_read`) for the active session's repo; clean empty and malformed-JSON states. *(Decision 0001, O11)*
+- **WG-2** List view shows dependency layers, status marks, tooltips, legend, external marks, opens linked sessions, and marks unlinked nodes `aria-disabled="true"`. *(O11, O5b)*
+- **WG-3** 2D Constellation SVG DAG view (`List`/`Map` toggle) renders layered nodes, cubic Bézier arcs, hover/selection chain highlighting, inspector strip, zoom controls (`-`/`Fit`/`+`), and `Escape` clear. *(PR #172)*
+
+## G. Settings, Hooks, Providers, Profiles & External Sources
+
+- **ST-1** Auto-save Settings with 9 sections and no Save button (`Escape` returns to Sessions); `config_get` failure shows error banner + Retry and blocks writes to protect real config. *(Quickstart, `App.svelte`)*
+- **ST-2** Launch profiles & provider key storage (`O9b`/`O9c`): presets, plain-HTTP non-loopback warning, secret env-var rejection from plain `env`, OS credential store only (`provider_key_*`, `profile_keyed_set`). *(Decision 0008/0012, PR #153/#170)*
+- **ST-3** Read-only `HooksHealthSection` (`O10`) in Settings calls `hooks_health_check`, reports misconfigured/failing hooks with `fixHint`, and offers `Re-check`. *(Decision 0009, PR #169/#173)*
+- **ST-4** External sources (`O5b`) off by default; toggling off immediately clears feeds and stops polling; read-only items only. *(O5b, PR #152)*
+- **ST-5** Keyboard customization lists all commands, supports rebinding + clash warnings, and locks `Ctrl+Shift+L` so terminals can always be escaped. *(Quickstart)*
+
+## H. Performance, Design & Platform Contracts
+
+- **PF-1..PF-4** Incremental streaming (`groupTurnsWithTail`), rAF layout coalescing, `HIDDEN_TRANSCRIPTS_KEPT = 3`, debounced persistence (`UiPersistence`, `AppConfigStore`), reload reattach of live PTYs & chats, and smooth `?mock=big` (250 folders / 5,000 sessions) rendering. *(Decision 0013, PR #168/#170/#171)*
+- **DS-1..DS-4** Amber (`--urgent`) strictly exclusive to imminent cache expiry (Decision 0004); 7 palettes x 2 modes WCAG AA; Compact vs Comfortable density; keyboard safety & ARIA semantics. *(Decision 0004, `app.css.test.ts`)*
+- **HD-1..HD-4** Close-to-tray & single-instance (`tray.rs`), `#163` read-while-hidden signal (`window-shown` / `window_is_shown`, verified on Windows in `docs/runs/2026-12-08-verify-hidden-window-fix.md`), `O4b` session daemon (`cockpit/sessiond`), and Remote Control (`PR #175`, off by default).
+- **IPC Contract (`GAP-069`)** Every frontend `invoke('<cmd>')` matches a registered command in `tauri::generate_handler![...]` in `cockpit/ui/src-tauri/src/lib.rs`, enforced statically by `cockpit/ui/src-tauri/tests/ipc_contract.rs`.

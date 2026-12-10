@@ -12,6 +12,8 @@ dist
 dist-ssr
 # The agent helper as the installer ships it (agent-host/scripts/stage.mjs)
 agent-host/stage
+test-results
+playwright-report
 *.local
 
 # Editor directories and files
