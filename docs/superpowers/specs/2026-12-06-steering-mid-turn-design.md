@@ -1,6 +1,6 @@
 # Steering a running agent: how a message sent mid-turn reaches it — design
 
-**Date:** 2026-12-06 · **Status:** proposed. Not the owner's decision; nothing here is approved for building
+**Date:** 2026-12-06 · **Status:** built (O13c in PR #155, O13d in PR #170 and PR #171; "Send now" deferred)
 · **Roadmap:** O13 (work-graph node O13b; O13c builds it) · **Inputs:** the O13a probe (PR #113, research
 finding 1 in [`2026-12-05-project-mode-orchestration-design.md`](2026-12-05-project-mode-orchestration-design.md)),
 the chat view design [`2026-12-03-chat-view-adapters-design.md`](2026-12-03-chat-view-adapters-design.md),

@@ -1,6 +1,6 @@
 # Session daemon: who owns the terminals, how the app reconnects, who may connect — design
 
-**Date:** 2026-12-06 · **Status:** proposed. Not the owner's decision; nothing here is approved for building.
+**Date:** 2026-12-06 · **Status:** built (approved 2026-12-06 in decision 0012, gate G-O4; O4b implemented in PR #156).
 Written ahead of its soft dependencies: the watched run (O2b) has not happened and notifications (C8) come
 first in the build order, so details may move after them. "Who may connect" is security-sensitive: the owner
 approves this spec (gate G-O4, [decision 0008](../../decisions/0008-owner-approves-each-security-design.md))

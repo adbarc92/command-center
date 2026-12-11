@@ -1,6 +1,6 @@
 # Remote Control: seeing and answering sessions from away-from-desk — design
 
-**Date:** 2026-12-06 · **Status:** proposed. Not the owner's decision; nothing here is approved for building.
+**Date:** 2026-12-06 · **Status:** built (approved 2026-12-06 in decision 0012, gate G-R; probes in PR #160; R1–R4 merged in PR #175; awaiting owner phone smoke `R-build`).
 **Security-sensitive:** under [decision 0008](../../decisions/0008-owner-approves-each-security-design.md) this
 spec needs the owner's approval (graph gate **G-R**) before any building starts; a merge review does not stand
 in for it. · **Roadmap:** R (work-graph node R-spec; R-build builds it, after G-R) · **Inputs:** the session-daemon

@@ -1,10 +1,7 @@
 # External sources: how a program outside Vantage supplies sessions and work items — design
 
-**Date:** 2026-12-06 · **Status:** proposed. Nothing here is decided; the owner decides, and every choice the
-owner has to make is listed under Open questions with a recommendation. Written **ahead of its soft
-dependencies**: the watched run (O2b) may still change the session model this contract maps onto, and the
-session daemon spec (O4a) is being written in parallel and was not read for this; where the two must agree is
-listed below. · **Roadmap:** O5 (work-graph node O5a; the build is O5b) · **Inputs:** how sessions are listed
+**Date:** 2026-12-06 · **Status:** built (O5b implemented in PR #152 behind the "Show external sources" setting
+per decision 0011, on by default with no feeds until added; contract v1 in `docs/external-sources.md`) · **Roadmap:** O5 (work-graph node O5a; the build is O5b) · **Inputs:** how sessions are listed
 today (`cockpit/ui/src-tauri/src/sessions.rs`, `cockpit/ui/src/lib/sessions/`), the graph parser and pane
 (O11a–c), [`../../design/c5-node-session-link.md`](../../design/c5-node-session-link.md), the O6a note
 [`../../research/2026-12-06-o6a-antigravity-session-history.md`](../../research/2026-12-06-o6a-antigravity-session-history.md),
