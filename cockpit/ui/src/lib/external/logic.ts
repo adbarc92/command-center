@@ -152,13 +152,17 @@ export const trayExtra = (rows: readonly ItemRow[]): number => new Set(rows.map(
 
 /** An external waiting item, as the OS alert system speaks of it. */
 export function externalWaiterOf(row: ItemRow): Waiter {
+  const title = displayText(row.item.title);
+  const detail = row.item.detail ? displayText(row.item.detail) : '';
   return {
     id: itemKey(row.sourceKey, row.item.id),
-    episode: `ext:${row.item.updatedMs}`,
+    // Stable while waiting so a feed bumping `updatedAt` on an already-waiting item cannot spam alerts.
+    episode: 'ext:waiting',
     sinceMs: row.sortMs,
-    project: row.label,
-    why: row.item.detail ? `${row.item.title} — ${row.item.detail}` : row.item.title,
+    project: displayText(row.label),
+    why: detail ? `${title} — ${detail}` : title,
     sure: true,
+    cooldownKey: row.sourceKey,
   };
 }
 

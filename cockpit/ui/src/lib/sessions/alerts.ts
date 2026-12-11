@@ -14,6 +14,12 @@ import { episode } from './walk';
 /** Waits that begin this close after the first are told of together. */
 export const COALESCE_MS = 2000;
 
+/** Minimum gap between OS alerts for waiters sharing a `cooldownKey` (e.g., one external source). */
+export const EXTERNAL_ALERT_COOLDOWN_MS = 60_000;
+
+/** Upper bound on inactive entries retained in `AlertState.seen`. */
+export const MAX_SEEN = 500;
+
 export interface AlertSettings {
   /** Notifications at all. */
   enabled: boolean;
@@ -38,6 +44,8 @@ export interface Waiter {
    * test run looks the same. Only sure waits are told of.
    */
   sure: boolean;
+  /** Optional per-source rate-limit bucket (used for untrusted external feeds). */
+  cooldownKey?: string;
 }
 
 export interface AlertScreen {
@@ -64,6 +72,8 @@ export interface AlertState {
   seen: ReadonlyMap<string, string>;
   /** Waits to tell of, and when. */
   batch: { dueAtMs: number; waiters: readonly Waiter[] } | null;
+  /** Per-cooldownKey suppression timestamps (ms), updated when an alert fires. */
+  cooledUntil?: ReadonlyMap<string, number>;
 }
 
 export const initialAlerts: AlertState = { watchingSinceMs: null, waits: new Map(), seen: new Map(), batch: null };
@@ -93,6 +103,20 @@ export function wanted(id: string, screen: AlertScreen, settings: AlertSettings)
   return !settings.onlyInBackground && !screen.isShown(id);
 }
 
+function boundSeen(prev: ReadonlyMap<string, string>, waits: ReadonlyMap<string, string>): Map<string, string> {
+  const seen = new Map([...prev, ...waits]);
+  if (seen.size <= MAX_SEEN) return seen;
+  for (const key of seen.keys()) {
+    if (seen.size <= MAX_SEEN) break;
+    if (!waits.has(key)) seen.delete(key);
+  }
+  return seen;
+}
+
+function inCooldown(w: Waiter, cooledUntil: ReadonlyMap<string, number> | undefined, nowMs: number): boolean {
+  return Boolean(w.cooldownKey && (cooledUntil?.get(w.cooldownKey) ?? 0) > nowMs);
+}
+
 /**
  * The state after a look at what waits now. The first look only learns what already waits. After
  * that, a sure wait not seen before, begun since watching began, is put in the batch if it is
@@ -106,15 +130,16 @@ export function observe(
   nowMs: number,
 ): AlertState {
   const waits = new Map(waiting.map((w) => [w.id, w.episode]));
-  const seen = new Map([...state.seen, ...waits]);
-  if (state.watchingSinceMs === null) return { watchingSinceMs: nowMs, waits, seen, batch: null };
+  const seen = boundSeen(state.seen, waits);
+  const cooledUntil = state.cooledUntil;
+  if (state.watchingSinceMs === null) return { watchingSinceMs: nowMs, waits, seen, batch: null, cooledUntil };
   const since = state.watchingSinceMs;
   const begun = waiting.filter((w) => state.seen.get(w.id) !== w.episode && w.sinceMs >= since);
   const kept = (state.batch?.waiters ?? []).filter((w) => waits.get(w.id) === w.episode);
-  const added = begun.filter((w) => w.sure && wanted(w.id, screen, settings));
+  const added = begun.filter((w) => w.sure && !inCooldown(w, cooledUntil, nowMs) && wanted(w.id, screen, settings));
   const waiters = [...kept, ...added];
   const dueAtMs = kept.length > 0 ? state.batch!.dueAtMs : nowMs + COALESCE_MS;
-  return { watchingSinceMs: since, waits, seen, batch: waiters.length > 0 ? { dueAtMs, waiters } : null };
+  return { watchingSinceMs: since, waits, seen, batch: waiters.length > 0 ? { dueAtMs, waiters } : null, cooledUntil };
 }
 
 /**
@@ -129,8 +154,23 @@ export function flush(
 ): { state: AlertState; alert: Alert | null } {
   const batch = state.batch;
   if (!batch || nowMs < batch.dueAtMs) return { state, alert: null };
-  const tell = batch.waiters.filter((w) => state.waits.get(w.id) === w.episode && wanted(w.id, screen, settings));
-  return { state: { ...state, batch: null }, alert: tell.length > 0 ? alertFor(tell, screen.focused) : null };
+  const tell = batch.waiters.filter(
+    (w) => state.waits.get(w.id) === w.episode && !inCooldown(w, state.cooledUntil, nowMs) && wanted(w.id, screen, settings),
+  );
+  if (tell.length === 0) return { state: { ...state, batch: null }, alert: null };
+  let cooledUntil = state.cooledUntil;
+  const keys = [...new Set(tell.map((w) => w.cooldownKey).filter((k): k is string => Boolean(k)))];
+  if (keys.length > 0) {
+    const next = new Map<string, number>();
+    if (cooledUntil) {
+      for (const [k, until] of cooledUntil) {
+        if (until > nowMs) next.set(k, until);
+      }
+    }
+    for (const k of keys) next.set(k, nowMs + EXTERNAL_ALERT_COOLDOWN_MS);
+    cooledUntil = next;
+  }
+  return { state: { ...state, batch: null, cooledUntil }, alert: alertFor(tell, screen.focused) };
 }
 
 /** "alpha", "alpha and beta", "alpha, beta and gamma". */

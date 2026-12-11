@@ -50,8 +50,9 @@
       for (const f of externalSources.feeds) {
         if (!f.attention || !f.feed) continue;
         const item = f.feed.items.find((i) => i.status === 'waiting' && itemKey(f.key, i.id) === id);
-        if (item?.session && store.byId.get(item.session.id)?.source === item.session.source) {
-          sessionId = item.session.id;
+        const found = item?.session ? store.byId.get(item.session.id) : undefined;
+        if (item?.session && found?.source === item.session.source) {
+          sessionId = found.id;
           break;
         }
       }

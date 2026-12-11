@@ -67,32 +67,43 @@ describe('Waiting on you and the tray', () => {
     expect(waitingRows([shown([feedItem({ status: 'Waiting' }), feedItem({ id: 'x', status: 'paused' })])], never, NOW)).toEqual([]);
   });
 
-  it('turn a waiting item row into a Waiter using raw updatedMs for episode and clamped sortMs for sinceMs', () => {
+  it('turn a waiting item row into a Waiter with sanitized displayText, stable episode, and per-source cooldownKey', () => {
     const [aheadNoDetail, withDetail] = waitingRows(
       [
-        shown([
-          feedItem({ id: 'a', status: 'waiting', title: 'Gate A', detail: 'Needs review', updatedMs: NOW - 1000 }),
-          feedItem({ id: 'b', status: 'waiting', title: 'Gate B', updatedMs: NOW + 60_000 }),
-        ]),
+        shown(
+          [
+            feedItem({
+              id: 'a',
+              status: 'waiting',
+              title: 'Gate\u202e A',
+              detail: 'Needs\u200b review',
+              updatedMs: NOW - 1000,
+            }),
+            feedItem({ id: 'b', status: 'waiting', title: 'Gate B', updatedMs: NOW + 60_000 }),
+          ],
+          { label: 'Runs\u202e' },
+        ),
       ],
       never,
       NOW,
     );
     expect(externalWaiterOf(aheadNoDetail)).toEqual({
       id: itemKey('k1', 'b'),
-      episode: `ext:${NOW + 60_000}`,
+      episode: 'ext:waiting',
       sinceMs: NOW,
       project: 'Runs',
       why: 'Gate B',
       sure: true,
+      cooldownKey: 'k1',
     });
     expect(externalWaiterOf(withDetail)).toEqual({
       id: itemKey('k1', 'a'),
-      episode: `ext:${NOW - 1000}`,
+      episode: 'ext:waiting',
       sinceMs: NOW - 1000,
       project: 'Runs',
       why: 'Gate A — Needs review',
       sure: true,
+      cooldownKey: 'k1',
     });
   });
 });

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   alertFor,
   COALESCE_MS,
+  EXTERNAL_ALERT_COOLDOWN_MS,
   flush,
   initialAlerts,
+  MAX_SEEN,
   observe,
   waiterOf,
   wanted,
@@ -257,6 +259,41 @@ describe('alerts', () => {
     const looked = observe(watching(), [w('a', T0 + 500), w('b', T0 + 600)], AWAY, ON, T0 + 1000);
     const { alert } = lookThenFlush(looked, [w('b', T0 + 600)], AWAY, ON, T0 + 1500);
     expect(alert?.ids).toEqual(['b']);
+  });
+
+  it('bounds inactive seen entries to MAX_SEEN and enforces per-source cooldownKey throttling', () => {
+    let state = watching();
+    for (let i = 0; i < MAX_SEEN + 100; i++) {
+      state = observe(state, [w(`x:src/item-${i}`, T0 + 1000 + i, { episode: 'ext:waiting' })], AWAY, OFF, T0 + 2000 + i);
+    }
+    expect(state.seen.size).toBeLessThanOrEqual(MAX_SEEN);
+
+    const first = lookThenFlush(
+      watching(),
+      [w('x:src/1', T0 + 500, { episode: 'ext:waiting', cooldownKey: 'src' })],
+      AWAY,
+      ON,
+      T0 + 1000,
+    );
+    expect(first.alert?.ids).toEqual(['x:src/1']);
+
+    const duringCooldown = lookThenFlush(
+      first.state,
+      [w('x:src/2', T0 + 10_000, { episode: 'ext:waiting', cooldownKey: 'src' })],
+      AWAY,
+      ON,
+      T0 + 11_000,
+    );
+    expect(duringCooldown.alert).toBeNull();
+
+    const afterCooldown = lookThenFlush(
+      duringCooldown.state,
+      [w('x:src/3', T0 + EXTERNAL_ALERT_COOLDOWN_MS + 5000, { episode: 'ext:waiting', cooldownKey: 'src' })],
+      AWAY,
+      ON,
+      T0 + EXTERNAL_ALERT_COOLDOWN_MS + 6000,
+    );
+    expect(afterCooldown.alert?.ids).toEqual(['x:src/3']);
   });
 });
 

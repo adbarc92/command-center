@@ -314,14 +314,50 @@ describe('App: telling of an external item that waits', () => {
     expect(store.inFront).toBe('s:busy');
     expect(ran).toEqual([]);
 
-    // Unlinked external item: clicking the tray falls through to `next`.
-    vi.setSystemTime(T0 + 15_000);
-    ext.reads = [extRead([feedItem({ id: 'unlinked', status: 'waiting', title: 'Gate alone', updatedMs: T0 + 12_000 })])];
+    // Unlinked external item after cooldown: clicking the tray falls through to `next`.
+    vi.setSystemTime(T0 + 70_000);
+    ext.reads = [extRead([feedItem({ id: 'unlinked', status: 'waiting', title: 'Gate alone', updatedMs: T0 + 68_000 })])];
     await externalSources.refresh();
     await settle();
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     port.tray!();
     await settle();
     expect(ran).toEqual(['next']);
+  });
+
+  it('suppresses alert storms from external timestamp churn and rapid ID rotation within cooldown', async () => {
+    await setup();
+
+    // First waiting item alerts once.
+    vi.setSystemTime(T0 + 5_000);
+    ext.reads = [extRead([feedItem({ id: 'churn', status: 'waiting', title: 'Gate 1', updatedMs: T0 + 2_000 })])];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls.filter((c) => c.startsWith('notify '))).toHaveLength(1);
+
+    // Same item bumps updatedMs every 5s: must NOT re-alert (stable episode).
+    vi.setSystemTime(T0 + 15_000);
+    ext.reads = [extRead([feedItem({ id: 'churn', status: 'waiting', title: 'Gate 1', updatedMs: T0 + 14_000 })])];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls.filter((c) => c.startsWith('notify '))).toHaveLength(1);
+
+    // Fresh rotating ID from same source inside 60s cooldown: suppressed.
+    vi.setSystemTime(T0 + 30_000);
+    ext.reads = [extRead([feedItem({ id: 'rot-2', status: 'waiting', title: 'Gate 2', updatedMs: T0 + 29_000 })])];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls.filter((c) => c.startsWith('notify '))).toHaveLength(1);
+
+    // After the 60s cooldown expires, a new waiting item can alert again.
+    vi.setSystemTime(T0 + 75_000);
+    ext.reads = [extRead([feedItem({ id: 'rot-3', status: 'waiting', title: 'Gate 3', updatedMs: T0 + 74_000 })])];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls.filter((c) => c.startsWith('notify '))).toHaveLength(2);
   });
 });
