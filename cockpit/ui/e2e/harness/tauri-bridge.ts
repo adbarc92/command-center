@@ -80,6 +80,20 @@ export interface BackendState {
     confirmation: { id: string; plan: string } | null;
     runs: Array<Record<string, unknown>>;
   };
+  /** Fenced worker quota probe response (`worker_quota`, O15a). */
+  workerQuota: {
+    ok: boolean;
+    fiveHour: { utilization: number | null; resetsAt: number | null; status: string | null } | null;
+    sevenDay: { utilization: number | null; resetsAt: number | null; status: string | null } | null;
+    maxUtilization: number | null;
+    rejected: boolean;
+    pacing: 'burn' | 'pace' | 'stop' | 'unknown';
+    exitCode: number;
+    wallS: number;
+    stderrTail: string;
+  };
+  /** Per-call override results merged into `worker_dispatch` reports in FIFO order (O15a). */
+  workerDispatchQueue: Array<Record<string, unknown>>;
   chats: Record<string, ChatState>;
   ptys: Record<string, PtyState>;
   windowShown: boolean;
@@ -92,6 +106,7 @@ export interface BackendState {
 
 export function createInitialBackendState(now = Date.now()): BackendState {
   const { sessions, live, transcripts } = defaultSeedSessions(now);
+  const nowSec = Math.floor(now / 1000);
   return {
     config: defaultSeedConfig(),
     sessions,
@@ -182,6 +197,18 @@ export function createInitialBackendState(now = Date.now()): BackendState {
     },
     savedKeys: {},
     benchmark: { operatorConfirms: true, confirmation: null, runs: [] },
+    workerQuota: {
+      ok: true,
+      fiveHour: { utilization: 0.22, resetsAt: nowSec + 10800, status: 'allowed' },
+      sevenDay: { utilization: 0.35, resetsAt: nowSec + 345600, status: 'allowed' },
+      maxUtilization: 0.35,
+      rejected: false,
+      pacing: 'burn',
+      exitCode: 0,
+      wallS: 0.2,
+      stderrTail: '',
+    },
+    workerDispatchQueue: [],
     chats: {},
     ptys: {},
     windowShown: true,
@@ -924,6 +951,61 @@ export class VantageHarness {
         });
       case 'remote_publish_sessions':
         return ok(null);
+
+      // Fenced worker lanes & quota pacing (O15a)
+      case 'worker_quota': {
+        const q = structuredClone(this.state.workerQuota);
+        const paceAt = typeof args.paceAt === 'number' && Number.isFinite(args.paceAt) ? args.paceAt : undefined;
+        const stopAt = typeof args.stopAt === 'number' && Number.isFinite(args.stopAt) ? args.stopAt : undefined;
+        if (q.rejected || q.exitCode === 75) {
+          q.pacing = 'stop';
+        } else if (typeof q.maxUtilization === 'number' && Number.isFinite(q.maxUtilization)) {
+          if (stopAt !== undefined && q.maxUtilization >= stopAt) {
+            q.pacing = 'stop';
+          } else if (paceAt !== undefined && q.maxUtilization >= paceAt && q.pacing === 'burn') {
+            q.pacing = 'pace';
+          }
+        }
+        if (!q.ok && q.pacing !== 'stop') {
+          q.pacing = 'unknown';
+        }
+        return ok(q);
+      }
+      case 'worker_dispatch': {
+        const req = (args.req ?? args) as Record<string, unknown>;
+        const freeze = Array.isArray(req.freeze) ? req.freeze.map(String) : [];
+        const allow = Array.isArray(req.allow) ? req.allow.map(String) : [];
+        const checks = Array.isArray(req.checks) ? req.checks.map(String) : [];
+        const model = typeof req.model === 'string' && req.model.trim() ? req.model.trim() : 'claude-opus-5-5';
+        const baseReport: Record<string, unknown> = {
+          schema: 'claude-worker.report.v1',
+          verdict: 'PASS',
+          exitCode: 0,
+          mode: String(req.mode ?? 'restricted'),
+          cwd: String(req.cwd ?? PROJECT_ALPHA),
+          model,
+          effort: typeof req.effort === 'string' ? req.effort : '',
+          wallS: 0.4,
+          timedOut: false,
+          changedFiles: allow.length ? [`${allow[0]}/example.ts`] : [],
+          headMoved: false,
+          freeze: { ok: true, frozenFileCount: freeze.length, violations: [] },
+          scope: { ok: true, disallowed: [] },
+          checks: checks.map((command) => ({
+            command,
+            exitCode: 0,
+            timedOut: false,
+            durationMs: 120,
+            stdoutTail: 'ok',
+            stderrTail: '',
+          })),
+          usage: null,
+          untrustedWorkerOutput: 'Worker completed cleanly.',
+          stderrTail: '',
+        };
+        const override = this.state.workerDispatchQueue.shift() ?? {};
+        return ok({ ...baseReport, ...override });
+      }
       default:
         this.state.unhandledCommands.push(cmd);
         return { ok: false, error: `Unhandled Tauri command in E2E harness: ${cmd}` };
