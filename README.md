@@ -5,6 +5,10 @@
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![app: Tauri + Svelte](https://img.shields.io/badge/app-Tauri%20%C2%B7%20Svelte-24C8DB.svg)](cockpit/ui/)
 
+![The Vantage window in its dark theme. On the left, the explorer lists sessions under Waiting on you, Running and Idle, one of them with 0:45 of its prompt cache left, above three project folders with their past sessions. In the middle, two tabs and an open conversation: a prompt, a folded line of the agent's work, its summary and a message box. On the right, the work graph of the open session's repository.](docs/assets/vantage-workbench.png)
+
+*The current interface, rendered from the production build with made-up sessions ([how it is regenerated](cockpit/ui/e2e/capture/playwright.config.ts)).*
+
 > **Status (2026-11-30).** The session organizer is on the `feat/session-organizer` branch,
 > now with its new interface design, called *Workbench*. The owner chose that design on
 > 2026-11-30, and three independent automated verifiers reviewed it; their findings have been
