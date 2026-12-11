@@ -1315,17 +1315,24 @@ impl Channels {
         outcome
     }
 
-    /// Snapshot of all hosted channels for Remote Control.
+    /// Snapshot of all hosted channels for Remote Control. Benchmark channels are excluded.
     pub fn remote_list(&self) -> Vec<RemoteChannelInfo> {
         let state = self.lock();
-        let mut list: Vec<RemoteChannelInfo> =
-            state.channels.values().map(Channel::remote_info).collect();
+        let mut list: Vec<RemoteChannelInfo> = state
+            .channels
+            .values()
+            .filter(|channel| !crate::benchmark::is_benchmark_channel(&channel.id))
+            .map(Channel::remote_info)
+            .collect();
         list.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
         list
     }
 
-    /// Snapshot of one hosted channel for Remote Control.
+    /// Snapshot of one hosted channel for Remote Control. Benchmark channels are excluded.
     pub fn remote_channel(&self, channel_id: &str) -> Option<RemoteChannelInfo> {
+        if crate::benchmark::is_benchmark_channel(channel_id) {
+            return None;
+        }
         self.lock()
             .channels
             .get(channel_id)

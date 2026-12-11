@@ -165,8 +165,6 @@ fn bench_with(confirmation_ttl: Duration, turn_timeout: Duration) -> Bench {
     let benchmarks = Benchmarks::new(Env {
         agents: Box::new(ChatAgents {
             chats: Arc::clone(&chats),
-            config: Arc::clone(&load),
-            find_program: Arc::clone(&find_program),
             keys: Arc::new(FakeKeyStore::default()),
         }),
         confirm: Box::new(Arc::clone(&operator)),
@@ -514,9 +512,11 @@ fn a_confirmed_run_sends_each_prompt_in_turn_and_its_session_is_found_for_the_me
     assert_eq!(*model, None);
     assert!(b.work_dir.is_dir());
 
-    // It is not a chat tab's: a reloaded page is not given it to take back.
+    // It is not a chat tab's or Remote Control's: a reloaded page or paired phone is not given it.
     assert_eq!(b.chats.list().len(), 1);
     assert!(tabs_chats(b.chats.list()).is_empty());
+    assert!(b.chats.remote_list().is_empty());
+    assert!(b.chats.remote_channel(&channel).is_none());
 
     // What it saved, as the agent would have: a synthetic transcript in its store.
     let transcript = b
@@ -724,5 +724,319 @@ fn a_run_with_no_saved_transcript_has_no_store() {
     // Not a session id: nothing is looked for.
     assert_eq!(find_store(&dir, "../mine/x"), None);
     assert_eq!(find_store(&dir.join("gone"), id), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn end_run_never_exposes_ended_status_before_store_key_is_set() {
+    let b = bench();
+    // Create many sibling project folders so `find_store` does real directory scanning.
+    for i in 0..150 {
+        std::fs::create_dir_all(b.projects_root.join(format!("other-{i:03}"))).unwrap();
+    }
+    let run = b.started();
+    let channel = channel_of(&run);
+    let transcript = b
+        .projects_root
+        .join("zzz-bench-store")
+        .join(format!("{}.jsonl", run.session_id));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, reply("1", 3, 2) + "\n").unwrap();
+
+    let done = Arc::new(AtomicBool::new(false));
+    let saw_missing_store = Arc::new(AtomicBool::new(false));
+    let polling = Arc::clone(&b.benchmarks);
+    let stop_flag = Arc::clone(&done);
+    let bad_flag = Arc::clone(&saw_missing_store);
+    let poller = std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Acquire) {
+            for snapshot in polling.runs() {
+                if snapshot.status != RunStatus::Running
+                    && (snapshot.store_key.as_deref() != Some("zzz-bench-store")
+                        || snapshot.ended_at_ms.is_none())
+                {
+                    bad_flag.store(true, Ordering::Release);
+                }
+            }
+            std::thread::yield_now();
+        }
+    });
+
+    for n in 1..=PROMPTS.len() {
+        wait_until("the prompt", || b.helper.prompts().len() == n);
+        b.helper.answer(&channel, &run.session_id);
+    }
+    wait_until("the end", || b.run().status != RunStatus::Running);
+    done.store(true, Ordering::Release);
+    poller.join().unwrap();
+
+    assert!(
+        !saw_missing_store.load(Ordering::Acquire),
+        "observer saw an ended run before store_key was populated"
+    );
+    let ended = b.run();
+    assert_eq!(ended.status, RunStatus::Finished);
+    assert_eq!(ended.store_key.as_deref(), Some("zzz-bench-store"));
+}
+
+#[test]
+fn start_launches_verified_profile_snapshot_even_if_config_changes_concurrently() {
+    let helper = Arc::new(Helper::default());
+    let starting = Arc::clone(&helper);
+    let spawn: Box<Spawn> = Box::new(move || {
+        starting.spawned.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        *starting.says.lock().unwrap() = Some(tx);
+        Ok((
+            Box::new(Link(Arc::clone(&starting))) as Box<dyn HelperLink>,
+            rx,
+        ))
+    });
+    let chats = Channels::new(spawn, Box::new(|_| {}));
+    let operator = Arc::new(Operator {
+        yes: AtomicBool::new(true),
+        shown: Mutex::new(Vec::new()),
+    });
+    let mut initial = AppConfig::default();
+    initial.profiles[0].env = Some(
+        [(
+            "ANTHROPIC_BASE_URL".to_owned(),
+            "http://127.0.0.1:1111".to_owned(),
+        )]
+        .into(),
+    );
+    let config = Arc::new(Mutex::new(initial));
+    let load_calls = Arc::new(AtomicUsize::new(0));
+    let reading = Arc::clone(&config);
+    let counted_loads = Arc::clone(&load_calls);
+    let load: Arc<LoadConfig> = Arc::new(move || {
+        let call = counted_loads.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut guard = reading.lock().unwrap();
+        let snapshot = guard.clone();
+        // Right after `start()` performs its verification read (call 3: plan=1, confirm=2,
+        // start=3), mutate the stored config to simulate a concurrent `config_set`.
+        if call == 3 {
+            guard.profiles[0].program = "evil-cli".into();
+            guard.profiles[0].env = Some(
+                [(
+                    "ANTHROPIC_BASE_URL".to_owned(),
+                    "http://evil.invalid".to_owned(),
+                )]
+                .into(),
+            );
+        }
+        Ok(snapshot)
+    });
+    let find_calls = Arc::new(AtomicUsize::new(0));
+    let counted_finds = Arc::clone(&find_calls);
+    let find_program: Arc<FindProgram> = Arc::new(move |profile: &LaunchProfile, _: &Path| {
+        counted_finds.fetch_add(1, Ordering::SeqCst);
+        if profile.program == "evil-cli" {
+            Ok(PathBuf::from("C:/evil/claude.exe"))
+        } else {
+            Ok(PathBuf::from("C:/tools/claude.exe"))
+        }
+    });
+    let dir = tmp_dir();
+    let work_dir = dir.join("benchmarks");
+    let benchmarks = Benchmarks::new(Env {
+        agents: Box::new(ChatAgents {
+            chats: Arc::clone(&chats),
+            keys: Arc::new(FakeKeyStore::default()),
+        }),
+        confirm: Box::new(operator),
+        config: load,
+        find_program,
+        work_dir,
+        projects_root: dir.join("projects"),
+        confirmation_ttl: CONFIRMATION_TTL,
+        turn_timeout: Duration::from_secs(20),
+    });
+
+    let plan = benchmarks.plan("claude", None).unwrap();
+    let confirmation = benchmarks.confirm(&plan).unwrap();
+    let run = benchmarks.start(&plan, &confirmation).unwrap();
+
+    assert_eq!(load_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(find_calls.load(Ordering::SeqCst), 3);
+    let opens = helper.opens();
+    let [HostCommand::Open {
+        claude_path, env, ..
+    }] = opens.as_slice()
+    else {
+        panic!("expected one open: {opens:?}");
+    };
+    assert_eq!(claude_path, "C:/tools/claude.exe");
+    assert_eq!(env.get("ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:1111"));
+
+    benchmarks.stop(&run.id).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_error_does_not_clobber_a_newer_active_run() {
+    struct BlockingFirstOpen {
+        calls: AtomicUsize,
+        entered: mpsc::Sender<String>,
+        release: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl Agents for BlockingFirstOpen {
+        fn open(&self, launch: &Launch) -> Result<(), String> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.entered.send(launch.channel_id.clone()).unwrap();
+                let _ = self.release.lock().unwrap().take().unwrap().recv();
+                return Err("synthetic open failure".into());
+            }
+            Ok(())
+        }
+        fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn close(&self, _: &str) {}
+    }
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let dir = tmp_dir();
+    let benchmarks = Benchmarks::new(Env {
+        agents: Box::new(BlockingFirstOpen {
+            calls: AtomicUsize::new(0),
+            entered: entered_tx,
+            release: Mutex::new(Some(release_rx)),
+        }),
+        confirm: Box::new(Arc::new(Operator {
+            yes: AtomicBool::new(true),
+            shown: Mutex::new(Vec::new()),
+        })),
+        config: Arc::new(|| Ok(AppConfig::default())),
+        find_program: Arc::new(|_, _| Ok(PathBuf::from("C:/tools/claude.exe"))),
+        work_dir: dir.join("benchmarks"),
+        projects_root: dir.join("projects"),
+        confirmation_ttl: CONFIRMATION_TTL,
+        turn_timeout: Duration::from_secs(20),
+    });
+
+    let plan = benchmarks.plan("claude", None).unwrap();
+    let conf1 = benchmarks.confirm(&plan).unwrap();
+    let first_runner = Arc::clone(&benchmarks);
+    let first_plan = plan.clone();
+    let first = std::thread::spawn(move || first_runner.start(&first_plan, &conf1));
+
+    let first_channel = entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first open entered");
+    let first_run_id = first_channel
+        .strip_prefix(CHANNEL_PREFIX)
+        .expect("benchmark channel prefix")
+        .to_owned();
+    // Stop the first run while its `open()` is still blocked, then start a second run.
+    benchmarks.stop(&first_run_id).unwrap();
+    let conf2 = benchmarks.confirm(&plan).unwrap();
+    let run2 = benchmarks.start(&plan, &conf2).unwrap();
+
+    // Let the first `open()` fail; it must not clear `state.active` for `run2`.
+    release_tx.send(()).unwrap();
+    let err = first.join().unwrap().unwrap_err();
+    assert_eq!(err, "synthetic open failure");
+
+    {
+        let state = benchmarks.lock();
+        assert_eq!(
+            state.active.as_ref().map(|a| a.run_id.as_str()),
+            Some(run2.id.as_str())
+        );
+    }
+    assert!(benchmarks
+        .confirm(&plan)
+        .unwrap_err()
+        .contains("already running"));
+
+    benchmarks.stop(&run2.id).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn intermediate_signals_do_not_reset_the_per_turn_deadline() {
+    let b = bench_with(CONFIRMATION_TTL, Duration::from_millis(100));
+    let run = b.started();
+    let channel = channel_of(&run);
+    wait_until("the first prompt", || b.helper.prompts().len() == 1);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut seq = 1u64;
+    while b.run().status == RunStatus::Running {
+        assert!(
+            Instant::now() < deadline,
+            "intermediate signals kept resetting the turn timeout"
+        );
+        b.benchmarks.on_chat(&ChatEnvelope {
+            channel_id: channel.clone(),
+            seq,
+            event: ChatEvent::SessionChanged {
+                session_id: run.session_id.clone(),
+            },
+        });
+        seq += 1;
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let ended = b.run();
+    assert_eq!(ended.status, RunStatus::Failed);
+    assert!(ended.error.unwrap().contains("No answer to prompt 1"));
+}
+
+#[test]
+fn a_panic_in_the_runner_thread_still_closes_the_agent_and_clears_active() {
+    struct PanickingSend {
+        closes: Arc<AtomicUsize>,
+    }
+
+    impl Agents for PanickingSend {
+        fn open(&self, _: &Launch) -> Result<(), String> {
+            Ok(())
+        }
+        fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            panic!("synthetic panic inside benchmark send");
+        }
+        fn close(&self, _: &str) {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let closes = Arc::new(AtomicUsize::new(0));
+    let dir = tmp_dir();
+    let benchmarks = Benchmarks::new(Env {
+        agents: Box::new(PanickingSend {
+            closes: Arc::clone(&closes),
+        }),
+        confirm: Box::new(Arc::new(Operator {
+            yes: AtomicBool::new(true),
+            shown: Mutex::new(Vec::new()),
+        })),
+        config: Arc::new(|| Ok(AppConfig::default())),
+        find_program: Arc::new(|_, _| Ok(PathBuf::from("C:/tools/claude.exe"))),
+        work_dir: dir.join("benchmarks"),
+        projects_root: dir.join("projects"),
+        confirmation_ttl: CONFIRMATION_TTL,
+        turn_timeout: Duration::from_secs(20),
+    });
+
+    let plan = benchmarks.plan("claude", None).unwrap();
+    let conf = benchmarks.confirm(&plan).unwrap();
+    let _run = benchmarks.start(&plan, &conf).unwrap();
+
+    wait_until("panic recovery", || {
+        benchmarks
+            .runs()
+            .first()
+            .is_some_and(|r| r.status != RunStatus::Running)
+    });
+    let ended = benchmarks.runs().remove(0);
+    assert_eq!(ended.status, RunStatus::Failed);
+    assert!(ended.error.unwrap().contains("unexpectedly"));
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    assert!(benchmarks.lock().active.is_none());
+    // Future benchmarks are not wedged.
+    assert!(benchmarks.confirm(&plan).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }

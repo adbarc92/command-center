@@ -128,12 +128,16 @@ pub struct BenchmarkRun {
 // ---------------------------------------------------------------------------------------------
 
 /// The agent a run talks to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
     pub channel_id: String,
     pub session_id: String,
     pub cwd: String,
     pub profile_id: String,
+    /// The verified profile snapshot checked at start, so launching never re-reads config from disk.
+    pub profile: LaunchProfile,
+    /// The verified program path resolved at start.
+    pub program: PathBuf,
     pub model: Option<String>,
 }
 
@@ -154,14 +158,15 @@ pub type LoadConfig = dyn Fn() -> Result<AppConfig, String> + Send + Sync;
 /// The app's agents: a benchmark's agent is a chat, opened the way `chat_open` opens one.
 pub struct ChatAgents {
     pub chats: Arc<Channels>,
-    pub config: Arc<LoadConfig>,
-    pub find_program: Arc<FindProgram>,
     pub keys: Arc<dyn KeyStore>,
 }
 
 impl Agents for ChatAgents {
     fn open(&self, launch: &Launch) -> Result<(), String> {
-        let config = (self.config)()?;
+        let config = AppConfig {
+            profiles: vec![launch.profile.clone()],
+            ..AppConfig::default()
+        };
         let args = OpenArgs {
             channel_id: launch.channel_id.clone(),
             session_id: launch.session_id.clone(),
@@ -172,7 +177,13 @@ impl Agents for ChatAgents {
             permission_mode: PermissionMode::Default,
             model: launch.model.clone(),
         };
-        open_chat(&self.chats, &config, args, &*self.find_program, &*self.keys)
+        open_chat(
+            &self.chats,
+            &config,
+            args,
+            &|_, _| Ok(launch.program.clone()),
+            &*self.keys,
+        )
     }
 
     fn send(&self, channel_id: &str, uuid: &str, text: &str) -> Result<(), String> {
@@ -249,15 +260,13 @@ fn sends_to(profile: &LaunchProfile) -> String {
     }
 }
 
-/// What a benchmark of `profile_id` with `model` would run, from the saved config now. Starts
-/// nothing and writes nothing.
-pub fn build_plan(
+fn resolve_plan(
     config: &AppConfig,
     profile_id: &str,
     model: Option<String>,
     find_program: &FindProgram,
     work_dir: &Path,
-) -> Result<BenchmarkPlan, String> {
+) -> Result<(BenchmarkPlan, PathBuf), String> {
     let profile = find_profile(config, profile_id)?;
     if profile.source.as_deref() != Some(crate::sessions::CLAUDE_CODE) {
         return Err(format!(
@@ -267,7 +276,7 @@ pub fn build_plan(
     }
     chat_args(profile)?;
     let program = find_program(profile, work_dir)?;
-    Ok(BenchmarkPlan {
+    let plan = BenchmarkPlan {
         profile_id: profile.id.clone(),
         profile_label: profile.label.clone(),
         program: program.to_string_lossy().into_owned(),
@@ -278,7 +287,20 @@ pub fn build_plan(
         prompts: PROMPTS.iter().map(|p| (*p).to_owned()).collect(),
         cwd: dir_text(work_dir),
         cost_note: COST_NOTE.into(),
-    })
+    };
+    Ok((plan, program))
+}
+
+/// What a benchmark of `profile_id` with `model` would run, from the saved config now. Starts
+/// nothing and writes nothing.
+pub fn build_plan(
+    config: &AppConfig,
+    profile_id: &str,
+    model: Option<String>,
+    find_program: &FindProgram,
+    work_dir: &Path,
+) -> Result<BenchmarkPlan, String> {
+    resolve_plan(config, profile_id, model, find_program, work_dir).map(|(plan, _)| plan)
 }
 
 /// The native dialog's text. Whatever the window or the config wrote is put on one line, so it
@@ -484,7 +506,7 @@ impl Benchmarks {
         }
         // The saved profile, and what it resolves to, must still be what the operator agreed to.
         let config = (self.env.config)()?;
-        let now = build_plan(
+        let (now, program) = resolve_plan(
             &config,
             &plan.profile_id,
             plan.model.clone(),
@@ -504,6 +526,8 @@ impl Benchmarks {
             session_id: new_uuid()?,
             cwd: now.cwd.clone(),
             profile_id: now.profile_id.clone(),
+            profile: confirmed.profile,
+            program,
             model: now.model.clone(),
         };
         let run = BenchmarkRun {
@@ -539,7 +563,9 @@ impl Benchmarks {
             .and_then(|()| self.env.agents.open(&launch));
         if let Err(error) = opened {
             let mut state = self.lock();
-            state.active = None;
+            if state.active.as_ref().is_some_and(|a| a.run_id == run_id) {
+                state.active = None;
+            }
             state.runs.retain(|r| r.id != run_id);
             return Err(error);
         }
@@ -568,6 +594,38 @@ impl Benchmarks {
         prompts: &[String],
         heard: &mpsc::Receiver<Signal>,
     ) {
+        struct DriveGuard<'a> {
+            benchmarks: &'a Benchmarks,
+            run_id: &'a str,
+            channel_id: &'a str,
+            closed: bool,
+            ended: bool,
+        }
+
+        impl Drop for DriveGuard<'_> {
+            fn drop(&mut self) {
+                if !self.closed {
+                    self.closed = true;
+                    self.benchmarks.env.agents.close(self.channel_id);
+                }
+                if !self.ended {
+                    self.ended = true;
+                    self.benchmarks.end_run(
+                        self.run_id,
+                        RunStatus::Failed,
+                        Some("The benchmark runner stopped unexpectedly.".into()),
+                    );
+                }
+            }
+        }
+
+        let mut guard = DriveGuard {
+            benchmarks: self,
+            run_id,
+            channel_id,
+            closed: false,
+            ended: false,
+        };
         let mut end = (RunStatus::Finished, None);
         'prompts: for (i, prompt) in prompts.iter().enumerate() {
             // What was said between turns: a stop, or the agent ending.
@@ -595,8 +653,15 @@ impl Benchmarks {
                 break;
             }
             let mut answered = false;
+            let deadline = Instant::now() + self.env.turn_timeout;
             loop {
-                match heard.recv_timeout(self.env.turn_timeout) {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let next = if remaining.is_zero() {
+                    Err(RecvTimeoutError::Timeout)
+                } else {
+                    heard.recv_timeout(remaining)
+                };
+                match next {
                     Ok(Signal::TurnDone) => answered = true,
                     Ok(Signal::Idle) if answered => break,
                     Ok(Signal::Idle) => {}
@@ -626,7 +691,9 @@ impl Benchmarks {
             }
             self.update(run_id, |run| run.prompts_done = i as u32 + 1);
         }
+        guard.closed = true;
         self.env.agents.close(channel_id);
+        guard.ended = true;
         self.end_run(run_id, end.0, end.1);
     }
 
@@ -639,24 +706,31 @@ impl Benchmarks {
     /// The run is over. The first ending said of a run is the one kept.
     fn end_run(&self, run_id: &str, status: RunStatus, error: Option<String>) {
         let session_id = {
-            let mut state = self.lock();
-            if state.active.as_ref().is_some_and(|a| a.run_id == run_id) {
-                state.active = None;
-            }
-            let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id) else {
+            let state = self.lock();
+            let Some(run) = state.runs.iter().find(|r| r.id == run_id) else {
                 return;
             };
             if run.status != RunStatus::Running {
                 return;
             }
-            run.status = status;
-            run.error = error;
-            run.ended_at_ms = Some(now_ms());
             run.session_id.clone()
         };
-        // Looks at the disk, so not under the lock.
+        // Looks at the disk, so not under the lock, before the run transitions out of Running.
         let store_key = find_store(&self.env.projects_root, &session_id);
-        self.update(run_id, |run| run.store_key = store_key);
+        let mut state = self.lock();
+        if state.active.as_ref().is_some_and(|a| a.run_id == run_id) {
+            state.active = None;
+        }
+        let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id) else {
+            return;
+        };
+        if run.status != RunStatus::Running {
+            return;
+        }
+        run.status = status;
+        run.error = error;
+        run.ended_at_ms = Some(now_ms());
+        run.store_key = store_key;
     }
 
     /// Stops a running benchmark: its agent is ended now.
@@ -749,8 +823,6 @@ pub fn manage(app: &AppHandle) -> Arc<Benchmarks> {
     let benchmarks = Benchmarks::new(Env {
         agents: Box::new(ChatAgents {
             chats: Arc::clone(&chats),
-            config: Arc::clone(&config),
-            find_program: Arc::clone(&find_program),
             keys,
         }),
         confirm: Box::new(providers::DialogConfirm {

@@ -21,6 +21,23 @@ const UNSUPPORTED_PLATFORM: &str = "Chat is not supported on this platform";
 /// How long quitting waits for the helper to close its chats.
 pub const QUIT_GRACE: Duration = Duration::from_millis(2500);
 const CHANNEL_ID_MAX_CHARS: usize = 128;
+const BENCHMARK_CHANNEL_FORBIDDEN: &str =
+    "Benchmark channels are managed by the benchmark runner, not chat commands.";
+
+/// Rejects benchmark channel IDs on webview `chat_*` commands so the page cannot open, steer,
+/// answer, inspect, or close a benchmark's agent directly.
+pub(crate) fn reject_benchmark_channel(channel_id: &str) -> Result<(), String> {
+    if crate::benchmark::is_benchmark_channel(channel_id) {
+        return Err(BENCHMARK_CHANNEL_FORBIDDEN.into());
+    }
+    Ok(())
+}
+
+/// Benchmark channels stay internal to Rust listeners and the runtime bus; their events are never
+/// emitted to the webview over `chat://event`.
+fn should_emit_chat_event(channel_id: &str) -> bool {
+    !crate::benchmark::is_benchmark_channel(channel_id)
+}
 
 /// What `chat_open` was asked.
 #[derive(Debug, Clone)]
@@ -327,7 +344,9 @@ pub fn manage(app: &AppHandle) -> Arc<Channels> {
     let chats = Channels::new(
         super::helper_spawner(helper_dir, log_dir.join("agent-host.log"), None),
         Box::new(move |envelope| {
-            let _ = emitter.emit_to(crate::recovery::page(&emitter), CHAT_EVENT, &envelope);
+            if should_emit_chat_event(&envelope.channel_id) {
+                let _ = emitter.emit_to(crate::recovery::page(&emitter), CHAT_EVENT, &envelope);
+            }
         }),
     );
     if let Some(bus) = app.try_state::<Arc<crate::runtime_bus::RuntimeBus>>() {
@@ -361,6 +380,7 @@ pub async fn chat_open(
     if !cfg!(any(windows, unix)) {
         return Err(UNSUPPORTED_PLATFORM.into());
     }
+    reject_benchmark_channel(&channel_id)?;
     let config = config::load(&app, &store)?;
     let chats = Arc::clone(chats.inner());
     let keys = Arc::clone(&app.state::<Arc<providers::Providers>>().keys);
@@ -401,6 +421,7 @@ pub async fn chat_send(
     text: String,
     delivery: Option<Delivery>,
 ) -> Result<(), String> {
+    reject_benchmark_channel(&channel_id)?;
     let chats = Arc::clone(chats.inner());
     let delivery = delivery.unwrap_or_default();
     // A channel that has to reopen starts the helper again.
@@ -416,6 +437,7 @@ pub async fn chat_cancel(
     channel_id: String,
     uuid: String,
 ) -> Result<(), String> {
+    reject_benchmark_channel(&channel_id)?;
     let chats = Arc::clone(chats.inner());
     tauri::async_runtime::spawn_blocking(move || chats.cancel(&channel_id, &uuid))
         .await
@@ -428,6 +450,7 @@ pub async fn chat_interrupt(
     chats: tauri::State<'_, Arc<Channels>>,
     channel_id: String,
 ) -> Result<(), String> {
+    reject_benchmark_channel(&channel_id)?;
     chats.interrupt(&channel_id)
 }
 
@@ -438,6 +461,7 @@ pub async fn chat_set_mode(
     channel_id: String,
     mode: PermissionMode,
 ) -> Result<(), String> {
+    reject_benchmark_channel(&channel_id)?;
     chats.set_mode(&channel_id, mode)
 }
 
@@ -448,6 +472,7 @@ pub async fn chat_set_model(
     channel_id: String,
     model: String,
 ) -> Result<(), String> {
+    reject_benchmark_channel(&channel_id)?;
     chats.set_model(&channel_id, &model)
 }
 
@@ -459,6 +484,7 @@ pub async fn chat_answer(
     request_id: String,
     result: Value,
 ) -> Result<AnswerOutcome, String> {
+    reject_benchmark_channel(&channel_id)?;
     chats.answer(&channel_id, &request_id, result)
 }
 
@@ -470,6 +496,7 @@ pub async fn chat_query(
     method: QueryMethod,
     args: Option<Vec<Value>>,
 ) -> Result<Value, String> {
+    reject_benchmark_channel(&channel_id)?;
     let chats = Arc::clone(chats.inner());
     // It waits for the helper's answer.
     tauri::async_runtime::spawn_blocking(move || {
@@ -485,6 +512,7 @@ pub async fn chat_close(
     chats: tauri::State<'_, Arc<Channels>>,
     channel_id: String,
 ) -> Result<(), String> {
+    reject_benchmark_channel(&channel_id)?;
     chats.close(&channel_id);
     Ok(())
 }
@@ -495,6 +523,7 @@ pub async fn chat_attach(
     chats: tauri::State<'_, Arc<Channels>>,
     channel_id: String,
 ) -> Result<ChatSnapshot, String> {
+    reject_benchmark_channel(&channel_id)?;
     chats.attach(&channel_id)
 }
 
@@ -853,6 +882,42 @@ mod tests {
         assert_eq!(find_claude(&profile, &dir), Ok(bin.join("claude.exe")));
         profile.program = "surely-not-a-program-here".into();
         assert!(find_claude(&profile, &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn benchmark_channels_are_isolated_from_webview_commands_events_and_remote() {
+        assert!(reject_benchmark_channel("benchmark-run-1")
+            .unwrap_err()
+            .contains("benchmark"));
+        assert!(reject_benchmark_channel("c1").is_ok());
+        assert!(!should_emit_chat_event("benchmark-run-1"));
+        assert!(should_emit_chat_event("c1"));
+
+        let (chats, _) = counting();
+        let config = AppConfig::default();
+        let dir = tmp_dir("bench-isolation");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+
+        open_chat(&chats, &config, args(&cwd), &claude_at, &no_keys()).unwrap();
+        let mut bench_args = args(&cwd);
+        bench_args.channel_id = "benchmark-run-1".into();
+        open_chat(&chats, &config, bench_args, &claude_at, &no_keys()).unwrap();
+
+        assert_eq!(chats.list().len(), 2);
+        let tab_ids: Vec<String> = tabs_chats(chats.list())
+            .into_iter()
+            .map(|c| c.channel_id)
+            .collect();
+        assert_eq!(tab_ids, vec!["c1"]);
+        let remote_ids: Vec<String> = chats
+            .remote_list()
+            .into_iter()
+            .map(|c| c.channel_id)
+            .collect();
+        assert_eq!(remote_ids, vec!["c1"]);
+        assert!(chats.remote_channel("benchmark-run-1").is_none());
+        assert!(chats.remote_channel("c1").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

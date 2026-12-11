@@ -17,7 +17,7 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 | **I. Settings, Hooks, Providers & External** | `ST-1`..`ST-5` | `cockpit/ui/e2e/specs/09-settings-hooks-providers-external.spec.ts` |
 | **J. Hidden-Window, Scale & Preview** | `PF-1`..`PF-4`, `HD-1`..`HD-3` | `cockpit/ui/e2e/specs/10-hidden-window-scale-and-preview.spec.ts`, `src-tauri/tests/ipc_contract.rs`, `cockpit/sessiond/tests/daemon.rs` |
 | **K. Remote Control (PR #175)** | `HD-4` | `src-tauri/src/remote/server_tests.rs`, `src/remote/remote.test.ts` |
-| **L. Benchmark Runner (O8b)** | `BM-1` | `src-tauri/src/benchmark/tests.rs`, `src/lib/benchmark/BenchmarkSection.test.ts`, `cockpit/ui/e2e/specs/12-benchmark-asks-first.spec.ts` |
+| **L. Benchmark Runner (O8b)** | `BM-1` | `src-tauri/src/benchmark/tests.rs`, `src/lib/benchmark/BenchmarkSection.test.ts`, `cockpit/ui/e2e/specs/13-benchmark-asks-first.spec.ts` |
 
 ---
 
@@ -54,7 +54,6 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 - **CH-6** Held-keys guard: keyboard jump into a waiting chat or terminal holds keys (`guard.ts`), drops stray keys (`y`/`1`) until >600ms pause + `Enter` or mouse click; mouse click holds nothing. *(Roadmap D, O2)*
 - **CH-7** XSS sanitization (zero `<script>`, `<iframe>`, `<object>`, `<embed>` in rendered Markdown); safe external links only; file drag-drop inserts quoted paths. *(O2)*
 - **CH-8** Details panel (`Ctrl+Shift+D`) shows cache TTL/at-stake, model, cost, branch, folder, resume command, and per-model token/cost breakdown (`O8a` + `LEDGER-q` Claude/Gemini/OpenAI pricing). *(O8a, PR #169)*
-- **BM-1** Benchmark runner (`O8b`): `benchmark_plan` says exactly what would run (profile, program, model, where it sends, the built-in prompt count, a cost note) and starts nothing; `benchmark_confirm` asks in a native dialog the page cannot answer; `benchmark_start` starts the agent only with that unused, unexpired confirmation for the same plan and unchanged profile, and any refusal starts no process; `benchmark_stop` ends a running one; `benchmark_runs` lists the runs, whose figures Details shows under `Benchmark result` through the same `session_metrics` reading as `CH-8`. *(O8, Decision 0009)*
 
 ## D. Multi-Provider (Claude + Neon) & Model Picker
 
@@ -89,3 +88,7 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 - **DS-1..DS-4** Amber (`--urgent`) strictly exclusive to imminent cache expiry (Decision 0004); 7 palettes x 2 modes WCAG AA; Compact vs Comfortable density; keyboard safety & ARIA semantics. *(Decision 0004, `app.css.test.ts`)*
 - **HD-1..HD-4** Close-to-tray & single-instance (`tray.rs`), `#163` read-while-hidden signal (`window-shown` / `window_is_shown`, verified on Windows in `docs/runs/2026-12-08-verify-hidden-window-fix.md`), `O4b` session daemon (`cockpit/sessiond`), and Remote Control (`PR #175`, off by default).
 - **IPC Contract (`GAP-069`)** Every frontend `invoke('<cmd>')` matches a registered command in `tauri::generate_handler![...]` in `cockpit/ui/src-tauri/src/lib.rs`, enforced statically by `cockpit/ui/src-tauri/tests/ipc_contract.rs`.
+
+## I. Benchmark Runner
+
+- **BM-1** Benchmark runner (`O8b`): `benchmark_plan` says exactly what would run (profile, program, model, where it sends, the built-in prompt count, a cost note) and starts nothing; `benchmark_confirm` asks in a native dialog the page cannot answer; `benchmark_start` starts the agent only with that unused, unexpired confirmation for the same plan and unchanged profile, and any refusal starts no process; `benchmark_stop` ends a running one; `benchmark_runs` lists the runs, whose figures Details shows under `Benchmark result` through the same `session_metrics` reading as `CH-8`. *(O8, Decision 0009)*
