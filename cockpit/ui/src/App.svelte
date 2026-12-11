@@ -8,7 +8,7 @@
   import { onMount, untrack } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
-  import { linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
+  import { externalWaiterOf, itemKey, linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
   import { externalSources } from './lib/external/store.svelte';
   import { sharedPreferences } from './lib/preferences.svelte';
   import { defaultRemoteApi } from './lib/remote/api';
@@ -40,11 +40,27 @@
   function goTo(ids: readonly string[], orNext: boolean) {
     const store = workbench.store;
     if (!store || workbench.blocked) return;
-    const id = ids.find((id) => store.sections.waiting.some((s) => s.id === id));
-    if (!id && !orNext) return;
+    let sessionId: string | undefined;
+    for (const id of ids) {
+      if (store.sections.waiting.some((s) => s.id === id)) {
+        sessionId = id;
+        break;
+      }
+      if (!prefs.externalSources) continue;
+      for (const f of externalSources.feeds) {
+        if (!f.attention || !f.feed) continue;
+        const item = f.feed.items.find((i) => i.status === 'waiting' && itemKey(f.key, i.id) === id);
+        if (item?.session && store.byId.get(item.session.id)?.source === item.session.source) {
+          sessionId = item.session.id;
+          break;
+        }
+      }
+      if (sessionId) break;
+    }
+    if (!sessionId && !orNext) return;
     workbench.cover?.close();
     workbench.show('sessions');
-    if (id) store.openSession(id);
+    if (sessionId) store.openSession(sessionId);
     else workbench.run('next');
   }
 
@@ -81,15 +97,21 @@
   $effect(() => {
     const store = workbench.store;
     const settings = { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground };
-    const now =
-      store?.ready && appConfig.loaded
-        ? {
-            waiting: store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id)))),
-            isShown: (id: string) => store.isShown(id),
-            // The external sources' waiting items add at most 1 each to the tray's count.
-            extra: trayExtra(waitingRows(prefs.externalSources ? externalSources.feeds : [], linkWaiting(store.byId, store.sections.waiting), Date.now())),
-          }
-        : null;
+    let now = null;
+    if (store?.ready && appConfig.loaded) {
+      const sessionWaiters = store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id))));
+      const extWaiting = waitingRows(
+        prefs.externalSources ? externalSources.feeds : [],
+        linkWaiting(store.byId, store.sections.waiting),
+        Date.now(),
+      );
+      now = {
+        waiting: [...sessionWaiters, ...extWaiting.map(externalWaiterOf)],
+        isShown: (id: string) => store.isShown(id),
+        // The external sources' waiting items add at most 1 each to the tray's count.
+        trayCount: store.sections.waiting.length + trayExtra(extWaiting),
+      };
+    }
     alerts.update(now, settings);
   });
   // External sources (O5) are read while their setting is on, and forgotten at once when it goes off.

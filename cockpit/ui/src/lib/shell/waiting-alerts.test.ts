@@ -206,6 +206,22 @@ describe('waiting alerts', () => {
     expect(calls.filter((c) => c.startsWith('go')).slice(2)).toEqual(['go b or next']);
   });
 
+  it('use explicit trayCount when provided without suppressing alerts for waiters', () => {
+    const { alerts, calls } = make();
+    alerts.update({ waiting: [], isShown: () => false, trayCount: 0 }, ON);
+    vi.advanceTimersByTime(1000);
+    alerts.update(
+      {
+        waiting: [w('x:k1/a', T0 + 1000, 'Runs'), w('x:k1/b', T0 + 1000, 'Runs')],
+        isShown: () => false,
+        trayCount: 1,
+      },
+      ON,
+    );
+    vi.advanceTimersByTime(COALESCE_MS);
+    expect(calls).toEqual(['tray 0', 'tray 1', 'flash', 'notify 2 sessions are waiting for you / In Runs']);
+  });
+
   it('survive a notification that fails', async () => {
     const { port, calls } = fakePort();
     port.notify = () => Promise.reject(new Error('no'));

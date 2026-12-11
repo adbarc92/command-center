@@ -19,10 +19,23 @@ vi.mock('./lib/shell/alert-port', () => ({
     },
   }),
 }));
+const ext = vi.hoisted(() => ({ reads: [] as FeedRead[] }));
+vi.mock('./lib/external/api', () => ({
+  defaultExternalApi: () => ({
+    list: async () => [],
+    add: async () => null,
+    set: async () => Promise.reject(new Error('unused')),
+    remove: async () => {},
+    read: async () => structuredClone(ext.reads),
+  }),
+}));
 
 import { cleanup, render } from '@testing-library/svelte';
 import App from './App.svelte';
 import { appConfig, defaultConfig } from './lib/config.svelte';
+import { externalSources } from './lib/external/store.svelte';
+import { feed, feedItem } from './lib/external/testkit';
+import type { FeedRead } from './lib/external/types';
 import { COALESCE_MS } from './lib/sessions/alerts';
 import { POLL_MS, SessionsStore } from './lib/sessions/store.svelte';
 import { FakeClock, fakeApi, memoryConfig, ptyInfo, summary, T0 } from './lib/sessions/testkit';
@@ -38,6 +51,7 @@ beforeEach(() => {
   sessionStorage.clear();
   localStorage.clear();
   port.calls.length = 0;
+  ext.reads = [];
   appConfig.value = defaultConfig();
   appConfig.loaded = true;
   appConfig.error = null;
@@ -45,6 +59,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  externalSources.stop();
   workbench.store?.stop();
   workbench.reset();
   vi.useRealTimers();
@@ -167,5 +182,146 @@ describe('App: telling of a session that waits', () => {
     await busyFinishes(api, clock);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     expect(port.calls).toEqual(['tray 1', 'tray 2']);
+  });
+});
+
+function extRead(items: ReturnType<typeof feedItem>[], over: Partial<FeedRead> = {}): FeedRead {
+  return {
+    key: 'k1',
+    label: 'Runs',
+    path: 'C:/feeds/runs.json',
+    attention: true,
+    feed: feed(items, { updatedMs: Date.now() }),
+    problem: null,
+    ...over,
+  };
+}
+
+describe('App: telling of an external item that waits', () => {
+  it('flashes and notifies when an external item enters waiting, keeping the 1-per-source tray cap', async () => {
+    await setup();
+    expect(port.calls).toEqual(['tray 1']);
+
+    vi.setSystemTime(T0 + 5_000);
+    ext.reads = [extRead([feedItem({ id: 'i1', status: 'waiting', title: 'Gate A', detail: 'Owner reviews spec', updatedMs: T0 + 2_000 })])];
+    await externalSources.refresh();
+    await settle();
+    expect(port.calls).toEqual(['tray 1', 'tray 2']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls).toEqual(['tray 1', 'tray 2', 'flash', 'notify Runs is waiting for you / Gate A — Owner reviews spec']);
+
+    // A second waiting item from the same source notifies, but the tray stays capped at +1 per source.
+    vi.setSystemTime(T0 + 10_000);
+    ext.reads = [
+      extRead([
+        feedItem({ id: 'i1', status: 'waiting', title: 'Gate A', detail: 'Owner reviews spec', updatedMs: T0 + 2_000 }),
+        feedItem({ id: 'i2', status: 'waiting', title: 'Gate B', updatedMs: T0 + 9_000 }),
+      ]),
+    ];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls.filter((c) => c.startsWith('tray'))).toEqual(['tray 1', 'tray 2']);
+    expect(port.calls.at(-1)).toBe('notify Runs is waiting for you / Gate B');
+  });
+
+  it('says nothing of a pre-existing external waiting item', async () => {
+    ext.reads = [extRead([feedItem({ id: 'pre', status: 'waiting', updatedMs: T0 - 10 * MIN })])];
+    await setup();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(port.calls.at(-1)).toBe('tray 2');
+    expect(port.calls.some((c) => c === 'flash' || c.startsWith('notify'))).toBe(false);
+  });
+
+  it('says nothing when the source has attention turned off', async () => {
+    await setup();
+    vi.setSystemTime(T0 + 5_000);
+    ext.reads = [extRead([feedItem({ id: 'quiet', status: 'waiting', updatedMs: T0 + 2_000 })], { attention: false })];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls).toEqual(['tray 1']);
+  });
+
+  it('says nothing when notifications are turned off in settings', async () => {
+    appConfig.update((c) => {
+      c.ui = { ...c.ui, workbench: { notifications: false } };
+    });
+    await setup();
+    vi.setSystemTime(T0 + 5_000);
+    ext.reads = [extRead([feedItem({ id: 'i1', status: 'waiting', updatedMs: T0 + 2_000 })])];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls).toEqual(['tray 1', 'tray 2']);
+  });
+
+  it('says nothing when external sources are turned off in settings', async () => {
+    appConfig.update((c) => {
+      c.ui = { ...c.ui, workbench: { externalSources: false } };
+    });
+    ext.reads = [extRead([feedItem({ id: 'i1', status: 'waiting', updatedMs: T0 + 2_000 })])];
+    await setup();
+    vi.setSystemTime(T0 + 5_000);
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls).toEqual(['tray 1']);
+  });
+
+  it('says nothing for an external item linked to a session that is already waiting', async () => {
+    await setup();
+    vi.setSystemTime(T0 + 5_000);
+    ext.reads = [
+      extRead([
+        feedItem({
+          id: 'dup',
+          status: 'waiting',
+          updatedMs: T0 + 2_000,
+          session: { source: 'claude-code', id: 'old' },
+        }),
+      ]),
+    ];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(port.calls).toEqual(['tray 1']);
+  });
+
+  it('opens a linked session from the tray after an external alert, or falls back to next', async () => {
+    const { store } = await setup();
+    const ran: string[] = [];
+    workbench.register({ next: { run: () => ran.push('next') } });
+
+    // Linked to `busy` (running, not itself waiting): clicking the tray opens `busy`.
+    vi.setSystemTime(T0 + 5_000);
+    ext.reads = [
+      extRead([
+        feedItem({
+          id: 'linked',
+          status: 'waiting',
+          title: 'Gate on busy',
+          updatedMs: T0 + 2_000,
+          session: { source: 'claude-code', id: 'busy' },
+        }),
+      ]),
+    ];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    port.tray!();
+    await settle();
+    expect(store.inFront).toBe('s:busy');
+    expect(ran).toEqual([]);
+
+    // Unlinked external item: clicking the tray falls through to `next`.
+    vi.setSystemTime(T0 + 15_000);
+    ext.reads = [extRead([feedItem({ id: 'unlinked', status: 'waiting', title: 'Gate alone', updatedMs: T0 + 12_000 })])];
+    await externalSources.refresh();
+    await settle();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    port.tray!();
+    await settle();
+    expect(ran).toEqual(['next']);
   });
 });

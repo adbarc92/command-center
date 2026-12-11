@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { graphMarks, isWorkspace, itemKey, linkWaiting, OLDER_MS, sectionKeys, sourceSections, trayExtra, waitingRows, WAITING_CAP } from './logic';
+import { externalWaiterOf, graphMarks, isWorkspace, itemKey, linkWaiting, OLDER_MS, sectionKeys, sourceSections, trayExtra, waitingRows, WAITING_CAP } from './logic';
 import { feedItem, NOW, shown } from './testkit';
 
 const none = new Set<string>();
@@ -65,6 +65,35 @@ describe('Waiting on you and the tray', () => {
 
   it('never take an unknown status', () => {
     expect(waitingRows([shown([feedItem({ status: 'Waiting' }), feedItem({ id: 'x', status: 'paused' })])], never, NOW)).toEqual([]);
+  });
+
+  it('turn a waiting item row into a Waiter using raw updatedMs for episode and clamped sortMs for sinceMs', () => {
+    const [aheadNoDetail, withDetail] = waitingRows(
+      [
+        shown([
+          feedItem({ id: 'a', status: 'waiting', title: 'Gate A', detail: 'Needs review', updatedMs: NOW - 1000 }),
+          feedItem({ id: 'b', status: 'waiting', title: 'Gate B', updatedMs: NOW + 60_000 }),
+        ]),
+      ],
+      never,
+      NOW,
+    );
+    expect(externalWaiterOf(aheadNoDetail)).toEqual({
+      id: itemKey('k1', 'b'),
+      episode: `ext:${NOW + 60_000}`,
+      sinceMs: NOW,
+      project: 'Runs',
+      why: 'Gate B',
+      sure: true,
+    });
+    expect(externalWaiterOf(withDetail)).toEqual({
+      id: itemKey('k1', 'a'),
+      episode: `ext:${NOW - 1000}`,
+      sinceMs: NOW - 1000,
+      project: 'Runs',
+      why: 'Gate A — Needs review',
+      sure: true,
+    });
   });
 });
 
