@@ -210,12 +210,12 @@ describe('App: telling of an external item that waits', () => {
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     expect(port.calls).toEqual(['tray 1', 'tray 2', 'flash', 'notify Runs is waiting for you / Gate A — Owner reviews spec']);
 
-    // A second waiting item from the same source notifies, but the tray stays capped at +1 per source.
-    vi.setSystemTime(T0 + 10_000);
+    // A second waiting item from the same source (after cooldown) notifies, while the tray stays capped at +1 per source.
+    vi.setSystemTime(T0 + 70_000);
     ext.reads = [
       extRead([
         feedItem({ id: 'i1', status: 'waiting', title: 'Gate A', detail: 'Owner reviews spec', updatedMs: T0 + 2_000 }),
-        feedItem({ id: 'i2', status: 'waiting', title: 'Gate B', updatedMs: T0 + 9_000 }),
+        feedItem({ id: 'i2', status: 'waiting', title: 'Gate B', updatedMs: T0 + 69_000 }),
       ]),
     ];
     await externalSources.refresh();
