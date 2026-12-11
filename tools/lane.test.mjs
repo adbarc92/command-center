@@ -15,14 +15,15 @@ function setup() {
   const g = (...a) => execFileSync('git', a, { cwd: dir });
   g('init', '-q', '-b', 'main');
   g('-c', 'user.name=t', '-c', 'user.email=t@t.test', 'commit', '-q', '--allow-empty', '-m', 'base');
-  const env = { ...process.env, LANE_WT_ROOT: path.join(top, 'wt'), LANE_SCRATCH_ROOT: path.join(top, 'scratch') };
-  const lane = (name, branch) =>
+  const home = path.join(top, 'home');
+  const env = { ...process.env, LANE_WT_ROOT: path.join(top, 'wt'), LANE_SCRATCH_ROOT: path.join(top, 'scratch'), LEDGER_HOME: home };
+  const lane = (name, branch, extraEnv = {}) =>
     new Promise((resolve) =>
-      execFile('node', [LANE, 'new', name, branch, '--base', 'main'], { cwd: dir, env }, (err, stdout, stderr) =>
+      execFile('node', [LANE, 'new', name, branch, '--base', 'main'], { cwd: dir, env: { ...env, ...extraEnv } }, (err, stdout, stderr) =>
         resolve({ code: err ? err.code : 0, stdout, stderr }),
       ),
     );
-  return { top, dir, lane };
+  return { top, dir, home, lane };
 }
 
 test('parallel lanes all get their own worktree and scratch folder', async () => {
@@ -55,4 +56,24 @@ test('a lane name already in use is refused, so scratch folders are never shared
   const again = await lane('x', 'feat/x2');
   assert.equal(again.code, 1);
   assert.match(again.stderr, /lane "x" exists/);
+});
+
+test('newLane appends lane metadata to lanes.jsonl and ignores unwritable LEDGER_HOME', async () => {
+  const { top, home, lane } = setup();
+  const r1 = await lane('l1', 'feat/l1');
+  assert.equal(r1.code, 0, r1.stderr);
+  const logFile = path.join(home, '.vantage', 'lanes.jsonl');
+  const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].lane, 'l1');
+  assert.equal(rows[0].branch, 'feat/l1');
+  assert.equal(rows[0].worktree, path.join(top, 'wt', 'l1'));
+  assert.ok(!Number.isNaN(Date.parse(rows[0].created_at)));
+
+  // Unwritable LEDGER_HOME (file where a directory is expected) must not break lane creation.
+  const badHome = path.join(top, 'not-a-dir');
+  fs.writeFileSync(badHome, 'x');
+  const r2 = await lane('l2', 'feat/l2', { LEDGER_HOME: badHome });
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.ok(fs.existsSync(path.join(top, 'wt', 'l2', '.git')));
 });

@@ -45,6 +45,6 @@ notify = ["node", "E:/MajorProjects/INFRASTRUCTURE/vantage/tools/ledger.mjs", "h
 
 | Provider | Gap |
 |---|---|
-| Claude Code | Nothing in the transcript is missing. A fan-out worker runs as a subagent of a session started in the main checkout, so the hook logs it under `main`, not the lane's branch: pass `--sessions agent-<id>` for those. The orchestrator's own share of a PR is not split out. |
+| Claude Code | Nothing in the transcript is missing. On `SubagentStop` from `main`/`master`, the hook automatically attributes a fan-out worker to its lane's branch by matching paths in `cwd` and `tool_use` inputs against linked git worktrees (falling back to `~/.vantage/lanes.jsonl` if the worktree was pruned before stop); if 0 or >1 linked worktrees match, it fails closed to `main` (pass `--sessions agent-<id>` in that case). The orchestrator's own share of a PR is not split out. |
 | Codex | Cache writes (the rollout reports none) and cost (no OpenAI prices in `metrics.ts`). The notify payload carries `thread-id` only on recent Codex versions; without it nothing is logged. |
 | Antigravity | Cache writes (none in `transcript.jsonl`) and cost (no Gemini prices). `agy` has no hook, so its conversations are always passed by id (`~/.gemini/antigravity-cli/cache/last_conversations.json` maps a worktree to its last one). |

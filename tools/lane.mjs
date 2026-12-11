@@ -71,6 +71,11 @@ export function newLane(cwd, lane, branch, base = 'origin/main') {
     fs.mkdirSync(scratch, { recursive: true });
     git(mainRoot, 'config', 'extensions.worktreeConfig', 'true');
     git(worktree, 'config', '--worktree', 'core.hooksPath', '.githooks');
+    try {
+      const log = path.join(process.env.LEDGER_HOME || os.homedir(), '.vantage', 'lanes.jsonl');
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.appendFileSync(log, JSON.stringify({ lane, branch, worktree, repo: mainRoot, created_at: new Date().toISOString() }) + '\n');
+    } catch {}
     return { lane, branch, base, worktree, scratch };
   });
 }
