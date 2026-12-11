@@ -323,11 +323,35 @@ test('gitWorktrees falls back to lanes.jsonl when a worktree was pruned before S
   process.env.LEDGER_HOME = home;
   try {
     const wts = L.gitWorktrees(repo);
-    assert.deepEqual(wts, [{ path: wt, branch: 'feat/pruned' }]);
+    assert.deepEqual(wts.map(({ path, branch }) => ({ path, branch })), [{ path: wt, branch: 'feat/pruned' }]);
     const r = L.hookRecord({ session_id: 's1', transcript_path: sub, agent_transcript_path: sub, cwd: repo, hook_event_name: 'SubagentStop', agent_id: 'p1' }, 'T');
     assert.equal(r.branch, 'feat/pruned');
   } finally {
     if (prevHome === undefined) delete process.env.LEDGER_HOME;
     else process.env.LEDGER_HOME = prevHome;
+  }
+});
+
+test('inferSubagentBranch skips oversized (>2 MiB) lines in O(N) and handles trailing backslash + aliases', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-large-'));
+  try {
+    const wt = join(dir, 'wt-large');
+    mkdirSync(wt, { recursive: true });
+    const file = join(dir, 'huge.jsonl');
+    const hugeBlob = 'x'.repeat(2 * 1024 * 1024 + 50_000);
+    const lines = [
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: hugeBlob }] } }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: `cd ${wt}\\ && git status` } }] },
+      }),
+    ];
+    writeFileSync(file, lines.join('\n') + '\n');
+    assert.equal(
+      L.inferSubagentBranch(file, [{ path: wt, branch: 'feat/large', aliases: ['/alias/wt-large'] }], 'main'),
+      'feat/large',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

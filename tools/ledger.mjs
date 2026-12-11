@@ -474,11 +474,13 @@ export function gitWorktrees(cwd) {
     } catch {}
   }
 
+  const canonKey = (p) => pathKey(realPath(p));
+
   if (blocks.length > 0) {
-    mainKey = pathKey(blocks[0].path);
+    mainKey = canonKey(blocks[0].path);
     let bestLen = -1;
     for (const b of blocks) {
-      const bk = pathKey(b.path);
+      const bk = canonKey(b.path);
       if (cwdKeys.some((ck) => ck === bk || ck.startsWith(bk + '/')) && bk.length > bestLen) {
         bestLen = bk.length;
         cwdBranch = b.branch;
@@ -490,38 +492,45 @@ export function gitWorktrees(cwd) {
     if (!p || !b) return true;
     if (b === 'main' || b === 'master') return true;
     if (cwdBranch && b === cwdBranch) return true;
-    const k = pathKey(p);
+    const k = canonKey(p);
     if (mainKey && k === mainKey) return true;
     if (cwdKeys.includes(k)) return true;
     return false;
   };
 
-  // Seed from lanes.jsonl (covers worktrees pruned before SubagentStop), then let live git worktrees win per path.
+  // Seed from lanes.jsonl (covers worktrees pruned before SubagentStop), then let live git worktrees win per canonical path.
   const byKey = new Map();
   const lf = lanesLog();
-  if (existsSync(lf)) {
+  if ((!cwd || blocks.length > 0) && existsSync(lf)) {
     try {
       for (const line of readFileSync(lf, 'utf8').split('\n')) {
         const o = parse(line);
         if (typeof o?.worktree !== 'string' || typeof o?.branch !== 'string') continue;
+        if (mainKey && typeof o.repo === 'string' && canonKey(o.repo) !== mainKey) continue;
         if (excluded(o.worktree, o.branch)) continue;
-        byKey.set(pathKey(o.worktree), { path: o.worktree, branch: o.branch });
+        const k = canonKey(o.worktree);
+        byKey.set(k, { path: o.worktree, branch: o.branch, aliases: [realPath(o.worktree)] });
       }
     } catch {}
   }
 
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    const k = pathKey(b.path);
+    const k = canonKey(b.path);
     if (i === 0 || excluded(b.path, b.branch)) byKey.delete(k);
-    else byKey.set(k, { path: b.path, branch: b.branch });
+    else {
+      const prev = byKey.get(k);
+      const aliases = prev ? [...new Set([prev.path, ...(prev.aliases ?? []), realPath(b.path)])] : [realPath(b.path)];
+      byKey.set(k, { path: b.path, branch: b.branch, aliases });
+    }
   }
 
   return [...byKey.values()];
 }
 
 const CMD_BEFORE = /[\s"'`=(;{&|,<>]/;
-const CMD_AFTER = /[/\s"'`);}&|,<>]/;
+const CMD_AFTER = /[/\\\s"'`);}&|,<>]/;
+const MAX_SCAN_LINE_CHARS = 2 * 1024 * 1024;
 
 function hasPathInCommand(hay, needle) {
   let pos = 0;
@@ -545,12 +554,24 @@ export function inferSubagentBranch(transcriptFile, worktrees, fallbackBranch = 
   for (const wt of worktrees) {
     if (typeof wt?.path !== 'string' || typeof wt?.branch !== 'string') continue;
     const branch = wt.branch.trim();
-    const slash = normPath(wt.path.trim());
-    if (!branch || !slash || slash === '/' || /^[a-zA-Z]:$/.test(slash)) continue;
-    const ci = process.platform === 'win32' || isWinDrive(slash);
-    const norm = ci ? slash.toLowerCase() : slash;
-    const needles = [norm];
-    if (isWinDrive(slash)) needles.push(`/${slash[0].toLowerCase()}${norm.slice(2)}`);
+    if (!branch) continue;
+    const rawPaths = [wt.path, ...(Array.isArray(wt.aliases) ? wt.aliases : []), realPath(wt.path)];
+    const needles = [];
+    let ci = process.platform === 'win32';
+    for (const raw of rawPaths) {
+      if (typeof raw !== 'string') continue;
+      const slash = normPath(raw.trim());
+      if (!slash || slash === '/' || /^[a-zA-Z]:$/.test(slash)) continue;
+      const isCi = ci || isWinDrive(slash);
+      if (isCi) ci = true;
+      const norm = isCi ? slash.toLowerCase() : slash;
+      if (!needles.includes(norm)) needles.push(norm);
+      if (isWinDrive(slash)) {
+        const msys = `/${slash[0].toLowerCase()}${norm.slice(2)}`;
+        if (!needles.includes(msys)) needles.push(msys);
+      }
+    }
+    if (!needles.length) continue;
     candidates.push({ branch, ci, needles });
   }
   if (!candidates.length) return fallbackBranch;
@@ -559,15 +580,20 @@ export function inferSubagentBranch(transcriptFile, worktrees, fallbackBranch = 
 
   const checkDirect = (raw) => {
     if (typeof raw !== 'string' || !raw) return;
-    const slash = normPath(raw);
-    const lower = slash.toLowerCase();
-    for (const c of candidates) {
-      if (matched.has(c.branch)) continue;
-      const v = c.ci ? lower : slash;
-      for (const needle of c.needles) {
-        if (v === needle || v.startsWith(needle + '/')) {
-          matched.add(c.branch);
-          break;
+    const forms = [raw];
+    const rp = realPath(raw);
+    if (rp && rp !== raw) forms.push(rp);
+    for (const form of forms) {
+      const slash = normPath(form);
+      const lower = slash.toLowerCase();
+      for (const c of candidates) {
+        if (matched.has(c.branch)) continue;
+        const v = c.ci ? lower : slash;
+        for (const needle of c.needles) {
+          if (v === needle || v.startsWith(needle + '/')) {
+            matched.add(c.branch);
+            break;
+          }
         }
       }
     }
@@ -610,20 +636,52 @@ export function inferSubagentBranch(transcriptFile, worktrees, fallbackBranch = 
     fd = openSync(transcriptFile, 'r');
     const decoder = new StringDecoder('utf8');
     const buf = Buffer.alloc(64 * 1024);
-    let rem = '';
+    let parts = [];
+    let lineLen = 0;
+    let skipLine = false;
+    const consumeChunk = (chunk) => {
+      let start = 0;
+      for (;;) {
+        const nl = chunk.indexOf('\n', start);
+        if (nl === -1) {
+          if (!skipLine) {
+            const tail = start === 0 ? chunk : chunk.slice(start);
+            lineLen += tail.length;
+            if (lineLen > MAX_SCAN_LINE_CHARS) {
+              parts = [];
+              skipLine = true;
+            } else if (tail) {
+              parts.push(tail);
+            }
+          }
+          break;
+        }
+        if (skipLine) {
+          skipLine = false;
+          lineLen = 0;
+          parts = [];
+        } else {
+          const piece = chunk.slice(start, nl);
+          if (lineLen + piece.length <= MAX_SCAN_LINE_CHARS) {
+            parts.push(piece);
+            scanLine(parts.join(''));
+          }
+          parts = [];
+          lineLen = 0;
+          if (matched.size > 1) return true;
+        }
+        start = nl + 1;
+      }
+      return false;
+    };
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
       if (n === 0) break;
-      rem += decoder.write(buf.subarray(0, n));
-      let nl;
-      while ((nl = rem.indexOf('\n')) !== -1) {
-        scanLine(rem.slice(0, nl));
-        rem = rem.slice(nl + 1);
-        if (matched.size > 1) return fallbackBranch;
-      }
+      if (consumeChunk(decoder.write(buf.subarray(0, n)))) return fallbackBranch;
     }
-    rem += decoder.end();
-    if (rem) scanLine(rem);
+    const end = decoder.end();
+    if (end && consumeChunk(end)) return fallbackBranch;
+    if (!skipLine && parts.length) scanLine(parts.join(''));
   } catch {
     return fallbackBranch;
   } finally {

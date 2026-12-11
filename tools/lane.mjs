@@ -74,7 +74,7 @@ export function newLane(cwd, lane, branch, base = 'origin/main') {
     try {
       const log = path.join(process.env.LEDGER_HOME || os.homedir(), '.vantage', 'lanes.jsonl');
       fs.mkdirSync(path.dirname(log), { recursive: true });
-      fs.appendFileSync(log, JSON.stringify({ lane, branch, worktree, created_at: new Date().toISOString() }) + '\n');
+      fs.appendFileSync(log, JSON.stringify({ lane, branch, worktree, repo: mainRoot, created_at: new Date().toISOString() }) + '\n');
     } catch {}
     return { lane, branch, base, worktree, scratch };
   });
