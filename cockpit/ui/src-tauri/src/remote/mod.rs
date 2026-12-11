@@ -157,6 +157,8 @@ pub fn attach_runtime(app: &AppHandle) {
                 RuntimeEvent::TurnCompleted { .. } => {
                     let _ = shared.list_tx.send(());
                 }
+                // PLAN USAGE (C7b): the desk's own; nothing of it goes to a phone.
+                RuntimeEvent::PlanRateLimit { .. } => {}
             }
         });
     }
