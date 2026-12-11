@@ -81,6 +81,7 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 - **ST-3** Read-only `HooksHealthSection` (`O10`) in Settings calls `hooks_health_check`, reports misconfigured/failing hooks with `fixHint`, and offers `Re-check`. *(Decision 0009, PR #169/#173)*
 - **ST-4** External sources (`O5b`) off by default; toggling off immediately clears feeds and stops polling; read-only items only. *(O5b, PR #152)*
 - **ST-5** Keyboard customization lists all commands, supports rebinding + clash warnings, and locks `Ctrl+Shift+L` so terminals can always be escaped. *(Quickstart)*
+- **ST-6** Plan usage (`C7b`) off by default: while "Show plan usage" is off, `plan_usage_read` is never invoked (and answers `off` without starting anything), and the status-bar panel says how to turn it on. On, the panel shows one row per plan window in use with its percentage, reset time and burn; `80%+` from 80% and the limit at 100% or after a rejected `plan-usage://rate-limit` event; "Usage unavailable" with no numbers on any shape mismatch; the first crossing of 80% per window per reset period raises the attention signal. *(`docs/research/2026-12-06-c7a-plan-usage-source.md`, `e2e/specs/12-plan-usage.spec.ts`)*
 
 ## H. Performance, Design & Platform Contracts
 

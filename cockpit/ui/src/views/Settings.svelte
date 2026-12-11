@@ -17,6 +17,7 @@
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
+  import PlanUsageSettings from './settings/PlanUsageSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
   import RemoteSettings from './settings/RemoteSettings.svelte';
 
@@ -27,6 +28,7 @@
     { id: 'set-open', label: 'Opening sessions' },
     { id: 'set-appearance', label: 'Appearance' },
     { id: 'set-notifications', label: 'Notifications' },
+    { id: 'set-plan-usage', label: 'Plan usage' },
     { id: 'set-editor', label: 'Opening files' },
     { id: 'set-external', label: 'External sources' },
     { id: 'set-hooks-health', label: 'Claude session hooks' },
@@ -124,6 +126,7 @@
           </div>
           <div class="group"><AppearanceSettings {prefs} /></div>
           <div class="group"><NotificationSettings {prefs} /></div>
+          <div class="group"><PlanUsageSettings {prefs} /></div>
           <div class="group"><EditorSettings /></div>
           <div class="group"><ExternalSourceSettings {prefs} /></div>
           <div class="group"><HooksHealthSection /></div>

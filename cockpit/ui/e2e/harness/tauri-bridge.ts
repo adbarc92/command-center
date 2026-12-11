@@ -68,6 +68,8 @@ export interface BackendState {
   hooksHealth: { settingsPath: string; checkedHooks: number; issues: Array<Record<string, string>> };
   externalSources: Array<Record<string, unknown>>;
   externalFeeds: Array<Record<string, unknown>>;
+  /** What `plan_usage_read` answers while the saved setting is on (C7b). Made-up figures. */
+  planUsage: Record<string, unknown>;
   discoveredFolders: string[];
   discoveredProviders: Array<Record<string, unknown>>;
   providerModels: Record<string, Array<Record<string, unknown>>>;
@@ -135,6 +137,14 @@ export function createInitialBackendState(now = Date.now()): BackendState {
     },
     externalSources: [],
     externalFeeds: [],
+    planUsage: {
+      state: 'windows',
+      readAtMs: now,
+      windows: [
+        { kind: 'fiveHour', label: null, utilization: 42, utilizationPrecise: 41.6, resetsAtMs: now + 2 * 3600_000 },
+        { kind: 'sevenDay', label: null, utilization: 61, utilizationPrecise: null, resetsAtMs: now + 3 * 86_400_000 },
+      ],
+    },
     discoveredFolders: ['/work/discovered-gamma'],
     discoveredProviders: [
       {
@@ -486,6 +496,12 @@ export class VantageHarness {
       }
       case 'external_sources_read':
         return ok(structuredClone(this.state.externalFeeds));
+
+      // Plan usage (C7b — off by default). As the backend does, it goes by the saved setting.
+      case 'plan_usage_read': {
+        const saved = (this.state.config.ui as Record<string, unknown>).workbench as Record<string, unknown> | undefined;
+        return ok(saved?.planUsage === true ? structuredClone(this.state.planUsage) : { state: 'off' });
+      }
 
       // Tray & Window
       case 'tray_set_waiting':

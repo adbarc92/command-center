@@ -24,14 +24,17 @@
   import TopBar from './lib/shell/TopBar.svelte';
   import { WaitingAlerts } from './lib/shell/waiting-alerts';
   import { workbench } from './lib/shell/workbench.svelte';
+  import { tellOfCrossing } from './lib/usage/alert';
+  import { planUsage } from './lib/usage/store.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
   const prefs = sharedPreferences(appConfig);
   workbench.show('sessions');
   const view = $derived(workbench.view);
+  const alertPort = defaultAlertPort();
   /** Tells the operator, outside the window, that a session has started waiting for them. */
-  const alerts = new WaitingAlerts(defaultAlertPort(), { goTo });
+  const alerts = new WaitingAlerts(alertPort, { goTo });
 
   /** Back from an alert: to the first of `ids` that still waits, or else maybe to the next. Not past a question. */
   function goTo(ids: readonly string[], orNext: boolean) {
@@ -94,6 +97,23 @@
     const on = appConfig.loaded && prefs.externalSources;
     untrack(() => (on ? externalSources.start() : externalSources.stop()));
     return () => untrack(() => externalSources.stop());
+  });
+  // Plan usage (C7b) is read only while its setting is on, which it is not unless the operator
+  // turned it on; off, nothing is asked and what was read is forgotten at once. The backend goes by
+  // the saved setting, so the first reading waits for the save.
+  $effect(() => {
+    if (!(appConfig.loaded && prefs.planUsage)) return;
+    let on = true;
+    void appConfig.settled().then(() => {
+      if (!on) return;
+      planUsage.start((rows) =>
+        tellOfCrossing(rows, alertPort, { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground }, document.hasFocus()),
+      );
+    });
+    return () => {
+      on = false;
+      untrack(() => planUsage.stop());
+    };
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
   // is while they cannot be read, unless one is chosen meanwhile. The colours and the density
