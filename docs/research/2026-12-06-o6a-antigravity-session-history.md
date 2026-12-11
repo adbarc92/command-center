@@ -1,8 +1,8 @@
 # O6a: what session history Antigravity keeps, and whether Vantage can read it
 
 Research note, 2026-12-06 (overnight run). Work-graph node **O6a**, roadmap item **O6**.
-Status: findings checked on this Windows machine; the recommendation is **proposed**, not decided.
-The owner decides.
+Status: implemented (findings checked on this Windows machine; O6b zero-SQLite Antigravity/Neon
+session source and launch profile built in PR #167).
 
 Privacy: this note describes paths, file formats and field names only. No conversation content, prompt,
 title, workspace path, account id or email was copied in. The user folder is written `%USERPROFILE%`.

@@ -1,7 +1,7 @@
 # Model providers: where keys are kept, which agents use which providers, how a launch profile applies them — design
 
-**Date:** 2026-12-06 · **Status:** proposed. Nothing here is decided; the owner decides, and every choice the
-owner has to make is listed under Open questions with a recommendation. · **Security-sensitive:** under
+**Date:** 2026-12-06 · **Status:** built (approved 2026-12-06 in decision 0012, gate G-O9; O9b built in PR #153,
+O9c follow-ups in PR #170). · **Security-sensitive:** under
 [decision 0008](../../decisions/0008-owner-approves-each-security-design.md) this spec needs the owner's
 approval (graph gate G-O9) before any building starts; a merge review does not stand in for it.
 · **Roadmap:** O9 (work-graph node O9a; the build is O9b, after G-O9) · **Relates to:** O6 (more session
