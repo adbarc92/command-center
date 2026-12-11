@@ -25,8 +25,10 @@
     storeKey: string;
     sessionId: string;
     source?: string;
+    /** Set when the session is a benchmark run's (O8b): what ran, said under a heading that names it a benchmark's result. */
+    benchmark?: string;
   }
-  let { store, storeKey, sessionId, source }: Props = $props();
+  let { store, storeKey, sessionId, source, benchmark }: Props = $props();
 
   const src = $derived(source && source !== 'claude-code' ? source : undefined);
   const key = $derived(`${src ?? ''}\n${storeKey}\n${sessionId}`);
@@ -79,10 +81,16 @@
 </script>
 
 <div class="ui-section-title">
-  Usage
+  {benchmark === undefined ? 'Usage' : 'Benchmark result'}
+  {#if benchmark !== undefined}
+    <span class="ui-badge" title="What a benchmark run used. It is not one of your own sessions.">benchmark</span>
+  {/if}
   <span class="ui-badge" title={`Added up from the saved transcripts. Costs at list prices as of ${PRICES_AS_OF}; not a bill.`}>estimate</span>
 </div>
-<div data-testid="usage">
+<div data-testid={benchmark === undefined ? 'usage' : 'benchmark-usage'}>
+  {#if benchmark}
+    <p class="none">{displayText(benchmark)}</p>
+  {/if}
   {#if current && current.metrics.models.length > 0}
     <dl class="ui-kv">
       <dt>Est. cost</dt>

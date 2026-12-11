@@ -74,6 +74,12 @@ export interface BackendState {
   discoveredProviders: Array<Record<string, unknown>>;
   providerModels: Record<string, Array<Record<string, unknown>>>;
   savedKeys: Record<string, boolean>;
+  /** The benchmark runner (O8b): what the operator answers in the system dialog, the one unused confirmation, and the runs. */
+  benchmark: {
+    operatorConfirms: boolean;
+    confirmation: { id: string; plan: string } | null;
+    runs: Array<Record<string, unknown>>;
+  };
   chats: Record<string, ChatState>;
   ptys: Record<string, PtyState>;
   windowShown: boolean;
@@ -175,6 +181,7 @@ export function createInitialBackendState(now = Date.now()): BackendState {
       ],
     },
     savedKeys: {},
+    benchmark: { operatorConfirms: true, confirmation: null, runs: [] },
     chats: {},
     ptys: {},
     windowShown: true,
@@ -780,6 +787,77 @@ export class VantageHarness {
       case 'chat_close': {
         delete this.state.chats[String(args.channelId ?? '')];
         return ok(null);
+      }
+
+      // Benchmark runner (O8b): nothing starts without the operator's confirmation for that plan.
+      case 'benchmark_plan': {
+        const profileId = String(args.profileId ?? '');
+        const prof = this.state.config.profiles.find((p) => p.id === profileId);
+        if (!prof) return { ok: false, error: 'That launch profile no longer exists.' };
+        return ok({
+          profileId,
+          profileLabel: prof.label,
+          program: '/usr/local/bin/claude',
+          model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : null,
+          keyed: false,
+          sendsTo: "the provider's own address (no base URL set)",
+          suite: 'vantage-basic-v1',
+          prompts: ['Reply with exactly one word: ready', 'What is 17 multiplied by 23? Reply with the number only.', 'In one sentence, say what a prompt cache is.'],
+          cwd: '/app-data/benchmarks',
+          costNote: 'Cost unknown. Each prompt starts a full agent turn, and Vantage sets no spending limit.',
+        });
+      }
+      case 'benchmark_confirm': {
+        this.state.benchmark.confirmation = null;
+        if (!this.state.benchmark.operatorConfirms) return { ok: false, error: 'Not started: the benchmark was not confirmed.' };
+        const id = `confirmation-${this.state.calls.length}`;
+        this.state.benchmark.confirmation = { id, plan: JSON.stringify(args.plan) };
+        return ok(id);
+      }
+      case 'benchmark_start': {
+        const confirmed = this.state.benchmark.confirmation;
+        this.state.benchmark.confirmation = null;
+        if (!confirmed || confirmed.id !== args.confirmation || confirmed.plan !== JSON.stringify(args.plan)) {
+          return { ok: false, error: 'Not started: the benchmark was not confirmed.' };
+        }
+        const n = this.state.benchmark.runs.length + 1;
+        const run = {
+          id: `bench-run-${n}`,
+          plan: structuredClone(args.plan),
+          status: 'running',
+          promptsDone: 0,
+          sessionId: `bench-session-${n}`,
+          storeKey: null,
+          error: null,
+          startedAtMs: Date.now(),
+          endedAtMs: null,
+        };
+        this.state.benchmark.runs.unshift(run);
+        return ok(structuredClone(run));
+      }
+      case 'benchmark_stop': {
+        const run = this.state.benchmark.runs.find((r) => r.id === args.runId);
+        if (!run) return { ok: false, error: 'There is no such benchmark run.' };
+        if (run.status === 'running') Object.assign(run, { status: 'stopped', endedAtMs: Date.now() });
+        return ok(structuredClone(run));
+      }
+      case 'benchmark_runs': {
+        // A run is listed as running once, then has finished and saved its transcript.
+        for (const run of this.state.benchmark.runs) {
+          if (run.status !== 'running') continue;
+          if (run.polled) {
+            const plan = run.plan as { prompts: unknown[] };
+            Object.assign(run, { status: 'finished', promptsDone: plan.prompts.length, storeKey: 'benchmarks', endedAtMs: Date.now() });
+          }
+          run.polled = true;
+        }
+        return ok(
+          this.state.benchmark.runs.map((run) => {
+            const listed = structuredClone(run);
+            delete listed.polled;
+            return listed;
+          }),
+        );
       }
 
       // Remote Control (PR #175 — off by default)

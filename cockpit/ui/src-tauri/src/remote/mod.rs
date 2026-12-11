@@ -113,7 +113,9 @@ pub fn attach_runtime(app: &AppHandle) {
     if let Some(chats) = app.try_state::<Arc<Channels>>() {
         let chat_tx = shared.chat_tx.clone();
         chats.add_listener(Arc::new(move |envelope| {
-            let _ = chat_tx.send(envelope.clone());
+            if !crate::benchmark::is_benchmark_channel(&envelope.channel_id) {
+                let _ = chat_tx.send(envelope.clone());
+            }
         }));
     }
     if let Some(bus) = app.try_state::<Arc<RuntimeBus>>() {
@@ -123,6 +125,9 @@ pub fn attach_runtime(app: &AppHandle) {
             let now = Instant::now();
             match event {
                 RuntimeEvent::ChatOpened { channel_id, .. } => {
+                    if crate::benchmark::is_benchmark_channel(channel_id) {
+                        return;
+                    }
                     let info = app_handle
                         .try_state::<Arc<Channels>>()
                         .and_then(|c| c.remote_channel(channel_id));
@@ -139,6 +144,9 @@ pub fn attach_runtime(app: &AppHandle) {
                 RuntimeEvent::ChatStatusChanged {
                     channel_id, status, ..
                 } => {
+                    if crate::benchmark::is_benchmark_channel(channel_id) {
+                        return;
+                    }
                     let cwd = app_handle
                         .try_state::<Arc<Channels>>()
                         .and_then(|c| c.remote_channel(channel_id))
@@ -151,10 +159,16 @@ pub fn attach_runtime(app: &AppHandle) {
                     let _ = shared.list_tx.send(());
                 }
                 RuntimeEvent::ChatClosed { channel_id, .. } => {
+                    if crate::benchmark::is_benchmark_channel(channel_id) {
+                        return;
+                    }
                     shared.push_scheduler.lock().unwrap().remove(channel_id);
                     let _ = shared.list_tx.send(());
                 }
-                RuntimeEvent::TurnCompleted { .. } => {
+                RuntimeEvent::TurnCompleted { channel_id, .. } => {
+                    if crate::benchmark::is_benchmark_channel(channel_id) {
+                        return;
+                    }
                     let _ = shared.list_tx.send(());
                 }
                 // PLAN USAGE (C7b): the desk's own; nothing of it goes to a phone.
@@ -225,6 +239,13 @@ struct TauriSessionHost {
     app: AppHandle,
     shared: Arc<SharedRemoteState>,
     vapid_pub: Option<String>,
+}
+
+fn reject_remote_benchmark_channel(channel_id: &str) -> Result<(), String> {
+    if crate::benchmark::is_benchmark_channel(channel_id) {
+        return Err("benchmark channels are not accessible remotely".into());
+    }
+    Ok(())
 }
 
 impl SessionHost for TauriSessionHost {
@@ -310,6 +331,7 @@ impl SessionHost for TauriSessionHost {
         delivery: Delivery,
         device_name: &str,
     ) -> Result<(), String> {
+        reject_remote_benchmark_channel(channel_id)?;
         let chats = self
             .app
             .try_state::<Arc<Channels>>()
@@ -318,6 +340,7 @@ impl SessionHost for TauriSessionHost {
     }
 
     fn chat_cancel(&self, channel_id: &str, uuid: &str) -> Result<(), String> {
+        reject_remote_benchmark_channel(channel_id)?;
         let chats = self
             .app
             .try_state::<Arc<Channels>>()
@@ -326,6 +349,7 @@ impl SessionHost for TauriSessionHost {
     }
 
     fn chat_interrupt(&self, channel_id: &str) -> Result<(), String> {
+        reject_remote_benchmark_channel(channel_id)?;
         let chats = self
             .app
             .try_state::<Arc<Channels>>()
@@ -334,6 +358,7 @@ impl SessionHost for TauriSessionHost {
     }
 
     fn chat_set_mode(&self, channel_id: &str, mode: PermissionMode) -> Result<(), String> {
+        reject_remote_benchmark_channel(channel_id)?;
         let chats = self
             .app
             .try_state::<Arc<Channels>>()
@@ -347,6 +372,7 @@ impl SessionHost for TauriSessionHost {
         request_id: &str,
         build: CardAnswerBuilder,
     ) -> Result<AnswerOutcome, String> {
+        reject_remote_benchmark_channel(channel_id)?;
         let chats = self
             .app
             .try_state::<Arc<Channels>>()
@@ -355,6 +381,7 @@ impl SessionHost for TauriSessionHost {
     }
 
     fn chat_close(&self, channel_id: &str) -> Result<(), String> {
+        reject_remote_benchmark_channel(channel_id)?;
         let chats = self
             .app
             .try_state::<Arc<Channels>>()
@@ -994,7 +1021,12 @@ pub async fn remote_set_push_project_names(
 /// list changes and at least every 30 seconds. Display only — every remote action is checked
 /// against Rust's own state.
 #[tauri::command]
-pub async fn remote_publish_sessions(app: AppHandle, items: Vec<RemoteSessionItem>) {
+pub async fn remote_publish_sessions(app: AppHandle, mut items: Vec<RemoteSessionItem>) {
+    items.retain(|i| {
+        !i.channel_id
+            .as_deref()
+            .is_some_and(crate::benchmark::is_benchmark_channel)
+    });
     let control = app.state::<RemoteControl>();
     let changed = {
         let mut slot = control.shared.published.lock().unwrap();

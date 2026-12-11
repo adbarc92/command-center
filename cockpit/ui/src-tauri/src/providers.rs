@@ -298,6 +298,8 @@ mod os_store {
 /// The native confirmation, shown by Rust: a script in the window cannot answer it.
 pub struct DialogConfirm {
     pub app: AppHandle,
+    /// What the button that agrees says: "Save", "Start benchmark".
+    pub ok_label: &'static str,
 }
 
 impl Confirm for DialogConfirm {
@@ -310,7 +312,7 @@ impl Confirm for DialogConfirm {
             .title(title)
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom(
-                "Save".to_owned(),
+                self.ok_label.to_owned(),
                 "Cancel".to_owned(),
             ));
         if let Some(window) = self
@@ -327,7 +329,10 @@ impl Confirm for DialogConfirm {
 pub fn manage(app: &AppHandle) -> Arc<Providers> {
     Arc::new(Providers {
         keys: Arc::new(OsKeyStore::new(&app.config().identifier)),
-        confirm: Box::new(DialogConfirm { app: app.clone() }),
+        confirm: Box::new(DialogConfirm {
+            app: app.clone(),
+            ok_label: "Save",
+        }),
     })
 }
 
