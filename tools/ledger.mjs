@@ -8,8 +8,9 @@
 // Only counts, model names, ids, branches and times are written. No prompt or response text, ever.
 // See docs/runs/ledger.md.
 
-import { createReadStream, openSync, readSync, closeSync, existsSync, readFileSync, readdirSync, appendFileSync, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, openSync, readSync, closeSync, existsSync, readFileSync, readdirSync, appendFileSync, mkdirSync, statSync, realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
@@ -19,6 +20,7 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LEDGER = join(REPO, 'docs', 'runs', 'ledger.jsonl');
 const home = () => process.env.LEDGER_HOME || homedir();
 export const sessionsLog = () => join(home(), '.vantage', 'ledger-sessions.jsonl');
+export const lanesLog = () => join(home(), '.vantage', 'lanes.jsonl');
 
 // ---- Prices: parsed from the UI's table so they are kept in one place. ----
 
@@ -400,7 +402,7 @@ function report(opts) {
 // ---- hook ----
 
 /** The session record for a hook payload, or null when the payload is neither provider's. No text is kept. */
-export function hookRecord(payload, now = new Date().toISOString(), branchOf = gitBranch) {
+export function hookRecord(payload, now = new Date().toISOString(), branchOf = gitBranch, worktreesOf = gitWorktrees) {
   let r = null;
   if (payload?.session_id && payload.transcript_path) {
     r = { provider: 'claude', session_id: payload.session_id, cwd: payload.cwd ?? null, event: payload.hook_event_name ?? null, start: firstStamp(payload.agent_transcript_path || payload.transcript_path) };
@@ -410,6 +412,9 @@ export function hookRecord(payload, now = new Date().toISOString(), branchOf = g
   }
   if (!r) return null;
   r.branch = r.cwd ? branchOf(r.cwd) : null;
+  if (r.provider === 'claude' && r.agent_id && payload.agent_transcript_path && (!r.branch || r.branch === 'main' || r.branch === 'master')) {
+    r.branch = inferSubagentBranch(payload.agent_transcript_path, worktreesOf(r.cwd), r.branch);
+  }
   r.end = now;
   return r;
 }
@@ -420,6 +425,212 @@ function gitBranch(cwd) {
   } catch {
     return null;
   }
+}
+
+const isWinDrive = (p) => /^[a-zA-Z]:\//.test(p);
+const normPath = (p) => p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+const pathKey = (p) => {
+  const s = normPath(p);
+  return process.platform === 'win32' || isWinDrive(s) ? s.toLowerCase() : s;
+};
+const realPath = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+/** Linked git worktrees [{ path, branch }], excluding main/master/cwd's branch, merged with lanes.jsonl fallback. */
+export function gitWorktrees(cwd) {
+  const cwdKeys = typeof cwd === 'string' && cwd ? [...new Set([pathKey(cwd), pathKey(realPath(cwd))])] : [];
+  let mainKey = null;
+  let cwdBranch = null;
+  const blocks = [];
+
+  if (cwd) {
+    try {
+      const out = execFileSync('git', ['-C', cwd, 'worktree', 'list', '--porcelain'], {
+        encoding: 'utf8',
+        timeout: 2000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      let cur = null;
+      for (const rawLine of out.split(/\r?\n/)) {
+        const line = rawLine.trimEnd();
+        if (!line) {
+          if (cur) blocks.push(cur);
+          cur = null;
+          continue;
+        }
+        if (line.startsWith('worktree ')) {
+          if (cur) blocks.push(cur);
+          cur = { path: line.slice('worktree '.length), branch: null };
+        } else if (cur && line.startsWith('branch refs/heads/')) {
+          cur.branch = line.slice('branch refs/heads/'.length);
+        }
+      }
+      if (cur) blocks.push(cur);
+    } catch {}
+  }
+
+  if (blocks.length > 0) {
+    mainKey = pathKey(blocks[0].path);
+    let bestLen = -1;
+    for (const b of blocks) {
+      const bk = pathKey(b.path);
+      if (cwdKeys.some((ck) => ck === bk || ck.startsWith(bk + '/')) && bk.length > bestLen) {
+        bestLen = bk.length;
+        cwdBranch = b.branch;
+      }
+    }
+  }
+
+  const excluded = (p, b) => {
+    if (!p || !b) return true;
+    if (b === 'main' || b === 'master') return true;
+    if (cwdBranch && b === cwdBranch) return true;
+    const k = pathKey(p);
+    if (mainKey && k === mainKey) return true;
+    if (cwdKeys.includes(k)) return true;
+    return false;
+  };
+
+  // Seed from lanes.jsonl (covers worktrees pruned before SubagentStop), then let live git worktrees win per path.
+  const byKey = new Map();
+  const lf = lanesLog();
+  if (existsSync(lf)) {
+    try {
+      for (const line of readFileSync(lf, 'utf8').split('\n')) {
+        const o = parse(line);
+        if (typeof o?.worktree !== 'string' || typeof o?.branch !== 'string') continue;
+        if (excluded(o.worktree, o.branch)) continue;
+        byKey.set(pathKey(o.worktree), { path: o.worktree, branch: o.branch });
+      }
+    } catch {}
+  }
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const k = pathKey(b.path);
+    if (i === 0 || excluded(b.path, b.branch)) byKey.delete(k);
+    else byKey.set(k, { path: b.path, branch: b.branch });
+  }
+
+  return [...byKey.values()];
+}
+
+const CMD_BEFORE = /[\s"'`=(;{&|,<>]/;
+const CMD_AFTER = /[/\s"'`);}&|,<>]/;
+
+function hasPathInCommand(hay, needle) {
+  let pos = 0;
+  while ((pos = hay.indexOf(needle, pos)) !== -1) {
+    const before = pos === 0 ? '' : hay[pos - 1];
+    const after = pos + needle.length >= hay.length ? '' : hay[pos + needle.length];
+    if ((!before || CMD_BEFORE.test(before)) && (!after || CMD_AFTER.test(after))) return true;
+    pos += 1;
+  }
+  return false;
+}
+
+/**
+ * Streams a subagent transcript line-by-line (never retaining text), matching normalized paths in
+ * o.cwd and tool_use inputs (file_path, path, command, cwd) against linked worktrees.
+ * Fail-closed: returns the branch only when exactly one linked worktree branch matches.
+ */
+export function inferSubagentBranch(transcriptFile, worktrees, fallbackBranch = null) {
+  if (!transcriptFile || !Array.isArray(worktrees) || !worktrees.length) return fallbackBranch;
+  const candidates = [];
+  for (const wt of worktrees) {
+    if (typeof wt?.path !== 'string' || typeof wt?.branch !== 'string') continue;
+    const branch = wt.branch.trim();
+    const slash = normPath(wt.path.trim());
+    if (!branch || !slash || slash === '/' || /^[a-zA-Z]:$/.test(slash)) continue;
+    const ci = process.platform === 'win32' || isWinDrive(slash);
+    const norm = ci ? slash.toLowerCase() : slash;
+    const needles = [norm];
+    if (isWinDrive(slash)) needles.push(`/${slash[0].toLowerCase()}${norm.slice(2)}`);
+    candidates.push({ branch, ci, needles });
+  }
+  if (!candidates.length) return fallbackBranch;
+
+  const matched = new Set();
+
+  const checkDirect = (raw) => {
+    if (typeof raw !== 'string' || !raw) return;
+    const slash = normPath(raw);
+    const lower = slash.toLowerCase();
+    for (const c of candidates) {
+      if (matched.has(c.branch)) continue;
+      const v = c.ci ? lower : slash;
+      for (const needle of c.needles) {
+        if (v === needle || v.startsWith(needle + '/')) {
+          matched.add(c.branch);
+          break;
+        }
+      }
+    }
+  };
+
+  const checkCommand = (raw) => {
+    if (typeof raw !== 'string' || !raw) return;
+    const slash = raw.replace(/\\+(?! )/g, '/');
+    const lower = slash.toLowerCase();
+    for (const c of candidates) {
+      if (matched.has(c.branch)) continue;
+      const hay = c.ci ? lower : slash;
+      for (const needle of c.needles) {
+        if (hasPathInCommand(hay, needle)) {
+          matched.add(c.branch);
+          break;
+        }
+      }
+    }
+  };
+
+  const scanLine = (line) => {
+    if (!line) return;
+    const o = parse(line);
+    if (!o || typeof o !== 'object') return;
+    checkDirect(o.cwd);
+    const content = o.message?.content;
+    if (!Array.isArray(content)) return;
+    for (const b of content) {
+      if (b?.type !== 'tool_use' || !b.input || typeof b.input !== 'object') continue;
+      checkDirect(b.input.file_path);
+      checkDirect(b.input.path);
+      checkDirect(b.input.cwd);
+      checkCommand(b.input.command);
+    }
+  };
+
+  let fd;
+  try {
+    fd = openSync(transcriptFile, 'r');
+    const decoder = new StringDecoder('utf8');
+    const buf = Buffer.alloc(64 * 1024);
+    let rem = '';
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      rem += decoder.write(buf.subarray(0, n));
+      let nl;
+      while ((nl = rem.indexOf('\n')) !== -1) {
+        scanLine(rem.slice(0, nl));
+        rem = rem.slice(nl + 1);
+        if (matched.size > 1) return fallbackBranch;
+      }
+    }
+    rem += decoder.end();
+    if (rem) scanLine(rem);
+  } catch {
+    return fallbackBranch;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+
+  return matched.size === 1 ? [...matched][0] : fallbackBranch;
 }
 
 /** The first line's timestamp in the transcript's first 256 KB, if it is a date. */

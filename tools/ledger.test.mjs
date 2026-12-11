@@ -155,3 +155,179 @@ test('report: per PR, per node, totals', () => {
   assert.match(text, /per node\nO1\s+3k\s+20\s+0\s+0\s+\$1\.50\s+20m/);
   assert.match(text, /total \(3 PR\)\s+6k\s+30\s+0\s+0\s+\$3\.50\s+30m/);
 });
+
+function initRepoWithWorktree(laneName, branch) {
+  const top = mkdtempSync(join(tmpdir(), 'ledger-wt-'));
+  const repo = join(top, 'repo');
+  const wt = join(top, 'wt', laneName);
+  mkdirSync(repo, { recursive: true });
+  const g = (...a) => execFileSync('git', a, { cwd: repo, stdio: 'pipe' });
+  g('init', '-q', '-b', 'main');
+  g('-c', 'user.name=t', '-c', 'user.email=t@t.test', 'commit', '-q', '--allow-empty', '-m', 'base');
+  g('worktree', 'add', '-q', '-b', branch, wt, 'main');
+  return { top, repo, wt, g };
+}
+
+test('SubagentStop from main attributes to linked worktree via file_path, Bash command, or cwd', () => {
+  const { top, repo, wt } = initRepoWithWorktree('o15', 'feat/o15');
+  const home = join(top, 'home');
+  mkdirSync(home, { recursive: true });
+  const mainT = join(top, 'main.jsonl');
+  writeFileSync(mainT, jl({ type: 'user', timestamp: '2026-12-11T10:00:00.000Z' }).join('\n') + '\n');
+
+  // 1) file_path via Edit tool_use through the hook CLI + sessionsOnBranch
+  const subEdit = join(top, 'agent-a1.jsonl');
+  writeFileSync(
+    subEdit,
+    jl(
+      { type: 'user', cwd: repo, timestamp: '2026-12-11T10:01:00.000Z', message: { content: 'secret prompt' } },
+      {
+        type: 'assistant',
+        cwd: repo,
+        message: {
+          content: [
+            { type: 'text', text: 'secret prose' },
+            { type: 'tool_use', name: 'Edit', input: { file_path: join(wt, 'src', 'app.ts') } },
+          ],
+        },
+      },
+    ).join('\n') + '\n',
+  );
+  const env = { ...process.env, LEDGER_HOME: home };
+  execFileSync('node', [SCRIPT, 'hook'], {
+    env,
+    input: JSON.stringify({ session_id: 's1', transcript_path: mainT, agent_transcript_path: subEdit, cwd: repo, hook_event_name: 'SubagentStop', agent_id: 'a1' }),
+  });
+  const logFile = join(home, '.vantage', 'ledger-sessions.jsonl');
+  const rawLog = readFileSync(logFile, 'utf8');
+  assert.ok(!rawLog.includes('secret'));
+  const logged = JSON.parse(rawLog.trim());
+  assert.equal(logged.branch, 'feat/o15');
+  assert.deepEqual(L.sessionsOnBranch('feat/o15', logFile), [{ id: 'agent-a1', provider: 'claude' }]);
+
+  // 2) Bash command referencing the linked worktree
+  const subBash = join(top, 'agent-a2.jsonl');
+  writeFileSync(
+    subBash,
+    jl({ type: 'assistant', cwd: repo, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: `cd "${wt}" && node --test` } }] } }).join('\n') + '\n',
+  );
+  // 3) o.cwd directly inside the linked worktree
+  const subCwd = join(top, 'agent-a3.jsonl');
+  writeFileSync(subCwd, jl({ type: 'assistant', cwd: wt, message: { content: [] } }).join('\n') + '\n');
+
+  const prevHome = process.env.LEDGER_HOME;
+  process.env.LEDGER_HOME = home;
+  try {
+    const rBash = L.hookRecord({ session_id: 's1', transcript_path: mainT, agent_transcript_path: subBash, cwd: repo, hook_event_name: 'SubagentStop', agent_id: 'a2' }, 'T');
+    assert.equal(rBash.branch, 'feat/o15');
+    const rCwd = L.hookRecord({ session_id: 's1', transcript_path: mainT, agent_transcript_path: subCwd, cwd: repo, hook_event_name: 'SubagentStop', agent_id: 'a3' }, 'T');
+    assert.equal(rCwd.branch, 'feat/o15');
+  } finally {
+    if (prevHome === undefined) delete process.env.LEDGER_HOME;
+    else process.env.LEDGER_HOME = prevHome;
+  }
+});
+
+test('inferSubagentBranch: Windows backslash, case-insensitivity, boundary safety, and prose ignored', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-infer-'));
+  const writeT = (name, ...objs) => {
+    const f = join(dir, name);
+    writeFileSync(f, jl(...objs).join('\n') + '\n');
+    return f;
+  };
+  const tu = (name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input }] } });
+
+  const winWts = [{ path: 'E:\\MajorProjects\\vantage-wt\\O15', branch: 'feat/o15' }];
+  assert.equal(L.inferSubagentBranch(writeT('win-fp.jsonl', tu('Read', { file_path: 'e:/majorprojects/vantage-wt/o15/src/a.ts' })), winWts, 'main'), 'feat/o15');
+  assert.equal(L.inferSubagentBranch(writeT('win-cmd.jsonl', tu('Bash', { command: 'cd E:\\majorprojects\\vantage-wt\\o15 && git status' })), winWts, 'main'), 'feat/o15');
+  assert.equal(L.inferSubagentBranch(writeT('win-msys.jsonl', tu('Bash', { command: 'git -C /e/majorprojects/vantage-wt/o15 status' })), winWts, 'main'), 'feat/o15');
+
+  const posixWts = [{ path: '/wt/o15', branch: 'feat/o15' }];
+  assert.equal(L.inferSubagentBranch(writeT('bound-fp.jsonl', tu('Read', { file_path: '/wt/o15a/file.ts' })), posixWts, 'main'), 'main');
+  assert.equal(L.inferSubagentBranch(writeT('bound-path.jsonl', tu('Grep', { path: '/wt/o15a' })), posixWts, 'main'), 'main');
+  assert.equal(L.inferSubagentBranch(writeT('bound-cmd.jsonl', tu('Bash', { command: 'cat /wt/o15a/file.ts' })), posixWts, 'main'), 'main');
+  assert.equal(L.inferSubagentBranch(writeT('bound-lead.jsonl', tu('Bash', { command: 'cat /other/wt/o15/file.ts' })), posixWts, 'main'), 'main');
+  assert.equal(
+    L.inferSubagentBranch(writeT('prose.jsonl', { type: 'assistant', message: { content: [{ type: 'text', text: 'see /wt/o15/file.ts' }] } }), posixWts, 'main'),
+    'main',
+  );
+
+  const siblingWts = [
+    { path: '/wt/o15', branch: 'feat/o15' },
+    { path: '/wt/o15a', branch: 'feat/o15a' },
+  ];
+  assert.equal(L.inferSubagentBranch(writeT('sibling.jsonl', tu('Read', { file_path: '/wt/o15a/file.ts' })), siblingWts, 'main'), 'feat/o15a');
+});
+
+test('ambiguous transcript touching 2 linked worktrees fails closed to main', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-ambig-'));
+  const sub = join(dir, 'agent-ambig.jsonl');
+  writeFileSync(
+    sub,
+    jl(
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/wt/o15/a.ts' } }] } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: '/wt/o16/b.ts' } }] } },
+    ).join('\n') + '\n',
+  );
+  const wts = [
+    { path: '/wt/o15', branch: 'feat/o15' },
+    { path: '/wt/o16', branch: 'feat/o16' },
+  ];
+  const r = L.hookRecord(
+    { session_id: 's1', transcript_path: '/missing', agent_transcript_path: sub, cwd: '/repo', hook_event_name: 'SubagentStop', agent_id: 'ambig' },
+    'T',
+    () => 'main',
+    () => wts,
+  );
+  assert.equal(r.branch, 'main');
+});
+
+test('non-subagent Stop does not override r.branch', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-stop-'));
+  const t = join(dir, 't.jsonl');
+  writeFileSync(t, jl({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: '/wt/o15/a.ts' } }] } }).join('\n') + '\n');
+  let called = false;
+  const r = L.hookRecord(
+    { session_id: 's1', transcript_path: t, agent_transcript_path: t, cwd: '/repo', hook_event_name: 'Stop' },
+    'T',
+    () => 'main',
+    () => {
+      called = true;
+      return [{ path: '/wt/o15', branch: 'feat/o15' }];
+    },
+  );
+  assert.equal(r.branch, 'main');
+  assert.equal(called, false);
+});
+
+test('gitWorktrees falls back to lanes.jsonl when a worktree was pruned before SubagentStop', () => {
+  const { top, repo, wt, g } = initRepoWithWorktree('pruned', 'feat/pruned');
+  const home = join(top, 'home');
+  mkdirSync(join(home, '.vantage'), { recursive: true });
+  writeFileSync(
+    join(home, '.vantage', 'lanes.jsonl'),
+    jl(
+      { lane: 'main-ignored', branch: 'main', worktree: join(top, 'wt', 'm'), created_at: '2026-12-11T00:00:00.000Z' },
+      { lane: 'pruned', branch: 'feat/pruned', worktree: wt, created_at: '2026-12-11T00:00:00.000Z' },
+    ).join('\n') + '\n',
+  );
+  g('worktree', 'remove', '--force', wt);
+
+  const sub = join(top, 'agent-p1.jsonl');
+  writeFileSync(
+    sub,
+    jl({ type: 'assistant', cwd: repo, message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: join(wt, 'src', 'x.ts') } }] } }).join('\n') + '\n',
+  );
+
+  const prevHome = process.env.LEDGER_HOME;
+  process.env.LEDGER_HOME = home;
+  try {
+    const wts = L.gitWorktrees(repo);
+    assert.deepEqual(wts, [{ path: wt, branch: 'feat/pruned' }]);
+    const r = L.hookRecord({ session_id: 's1', transcript_path: sub, agent_transcript_path: sub, cwd: repo, hook_event_name: 'SubagentStop', agent_id: 'p1' }, 'T');
+    assert.equal(r.branch, 'feat/pruned');
+  } finally {
+    if (prevHome === undefined) delete process.env.LEDGER_HOME;
+    else process.env.LEDGER_HOME = prevHome;
+  }
+});
