@@ -13,6 +13,7 @@ import type {
   FileDiff,
   GitChanges,
   Handoff,
+  HandoffPriority,
   LiveSession,
   OpenedFile,
   PtyDataEvent,
@@ -184,6 +185,7 @@ export interface FakeApi extends SessionsApi {
   resizeImpl: (ptyId: string, cols: number, rows: number) => Promise<void>;
   pickImpl: () => Promise<string | null>;
   handoffsImpl: (folders: string[]) => Promise<Handoff[]>;
+  handoffSetPriorityImpl: (folder: string, file: string, priority: HandoffPriority | null) => Promise<void>;
   changesImpl: (folder: string) => Promise<GitChanges>;
   diffImpl: (folder: string, path: string, untracked: boolean) => Promise<FileDiff>;
   createWorktreeImpl: (folder: string, name: string) => Promise<{ path: string; branch: string }>;
@@ -252,6 +254,13 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     resizeImpl: async () => {},
     pickImpl: async () => 'C:/work/picked',
     handoffsImpl: async () => structuredClone(api.handoffs),
+    handoffSetPriorityImpl: async (folder, file, priority) => {
+      const h = api.handoffs.find((x) => x.folder === folder && x.file === file);
+      if (h) {
+        h.priority = priority;
+        h.mtimeMs = now();
+      }
+    },
     changesImpl: async (folder) =>
       structuredClone(api.changes[folder] ?? { repo: false, root: '', branch: null, unborn: false, files: [], more: false }),
     diffImpl: async (_folder, path) => {
@@ -388,6 +397,7 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
         kind: 'spinoff',
         parentSession: req.parentSession ?? null,
         queue: req.queue ?? null,
+        priority: req.priority ?? null,
       };
       api.handoffs = [created, ...api.handoffs];
       api.briefs[file] = `# Spinoff — ${created.goal}\n\n${req.body ?? ''}\n`;
@@ -396,6 +406,10 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
     async handoffClose(folder, file) {
       api.calls.push({ name: 'handoffClose', args: [folder, file] });
       api.handoffs = api.handoffs.filter((h) => !(h.folder === folder && h.file === file));
+    },
+    async handoffSetPriority(folder, file, priority) {
+      api.calls.push({ name: 'handoffSetPriority', args: [folder, file, priority] });
+      return api.handoffSetPriorityImpl(folder, file, priority);
     },
     async workGraphRead(folder) {
       api.calls.push({ name: 'workGraphRead', args: [folder] });

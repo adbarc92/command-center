@@ -5,7 +5,32 @@
 
 import { substituteArgs, type ArgVars } from './args';
 import type { SectionId } from './attention';
-import type { Handoff, LaunchProfile } from './types';
+import type { Handoff, HandoffPriority, HandoffSort, LaunchProfile } from './types';
+
+/** Ordered leverage/priority tiers from highest (`P0`) to lowest (`P3`). */
+export const HANDOFF_PRIORITIES: readonly HandoffPriority[] = ['P0', 'P1', 'P2', 'P3'];
+
+/** Available sort modes for the Ready to resume section. */
+export const HANDOFF_SORTS: readonly HandoffSort[] = ['priority', 'project', 'recent'];
+
+/** True when `value` is a supported Ready to resume sort mode. */
+export function isHandoffSort(value: unknown): value is HandoffSort {
+  return value === 'priority' || value === 'project' || value === 'recent';
+}
+
+/** Normalizes a priority string (`p0`..`p3`) to canonical uppercase `P0`..`P3`, or `null`. */
+export function normalizePriority(value: string | null | undefined): HandoffPriority | null {
+  if (!value) return null;
+  const up = value.trim().toUpperCase();
+  if (up === 'P0' || up === 'P1' || up === 'P2' || up === 'P3') return up;
+  return null;
+}
+
+/** Numeric sort rank for a priority tier (`0` for `P0` .. `3` for `P3`, `4` for unset). */
+export function priorityRank(value: string | null | undefined): number {
+  const norm = normalizePriority(value);
+  return norm === null ? HANDOFF_PRIORITIES.length : HANDOFF_PRIORITIES.indexOf(norm);
+}
 
 /** How the session that claimed a brief is doing: as its section says, or gone when it is not running. */
 export type ClaimantState = SectionId | 'gone';

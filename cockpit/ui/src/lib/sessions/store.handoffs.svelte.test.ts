@@ -291,4 +291,38 @@ describe('picking up a brief', () => {
     expect(store.inFront).toBe('s:parent');
     expect(store.tabs).toEqual(['s:parent', 's:id-1', 's:other']);
   });
+
+  it('createSpinoff forwards priority and setHandoffPriority updates or rolls back on failure', async () => {
+    const { store, api } = await start({ sessions: [summary()] });
+    const created = await store.createSpinoff({
+      folder: 'C:/work/alpha',
+      goal: 'Prioritized task',
+      priority: 'P1',
+    });
+    expect(created.priority).toBe('P1');
+    expect(store.resumable[0].priority).toBe('P1');
+
+    await store.setHandoffPriority(created.id, 'P0');
+    expect(api.callsTo('handoffSetPriority')).toEqual([['C:/work/alpha', created.file, 'P0']]);
+    expect(store.resumable[0].priority).toBe('P0');
+
+    api.handoffSetPriorityImpl = async () => {
+      throw new Error('disk full');
+    };
+    await expect(store.setHandoffPriority(created.id, 'P3')).rejects.toThrow('disk full');
+    expect(store.resumable[0].priority).toBe('P0');
+  });
+
+  it('persists and restores handoffSort across restarts', async () => {
+    const { store, config } = await start({
+      sessions: [summary()],
+      config: { ui: { sessions: { handoffSort: 'project' } } },
+    });
+    expect(store.handoffSort).toBe('project');
+
+    store.setHandoffSort('recent');
+    await settle();
+    expect(store.handoffSort).toBe('recent');
+    expect((config.saved().ui.sessions as { handoffSort?: string }).handoffSort).toBe('recent');
+  });
 });

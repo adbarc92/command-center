@@ -432,6 +432,10 @@ export class VantageHarness {
           kind: 'spinoff',
           parentSession: typeof req.parentSession === 'string' ? req.parentSession : null,
           queue: req.queue === 'overnight' ? 'overnight' : null,
+          priority:
+            typeof req.priority === 'string' && /^P[0-3]$/i.test(req.priority)
+              ? (req.priority.toUpperCase() as 'P0' | 'P1' | 'P2' | 'P3')
+              : null,
         };
         this.state.handoffs = [created, ...this.state.handoffs];
         this.state.handoffBodies[file] = `# Spinoff — ${goal}\n\n${body || 'Spun off for separate attention.'}\n`;
@@ -441,6 +445,19 @@ export class VantageHarness {
         const folder = norm(args.folder);
         const file = String(args.file ?? '');
         this.state.handoffs = this.state.handoffs.filter((h) => !(norm(h.folder) === folder && h.file === file));
+        return ok(null);
+      }
+      case 'handoff_set_priority': {
+        const folder = norm(args.folder);
+        const file = String(args.file ?? '');
+        const raw = args.priority;
+        const priority =
+          typeof raw === 'string' && /^P[0-3]$/i.test(raw) ? (raw.toUpperCase() as 'P0' | 'P1' | 'P2' | 'P3') : null;
+        this.state.handoffs = this.state.handoffs.map((h) =>
+          norm(h.folder) === folder && h.file === file
+            ? { ...h, priority, updated: new Date().toISOString().slice(0, 10), mtimeMs: Date.now() }
+            : h,
+        );
         return ok(null);
       }
       case 'work_graph_read': {

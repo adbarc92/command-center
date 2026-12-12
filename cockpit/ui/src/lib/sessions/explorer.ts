@@ -7,10 +7,10 @@
 
 import { isColdTurn, stateWords, type SectionId, type Sections, type Standing } from './attention';
 import { relativeTime } from './format';
-import { claimWords, handoffAgeMs, handoffGoal, type ClaimantState } from './handoffs';
+import { claimWords, handoffAgeMs, handoffGoal, normalizePriority, priorityRank, type ClaimantState } from './handoffs';
 import type { FolderLive } from './store.svelte';
 import { RECENT_WINDOW_MS, type ProjectNode, type ProjectTree } from './tree';
-import type { Handoff, PtyInfo, SessionSummary } from './types';
+import type { Handoff, HandoffPriority, HandoffSort, PtyInfo, SessionSummary } from './types';
 
 // ── ready to resume ──────────────────────────────────────────────────────────
 
@@ -38,12 +38,15 @@ export interface ResumeRow {
   isSpinoff: boolean;
   /** Optional queue lane such as `'overnight'`. */
   queue: string | null;
+  /** Optional leverage / priority tier (`P0`..`P3`). */
+  priority: HandoffPriority | null;
 }
 
 export interface ResumeSection {
   label: string;
   open: boolean;
   count: number;
+  sort: HandoffSort;
   rows: ResumeRow[];
 }
 
@@ -54,38 +57,73 @@ export interface ResumeOptions {
   /** How the session with this id is doing. */
   claimant: (sessionId: string) => ClaimantState;
   nowMs: number;
+  /** Ordering mode (`'priority'` by default). */
+  sort?: HandoffSort;
+}
+
+function compareRecency(a: Handoff, b: Handoff): number {
+  const ua = a.updated ?? '';
+  const ub = b.updated ?? '';
+  if (ua !== ub) return ub.localeCompare(ua);
+  return b.mtimeMs - a.mtimeMs;
 }
 
 /**
- * Briefs that are open, or were picked up by a session that has since stopped, newest first as given;
+ * Briefs that are open, or were picked up by a session that has since stopped, ordered by `sort`;
  * null when there are none to show. One that a session here still works on is not ready to resume:
  * that session is listed with the others.
  */
-export function resumeSection(handoffs: readonly Handoff[], { matches, collapsed, project, claimant, nowMs }: ResumeOptions): ResumeSection | null {
+export function resumeSection(
+  handoffs: readonly Handoff[],
+  { matches, collapsed, project, claimant, nowMs, sort = 'priority' }: ResumeOptions,
+): ResumeSection | null {
   const stateOf = (h: Handoff): ClaimantState | null => (h.status !== 'active' ? null : h.claimedBy ? claimant(h.claimedBy) : 'gone');
   const ready = handoffs.filter((h) => {
     const state = stateOf(h);
     return state === null || state === 'gone';
   });
-  const rows = ready.filter(matches).map((h): ResumeRow => {
+  const indexed = ready.filter(matches).map((h, index): { row: ResumeRow; index: number } => {
     const active = h.status === 'active';
     const state = stateOf(h);
     return {
-      key: handoffKey(h.id),
-      handoff: h,
-      project: project(h.folder),
-      goal: handoffGoal(h),
-      age: relativeTime(handoffAgeMs(h), nowMs),
-      active,
-      claimant: state,
-      claim: state ? claimWords(state) : '',
-      pickLabel: active ? 'Pick up anyway' : 'Pick up',
-      isSpinoff: h.kind === 'spinoff' || /(?:^|\/)spinoff-/i.test(h.file),
-      queue: h.queue ?? null,
+      index,
+      row: {
+        key: handoffKey(h.id),
+        handoff: h,
+        project: project(h.folder),
+        goal: handoffGoal(h),
+        age: relativeTime(handoffAgeMs(h), nowMs),
+        active,
+        claimant: state,
+        claim: state ? claimWords(state) : '',
+        pickLabel: active ? 'Pick up anyway' : 'Pick up',
+        isSpinoff: h.kind === 'spinoff' || /(?:^|\/)spinoff-/i.test(h.file),
+        queue: h.queue ?? null,
+        priority: normalizePriority(h.priority),
+      },
     };
   });
-  if (rows.length === 0) return null;
-  return { label: 'Ready to resume', open: !collapsed.has(HANDOFFS_SECTION), count: rows.length, rows };
+  if (indexed.length === 0) return null;
+  indexed.sort((a, b) => {
+    if (sort === 'project') {
+      return (
+        a.row.project.localeCompare(b.row.project, undefined, { sensitivity: 'base' }) ||
+        priorityRank(a.row.priority) - priorityRank(b.row.priority) ||
+        compareRecency(a.row.handoff, b.row.handoff) ||
+        a.index - b.index
+      );
+    }
+    if (sort === 'priority') {
+      return (
+        priorityRank(a.row.priority) - priorityRank(b.row.priority) ||
+        compareRecency(a.row.handoff, b.row.handoff) ||
+        a.index - b.index
+      );
+    }
+    return compareRecency(a.row.handoff, b.row.handoff) || a.index - b.index;
+  });
+  const rows = indexed.map((item) => item.row);
+  return { label: 'Ready to resume', open: !collapsed.has(HANDOFFS_SECTION), count: rows.length, sort, rows };
 }
 
 export function resumeKeys(section: ResumeSection | null): string[] {

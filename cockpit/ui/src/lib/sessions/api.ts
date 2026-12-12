@@ -21,6 +21,7 @@ import type {
   FileDiff,
   GitChanges,
   Handoff,
+  HandoffPriority,
   LiveSession,
   OpenedFile,
   PtyDataEvent,
@@ -59,6 +60,8 @@ export interface SessionsApi {
   handoffCreate?(req: CreateHandoffRequest): Promise<Handoff>;
   /** Marks a brief `status: closed` in its YAML front matter. */
   handoffClose?(folder: string, file: string): Promise<void>;
+  /** Sets or clears `priority` (`P0`..`P3`) in a brief's YAML front matter. */
+  handoffSetPriority?(folder: string, file: string, priority: HandoffPriority | null): Promise<void>;
   /** The `docs/work-graph.json` of the repository `folder` is in, read now; null when it has none. Never writes it. */
   workGraphRead(folder: string): Promise<WorkGraphFile | null>;
   /** What has changed in the repository `folder` is in, since its last commit. */
@@ -138,6 +141,7 @@ export function createTauriApi(): SessionsApi {
     handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
     handoffCreate: (req) => invoke<Handoff>('handoff_create', { req }),
     handoffClose: (folder, file) => invoke<void>('handoff_close', { folder, file }),
+    handoffSetPriority: (folder, file, priority) => invoke<void>('handoff_set_priority', { folder, file, priority }),
     workGraphRead: (folder) => invoke<WorkGraphFile | null>('work_graph_read', { folder }),
     gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
     gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),

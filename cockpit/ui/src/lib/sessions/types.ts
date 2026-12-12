@@ -34,6 +34,7 @@
 //   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
 //   handoff_create     { req: CreateHandoffRequest }                -> Handoff (writes docs/handoffs/spinoff-<slug>.md)
 //   handoff_close      { folder: string, file: string }             -> void (sets status: closed in front matter)
+//   handoff_set_priority { folder: string, file: string, priority: HandoffPriority | null } -> void (updates priority in front matter)
 //   git_changes        { folder: string }                           -> GitChanges (since the last commit)
 //   git_diff           { folder: string, path: string, untracked: boolean } -> FileDiff (one file's unified diff)
 //   tray_set_waiting   { count: number }                            -> void   (sessions waiting on you, for the tray)
@@ -331,6 +332,12 @@ export interface WorkGraphFile {
   text: string;
 }
 
+/** Leverage / priority tier stored in brief front matter (`P0` highest .. `P3` lowest). */
+export type HandoffPriority = 'P0' | 'P1' | 'P2' | 'P3';
+
+/** Ordering mode for the Ready to resume sidebar section. */
+export type HandoffSort = 'priority' | 'project' | 'recent';
+
 /** A handoff brief that is open or active (`handoffs_scan`). One per brief, however many worktrees hold it. */
 export interface Handoff {
   /** The same for every copy of the brief: its repo and file name. */
@@ -357,6 +364,8 @@ export interface Handoff {
   parentSession?: string | null;
   /** Optional queue lane such as `'overnight'`. */
   queue?: string | null;
+  /** Optional leverage / priority tier (`P0`..`P3`). */
+  priority?: HandoffPriority | null;
 }
 
 /** Input to `handoff_create`: writes a provider-agnostic spinoff brief to `docs/handoffs/spinoff-<slug>.md`. */
@@ -367,6 +376,7 @@ export interface CreateHandoffRequest {
   slug?: string | null;
   parentSession?: string | null;
   queue?: 'overnight' | null;
+  priority?: HandoffPriority | null;
 }
 
 /** What has changed in a folder's git repository since its last commit (`git_changes`). */

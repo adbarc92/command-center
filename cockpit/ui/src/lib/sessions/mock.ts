@@ -710,6 +710,7 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
         kind: 'spinoff',
         parentSession: req.parentSession ?? null,
         queue: req.queue ?? null,
+        priority: req.priority ?? null,
       };
       handoffs.unshift(created);
       customBriefs.set(`${created.folder}\n${created.file}`, `# Spinoff — ${created.goal}\n\n${req.body ?? ''}\n`);
@@ -719,6 +720,15 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
     async handoffClose(folder, file) {
       const i = handoffs.findIndex((x) => x.folder === folder && x.file === file);
       if (i >= 0) handoffs.splice(i, 1);
+    },
+
+    async handoffSetPriority(folder, file, priority) {
+      const h = handoffs.find((x) => x.folder === folder && x.file === file);
+      if (h) {
+        h.priority = priority;
+        h.updated = new Date().toISOString().slice(0, 10);
+        h.mtimeMs = Date.now();
+      }
     },
 
     async workGraphRead(folder) {
