@@ -115,11 +115,6 @@ export function handoffMenu(
           },
         ]
       : []),
-    {
-      label: 'Dismiss',
-      danger: true,
-      onselect: () => void store.closeHandoff(id).catch((err) => handlers.onerror?.(`Could not dismiss the brief: ${errorText(err)}`)),
-    },
   ];
   return { title: handoffGoal(h), items };
 }

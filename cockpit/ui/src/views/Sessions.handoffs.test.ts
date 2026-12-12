@@ -193,16 +193,17 @@ describe('priority badges, sorting, and editing', () => {
     await mountView({
       ...world(),
       handoffs: [
-        handoff({ id: 'z-none', folder: 'C:/work/zeta', goal: 'Zeta untagged', updated: '2026-12-12', priority: null }),
+        handoff({ id: 'a-none', folder: 'C:/work/Alpha', goal: 'Alpha untagged', updated: '2026-12-12', priority: null }),
         handoff({ id: 'b-p2', folder: 'C:/work/beta', goal: 'Beta med', updated: '2026-12-11', priority: 'P2' }),
-        handoff({ id: 'a-p0', folder: 'C:/work/alpha', goal: 'Alpha urgent', updated: '2026-12-09', priority: 'P0' }),
-        handoff({ id: 'b-p1', folder: 'C:/work/beta', goal: 'Beta high', updated: '2026-12-10', priority: 'P1' }),
+        handoff({ id: 'z-p0', folder: 'C:/work/Zeta', goal: 'Zeta urgent', updated: '2026-12-09', priority: 'P0' }),
+        handoff({ id: 'b-p1', folder: 'C:/work/Beta', goal: 'Beta high', updated: '2026-12-10', priority: 'P1' }),
       ],
     });
 
-    expect(rowIds()).toEqual(['a-p0', 'b-p1', 'b-p2', 'z-none']);
-    expect(within(briefRow('a-p0')).getByTestId('handoff-priority-tag').textContent).toBe('P0');
-    expect(within(briefRow('z-none')).queryByTestId('handoff-priority-tag')).toBeNull();
+    // Priority order disagrees with project order.
+    expect(rowIds()).toEqual(['z-p0', 'b-p1', 'b-p2', 'a-none']);
+    expect(within(briefRow('z-p0')).getByTestId('handoff-priority-tag').textContent).toBe('P0');
+    expect(within(briefRow('a-none')).queryByTestId('handoff-priority-tag')).toBeNull();
 
     const sort = screen.getByTestId('handoff-sort') as HTMLSelectElement;
     expect(sort.value).toBe('priority');
@@ -217,12 +218,12 @@ describe('priority badges, sorting, and editing', () => {
 
     await fireEvent.change(sort, { target: { value: 'project' } });
     await settle();
-    expect(rowIds()).toEqual(['a-p0', 'b-p1', 'b-p2', 'z-none']);
+    expect(rowIds()).toEqual(['a-none', 'b-p1', 'b-p2', 'z-p0']);
     expect(document.querySelectorAll('[data-testid="handoff-row"]')).toHaveLength(4);
 
     await fireEvent.change(sort, { target: { value: 'recent' } });
     await settle();
-    expect(rowIds()).toEqual(['z-none', 'b-p2', 'b-p1', 'a-p0']);
+    expect(rowIds()).toEqual(['a-none', 'b-p2', 'b-p1', 'z-p0']);
   });
 
   it('updates priority from HandoffDialog and surfaces errors on failure', async () => {
@@ -258,6 +259,8 @@ describe('priority badges, sorting, and editing', () => {
 
     await fireEvent.contextMenu(briefRow('a'));
     const menu = await screen.findByRole('menu');
+    // No unconfirmed Dismiss action in the right-click menu.
+    expect(within(menu).queryByRole('menuitem', { name: /Dismiss/i })).toBeNull();
     await fireEvent.click(within(menu).getByRole('menuitem', { name: /Priority: P1/ }));
     await waitFor(() => expect(api.callsTo('handoffSetPriority')).toEqual([['C:/work/alpha', 'docs/handoffs/a.md', 'P1']]));
     expect(within(briefRow('a')).getByTestId('handoff-priority-tag').textContent).toBe('P1');

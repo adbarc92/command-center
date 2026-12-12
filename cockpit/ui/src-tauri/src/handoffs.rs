@@ -361,7 +361,7 @@ struct Cached {
 #[derive(Default)]
 pub struct HandoffIndex {
     cache: Mutex<HashMap<String, Cached>>,
-    gen: std::sync::atomic::AtomicU64,
+    epoch: std::sync::atomic::AtomicU64,
 }
 
 struct Copy {
@@ -411,7 +411,7 @@ impl HandoffIndex {
 
     /// Drops any cached entry for `path` (e.g. after `close_brief` or `set_brief_priority`).
     pub fn invalidate(&self, path: &Path) {
-        self.gen
+        self.epoch
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if let Ok(mut cache) = self.cache.lock() {
             cache.remove(&path_key(path));
@@ -424,7 +424,7 @@ impl HandoffIndex {
             return None;
         }
         let key = path_key(path);
-        let gen = self.gen.load(std::sync::atomic::Ordering::Acquire);
+        let epoch = self.epoch.load(std::sync::atomic::Ordering::Acquire);
         if let Ok(cache) = self.cache.lock() {
             if let Some(c) = cache
                 .get(&key)
@@ -436,7 +436,7 @@ impl HandoffIndex {
         let bytes = fs::read(path).ok()?;
         let brief = brief_of(&String::from_utf8_lossy(&bytes));
         if let Ok(mut cache) = self.cache.lock() {
-            if self.gen.load(std::sync::atomic::Ordering::Acquire) == gen {
+            if self.epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
                 cache.insert(
                     key,
                     Cached {
@@ -1955,8 +1955,12 @@ mod tests {
     fn set_brief_priority_refuses_traversal_unc_and_invalid_values() {
         let root = tmp();
         write(&root, "a.md", &brief(&[("status", "open")]));
+        fs::write(root.join("docs").join("a.md"), brief(&[("status", "open")])).unwrap();
         assert!(set_brief_priority(&root, "docs/handoffs/a.md", Some("P9")).is_err());
-        assert!(set_brief_priority(&root, "docs/handoffs/../a.md", Some("P1")).is_err());
+        assert_eq!(
+            set_brief_priority(&root, "docs/handoffs/../a.md", Some("P1")).unwrap_err(),
+            "that is not a handoff brief"
+        );
         assert!(set_brief_priority_with(&root, "docs/handoffs/a.md", Some("P1"), &|_| false).is_err());
         #[cfg(windows)]
         assert!(set_brief_priority(Path::new(r"\\server\share\repo"), "docs/handoffs/a.md", Some("P1")).is_err());

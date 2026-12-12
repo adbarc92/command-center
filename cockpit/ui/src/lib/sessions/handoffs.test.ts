@@ -232,23 +232,25 @@ describe('resumeSection', () => {
 
   it('sorts by priority (default), project (case-insensitive, then priority), and recent', () => {
     const list = [
-      handoff({ id: 'zeta-none', folder: 'C:/work/Zeta', updated: '2026-12-12', mtimeMs: T0, priority: null }),
+      handoff({ id: 'alpha-none', folder: 'C:/work/Alpha', updated: '2026-12-12', mtimeMs: T0, priority: null }),
       handoff({ id: 'beta-p2', folder: 'C:/work/beta', updated: '2026-12-11', mtimeMs: T0 - HOUR, priority: 'P2' }),
-      handoff({ id: 'alpha-p0', folder: 'C:/work/Alpha', updated: '2026-12-09', mtimeMs: T0 - 3 * HOUR, priority: 'P0' }),
-      handoff({ id: 'beta-p1', folder: 'C:/work/beta', updated: '2026-12-10', mtimeMs: T0 - 2 * HOUR, priority: 'P1' }),
+      handoff({ id: 'zeta-p0', folder: 'C:/work/Zeta', updated: '2026-12-09', mtimeMs: T0 - 3 * HOUR, priority: 'P0' }),
+      handoff({ id: 'beta-p1', folder: 'C:/work/Beta', updated: '2026-12-10', mtimeMs: T0 - 2 * HOUR, priority: 'P1' }),
     ];
 
+    // Priority order disagrees with both project order and recency order.
     const byPriority = resumeSection(list, options({ sort: 'priority' }))!;
     expect(byPriority.sort).toBe('priority');
-    expect(byPriority.rows.map((r) => r.handoff.id)).toEqual(['alpha-p0', 'beta-p1', 'beta-p2', 'zeta-none']);
+    expect(byPriority.rows.map((r) => r.handoff.id)).toEqual(['zeta-p0', 'beta-p1', 'beta-p2', 'alpha-none']);
     expect(byPriority.rows.map((r) => r.priority)).toEqual(['P0', 'P1', 'P2', null]);
 
+    // Project order sorts case-insensitively (Alpha < Beta/beta < Zeta) and ranks priority inside Beta/beta.
     const byProject = resumeSection(list, options({ sort: 'project' }))!;
     expect(byProject.sort).toBe('project');
-    expect(byProject.rows.map((r) => r.handoff.id)).toEqual(['alpha-p0', 'beta-p1', 'beta-p2', 'zeta-none']);
+    expect(byProject.rows.map((r) => r.handoff.id)).toEqual(['alpha-none', 'beta-p1', 'beta-p2', 'zeta-p0']);
 
     const byRecent = resumeSection(list, options({ sort: 'recent' }))!;
     expect(byRecent.sort).toBe('recent');
-    expect(byRecent.rows.map((r) => r.handoff.id)).toEqual(['zeta-none', 'beta-p2', 'beta-p1', 'alpha-p0']);
+    expect(byRecent.rows.map((r) => r.handoff.id)).toEqual(['alpha-none', 'beta-p2', 'beta-p1', 'zeta-p0']);
   });
 });

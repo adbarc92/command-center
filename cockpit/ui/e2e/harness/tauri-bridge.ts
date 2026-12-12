@@ -451,8 +451,13 @@ export class VantageHarness {
         const folder = norm(args.folder);
         const file = String(args.file ?? '');
         const raw = args.priority;
-        const priority =
-          typeof raw === 'string' && /^P[0-3]$/i.test(raw) ? (raw.toUpperCase() as 'P0' | 'P1' | 'P2' | 'P3') : null;
+        let priority: 'P0' | 'P1' | 'P2' | 'P3' | null = null;
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+          if (!/^P[0-3]$/i.test(raw.trim())) {
+            return { ok: false, error: 'priority must be P0, P1, P2, or P3' };
+          }
+          priority = raw.trim().toUpperCase() as 'P0' | 'P1' | 'P2' | 'P3';
+        }
         this.state.handoffs = this.state.handoffs.map((h) =>
           norm(h.folder) === folder && h.file === file
             ? { ...h, priority, updated: new Date().toISOString().slice(0, 10), mtimeMs: Date.now() }

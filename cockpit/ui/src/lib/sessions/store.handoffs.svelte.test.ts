@@ -324,5 +324,13 @@ describe('picking up a brief', () => {
     await settle();
     expect(store.handoffSort).toBe('recent');
     expect((config.saved().ui.sessions as { handoffSort?: string }).handoffSort).toBe('recent');
+
+    // Switching back to default 'priority' clears the persisted override so restart restores 'priority'.
+    store.setHandoffSort('priority');
+    await settle();
+    expect(store.handoffSort).toBe('priority');
+    expect((config.saved().ui.sessions as { handoffSort?: string }).handoffSort).toBeUndefined();
+    const restarted = await start({ sessions: [summary()], config: config.saved() });
+    expect(restarted.store.handoffSort).toBe('priority');
   });
 });

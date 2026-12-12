@@ -2389,7 +2389,7 @@ export class SessionsStore {
       .catch(() => undefined)
       .then(async () => {
         const h = this.resumable.find((x) => x.id === id);
-        if (!h) return;
+        if (!h) throw new Error('that brief is no longer there. Someone may have finished or closed it.');
         if (!this.api.handoffSetPriority) throw new Error('Updating brief priority is not supported in this build.');
         await this.api.handoffSetPriority(h.folder, h.file, next);
         const now = this.#clock.now();
