@@ -34,7 +34,7 @@
     resumeKeys,
     resumeSection,
   } from './explorer';
-  import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
+  import { folderMenu, handoffMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
   import { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerFolders from './ExplorerFolders.svelte';
   import { displayText } from './format';
@@ -200,11 +200,12 @@
       : resumeSection(store.resumable, {
           matches: (h) =>
             words.length === 0 ||
-            matchesWords([h.goal, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
+            matchesWords([h.goal, h.priority, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
           collapsed: store.collapsedSections,
           project: (folder) => store.nameOfFolder(folder),
           claimant: (id) => store.claimantOf(id),
           nowMs: store.now,
+          sort: store.handoffSort,
         }),
   );
   const shownExtSections = $derived(statusOnly ? [] : extSections);
@@ -284,6 +285,7 @@
     const id = key.slice(2);
     if (key.startsWith('s:')) return sessionMenu(store, id, handlers);
     if (key.startsWith('t:')) return terminalMenu(store, id, handlers);
+    if (key.startsWith('h:')) return handoffMenu(store, id, { onhandoff, onpickup });
     const node = key.startsWith('f:') ? tree.projects.find((p) => p.key === id) : undefined;
     return node ? folderMenu(store, node, handlers) : null;
   }

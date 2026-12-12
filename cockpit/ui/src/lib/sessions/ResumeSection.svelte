@@ -9,6 +9,7 @@
   import type { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerActions from './ExplorerActions.svelte';
   import { displayText } from './format';
+  import { isHandoffSort } from './handoffs';
   import type { SessionsStore } from './store.svelte';
   import type { Handoff } from './types';
 
@@ -27,12 +28,18 @@
     const h = row.handoff;
     return [
       displayText(row.goal),
+      ...(row.priority ? [`Priority: ${row.priority}`] : []),
       row.active ? row.claim : 'Nobody has picked this up yet',
       `Folder: ${displayText(h.folder)}`,
       ...(h.branch ? [`Branch: ${displayText(h.branch)}`] : []),
       `Brief: ${displayText(h.file)}`,
       `Written: ${row.age}`,
     ].join('\n');
+  }
+
+  function onSortChange(event: Event) {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    if (isHandoffSort(value)) store.setHandoffSort(value);
   }
 </script>
 
@@ -50,6 +57,18 @@
       <span class="ui-truncate label">{section.label}</span>
       <span class="ui-num count">{section.count}</span>
     </button>
+    <select
+      class="sort"
+      data-testid="handoff-sort"
+      aria-label="Sort ready to resume"
+      title="Sort Ready to resume"
+      value={section.sort}
+      onchange={onSortChange}
+    >
+      <option value="priority">Priority</option>
+      <option value="project">Project</option>
+      <option value="recent">Recent</option>
+    </select>
   </h2>
   {#if section.open}
     <ul>
@@ -75,6 +94,7 @@
             <span class="lines">
               <span class="ui-truncate title" dir="auto">{displayText(row.goal)}</span>
               <span class="second">
+                {#if row.priority}<span class="tag priority" data-testid="handoff-priority-tag" data-priority={row.priority}>{row.priority}</span>{/if}
                 <span class="ui-truncate place" dir="auto">{row.project}</span>
                 {#if row.isSpinoff}<span class="tag" data-testid="handoff-spinoff-tag">Spinoff</span>{/if}
                 {#if row.queue === 'overnight'}<span class="tag overnight" data-testid="handoff-overnight-tag">Overnight</span>{/if}
@@ -112,24 +132,46 @@
     position: sticky;
     top: 0;
     z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
     margin: 0;
+    padding-right: calc(var(--row-inset) + var(--row-pad));
     background: var(--surface-1);
     font-size: var(--fs-sm);
     font-weight: 400;
   }
   .head {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    width: 100%;
     height: var(--section-h);
-    padding: 0 calc(var(--row-inset) + var(--row-pad));
+    padding: 0 0 0 calc(var(--row-inset) + var(--row-pad));
     border: 0;
     background: transparent;
     text-align: left;
     font-weight: inherit;
     color: var(--fg-subtle);
     cursor: pointer;
+  }
+  .sort {
+    flex: none;
+    height: 20px;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs, 3px);
+    background: transparent;
+    font-size: var(--fs-xs);
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .sort:hover,
+  .sort:focus-visible {
+    border-color: var(--border);
+    background: var(--surface-2);
+    color: var(--fg);
   }
   .head:hover {
     color: var(--fg);
@@ -208,6 +250,21 @@
   .tag.overnight {
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .tag.priority {
+    font-weight: 600;
+  }
+  .tag.priority[data-priority='P0'] {
+    border-color: var(--st-error, var(--accent));
+    color: var(--st-error, var(--accent));
+  }
+  .tag.priority[data-priority='P1'] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .tag.priority[data-priority='P2'] {
+    border-color: var(--border-strong, var(--border));
+    color: var(--fg);
   }
   .claim {
     line-height: var(--lh-row-sm);

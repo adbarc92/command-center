@@ -54,7 +54,7 @@
   import { measureColumn, xtermFactory, type TerminalFactory } from '../lib/sessions/terminal';
   import TerminalPane from '../lib/sessions/TerminalPane.svelte';
   import { newTranscriptPlace, type TranscriptPlace } from '../lib/sessions/transcript-place';
-  import type { Handoff, SessionSummary } from '../lib/sessions/types';
+  import type { Handoff, HandoffPriority, SessionSummary } from '../lib/sessions/types';
   import { workbench } from '../lib/shell/workbench.svelte';
   import { defaultWorkersApi } from '../lib/workers/api';
   import { WorkerLaneStore } from '../lib/workers/store.svelte';
@@ -645,6 +645,18 @@
     }
   }
 
+  /** Updates a brief's priority on disk. */
+  async function setBriefPriority(h: Handoff, priority: HandoffPriority | null) {
+    if (!store) return;
+    editBrief(h, () => ({ busy: true, error: null }));
+    try {
+      await store.setHandoffPriority(h.id, priority);
+      editBrief(h, () => ({ busy: false }));
+    } catch (err) {
+      editBrief(h, () => ({ busy: false, error: `Could not update priority: ${errorText(err)}` }));
+    }
+  }
+
   async function addFolder() {
     actionError = null;
     try {
@@ -961,6 +973,7 @@
         error={open.error}
         busy={open.busy}
         onpickup={(profileId) => void pickUp(open.handoff, profileId)}
+        onpriority={(p) => void setBriefPriority(open.handoff, p)}
         ondismiss={() => void dismissBrief(open.handoff)}
         onclose={() => (brief = null)}
       />

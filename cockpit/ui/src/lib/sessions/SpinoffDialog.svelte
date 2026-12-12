@@ -7,6 +7,7 @@
   import { supportsPromptPickup } from './handoffs';
   import Modal from './Modal.svelte';
   import type { SessionsStore } from './store.svelte';
+  import type { HandoffPriority } from './types';
 
   interface Props {
     store: SessionsStore;
@@ -40,6 +41,7 @@
   let body = $state('');
   let mode = $state<'later' | 'now'>('later');
   let overnight = $state(false);
+  let priority = $state<HandoffPriority | ''>('');
   let profileId = $state(
     untrack(() => {
       if (initialProfile && store.profiles.some((p) => p.id === initialProfile)) return initialProfile;
@@ -70,6 +72,7 @@
           body: body.trim(),
           parentSession,
           queue: mode === 'later' && overnight ? 'overnight' : null,
+          priority: priority || null,
           startNow: false,
         }));
       savedBrief = brief;
@@ -141,6 +144,17 @@
           disabled={busy}
         />
       {/if}
+    </div>
+
+    <div class="field">
+      <label class="ui-label" for="spinoff-priority">Priority (optional)</label>
+      <select id="spinoff-priority" class="ui-select" data-testid="spinoff-priority" bind:value={priority} disabled={busy}>
+        <option value="">None</option>
+        <option value="P0">P0 — Urgent</option>
+        <option value="P1">P1 — High</option>
+        <option value="P2">P2 — Medium</option>
+        <option value="P3">P3 — Low</option>
+      </select>
     </div>
 
     <fieldset class="mode" data-testid="spinoff-mode">
