@@ -60,6 +60,8 @@ pub struct Handoff {
     pub parent_session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -159,6 +161,18 @@ struct Brief {
     kind: Option<String>,
     parent_session: Option<String>,
     queue: Option<String>,
+    priority: Option<String>,
+}
+
+/// Normalizes a priority value to `"P0"`..=`"P3"`, or returns `None` if unrecognized.
+fn normalize_priority(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "P0" => Some("P0".to_string()),
+        "P1" => Some("P1".to_string()),
+        "P2" => Some("P2".to_string()),
+        "P3" => Some("P3".to_string()),
+        _ => None,
+    }
 }
 
 fn brief_of(text: &str) -> Option<Brief> {
@@ -187,6 +201,7 @@ fn brief_of(text: &str) -> Option<Brief> {
         kind: field("kind"),
         parent_session: field("parent_session"),
         queue: field("queue"),
+        priority: field("priority").and_then(|v| normalize_priority(&v)),
     })
 }
 
@@ -500,6 +515,7 @@ fn newest_copies(copies: Vec<Copy>) -> Vec<Handoff> {
                 kind,
                 parent_session: c.brief.parent_session,
                 queue: c.brief.queue,
+                priority: c.brief.priority,
             }
         })
         .collect();
@@ -586,6 +602,8 @@ pub struct CreateHandoffRequest {
     pub parent_session: Option<String>,
     #[serde(default)]
     pub queue: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
 }
 
 fn sanitize_slug(raw: &str) -> String {
@@ -734,6 +752,13 @@ fn create_spinoff_with(
         .map(str::trim)
         .filter(|s| *s == "overnight")
         .map(str::to_string);
+    let priority = match req.priority.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(raw) => Some(
+            normalize_priority(raw)
+                .ok_or_else(|| "priority must be P0, P1, P2, or P3".to_string())?,
+        ),
+    };
 
     let mut content = String::new();
     content.push_str("---\n");
@@ -750,6 +775,9 @@ fn create_spinoff_with(
     }
     if let Some(q) = &queue {
         content.push_str(&format!("queue: {}\n", yaml_scalar(q)));
+    }
+    if let Some(p) = &priority {
+        content.push_str(&format!("priority: {p}\n"));
     }
     content.push_str(&format!("updated: {}\n", yaml_scalar(&updated)));
     content.push_str("---\n\n");
@@ -815,6 +843,7 @@ fn create_spinoff_with(
         kind: Some("spinoff".to_string()),
         parent_session,
         queue,
+        priority,
     })
 }
 
@@ -824,6 +853,46 @@ pub fn close_brief(folder: &Path, file: &str) -> Result<PathBuf, String> {
 }
 
 fn close_brief_with(folder: &Path, file: &str, ok: Reach) -> Result<PathBuf, String> {
+    mutate_brief_with(folder, file, ok, |text, today| {
+        set_front_matter_status(text, "closed", today)
+    })
+}
+
+/// Sets or clears `priority` (`P0`..=`P3`) in a brief's YAML front matter and bumps `updated`.
+pub fn set_brief_priority(
+    folder: &Path,
+    file: &str,
+    priority: Option<&str>,
+) -> Result<PathBuf, String> {
+    set_brief_priority_with(folder, file, priority, &|path| {
+        reach::stays_here(folder, path)
+    })
+}
+
+fn set_brief_priority_with(
+    folder: &Path,
+    file: &str,
+    priority: Option<&str>,
+    ok: Reach,
+) -> Result<PathBuf, String> {
+    let normalized = match priority.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(raw) => Some(
+            normalize_priority(raw)
+                .ok_or_else(|| "priority must be P0, P1, P2, or P3".to_string())?,
+        ),
+    };
+    mutate_brief_with(folder, file, ok, |text, today| {
+        set_front_matter_priority(text, normalized.as_deref(), today)
+    })
+}
+
+fn mutate_brief_with(
+    folder: &Path,
+    file: &str,
+    ok: Reach,
+    transform: impl FnOnce(&str, &str) -> Option<String>,
+) -> Result<PathBuf, String> {
     if !folder.is_absolute() {
         return Err("choose an absolute folder path".into());
     }
@@ -853,7 +922,7 @@ fn close_brief_with(folder: &Path, file: &str, ok: Reach) -> Result<PathBuf, Str
     if brief_of(text).is_none() {
         return Err("that file is not a valid handoff brief".into());
     }
-    let updated_text = set_front_matter_status(text, "closed", &today_utc())
+    let updated_text = transform(text, &today_utc())
         .ok_or_else(|| "that file has no valid handoff front matter".to_string())?;
     atomic_replace(&handoffs_dir, &path, updated_text.as_bytes())?;
     Ok(path)
@@ -961,6 +1030,79 @@ fn set_front_matter_status(text: &str, new_status: &str, today: &str) -> Option<
     Some(out)
 }
 
+fn set_front_matter_priority(text: &str, priority: Option<&str>, today: &str) -> Option<String> {
+    let (bom, body) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines = body.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim_end_matches(['\r', '\n']) != "---" {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    out.push_str(bom);
+    out.push_str(first);
+    let mut wrote_priority = false;
+    let mut found_updated = false;
+    let mut closed_fence = false;
+    for raw_line in lines {
+        if closed_fence {
+            out.push_str(raw_line);
+            continue;
+        }
+        let line_eol = if raw_line.ends_with("\r\n") {
+            "\r\n"
+        } else if raw_line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let line = &raw_line[..raw_line.len() - line_eol.len()];
+        if line.trim_end_matches([' ', '\t']) == "---" {
+            if let Some(p) = priority {
+                if !wrote_priority {
+                    out.push_str(&format!("priority: {p}{eol}"));
+                }
+            }
+            if !found_updated {
+                out.push_str(&format!("updated: {}{eol}", yaml_scalar(today)));
+            }
+            out.push_str(raw_line);
+            closed_fence = true;
+            continue;
+        }
+        if let Some((key, val)) = key_value(line) {
+            if key == "priority" {
+                if let Some(p) = priority {
+                    if !wrote_priority {
+                        out.push_str(&format!("priority: {p}{line_eol}"));
+                        wrote_priority = true;
+                    }
+                }
+                continue;
+            }
+            if key == "updated" {
+                let existing = parse_scalar(val);
+                let chosen = if existing.as_str() >= today {
+                    existing
+                } else {
+                    today.to_string()
+                };
+                out.push_str(&format!("updated: {}{line_eol}", yaml_scalar(&chosen)));
+                found_updated = true;
+                continue;
+            }
+        }
+        out.push_str(raw_line);
+    }
+    if !closed_fence {
+        return None;
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------------------------
@@ -1013,6 +1155,24 @@ pub async fn handoff_close(
     })
     .await
     .map_err(|e| format!("handoff close failed: {e}"))?
+}
+
+/// `handoff_set_priority { folder, file, priority } -> ()`.
+#[tauri::command]
+pub async fn handoff_set_priority(
+    index: tauri::State<'_, Arc<HandoffIndex>>,
+    folder: String,
+    file: String,
+    priority: Option<String>,
+) -> Result<(), String> {
+    let index = Arc::clone(index.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = set_brief_priority(Path::new(&folder), &file, priority.as_deref())?;
+        index.invalidate(&path);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("handoff priority update failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -1539,6 +1699,7 @@ mod tests {
             slug: None,
             parent_session: Some("sess-parent-1".into()),
             queue: Some("overnight".into()),
+            priority: None,
         };
         let first = create_spinoff(&req).unwrap();
         assert_eq!(
@@ -1637,6 +1798,7 @@ mod tests {
             slug: None,
             parent_session: None,
             queue: Some("unknown".into()),
+            priority: None,
         };
         assert!(create_spinoff_with(&root, &req, &|p| !p.starts_with(&away)).is_err());
         let relative = CreateHandoffRequest {
@@ -1672,5 +1834,124 @@ mod tests {
             "---\ntype: doc\nstatus: open\n---\n\nHi\n",
         );
         assert!(close_brief(&root, "docs/handoffs/readme.md").is_err());
+    }
+
+    #[test]
+    fn scan_normalizes_priority_and_ignores_invalid_values() {
+        let root = tmp();
+        write(
+            &root,
+            "a.md",
+            &brief(&[("status", "open"), ("priority", "p0"), ("updated", "2026-12-12")]),
+        );
+        write(
+            &root,
+            "b.md",
+            &brief(&[("status", "open"), ("priority", "\"P2\""), ("updated", "2026-12-11")]),
+        );
+        write(
+            &root,
+            "c.md",
+            &brief(&[("status", "open"), ("priority", "bogus"), ("updated", "2026-12-10")]),
+        );
+        write(
+            &root,
+            "d.md",
+            &brief(&[("status", "open"), ("updated", "2026-12-09")]),
+        );
+
+        let scanned = scan(&[&root]);
+        let by_file: HashMap<_, _> = scanned
+            .into_iter()
+            .map(|h| (h.file, h.priority))
+            .collect();
+        assert_eq!(by_file.get("docs/handoffs/a.md").and_then(|p| p.as_deref()), Some("P0"));
+        assert_eq!(by_file.get("docs/handoffs/b.md").and_then(|p| p.as_deref()), Some("P2"));
+        assert_eq!(by_file.get("docs/handoffs/c.md").and_then(|p| p.as_deref()), None);
+        assert_eq!(by_file.get("docs/handoffs/d.md").and_then(|p| p.as_deref()), None);
+    }
+
+    #[test]
+    fn create_spinoff_writes_normalized_priority_and_rejects_invalid() {
+        let root = tmp();
+        let req = CreateHandoffRequest {
+            folder: root.to_string_lossy().into_owned(),
+            goal: "Ship priority".into(),
+            body: "Details".into(),
+            slug: None,
+            parent_session: None,
+            queue: None,
+            priority: Some("p1".into()),
+        };
+        let created = create_spinoff(&req).unwrap();
+        assert_eq!(created.priority.as_deref(), Some("P1"));
+        let text = read_brief(&root, &created.file).unwrap();
+        assert!(text.contains("priority: P1\n"));
+        assert_eq!(scan(&[&root])[0].priority.as_deref(), Some("P1"));
+
+        let bad = CreateHandoffRequest {
+            priority: Some("urgent".into()),
+            ..req
+        };
+        assert!(create_spinoff(&bad).is_err());
+    }
+
+    #[test]
+    fn set_brief_priority_inserts_updates_clears_preserves_eol_and_beats_sibling_worktree() {
+        let wt_a = tmp();
+        let wt_b = tmp();
+        let crlf_bom = "\u{feff}---\r\ntype: handoff\r\nstatus: open\r\nrepo: owner/repo\r\nupdated: 2020-01-01\r\n---\r\n\r\nBody\r\n";
+        let path_a = write(&wt_a, "spinoff-p.md", crlf_bom);
+        let path_b = write(&wt_b, "spinoff-p.md", crlf_bom);
+
+        let index = HandoffIndex::default();
+        assert_eq!(index.scan(&[wt_a.clone(), wt_b.clone()])[0].priority, None);
+
+        // Insert priority P0
+        let p = set_brief_priority(&wt_a, "docs/handoffs/spinoff-p.md", Some("p0")).unwrap();
+        index.invalidate(&p);
+        assert_eq!(p, path_a);
+        let text = read_brief(&wt_a, "docs/handoffs/spinoff-p.md").unwrap();
+        assert!(text.starts_with("\u{feff}---\r\n"));
+        assert!(text.contains("priority: P0\r\n"));
+        assert!(text.ends_with("\r\n\r\nBody\r\n"));
+
+        // Bumped updated beats newer mtime on stale sibling worktree
+        let future = SystemTime::now() + Duration::from_secs(120);
+        touch_at(&path_b, future);
+        assert_eq!(
+            index.scan(&[wt_a.clone(), wt_b.clone()])[0].priority.as_deref(),
+            Some("P0")
+        );
+
+        // Update P0 -> P3
+        let p2 = set_brief_priority(&wt_a, "docs/handoffs/spinoff-p.md", Some("P3")).unwrap();
+        index.invalidate(&p2);
+        let text2 = read_brief(&wt_a, "docs/handoffs/spinoff-p.md").unwrap();
+        assert!(text2.contains("priority: P3\r\n"));
+        assert!(!text2.contains("priority: P0"));
+        assert_eq!(
+            index.scan(&[wt_a.clone(), wt_b.clone()])[0].priority.as_deref(),
+            Some("P3")
+        );
+
+        // Clear priority
+        let p3 = set_brief_priority(&wt_a, "docs/handoffs/spinoff-p.md", None).unwrap();
+        index.invalidate(&p3);
+        let text3 = read_brief(&wt_a, "docs/handoffs/spinoff-p.md").unwrap();
+        assert!(!text3.contains("priority:"));
+        assert!(text3.ends_with("\r\n\r\nBody\r\n"));
+        assert_eq!(index.scan(&[wt_a, wt_b])[0].priority, None);
+    }
+
+    #[test]
+    fn set_brief_priority_refuses_traversal_unc_and_invalid_values() {
+        let root = tmp();
+        write(&root, "a.md", &brief(&[("status", "open")]));
+        assert!(set_brief_priority(&root, "docs/handoffs/a.md", Some("P9")).is_err());
+        assert!(set_brief_priority(&root, "docs/handoffs/../a.md", Some("P1")).is_err());
+        assert!(set_brief_priority_with(&root, "docs/handoffs/a.md", Some("P1"), &|_| false).is_err());
+        #[cfg(windows)]
+        assert!(set_brief_priority(Path::new(r"\\server\share\repo"), "docs/handoffs/a.md", Some("P1")).is_err());
     }
 }
