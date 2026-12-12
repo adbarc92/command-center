@@ -33,8 +33,16 @@
   .chip {
     flex: none;
     height: var(--control-sm-h);
+    padding: 0 8px;
+    border-color: transparent;
     border-radius: var(--radius-sm);
+    background: transparent;
     font-size: var(--fs-sm);
     color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .chip:hover:not(:disabled) {
+    background: var(--surface-3);
+    color: var(--fg);
   }
 </style>

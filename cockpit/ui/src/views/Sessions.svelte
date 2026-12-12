@@ -1071,9 +1071,10 @@
     min-width: var(--main-min-w);
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sheet);
     background: var(--surface-0);
+    box-shadow: var(--sheet-shadow);
     overflow: clip; /* nothing scrolls it, focus included */
   }
   /* The graph pane, on the ground beside the sheet: open at its width, else a strip. Its divider

@@ -80,16 +80,17 @@
     justify-content: center;
     padding: 10vh var(--sp-5) var(--sp-4);
     background: var(--scrim);
+    backdrop-filter: blur(8px);
   }
   .panel {
     width: min(460px, 100%);
     max-height: 100%;
     padding: var(--sp-4);
     overflow: auto;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border);
     border-radius: var(--radius-pop);
     background: var(--surface-2);
-    box-shadow: var(--shadow-pop);
+    box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-pop);
   }
   .panel.wide {
     width: min(600px, 100%);
@@ -111,6 +112,7 @@
     margin: 0 0 var(--sp-3);
     font-size: var(--fs-lg);
     font-weight: 600;
+    letter-spacing: -0.015em;
     color: var(--fg);
   }
 </style>

@@ -133,7 +133,10 @@
   --surface-3: var(--d-hover); /* hover */
   --surface-4: color-mix(in srgb, var(--surface-3) 94%, var(--fg)); /* selected, pressed */
   --border: var(--d-line);
+  --border-subtle: color-mix(in srgb, var(--border) 58%, transparent); /* quiet hairline separator */
   --border-strong: color-mix(in srgb, var(--d-ink3) 82%, var(--surface-0)); /* the edge of a control */
+  --surface-sheen: rgba(255, 255, 255, 0.055); /* delicate top specular edge on raised dark surfaces */
+  --focus-ring: color-mix(in srgb, var(--accent) 24%, transparent);
 
   /* Rows of a list on the ground. */
   --row-hover: color-mix(in srgb, var(--surface-3) 60%, var(--surface-1));
@@ -184,7 +187,9 @@
   --read-bg: var(--surface-0);
   --card-bg: var(--surface-2);
   --card-border: var(--border);
-  --card-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 12px 32px rgba(0, 0, 0, 0.24);
+  --sheet-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 28px rgba(0, 0, 0, 0.26);
+  --composer-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 10px 28px rgba(0, 0, 0, 0.22);
   --said-bg: var(--surface-3);
   --said-ink: var(--fg);
   --agent-bg: color-mix(in srgb, var(--surface-2) 55%, var(--surface-0));
@@ -202,8 +207,8 @@
   --badge-notch: color-mix(in srgb, var(--fg) 20%, var(--surface-0));
   --badge-notch-ink: var(--fg);
 
-  --shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.5);
-  --scrim: rgba(5, 5, 10, 0.6); /* dims the workbench behind a modal */
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.28), 0 18px 44px rgba(0, 0, 0, 0.46);
+  --scrim: rgba(6, 7, 12, 0.56); /* dims the workbench behind a modal */
   --thumb: color-mix(in srgb, var(--d-ink3) 42%, var(--surface-0)); /* of a scrollbar */
 
   /* What programs call the sixteen colours. `--terminal-min-contrast` lifts whatever else they use. */
@@ -245,12 +250,12 @@
 
   /* Reading. */
   --fs-read: 15px;
-  --lh-read: 1.6;
+  --lh-read: 1.64;
   --measure: 68ch; /* the longest a line of prose gets */
   --talk-w: 780px; /* a conversation, with --gutter at either side inside it; it is centred */
   --talk-gap: 18px; /* between what was said, done and written */
   --fs-summary: 16.5px;
-  --lh-summary: 1.6;
+  --lh-summary: 1.62;
   --fs-summary-title: 20px;
   --fs-agent: 14px;
   --lh-agent: 1.5;
@@ -277,9 +282,9 @@
   --gutter: 20px; /* from the edge of the sheet to what is on it */
   --row-inset: 6px; /* from the edge of the explorer to a row's fill, and on to what is in it */
   --row-pad: 10px;
-  --topbar-h: 50px;
-  --tab-h: 46px;
-  --tab-pill-h: 34px;
+  --topbar-h: 44px;
+  --tab-h: 42px;
+  --tab-pill-h: 30px;
   --tab-pad: 12px;
   --strip-h: 64px; /* two lines, and a little room under them */
   --strip-top-h: 32px;
@@ -288,7 +293,7 @@
   --seam-room: 8px; /* under the seam */
   /* What is above the terminal in a group: always this, so nothing a session does resizes one. */
   --head-h: calc(var(--tab-h) + var(--strip-h) + var(--seam-h) + var(--seam-room));
-  --statusbar-h: 36px;
+  --statusbar-h: 32px;
   --graph-strip-w: 36px; /* the graph pane, folded to a strip of node states */
   --main-min-w: 360px; /* the sheet between the side panes: they yield before it is narrower */
   --row-h: 34px; /* menus and lists */
@@ -306,9 +311,14 @@
   --settings-page-w: 820px;
   --radius: 10px;
   --radius-sm: 7px;
-  --radius-row: 10px;
+  --radius-row: 9px;
   --radius-pop: 14px;
-  --radius-sheet: 16px;
+  --radius-sheet: 14px;
+
+  /* Motion. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 130ms;
+  --dur-med: 180ms;
 
   /* Layers within the window. */
   --z-head: 4;
@@ -396,6 +406,7 @@
     --surface-3: var(--l-hover);
     --border: var(--l-line);
     --border-strong: color-mix(in srgb, var(--l-ink3) 82%, var(--surface-0));
+    --surface-sheen: rgba(255, 255, 255, 0.72);
 
     --fg: var(--l-ink);
     --fg-muted: var(--l-ink2);
@@ -413,9 +424,11 @@
     --cold: #3d556f;
     --code-bg: var(--l-code);
 
-    --card-shadow: 0 8px 28px rgba(20, 20, 40, 0.08);
-    --shadow-pop: 0 14px 40px rgba(20, 20, 40, 0.18);
-    --scrim: rgba(24, 24, 36, 0.32);
+    --card-shadow: 0 1px 2px rgba(20, 20, 40, 0.05), 0 10px 28px rgba(20, 20, 40, 0.08);
+    --sheet-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset, 0 4px 20px rgba(20, 20, 40, 0.06);
+    --composer-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 6px 20px rgba(20, 20, 40, 0.07);
+    --shadow-pop: 0 4px 12px rgba(20, 20, 40, 0.08), 0 16px 40px rgba(20, 20, 40, 0.16);
+    --scrim: rgba(20, 22, 34, 0.28);
     --thumb: color-mix(in srgb, var(--l-ink3) 42%, var(--surface-0));
 
     --ansi-black: #1b2126;
@@ -449,6 +462,7 @@
   --surface-3: var(--l-hover);
   --border: var(--l-line);
   --border-strong: color-mix(in srgb, var(--l-ink3) 82%, var(--surface-0));
+  --surface-sheen: rgba(255, 255, 255, 0.72);
 
   --fg: var(--l-ink);
   --fg-muted: var(--l-ink2);
@@ -466,9 +480,11 @@
   --cold: #3d556f;
   --code-bg: var(--l-code);
 
-  --card-shadow: 0 8px 28px rgba(20, 20, 40, 0.08);
-  --shadow-pop: 0 14px 40px rgba(20, 20, 40, 0.18);
-  --scrim: rgba(24, 24, 36, 0.32);
+  --card-shadow: 0 1px 2px rgba(20, 20, 40, 0.05), 0 10px 28px rgba(20, 20, 40, 0.08);
+  --sheet-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset, 0 4px 20px rgba(20, 20, 40, 0.06);
+  --composer-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 6px 20px rgba(20, 20, 40, 0.07);
+  --shadow-pop: 0 4px 12px rgba(20, 20, 40, 0.08), 0 16px 40px rgba(20, 20, 40, 0.16);
+  --scrim: rgba(20, 22, 34, 0.28);
   --thumb: color-mix(in srgb, var(--l-ink3) 42%, var(--surface-0));
 
   --ansi-black: #1b2126;
@@ -545,18 +561,18 @@ input[type='radio']:focus-visible {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--thumb);
-  border: 2px solid transparent;
+  border: 1.5px solid transparent;
   background-clip: padding-box;
-  border-radius: 5px;
+  border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
-  border: 2px solid transparent;
+  border: 1.5px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-track,
@@ -656,6 +672,7 @@ input[type='radio']:focus-visible {
   cursor: pointer;
   position: relative;
   border-radius: var(--radius-row);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .ui-row:hover {
   background: var(--surface-3);
@@ -684,13 +701,17 @@ input[type='radio']:focus-visible {
   height: var(--tab-pill-h);
   max-width: 340px;
   padding: 0 var(--sp-3);
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   font-size: var(--fs-row);
   color: var(--fg-muted);
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
 }
 .ui-tab:hover {
   color: var(--fg);
@@ -700,6 +721,8 @@ input[type='radio']:focus-visible {
 .ui-tab[aria-selected='true'] {
   color: var(--fg);
   background: var(--surface-3);
+  border-color: var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--surface-sheen);
 }
 /* In the group that has the keyboard. */
 .ui-tab.active.focused {
@@ -718,31 +741,45 @@ input[type='radio']:focus-visible {
   gap: 6px;
   height: var(--control-h);
   padding: 0 14px;
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   background: var(--btn-soft);
+  box-shadow: inset 0 1px 0 var(--surface-sheen);
   font-size: var(--fs-row);
   font-weight: 500;
   color: var(--fg);
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform 80ms var(--ease-out);
 }
-.ui-btn:hover:not(:disabled),
+.ui-btn:hover:not(:disabled) {
+  background: var(--btn-soft-hover);
+  border-color: var(--border);
+}
 .ui-btn:active:not(:disabled) {
   background: var(--btn-soft-hover);
+  transform: scale(0.985);
 }
 .ui-btn:disabled {
   color: var(--fg-faint);
+  border-color: transparent;
+  box-shadow: none;
   cursor: default;
 }
 .ui-btn.primary {
   background: var(--btn);
   border-color: var(--btn);
+  box-shadow: inset 0 1px 0 var(--surface-sheen);
   color: var(--btn-ink);
   font-weight: 600;
 }
 .ui-btn.primary:hover:not(:disabled) {
   background: var(--btn-hover);
+  border-color: var(--btn-hover);
 }
 .ui-btn.primary:disabled {
   background: var(--surface-3);
@@ -765,9 +802,11 @@ input[type='radio']:focus-visible {
 .ui-btn.ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--fg-muted);
 }
 .ui-btn.ghost:hover:not(:disabled) {
+  border-color: transparent;
   background: var(--surface-3);
   color: var(--fg);
 }
@@ -784,6 +823,7 @@ input[type='radio']:focus-visible {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .ui-icon-btn:hover:not(:disabled) {
   background: var(--surface-3);
@@ -804,6 +844,10 @@ input[type='radio']:focus-visible {
   font-size: var(--fs-row);
   color: var(--fg);
   min-width: 0;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
 }
 .ui-input::placeholder {
   color: var(--fg-subtle);
@@ -813,6 +857,7 @@ input[type='radio']:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 0;
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 .ui-label {
   display: block;
@@ -918,7 +963,7 @@ input[type='radio']:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-pop);
   background: var(--surface-2);
-  box-shadow: var(--shadow-pop);
+  box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-pop);
 }
 
 /* A small labelled state. Set data-tone to working | waiting | ok | error | info. */

@@ -220,13 +220,13 @@
     max-width: 22ch;
     height: var(--control-sm-h);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--border);
+    border: 1px solid transparent;
     border-radius: var(--radius-sm);
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
   .trigger:hover:not(:disabled) {
-    border-color: var(--border-strong);
+    background: var(--surface-3);
     color: var(--fg);
   }
   .trigger > :global(svg) {
@@ -242,10 +242,10 @@
     z-index: var(--z-menu, 40);
     width: min(320px, 80vw);
     padding: var(--sp-2);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    background: var(--surface-0);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pop);
+    background: var(--surface-2);
+    box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-pop);
   }
   .head {
     display: flex;
