@@ -147,18 +147,24 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: calc(var(--control-h) - 4px);
+    height: max(var(--control-sm-h), calc(var(--control-h) - 6px));
     min-width: 0;
     padding: 0 var(--sp-3);
-    border: 1px solid transparent;
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius);
     background: var(--row-hover);
-    font-size: var(--fs-row);
+    box-shadow: inset 0 1px 0 var(--surface-sheen);
+    font-size: var(--fs-sm);
     color: var(--fg-subtle);
     cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
   .goto:hover:not(:disabled) {
     background: var(--surface-3);
+    border-color: var(--border);
     color: var(--fg);
   }
   .goto:disabled {

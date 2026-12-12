@@ -572,24 +572,36 @@
     align-items: center;
     gap: 4px;
     height: 22px;
-    padding: 0 8px;
-    border: 1px solid var(--border);
+    padding: 0 9px;
+    border: 1px solid var(--border-subtle);
     border-radius: 99px;
-    background: var(--surface-2);
+    background: transparent;
     font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--fg-muted);
     cursor: pointer;
     white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
   .pill:hover {
-    background: var(--surface-3);
+    background: var(--row-hover);
+    border-color: var(--border);
     color: var(--fg);
   }
   .pill[aria-pressed='true'] {
     border-color: var(--border-strong);
     background: var(--surface-4);
+    box-shadow: inset 0 1px 0 var(--surface-sheen);
     color: var(--fg);
+  }
+  @media (forced-colors: active) {
+    .pill[aria-pressed='true']:not(:focus-visible) {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
   }
   .pill-count {
     color: var(--fg-subtle);

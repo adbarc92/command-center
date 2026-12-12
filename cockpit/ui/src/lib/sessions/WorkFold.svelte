@@ -152,6 +152,7 @@
     text-align: left;
     color: var(--fg-muted);
     cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
   }
   .line:hover {
     background: var(--surface-3);
@@ -160,7 +161,7 @@
   .chevron {
     flex: none;
     display: inline-flex;
-    transition: transform 0.12s;
+    transition: transform var(--dur-fast) var(--ease-out);
   }
   .chevron.open {
     transform: rotate(90deg);
@@ -180,6 +181,8 @@
     gap: 6px;
     margin-top: var(--sp-2);
     padding: 10px 12px;
+    border: 1px solid var(--border-subtle);
+    border-left: 2px solid var(--border);
     border-radius: var(--radius);
     background: var(--code-bg);
     font-size: var(--fs-sm);

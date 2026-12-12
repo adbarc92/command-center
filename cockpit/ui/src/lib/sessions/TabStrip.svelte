@@ -462,7 +462,9 @@
   }
   .single .ui-tab {
     max-width: none;
+    border-color: transparent;
     background: transparent;
+    box-shadow: none;
     font-size: var(--fs-title);
     font-weight: 500;
   }

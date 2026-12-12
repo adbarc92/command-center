@@ -315,9 +315,14 @@
     border: 1px solid var(--reply-border);
     border-radius: var(--reply-radius);
     background: var(--reply-bg);
+    box-shadow: var(--composer-shadow);
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
   }
   .box:focus-within {
     border-color: var(--accent);
+    box-shadow: var(--composer-shadow), 0 0 0 3px var(--focus-ring);
   }
   textarea {
     flex: 1;
