@@ -327,6 +327,11 @@
   const draftIsAntigravity = $derived(isAntigravityProfile(draftTarget));
   const availablePresets = $derived(presetsFor(draftTarget));
   const preset = $derived(presetOf(draft.provider));
+  const providerOptions = $derived(
+    draft.provider === 'login' || availablePresets.some((p) => p.id === draft.provider)
+      ? availablePresets
+      : [...availablePresets, preset],
+  );
   const httpWarning = $derived(preset.asks.includes('baseUrl') ? plainHttpWarning(draft.baseUrl) : null);
   /** The profile as saved, which is what a key is saved for. */
   const savedForm = $derived(formId ? (config.profiles.find((p) => p.id === formId) ?? null) : null);
@@ -379,11 +384,12 @@
         {/each}
       </select>
     </div>
-  {:else if availablePresets.length > 1}
+  {/if}
+  {#if (!draftIsAntigravity && providerOptions.length > 1) || draft.provider !== 'login'}
     <div class="field">
       <label class="ui-label" for="{prefix}-provider">Provider</label>
       <select id="{prefix}-provider" class="ui-select" data-testid="profile-provider" bind:value={draft.provider} onchange={oncommit}>
-        {#each availablePresets as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
+        {#each providerOptions as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
       </select>
       <p class="hint">
         <em>Own login</em> uses the agent's own subscription sign-in. Choose another option to point it at an API key,

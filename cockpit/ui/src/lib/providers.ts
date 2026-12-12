@@ -146,7 +146,7 @@ export function antigravityModelArgs(args: readonly string[], model: string): st
   const kept: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--model' || arg === '-m') {
+    if (arg === '--model') {
       i++;
       continue;
     }
@@ -165,8 +165,8 @@ export function fieldsOf(profile: Pick<LaunchProfile, 'env' | 'newArgs' | 'provi
     const i = args.indexOf(flag);
     return i >= 0 ? (args[i + 1] ?? '') : '';
   };
-  const modelFlag = () => {
-    const direct = at('-m') || at('--model');
+  const modelFlag = (allowShort: boolean) => {
+    const direct = (allowShort ? at('-m') : '') || at('--model');
     if (direct) return direct;
     const eq = args.find((a) => a.startsWith('--model='));
     return eq ? eq.slice('--model='.length) : '';
@@ -175,7 +175,7 @@ export function fieldsOf(profile: Pick<LaunchProfile, 'env' | 'newArgs' | 'provi
   const agy = isAntigravityProfile(profile);
   return {
     baseUrl: env.ANTHROPIC_BASE_URL ?? '',
-    model: codex || agy ? modelFlag() : (env.ANTHROPIC_MODEL ?? ''),
+    model: codex ? modelFlag(true) : agy ? modelFlag(false) : (env.ANTHROPIC_MODEL ?? ''),
     localProvider: at('--local-provider') === 'lmstudio' ? 'lmstudio' : 'ollama',
   };
 }
