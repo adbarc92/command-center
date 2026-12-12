@@ -344,7 +344,7 @@
     min-height: var(--reply-min-h);
     box-sizing: border-box;
     padding: var(--reply-pad);
-    border: 1px solid var(--border);
+    border: 1px solid var(--reply-border);
     border-radius: var(--reply-radius);
     background: var(--reply-bg);
     box-shadow: var(--composer-shadow);
@@ -386,7 +386,7 @@
     outline: none;
   }
   .box:has(textarea:focus-visible) {
-    outline: none;
+    outline: 1px solid var(--accent);
   }
   textarea::placeholder {
     color: var(--fg-muted);

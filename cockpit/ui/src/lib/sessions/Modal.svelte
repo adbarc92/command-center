@@ -80,7 +80,6 @@
     justify-content: center;
     padding: 10vh var(--sp-5) var(--sp-4);
     background: var(--scrim);
-    backdrop-filter: blur(8px);
   }
   .panel {
     width: min(460px, 100%);

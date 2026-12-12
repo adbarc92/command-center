@@ -109,7 +109,7 @@
   }
   .ask[data-yours='true'] {
     border-color: var(--border-subtle);
-    border-left: 2px solid var(--accent);
+    border-left: 2px solid var(--ask-border);
     background: var(--ask-bg);
     color: var(--ask-ink);
   }

@@ -588,8 +588,8 @@
     color: var(--fg);
   }
   .pill[aria-pressed='true'] {
-    border-color: var(--border);
-    background: var(--surface-3);
+    border-color: var(--border-strong);
+    background: var(--surface-4);
     box-shadow: inset 0 1px 0 var(--surface-sheen);
     color: var(--fg);
   }

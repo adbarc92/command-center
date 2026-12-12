@@ -188,8 +188,8 @@
   --card-bg: var(--surface-2);
   --card-border: var(--border);
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 12px 32px rgba(0, 0, 0, 0.24);
-  --sheet-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 28px rgba(0, 0, 0, 0.26);
-  --composer-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 10px 28px rgba(0, 0, 0, 0.22);
+  --sheet-shadow: 0 1px 0 var(--surface-sheen) inset, 0 8px 28px rgba(0, 0, 0, 0.26);
+  --composer-shadow: 0 1px 0 var(--surface-sheen) inset, 0 10px 28px rgba(0, 0, 0, 0.22);
   --said-bg: var(--surface-3);
   --said-ink: var(--fg);
   --agent-bg: color-mix(in srgb, var(--surface-2) 55%, var(--surface-0));
@@ -425,8 +425,8 @@
     --code-bg: var(--l-code);
 
     --card-shadow: 0 1px 2px rgba(20, 20, 40, 0.05), 0 10px 28px rgba(20, 20, 40, 0.08);
-    --sheet-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset, 0 4px 20px rgba(20, 20, 40, 0.06);
-    --composer-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 6px 20px rgba(20, 20, 40, 0.07);
+    --sheet-shadow: 0 1px 0 var(--surface-sheen) inset, 0 4px 20px rgba(20, 20, 40, 0.06);
+    --composer-shadow: 0 1px 0 var(--surface-sheen) inset, 0 6px 20px rgba(20, 20, 40, 0.07);
     --shadow-pop: 0 4px 12px rgba(20, 20, 40, 0.08), 0 16px 40px rgba(20, 20, 40, 0.16);
     --scrim: rgba(20, 22, 34, 0.28);
     --thumb: color-mix(in srgb, var(--l-ink3) 42%, var(--surface-0));
@@ -481,8 +481,8 @@
   --code-bg: var(--l-code);
 
   --card-shadow: 0 1px 2px rgba(20, 20, 40, 0.05), 0 10px 28px rgba(20, 20, 40, 0.08);
-  --sheet-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset, 0 4px 20px rgba(20, 20, 40, 0.06);
-  --composer-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 6px 20px rgba(20, 20, 40, 0.07);
+  --sheet-shadow: 0 1px 0 var(--surface-sheen) inset, 0 4px 20px rgba(20, 20, 40, 0.06);
+  --composer-shadow: 0 1px 0 var(--surface-sheen) inset, 0 6px 20px rgba(20, 20, 40, 0.07);
   --shadow-pop: 0 4px 12px rgba(20, 20, 40, 0.08), 0 16px 40px rgba(20, 20, 40, 0.16);
   --scrim: rgba(20, 22, 34, 0.28);
   --thumb: color-mix(in srgb, var(--l-ink3) 42%, var(--surface-0));
@@ -773,7 +773,7 @@ input[type='radio']:focus-visible {
 .ui-btn.primary {
   background: var(--btn);
   border-color: var(--btn);
-  box-shadow: inset 0 1px 0 var(--surface-sheen);
+  box-shadow: none;
   color: var(--btn-ink);
   font-weight: 600;
 }
