@@ -7,7 +7,7 @@ import { pickUpPrompt } from './handoffs';
 import { CHAT_CLOSE_WAIT_MS, POLL_MS, SCAN_SLACK_MS, SessionsStore, sessionTab, terminalTab, TICK_MS } from './store.svelte';
 import { AppConfigStore, defaultConfig } from '../config.svelte';
 import { deferred, FakeClock, fakeApi, handoff, liveSession, memoryConfig, ptyInfo, settle, summary, T0, type FakeApi } from './testkit';
-import type { AppConfig, Handoff, PtySnapshot, PtySpawnRequest, SessionSummary } from './types';
+import type { AppConfig, Handoff, LaunchProfile, PtySnapshot, PtySpawnRequest, SessionSummary } from './types';
 
 const stores: SessionsStore[] = [];
 beforeEach(() => sessionStorage.clear());
@@ -2587,6 +2587,28 @@ describe('chats', () => {
     expect([req.resume, req.cwd]).toEqual([false, 'C:/work/alpha']);
     expect(store.selectedTab).toBe(`s:${req.sessionId}`);
     expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual([pickUpPrompt('docs/handoffs/a.md', req.sessionId)]);
+  });
+
+  it('Antigravity Pick up remaps picked-up claimant id on ACP sessionChanged', async () => {
+    const agy: LaunchProfile = {
+      id: 'antigravity',
+      label: 'Antigravity (Neon)',
+      program: 'agy',
+      newArgs: ['--model', 'gemini-4-neon-high'],
+      resumeArgs: ['--conversation', '{sessionId}'],
+      source: 'antigravity',
+    };
+    const { store, api } = await chatWorld({
+      handoffs: [handoff()],
+      config: { profiles: [...defaultConfig().profiles, agy], defaultProfileId: 'antigravity' },
+    });
+    await store.pickUp(handoff().id);
+    const [req] = api.callsTo('chatOpen')[0] as [ChatOpenRequest];
+    expect(api.callsTo('chatSend').map(([, , text]) => text)).toEqual([pickUpPrompt('docs/handoffs/a.md', null)]);
+    expect(store.resumable[0]).toMatchObject({ status: 'active', claimedBy: req.sessionId });
+    const channelId = store.chatFor(req.sessionId)!.channelId;
+    api.emitChat(channelId, 1, { type: 'sessionChanged', sessionId: 'acp-real-42' });
+    expect(store.resumable[0]).toMatchObject({ status: 'active', claimedBy: 'acp-real-42' });
   });
 
   it('when chats are unsupported on the platform, Claude sessions open in the terminal', async () => {

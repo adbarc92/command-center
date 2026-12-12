@@ -87,9 +87,11 @@ describe('StatusBarView.svelte', () => {
       expect(getByTestId('plan-usage-off')).toBeTruthy();
       // Outside the bar, which clips what is in it.
       expect(getByTestId('status-bar').contains(getByTestId('plan-usage-panel'))).toBe(false);
+      workbench.settingsTab = 'advanced';
       await fireEvent.click(getByTestId('plan-usage-open-settings'));
       expect(queryByTestId('plan-usage-panel')).toBeNull();
       expect(workbench.view).toBe('settings');
+      expect(workbench.settingsTab).toBe('providers');
     });
 
     it('shows the most used window, plainly under 80%', async () => {

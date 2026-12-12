@@ -120,6 +120,12 @@ export function isCodexProgram(program: string): boolean {
   return /^codex(\.(exe|cmd|bat|ps1))?$/i.test(name);
 }
 
+/** True when a profile targets Gemini CLI (`gemini`). */
+export function isGeminiProgram(program: string): boolean {
+  const name = program.split(/[\\/]/).pop() ?? '';
+  return /^gemini(\.(exe|cmd|bat|ps1))?$/i.test(name);
+}
+
 /** True when a profile targets Antigravity (`agy`). */
 export function isAntigravityProfile(profile: Pick<LaunchProfile, 'program' | 'source'>): boolean {
   return profile.source === 'antigravity' || isAntigravityProgram(profile.program);

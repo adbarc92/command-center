@@ -194,6 +194,31 @@ describe('Settings: launch profiles', () => {
     });
   });
 
+  it('allocates a unique id when a quick-add template id collides with an unrelated custom profile', async () => {
+    appConfig.value.profiles.push({
+      id: 'antigravity',
+      label: 'My custom tool',
+      program: 'custom-bin',
+      newArgs: [],
+      resumeArgs: null,
+      source: null,
+    });
+    const { getByTestId } = render(Settings);
+    await fireEvent.click(getByTestId('profile-add-antigravity'));
+    const added = appConfig.value.profiles.find((p) => p.source === 'antigravity');
+    expect(added).toMatchObject({ id: 'antigravity-2', program: 'agy', source: 'antigravity' });
+  });
+
+  it('resets incompatible provider preset cleanly when switching a profile to Antigravity', async () => {
+    const { getByTestId, getAllByTestId, queryByTestId } = render(Settings);
+    await fireEvent.click(getByTestId('profile-add-ollama'));
+    const row = within(getAllByTestId('profile').find((r) => r.dataset.profileId === 'ollama')!);
+    await type(row.getByTestId('profile-program'), 'agy');
+    await fireEvent.change(row.getByTestId('profile-source'), { target: { value: 'antigravity' } });
+    expect(queryByTestId('profile-problem')).toBeNull();
+    expect(appConfig.value.profiles.find((p) => p.id === 'ollama')?.provider).toBeUndefined();
+  });
+
   it('adds a profile, splitting each argument line shell-style', async () => {
     const { getByTestId } = render(Settings);
     await fireEvent.click(getByTestId('profile-add'));
@@ -419,9 +444,11 @@ describe('Settings: the keyboard in the profiles', () => {
     await fireEvent.click(row.getByTestId('profile-delete'));
     await settle();
     expect(at()).toBe('profile-delete-no');
+    workbench.show('settings');
     await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     await settle();
     expect(queryByTestId('profile-delete-confirm')).toBeNull();
+    expect(workbench.view).toBe('settings');
     expect(document.activeElement).toBe(row.getByTestId('profile-delete'));
 
     await fireEvent.click(row.getByTestId('profile-delete'));

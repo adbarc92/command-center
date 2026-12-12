@@ -9,6 +9,7 @@ import {
   fieldsOf,
   formatVars,
   isAntigravityProfile,
+  isCodexProgram,
   mayHoldKeys,
   parseVars,
   PRESET_VARS,
@@ -165,6 +166,7 @@ export function draftProblem(draft: ProfileDraft): string | null {
   if (secret) return secret;
   const preset = presetOf(draft.provider);
   if (preset.agent === 'claude' && !claude) return `${preset.label} is for Claude Code profiles.`;
+  if (preset.agent === 'codex' && !isCodexProgram(draft.program.trim())) return `${preset.label} is for Codex profiles.`;
   if (preset.asks.includes('baseUrl') && !/^https?:\/\/\S+$/i.test(draft.baseUrl.trim())) {
     return 'Enter the address, starting with http:// or https://.';
   }

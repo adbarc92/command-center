@@ -2153,6 +2153,11 @@ export class SessionsStore {
     this.#dropChat(sessionId);
     this.#setChat(event.sessionId, chat);
     this.#moveTabs(new Map([[sessionTab(sessionId), sessionTab(event.sessionId)]]));
+    if ([...this.#pickedUp.values()].includes(sessionId)) {
+      const next = new Map(this.#pickedUp);
+      for (const [id, by] of next) if (by === sessionId) next.set(id, event.sessionId);
+      this.#pickedUp = next;
+    }
   }
 
   /** Takes back the chats that were open before the window was reloaded. */
@@ -2277,9 +2282,21 @@ export class SessionsStore {
       tag: `handoff:${h.id}`,
       args: (p, vars) => pickUpArgs(p, vars, h.file),
     });
+    const tells = supportsPromptPickup(profile);
+    if (sessionId && tells) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
     const promptSessionId = profile.source === 'antigravity' ? null : sessionId;
-    if (sessionId && this.#chatHosts.get(sessionId)?.fresh) await this.sendFromChat(sessionId, pickUpPrompt(h.file, promptSessionId));
-    if (sessionId && supportsPromptPickup(profile)) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
+    if (sessionId && this.#chatHosts.get(sessionId)?.fresh) {
+      try {
+        await this.sendFromChat(sessionId, pickUpPrompt(h.file, promptSessionId));
+      } catch (err) {
+        if (tells && this.#pickedUp.has(h.id)) {
+          const next = new Map(this.#pickedUp);
+          next.delete(h.id);
+          this.#pickedUp = next;
+        }
+        throw err;
+      }
+    }
   }
 
   /** A brief's text. */

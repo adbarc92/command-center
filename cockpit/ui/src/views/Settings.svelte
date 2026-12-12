@@ -34,22 +34,36 @@
   const current = $derived(workbench.settingsTab);
   let title: HTMLHeadingElement;
   let scroller: HTMLDivElement;
+  let lastTab = workbench.settingsTab;
+  let mounted = false;
 
   onMount(() => {
+    mounted = true;
     // Opened by a key, what had the keyboard is out of sight now: it starts here instead. Not at
     // once: a dialog that closes gives the focus back first.
     const timer = setTimeout(() => {
       const at = document.activeElement;
       if (!at || at === document.body || at.closest('[hidden]')) title.focus();
     });
-    return () => clearTimeout(timer);
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+    };
   });
 
-  async function selectTab(id: SettingsTab): Promise<void> {
+  $effect(() => {
+    const tab = current;
+    if (!mounted || tab === lastTab) return;
+    lastTab = tab;
+    void tick().then(() => {
+      if (!mounted) return;
+      if (scroller) scroller.scrollTop = 0;
+      scroller?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+    });
+  });
+
+  function selectTab(id: SettingsTab): void {
     workbench.settingsTab = id;
-    await tick();
-    if (scroller) scroller.scrollTop = 0;
-    scroller?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
   }
 
   /** Back to Sessions, except from where Escape means something else. */
@@ -88,7 +102,7 @@
           class:selected={current === tab.id}
           aria-current={current === tab.id ? 'true' : undefined}
           disabled={!appConfig.loaded}
-          onclick={() => void selectTab(tab.id)}
+          onclick={() => selectTab(tab.id)}
         >
           {tab.label}
         </button>

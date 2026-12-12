@@ -33,6 +33,7 @@
     draftProblem,
     emptyDraft,
     joinArgs,
+    profileId,
     removeProfile,
     splitArgs,
     type ProfileDraft,
@@ -40,6 +41,8 @@
   import {
     fieldsOf,
     isAntigravityProfile,
+    isCodexProgram,
+    isGeminiProgram,
     isKeyed,
     keyedFieldsChanged,
     mayHoldKeys,
@@ -86,10 +89,11 @@
   });
 
   /** Puts the keyboard on a control, once it is there: what had it may be gone. */
-  async function focus(testid: string, profileId?: string): Promise<void> {
+  async function focus(testid: string, targetId?: string): Promise<void> {
     await tick();
+    if (gone || !root) return;
     const rows = [...root.querySelectorAll<HTMLElement>('[data-testid="profile"]')];
-    const within = profileId === undefined ? root : rows.find((r) => r.dataset.profileId === profileId);
+    const within = targetId === undefined ? root : rows.find((r) => r.dataset.profileId === targetId);
     within?.querySelector<HTMLElement>(`[data-testid="${testid}"]`)?.focus();
   }
 
@@ -118,6 +122,26 @@
       draft.model = fieldsOf({
         program: draft.program,
         source: draft.source || null,
+        provider: draft.provider,
+        newArgs: splitArgs(draft.newArgs),
+        env: undefined,
+      }).model;
+    }
+    oncommit?.();
+  }
+
+  /** Keeps draft.provider and draft.model valid when the operator changes Program or Session source. */
+  function onTargetChange(oncommit: (() => void) | undefined): void {
+    const target = { program: draft.program.trim(), source: draft.source || null };
+    const allowed = presetsFor(target);
+    const hasSavedKey = !!savedForm && isKeyed(savedForm);
+    if (!hasSavedKey && !allowed.some((p) => p.id === draft.provider)) {
+      draft.provider = 'login';
+    }
+    if (isAntigravityProfile(target)) {
+      draft.model = fieldsOf({
+        program: target.program,
+        source: target.source,
         provider: draft.provider,
         newArgs: splitArgs(draft.newArgs),
         env: undefined,
@@ -184,23 +208,33 @@
     void focus('profile-name');
   }
 
+  function matchesTemplate(p: LaunchProfile, template: LaunchProfile): boolean {
+    if (template.source === 'antigravity') return p.source === 'antigravity';
+    if (template.provider === 'ollama' || template.provider === 'lmstudio') return p.provider === template.provider;
+    if (isCodexProgram(template.program)) return isCodexProgram(p.program);
+    if (isGeminiProgram(template.program)) return isGeminiProgram(p.program);
+    return p.id === template.id;
+  }
+
   function addTemplate(template: LaunchProfile, openEdit = false): void {
     editingId = null;
     confirmingDelete = null;
     adding = false;
-    let id = template.id;
-    appConfig.update((d) => {
-      const existing = d.profiles.find(
-        (p) =>
-          p.id === template.id ||
-          (template.source !== null && template.source !== 'claude-code' && p.source === template.source),
-      );
-      if (existing) {
-        id = existing.id;
-        return;
-      }
-      d.profiles.push(structuredClone(template));
-    });
+    const existing = appConfig.value.profiles.find((p) => matchesTemplate(p, template));
+    let id = existing?.id ?? '';
+    if (!existing) {
+      appConfig.update((d) => {
+        const again = d.profiles.find((p) => matchesTemplate(p, template));
+        if (again) {
+          id = again.id;
+          return;
+        }
+        const created = structuredClone(template);
+        created.id = profileId(template.id, d.profiles.map((p) => p.id));
+        id = created.id;
+        d.profiles.push(created);
+      });
+    }
     if (openEdit) {
       const saved = appConfig.value.profiles.find((p) => p.id === id);
       if (saved) {
@@ -273,10 +307,10 @@
 
   const isInstalled = (id: string) => discovered.some((p) => p.id === id && p.available);
   const hasAntigravity = $derived(config.profiles.some((p) => p.source === 'antigravity'));
-  const hasOllama = $derived(config.profiles.some((p) => p.id === 'ollama' || p.provider === 'ollama'));
-  const hasLmStudio = $derived(config.profiles.some((p) => p.id === 'lmstudio' || p.provider === 'lmstudio'));
-  const hasCodex = $derived(config.profiles.some((p) => p.id === 'codex' || /\bcodex\b/i.test(p.program)));
-  const hasGeminiCli = $derived(config.profiles.some((p) => p.id === 'gemini-cli' || /\bgemini\b/i.test(p.program)));
+  const hasOllama = $derived(config.profiles.some((p) => p.provider === 'ollama'));
+  const hasLmStudio = $derived(config.profiles.some((p) => p.provider === 'lmstudio'));
+  const hasCodex = $derived(config.profiles.some((p) => isCodexProgram(p.program)));
+  const hasGeminiCli = $derived(config.profiles.some((p) => isGeminiProgram(p.program)));
 
   // ── the badge of the open form ───────────────────────────────────────────
   const formId = $derived(adding ? null : editingId);
@@ -315,7 +349,7 @@
         placeholder="Default shell"
         spellcheck="false"
         bind:value={draft.program}
-        onchange={oncommit}
+        onchange={() => onTargetChange(oncommit)}
       />
       <p class="hint">CLI command to run, or leave blank for your default shell.</p>
     </div>
@@ -396,7 +430,7 @@
       />
     </div>
   {/if}
-  {#if !draftIsAntigravity && preset.keyVar}
+  {#if preset.keyVar && (!draftIsAntigravity || (savedForm && isKeyed(savedForm)))}
     {#if savedForm && mayHoldKeys(savedForm) && savedForm.provider === preset.id}
       <KeyField profileId={savedForm.id} variable={preset.keyVar} optional={preset.keyOptional} />
     {:else}
@@ -419,7 +453,7 @@
             placeholder="Default shell"
             spellcheck="false"
             bind:value={draft.program}
-            onchange={oncommit}
+            onchange={() => onTargetChange(oncommit)}
           />
           <p class="hint">Leave blank to open your default shell.</p>
         </div>
@@ -452,7 +486,13 @@
       </div>
       <div class="field">
         <label class="ui-label" for="{prefix}-source">Session source</label>
-        <select id="{prefix}-source" class="ui-select" data-testid="profile-source" bind:value={draft.source} onchange={oncommit}>
+        <select
+          id="{prefix}-source"
+          class="ui-select"
+          data-testid="profile-source"
+          bind:value={draft.source}
+          onchange={() => onTargetChange(oncommit)}
+        >
           <option value="">None</option>
           <option value="claude-code">Claude Code</option>
           <option value="antigravity">Antigravity (Neon / Gemini)</option>
@@ -583,7 +623,11 @@
             aria-label="Delete the profile “{p.label}”?"
             data-testid="profile-delete-confirm"
             onkeydown={(e) => {
-              if (e.key === 'Escape') keepProfile(p.id);
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                keepProfile(p.id);
+              }
             }}
           >
             <span>Delete the profile “{p.label}”? Sessions started with it keep running.</span>

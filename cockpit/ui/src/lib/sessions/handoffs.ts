@@ -24,19 +24,16 @@ export function isAntigravityProgram(program: string): boolean {
 
 /** True when a profile can be given an initial prompt when picking up a brief or falling back to terminal. */
 export function supportsPromptPickup(profile: Pick<LaunchProfile, 'program' | 'source'>): boolean {
-  return (
-    isClaudeProgram(profile.program) ||
-    profile.source === 'antigravity' ||
-    isAntigravityProgram(profile.program)
-  );
+  return isClaudeProgram(profile.program) || isAntigravityProgram(profile.program);
 }
+
+/** Guards leading `-` so CLI flag parsers treat untrusted prompt text as a value, not an option. */
+const safePrompt = (prompt: string): string => (prompt.startsWith('-') ? ` ${prompt}` : prompt);
 
 /** Trailing arguments that deliver an initial interactive prompt to `profile`, or empty when unsupported. */
 export function initialPromptArgs(profile: Pick<LaunchProfile, 'program' | 'source'>, prompt: string): string[] {
-  if (isClaudeProgram(profile.program)) return [prompt];
-  if (profile.source === 'antigravity' || isAntigravityProgram(profile.program)) {
-    return ['--prompt-interactive', prompt];
-  }
+  if (isClaudeProgram(profile.program)) return [safePrompt(prompt)];
+  if (isAntigravityProgram(profile.program)) return ['--prompt-interactive', safePrompt(prompt)];
   return [];
 }
 

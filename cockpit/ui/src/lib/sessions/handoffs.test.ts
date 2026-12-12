@@ -65,6 +65,21 @@ describe('isAntigravityProgram & supportsPromptPickup', () => {
       pickUpPrompt('docs/handoffs/a.md', null),
     ]);
   });
+
+  it('guards leading dashes against CLI option injection and skips non-agy programs', () => {
+    const agy: LaunchProfile = {
+      id: 'antigravity',
+      label: 'Antigravity',
+      program: 'agy',
+      newArgs: [],
+      resumeArgs: null,
+      source: 'antigravity',
+    };
+    expect(initialPromptArgs(agy, '--yolo')).toEqual(['--prompt-interactive', ' --yolo']);
+    expect(initialPromptArgs(claude, '-p')).toEqual([' -p']);
+    expect(supportsPromptPickup({ program: '', source: 'antigravity' })).toBe(false);
+    expect(initialPromptArgs({ program: 'pwsh', source: 'antigravity' }, 'hello')).toEqual([]);
+  });
 });
 
 describe('pickUpPrompt', () => {
