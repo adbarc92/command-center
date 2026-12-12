@@ -1,6 +1,6 @@
 # Spinoff Priority & Project Sorting — Short Design
 
-**Date:** 2026-12-12 · **Status:** draft (awaiting owner approval) · **Size:** Small change · **Builds on:** Provider-agnostic Spinoff Registry (`#196`, [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md))
+**Date:** 2026-12-12 · **Status:** proposed (owner approved Approach A and `P0`–`P3` tiers on 2026-12-12) · **Size:** Small change · **Builds on:** Provider-agnostic Spinoff Registry (`#196`, [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md))
 
 ---
 
@@ -26,9 +26,9 @@ When 15+ queued spinoffs and handoffs accumulate across multiple repositories, s
 
 ## Constraints
 
-- **Single source of truth (Decision 0010):** `priority` lives in the brief's flat YAML front matter (`docs/handoffs/*.md`), read and written atomically in Rust (`handoffs.rs`) with the exact same `reach::stays_here`, `reject_symlink`, and `validate_brief_name` guards as `handoff_close`.
+- **Single source of truth (Decision 0010):** `priority` lives in the brief's flat YAML front matter (`docs/handoffs/*.md`), read and written atomically in Rust (`cockpit/ui/src-tauri/src/handoffs.rs:43`, `cockpit/ui/src-tauri/src/handoffs.rs:850`) with the exact same `reach::stays_here`, `reject_symlink`, and `validate_brief_name` guards as `handoff_close`.
 - **Cross-worktree deduplication:** Updating a brief's priority bumps `updated` (if older than today) so the edited copy wins deduplication over stale copies in sibling worktrees.
-- **300 px sidebar density & keyboard nav:** The sort control fits cleanly on the `Ready to resume` header without breaking `ExplorerNav` flat row navigation or pushing running sessions down.
+- **300 px sidebar density & keyboard nav:** The sort control fits cleanly on the `Ready to resume` header (`cockpit/ui/src/lib/sessions/ResumeSection.svelte:47`) without breaking `ExplorerNav` flat row navigation (`cockpit/ui/src/lib/sessions/explorer.ts:64`) or pushing running sessions down.
 - **IPC & Playwright contract:** Any new Tauri command (`handoff_set_priority`) must be registered in `lib.rs`, typed in `types.ts`/`api.ts`, stubbed in `mock.ts`/E2E bridge, and pass `ipc_contract.rs` and `tauri_command_threading.rs`.
 
 ## Approaches Considered
@@ -57,3 +57,8 @@ When 15+ queued spinoffs and handoffs accumulate across multiple repositories, s
 - **Creation default:** `SpinoffDialog` priority selector defaults to unset (`None`) so quick spinoffs stay friction-free; `HandoffDialog` and row context menu offer `P0` / `P1` / `P2` / `P3` / `Clear`.
 - **Visual styling:** Compact pill tag next to project/Spinoff badges (`P0` accent/urgent tint, `P1` warm/strong border, `P2`/`P3` muted border).
 - **Optimistic store update:** `store.setHandoffPriority(id, priority)` updates `this.handoffs` immediately and bumps `#handoffLook.gen` (same race-guard pattern as `closeHandoff`).
+
+## Open Questions (Follow-up)
+
+1. **Backfill existing 15 open briefs:** Apply an initial `P0`–`P3` pass across the 15 open briefs in local repos right after merge, or let the owner assign them interactively in Vantage? *(Recommended: apply an owner-confirmed initial pass so **Ready to resume** is immediately rank-ordered.)*
+2. **Collapsible project sub-headers later:** Keep **Project** sort as flat alphabetically ordered rows, or layer collapsible per-project sub-headers once queues exceed ~25 items? *(Recommended: keep flat rows for now and revisit only if queue density grows.)*

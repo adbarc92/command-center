@@ -411,8 +411,7 @@ impl HandoffIndex {
 
     /// Drops any cached entry for `path` (e.g. after `close_brief` or `set_brief_priority`).
     pub fn invalidate(&self, path: &Path) {
-        self.epoch
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if let Ok(mut cache) = self.cache.lock() {
             cache.remove(&path_key(path));
         }
@@ -759,7 +758,12 @@ fn create_spinoff_with(
         .map(str::trim)
         .filter(|s| *s == "overnight")
         .map(str::to_string);
-    let priority = match req.priority.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let priority = match req
+        .priority
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         None => None,
         Some(raw) => Some(
             normalize_priority(raw)
@@ -1849,17 +1853,29 @@ mod tests {
         write(
             &root,
             "a.md",
-            &brief(&[("status", "open"), ("priority", "p0"), ("updated", "2026-12-12")]),
+            &brief(&[
+                ("status", "open"),
+                ("priority", "p0"),
+                ("updated", "2026-12-12"),
+            ]),
         );
         write(
             &root,
             "b.md",
-            &brief(&[("status", "open"), ("priority", "\"P2\""), ("updated", "2026-12-11")]),
+            &brief(&[
+                ("status", "open"),
+                ("priority", "\"P2\""),
+                ("updated", "2026-12-11"),
+            ]),
         );
         write(
             &root,
             "c.md",
-            &brief(&[("status", "open"), ("priority", "bogus"), ("updated", "2026-12-10")]),
+            &brief(&[
+                ("status", "open"),
+                ("priority", "bogus"),
+                ("updated", "2026-12-10"),
+            ]),
         );
         write(
             &root,
@@ -1868,14 +1884,23 @@ mod tests {
         );
 
         let scanned = scan(&[&root]);
-        let by_file: HashMap<_, _> = scanned
-            .into_iter()
-            .map(|h| (h.file, h.priority))
-            .collect();
-        assert_eq!(by_file.get("docs/handoffs/a.md").and_then(|p| p.as_deref()), Some("P0"));
-        assert_eq!(by_file.get("docs/handoffs/b.md").and_then(|p| p.as_deref()), Some("P2"));
-        assert_eq!(by_file.get("docs/handoffs/c.md").and_then(|p| p.as_deref()), None);
-        assert_eq!(by_file.get("docs/handoffs/d.md").and_then(|p| p.as_deref()), None);
+        let by_file: HashMap<_, _> = scanned.into_iter().map(|h| (h.file, h.priority)).collect();
+        assert_eq!(
+            by_file.get("docs/handoffs/a.md").and_then(|p| p.as_deref()),
+            Some("P0")
+        );
+        assert_eq!(
+            by_file.get("docs/handoffs/b.md").and_then(|p| p.as_deref()),
+            Some("P2")
+        );
+        assert_eq!(
+            by_file.get("docs/handoffs/c.md").and_then(|p| p.as_deref()),
+            None
+        );
+        assert_eq!(
+            by_file.get("docs/handoffs/d.md").and_then(|p| p.as_deref()),
+            None
+        );
     }
 
     #[test]
@@ -1927,7 +1952,9 @@ mod tests {
         let future = SystemTime::now() + Duration::from_secs(120);
         touch_at(&path_b, future);
         assert_eq!(
-            index.scan(&[wt_a.clone(), wt_b.clone()])[0].priority.as_deref(),
+            index.scan(&[wt_a.clone(), wt_b.clone()])[0]
+                .priority
+                .as_deref(),
             Some("P0")
         );
 
@@ -1938,7 +1965,9 @@ mod tests {
         assert!(text2.contains("priority: P3\r\n"));
         assert!(!text2.contains("priority: P0"));
         assert_eq!(
-            index.scan(&[wt_a.clone(), wt_b.clone()])[0].priority.as_deref(),
+            index.scan(&[wt_a.clone(), wt_b.clone()])[0]
+                .priority
+                .as_deref(),
             Some("P3")
         );
 
@@ -1961,9 +1990,16 @@ mod tests {
             set_brief_priority(&root, "docs/handoffs/../a.md", Some("P1")).unwrap_err(),
             "that is not a handoff brief"
         );
-        assert!(set_brief_priority_with(&root, "docs/handoffs/a.md", Some("P1"), &|_| false).is_err());
+        assert!(
+            set_brief_priority_with(&root, "docs/handoffs/a.md", Some("P1"), &|_| false).is_err()
+        );
         #[cfg(windows)]
-        assert!(set_brief_priority(Path::new(r"\\server\share\repo"), "docs/handoffs/a.md", Some("P1")).is_err());
+        assert!(set_brief_priority(
+            Path::new(r"\\server\share\repo"),
+            "docs/handoffs/a.md",
+            Some("P1")
+        )
+        .is_err());
 
         // Non-handoff file is refused.
         write(&root, "doc.md", "---\ntype: doc\nstatus: open\n---\n\nHi\n");
