@@ -2,21 +2,14 @@
 
 ## Current state
 
-Status: decided 2026-12-06. Not built in the app. A stopgap, the `spinoff` skill in claude-kit, writes
-open handoff briefs that **Ready to resume** (O19) already lists.
+Status: decided 2026-12-11 (resolves `O17-q`; supersedes the Claude-SDK-MCP / parent-reporting portions of `docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`). Ready to build in `O17b`/`O21`.
 
-**Decision:** the feature is named **Spinoff**. Spawning a separate session into a new tab (O17) and queued
-"in utero" sessions (O21) are one feature, with two ways to start: **Start now** (O17) and **Start later**
-(O21). Proposed with the merge, and not separately confirmed: a session started later is given a written
-brief, not a fork of the parent's conversation, because a fork made when it starts would also hold
-everything the parent did after the idea was split off.
+**Decision:**
+- **Provider-agnostic registry, no MCP server required:** Spinoff works across all providers (Claude Code, Antigravity, Codex, terminals) via a registry in Vantage backed by Markdown briefs on disk (`docs/handoffs/spinoff-*.md`), written either by Vantage's native UI (`/spinoff`, `Ctrl+Shift+O`) or by any agent invoking the `/spinoff` skill.
+- **Start now or Start later (default: queued for later):** Splitting off a task either queues it on disk in Vantage's Spinoff / Ready to resume registry (**Start later**) or immediately launches a separate background tab beside the parent (**Start now**) with any chosen launch profile.
+- **Fire-and-forget separation (decoupled from parent):** Spinoff separates tasks into their own context for individualized attention; the parent session does not track, wait on, or receive automatic reports back from a spun-off context. Parent-tracked delegation / reporting back is a separate feature if ever needed.
 
-**Open questions:**
-
-- The eight questions in the O17 spec ([`2026-12-06-spawn-sessions-into-tabs-design.md`](../superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md),
-  "Open questions for the owner") are still open (raised 2026-12-06).
-- Where a Start later item is kept: as a handoff brief on disk, which Ready to resume already shows, or in
-  the app's own config (raised 2026-12-06).
+**Open questions:** none.
 
 ## History
 
@@ -69,3 +62,15 @@ everything the parent did after the idea was split off.
 - Evidence: claude-kit PR [#59](https://github.com/adbarc92/claudekit/pull/59); a sample brief was
   claimed with `repo-state handoff claim` in a scratch repository (`open` became `active`). Merge not
   recorded at the time of writing.
+
+### 2026-12-11 — resolved: provider-agnostic registry on disk, no MCP server, decoupled from parent (`O17-q`)
+
+- Who: agent presented the remaining `O17-q` / `O21` choices (Antigravity parity vs Claude SDK MCP, disk handoffs vs app config, parent reporting back); owner decided.
+- What:
+  1. Spinoff must be **provider-agnostic**, using a registry in Vantage rather than a provider-specific MCP server: invoking a skill (or Vantage's native trigger) splits relevant context into a separate context queued for work later (or started in a separate tab).
+  2. Accepted the recommendation to store Start-later spinoffs as `docs/handoffs/spinoff-*.md` briefs on disk so both Vantage and external CLI tools share one registry.
+  3. Spinoff is strictly **fire-and-forget separation** for individualized attention; the parent does not track or consider the spinoff thereafter (parent-tracked reporting back is out of scope for Spinoff and would be a separate feature if ever needed).
+- Evidence: owner's words, 2026-12-11:
+  - 1.1: *"Ideally, this implementation should be provider-agnostic. Simply put, I want to be able to invoke a skill and that splits the relevant context off into a separate context that is queued for work, later. Do we need integration with the MCP server? It seems to me that we should be able to create a registry in Vantage."*
+  - 1.2: *"Whichever you recommend is fine."*
+  - 1.3: *"I want spinoff to separate certain tasks into their own context for individualized attention. They needn't be considered by the parent thereafter. Is this different enough that we should make a different feature?"*
