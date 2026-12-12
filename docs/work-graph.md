@@ -304,7 +304,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Done when:** Every failed Windows criterion is fixed and re-run as a pass, or recorded as deferred by the owner
 - **Verify:** `CI green including "cargo test (workspace)", plus a fresh-context review of the diff; owner smoke: re-run the failed steps`
 - **Undo:** wide
-- **Open:** Scope is unknown until O2b; split into one node per fix then; Verify during O2b whether folder-name truncation on narrow sidebar rows (partly fixed under item D) or any model-selection mismatch still reproduces
+- **Open:** Scope is unknown until O2b; split into one node per fix then; Known already: sessions deleted from disk stay listed until restart (store.svelte.ts incremental #merge never prunes deleted entries); Known already: item D records one defect partly fixed (folder names cut on some narrow rows) and three remaining minor problems; verify during O2b whether they or any model-selection mismatch still reproduce
 
 ### O2d — Watched smoke run on macOS and Linux
 

@@ -380,7 +380,8 @@
       "size": "M",
       "open": [
         "Scope is unknown until O2b; split into one node per fix then",
-        "Verify during O2b whether folder-name truncation on narrow sidebar rows (partly fixed under item D) or any model-selection mismatch still reproduces"
+        "Known already: sessions deleted from disk stay listed until restart (store.svelte.ts incremental #merge never prunes deleted entries)",
+        "Known already: item D records one defect partly fixed (folder names cut on some narrow rows) and three remaining minor problems; verify during O2b whether they or any model-selection mismatch still reproduce"
       ]
     },
     {

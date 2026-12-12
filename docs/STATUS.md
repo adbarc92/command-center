@@ -34,7 +34,7 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 ### 2026-12-11 — Remaining agent-ready work graph closed (#185–#192) and coordinator sync
 - **Branch:** `docs/coordinator-sync-2026-12-11`
-- **Merged:** #185 (`O15a` fenced untrusted worker lanes & quota pacing), #186 (`O2f` README screenshot), #187 (`C7b` plan-usage panel, off by default), #188 (`O8b` ask-before-spending benchmark runner), #189 (spec status cleanup trimming `owner-inbox` from 77 to ~21 genuine items), #190 (`LEDGER-q` worker-lane attribution), #191 (`O5b` external-source carryovers), #192 (`O15a` E2E & `REQUIREMENTS.md` reconciliation).
+- **Merged:** #185 (`O15a` fenced untrusted worker lanes & quota pacing), #186 (`O2f` README screenshot), #187 (`C7b` plan-usage panel, off by default), #188 (`O8b` ask-before-spending benchmark runner), #189 (spec status cleanup trimming `owner-inbox` from 77 to 21 genuine items), #190 (`LEDGER-q` worker-lane attribution), #191 (`O5b` external-source carryovers), #192 (`O15a` E2E & `REQUIREMENTS.md` reconciliation).
 - Reconciled `work-graph.json`, `ROADMAP.md`, and `STATUS.md` (54/82 done, 0 doing, 28 todo — zero agent-ready tasks remaining) and closed handoff [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
 
 ### 2026-12-09 — Remote Control (#175) merged, two-stage review policy recorded, handoff published
