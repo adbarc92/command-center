@@ -34,7 +34,7 @@ Earliest start along hard deps. Nodes in one wave may run in parallel unless lis
 
 ## Critical path
 
-O2b → O2c → G-release → P-release (weight 4; S=1, M=2, L=3)
+O14-q → O14b → R5 (weight 5; S=1, M=2, L=3)
 
 ## Parallel conflicts
 
@@ -158,7 +158,7 @@ flowchart LR
   O17b --> R5
   O21 --> R5
   O24 --> R5
-  O14b -.-> R5
+  O14b --> R5
   O2e -.-> R5
   O2c -.-> R5
   O7 -.-> P_rename
@@ -1174,10 +1174,10 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
   - O17b (hard): exposes the provider-agnostic Spinoff registry
   - O21 (hard): exposes queued spinoff briefs and queue: overnight
   - O24 (hard): serves the two-category Work-Day Start Summary
-  - O14b (soft): one order for shared app files and overnight broadcast controls
+  - O14b (hard): R5 exposes Pause Overnight and Broadcast Overnight controls backed by the O14b orchestrator; also shares app files
   - O2e (soft): one order for shared app files
   - O2c (soft): one order for shared app files
-- **Writes:** cockpit/ui/src/remote/, cockpit/ui/src-tauri/src/remote/, cockpit/ui/src-tauri/src/lib.rs
+- **Writes:** cockpit/ui/src/remote/, cockpit/ui/src-tauri/src/remote/, cockpit/ui/src-tauri/src/handoffs.rs, cockpit/ui/src-tauri/src/lib.rs
 - **Done when:** Over the existing authenticated /api/ws channel (bounded under 64 KiB per frame, no new HTTP routes), a paired phone views the two-category Work-Day Start Summary and Spinoff queue, can Pause Overnight with normal Passkey sign-in, and requires action-bound WebAuthn re-check for every remote mutation (creating origin: remote briefs with server-generated slugs, toggling queue: overnight, provisional actions, launching sessions, and broadcasting overnight); unauthorized, un-rechecked, or keyed-profile mutations are refused in tests
 - **Verify:** `CI green including "cargo test (workspace)" (Rust refusal and re-check tests), vitest (remote bundle isolation & plain-text rendering), and two-stage review; owner smoke from a phone`
 - **Undo:** wide

@@ -2658,8 +2658,8 @@
         },
         {
           "on": "O14b",
-          "hard": false,
-          "why": "one order for shared app files and overnight broadcast controls"
+          "hard": true,
+          "why": "R5 exposes Pause Overnight and Broadcast Overnight controls backed by the O14b orchestrator; also shares app files"
         },
         {
           "on": "O2e",
@@ -2675,6 +2675,7 @@
       "writes": [
         "cockpit/ui/src/remote/",
         "cockpit/ui/src-tauri/src/remote/",
+        "cockpit/ui/src-tauri/src/handoffs.rs",
         "cockpit/ui/src-tauri/src/lib.rs"
       ],
       "done_when": "Over the existing authenticated /api/ws channel (bounded under 64 KiB per frame, no new HTTP routes), a paired phone views the two-category Work-Day Start Summary and Spinoff queue, can Pause Overnight with normal Passkey sign-in, and requires action-bound WebAuthn re-check for every remote mutation (creating origin: remote briefs with server-generated slugs, toggling queue: overnight, provisional actions, launching sessions, and broadcasting overnight); unauthorized, un-rechecked, or keyed-profile mutations are refused in tests",

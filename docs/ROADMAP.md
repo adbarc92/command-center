@@ -98,11 +98,13 @@ spend, a product decision, or out-of-repo procurement.
 | **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. **Decided 2026-12-05 ([decision 0006](decisions/0006-rewrite-history-then-ask-support.md)): rewrite, then ask GitHub Support to purge the old objects (#52) in one request; both wait for the owner's go.** | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
 | **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). **Decided 2026-12-05 ([decision 0007](decisions/0007-certificates-after-the-smoke-run-then-release.md)): buy after the watched smoke run passes; the owner names the release version.** | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
 
-**Status of the rest (2026-12-11):** the session organizer's first build (O1), its design (D, #100), and
-all remaining agent-ready product features — including O3–O10, O12, O13, O15a, O18, O20, N1, and Remote
-Control R1–R4 (#175/#183) through PRs #185–#192 — are merged to `main`. The record of the machine checks
-is in [`STATUS.md`](STATUS.md). Nothing is formally released yet; the formal watched smoke runs (O2b/O2d),
-phone smoke (R-build), and open design decisions remain owner-gated. Remaining to a **first signed release**
+**Status of the rest (2026-12-12):** the session organizer's first build (O1), its design (D, #100), and
+the core product features — including O3–O10, O12, O13, O15a, O17/O21 (Spinoff, #196), O18, O20, N1,
+Antigravity parity & Settings trim (#194), Decisions 0010/0015 & the Overnight/Summary/PWA v2 spec (#195),
+and Remote Control R1–R4 (#175/#183) — are merged to `main`. The record of the machine checks
+is in [`STATUS.md`](STATUS.md). Next agent-ready product task is **O24** (Work-Day Start Summary viewer);
+nothing is formally released yet, and the formal watched smoke runs (O2b/O2d), phone smoke (R-build),
+and open design/security gates remain owner-gated. Remaining to a **first signed release**
 = O2 watched runs + certs + one signed release run.
 
 > **CI.** Actions is free for this public repository. `cargo test (workspace)` is the only required check
@@ -114,8 +116,9 @@ phone smoke (R-build), and open design decisions remain owner-gated. Remaining t
 ## O. Session organizer  ·  🛠️ core features merged to main, owner smoke runs and decisions remaining  ·  lane: product
 
 The product, as decided on 2026-11-29. The order of these items is the build order above. O1 and D merged
-(#100) along with all subsequent agent-ready items through PR #192; formal watched smoke runs (O2b/O2d)
-and owner decisions remain. The status of each item is on its own heading.
+(#100) along with subsequent features through PR #196 (O17/O21 Spinoff); **O24** (Work-Day Start Summary
+viewer) is ready next, while formal watched smoke runs (O2b/O2d) and owner decisions/gates remain. The status
+of each item is on its own heading.
 
 ### O1. First build  ·  ✅ merged to `main` (#100, 2026-11-30) · awaiting O2b/O2d watched run
 
@@ -320,7 +323,7 @@ Design (after the O13a probe): [`superpowers/specs/2026-12-06-steering-mid-turn-
 The owner expects Vantage to grow into an orchestration layer around Claude Code: owning the session's
 loop well enough to steer (O13), verify and route work. Relates to the separate private orchestrator,
 which today owns orchestration; where the line between them falls is open. Project-mode draft
-([`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md), #108) and pilot `O14a` (#116) are merged; [decision 0015](decisions/0015-overnight-work-and-workday-summary.md) (#195) and [`superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) partially settle `O14-q` (`B0`/`B1`/`B2`-budget/`B4`), leaving `B2` (sub vs API), `B3` (retry/time limits), and `B5` (interruption count) open.
+([`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md), #108) and pilot `O14a` (#116) are merged; [decision 0015](decisions/0015-overnight-work-and-workday-start-summary.md) (#195) and [`superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) partially settle `O14-q` (`B0`/`B1`/`B2`-budget/`B4`), leaving `B2` (sub vs API), `B3` (retry/time limits), and `B5` (interruption count) open.
 
 ### O15. Cross-provider verification and convergence (Gemini first)  ·  ✅ O15a merged (Decision 0014 #182, O15a #185 + E2E #192)  ·  lane: product
 
