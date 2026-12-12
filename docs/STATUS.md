@@ -18,18 +18,24 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 <!-- repo-state:summary — rewritten by `repo-state wrap`; delete this line to keep a hand-written summary -->
 
-- **Updated:** 2026-12-09 (night)
-- **Branch:** `main` (`74d2d16`)
-- **Focus:** Merged Remote Control R1–R4 (`#175`) on owner's direct word, updated the Playwright E2E bridge for `remote_*` commands (`#183`), recorded the owner's two-stage review merge gate (`0005`/`0011`), synced `R1`–`R4` done in `work-graph.json` (49/80 done, 0 doing, 31 todo), and published a handoff brief to finish out the remaining work graph.
-- **Active handoff:** [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md) — finish out the remaining work graph.
-- **Open PRs:** none.
-- **Worktrees / cleanup:** Primary checkout on `main` + `vantage-wt/daily` (owner's daily copy); `vantage-wt/remote-control` removed after `#175`. Leftover untracked folder `vantage-wt/o9b` remains locked by an external process.
+- **Updated:** 2026-12-11
+- **Branch:** `main` (`313cde4`)
+- **Focus:** Closed all remaining agent-ready work-graph nodes (`O15a` `#185`, `O2f` `#186`, `C7b` `#187`, `O8b` `#188`), closed `LEDGER-q` (`#190`), `O5b` carryovers (`#191`), `O15a` E2E + `REQUIREMENTS.md` drift (`#192`), cleaned resolved spec statuses (`#189`, trimming `owner-inbox` from 77 to 21 genuine items including `O23-q`), and reconciled `work-graph.json`, `ROADMAP.md`, and `STATUS.md` (54/82 done, 0 doing, 28 todo — zero agent-ready tasks left; all remaining items are owner-gated or external).
+- **Active handoff:** none (closed [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md)).
+- **Open PRs:** none (once coordinator sync merges).
+- **Worktrees / cleanup:** primary checkout holds local WIP branch `feat/google-parity-and-settings-trim` (untouched); `vantage-wt/daily` remains at `b7c54cc` (owner's daily copy — ready for rebuild whenever the owner chooses); locked `vantage-wt/o9b` and 4 legacy `.claude/worktrees/` folders remain for housekeeping.
 - **Next steps:**
-  - Follow [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md): 4 tasks have zero hard blockers (`O15a`, `C7b`, `O8b`, `O2f`, soft-ordered behind `O2b`); 9 owner gates/decisions are unblocked (`O2b`, `R-build`, `O19-watch`, `O11-trial`, `O14-q`, `O17-q`, `LEDGER-q`, `G-HB`, `G-history`).
-  - All PR merges follow the two-stage review gate (`0005`/`0011`): strong cross-provider reviewer (while Anthropic credits last) + independent specialized reviewer.
-- **Open questions:** see `node tools/owner-inbox.mjs inbox` and the active handoff brief.
+  - Architecture & performance audit across Vantage.
+  - Then owner smoke/decision gates (`O2b`, `R-build`, `O11-trial`, `O19-watch`, `O14-q`, `O17-q`, `O23-q`, `G-HB`, `G-history`).
+  - All PR merges continue to follow the two-stage review gate (`0005`/`0011`): strong cross-provider reviewer + independent specialized reviewer.
+- **Open questions:** see `node tools/owner-inbox.mjs inbox`.
 
 ## Session log
+
+### 2026-12-11 — Remaining agent-ready work graph closed (#185–#192) and coordinator sync
+- **Branch:** `docs/coordinator-sync-2026-12-11`
+- **Merged:** #185 (`O15a` fenced untrusted worker lanes & quota pacing), #186 (`O2f` README screenshot), #187 (`C7b` plan-usage panel, off by default), #188 (`O8b` ask-before-spending benchmark runner), #189 (spec status cleanup trimming `owner-inbox` from 77 to ~21 genuine items), #190 (`LEDGER-q` worker-lane attribution), #191 (`O5b` external-source carryovers), #192 (`O15a` E2E & `REQUIREMENTS.md` reconciliation).
+- Reconciled `work-graph.json`, `ROADMAP.md`, and `STATUS.md` (54/82 done, 0 doing, 28 todo — zero agent-ready tasks remaining) and closed handoff [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
 
 ### 2026-12-09 — Remote Control (#175) merged, two-stage review policy recorded, handoff published
 - **Branch:** `docs/handoff-finish-work-graph`
@@ -39,10 +45,5 @@ are frozen history). The front-matter above was read by the Projects board, whic
 ### 2026-12-09 — PR reconciliation, #175 security hardening, #163 live verification, and CI-wired E2E suite
 - **Branch:** `docs/coordinator-sync-2026-12-09`
 - **Merged:** #168 (`feat/perf-foundation`), #176 (live Windows hidden-desktop verification of #163; 3/3 passed), #177 (composer wrap overflow fix caught by E2E), #179 (deduplicate `chat_set_model` caught by E2E), #180 (`REQUIREMENTS.md`, 29-test Playwright E2E suite, Rust `ipc_contract` test, CI `agent-host tests`, `playwright e2e` on `ubuntu-24.04`, staged `agent-host` bundle guard), #181 (coordinator sync marking `O4b`, `O6b`, `O13d`, `O18`, `O20`, `N1`, `O9c`, `O10` done and closing `31fabd3c`).
-
-### 2026-12-06 — Successor of the fan-out (session 31fabd3c): O5b, R split and probes, guard and kit fixes
-- **Branch:** `docs/closing-2026-12-06`
-- Merged: #151 (Spinoff nodes), #152 O5b, #157 decision 0012, #158 R-build split, #159 guards read labels live, #160 R-probe results. Issue #57 rewritten in place.
-- claude-kit: #75, #76, #78. Graph: O5b, O13c, R-probe done; K10 edges moved off them; O13d and LEDGER-q added.
 
 _Older entries are in `git log -- <this file>`._

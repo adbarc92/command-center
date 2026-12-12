@@ -1,13 +1,15 @@
 ---
 type: handoff
-status: open
+status: closed
 session: n/a
 claimed_by:
 repo: adbarc92/command-center
 branch: main
 goal: "After the overnight run: the owner's waiting decisions, a daily-copy rebuild, then the graph-view trial"
-updated: 2026-12-06
+updated: 2026-12-11
 ---
+
+> **Superseded / closed (2026-12-11):** Superseded by later coordinator sessions (`31fabd3c`, `0b42397d`) and the 2026-12-11 reconciliation (`docs/STATUS.md`, `docs/work-graph.json`).
 
 # Handoff — After the overnight run: the owner's decisions, the daily copy, then the graph-view trial
 
