@@ -1,8 +1,8 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "313cde4",
-  "updated": "2026-12-11",
+  "built_from": "3fcc25d",
+  "updated": "2026-12-12",
   "constraints": [
     {
       "id": "K1",
@@ -366,6 +366,11 @@
           "on": "O11c",
           "hard": false,
           "why": "the pilot runs the graph view first (design A1, owner-approved); trial fixes follow, before later features that write the same files"
+        },
+        {
+          "on": "O24",
+          "hard": false,
+          "why": "one order for shared app files; O24 (Work-Day Start Summary) is unblocked and ready ahead of O2b"
         }
       ],
       "writes": [
@@ -457,6 +462,11 @@
           "on": "C7b",
           "hard": false,
           "why": "K10: moved from done N1"
+        },
+        {
+          "on": "O24",
+          "hard": false,
+          "why": "one order for shared app files"
         }
       ],
       "writes": [
@@ -772,7 +782,8 @@
       "deps": [],
       "done_when": "Questions B0-B5 of the project-mode design are marked answered by the owner",
       "open": [
-        "Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)"
+        "Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)",
+        "Partially answered 2026-12-11 (decision 0015, PR #195): simultaneous overnight broadcast (B0 direction), severity rule with provisional tagging for non-critical questions (B1), daily-share weekly usage budget default (B2 budget), and two-category Work-Day Start Summary viewer in Vantage + Remote Control PWA expansion (B4). Remaining open: B2 (subscription vs API key), B3 (per-node failure/retry/time limits), B5 (interruption counting), plus 5 spec questions in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md."
       ]
     },
     {
@@ -852,6 +863,16 @@
           "on": "C7b",
           "hard": false,
           "why": "K10: moved from done O6b"
+        },
+        {
+          "on": "O24",
+          "hard": false,
+          "why": "one order for shared app files; Work-Day Start Summary lands before full project-mode orchestrator"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "K10: moved from done O21/O17b; shares app files"
         }
       ],
       "writes": [
@@ -891,7 +912,7 @@
       "title": "Spinoff, Start now: spawn a session into a new tab (build)",
       "kind": "task",
       "source": "ROADMAP.md#O17",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O17-q",
@@ -945,7 +966,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "From a running session a separate session starts in a new tab with the context the spec names, and the current tab stays where it was",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test; owner smoke: spawn one session mid-conversation",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test; owner smoke: spawn one session mid-conversation. Done: merged in PR #196 (b4a2ff7); native provider-agnostic Spinoff registry (SpinoffDialog, Ctrl+Shift+O, /spinoff, background-tab Start now, 14-native-spinoff.spec.ts, SP-1..SP-3).",
       "undo": "wide",
       "size": "M"
     },
@@ -1017,7 +1038,7 @@
       "title": "Spinoff, Start later: queued sessions the owner starts later (build)",
       "kind": "task",
       "source": "ROADMAP.md#O21",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O19",
@@ -1061,7 +1082,7 @@
         "cockpit/ui/src-tauri/src/lib.rs"
       ],
       "done_when": "A handoff the owner triggers creates a queued session in a Queued work section of the sidebar, and starting it later opens a session with the brief as its context",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for queue and start",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff; a view test for queue and start. Done: merged in PR #196 (b4a2ff7); Start-later queue backed by docs/handoffs/spinoff-*.md, queue: overnight support, immediate chat-idle rescan, Dismiss (handoff_close), profile picker in HandoffDialog.",
       "undo": "wide",
       "size": "M",
       "open": [
@@ -2376,7 +2397,7 @@
       "title": "Spinoff: the owner answers the O17 spec's open questions",
       "kind": "decision",
       "source": "ROADMAP.md#O17",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O17a",
@@ -2387,7 +2408,7 @@
       "done_when": "The owner has answered the eight questions in the O17 spec (who spawns, what the child is told, tab focus, reports back, parent status, folder, limits, terminals), and the answers are recorded in decision 0010",
       "verify": "owner smoke: each of the eight questions has an answer quoted in docs/decisions/0010-spinoff-start-now-or-later.md",
       "open": [
-        "The eight questions in docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md, each with a recommendation"
+        "Answered in part 2026-12-11 (decision 0010, PR #195): provider-agnostic registry in Vantage (no MCP server), docs/handoffs/spinoff-*.md on disk, and fire-and-forget decoupling from the parent session. Remaining Start-now mechanics built ahead with cheap undo per decision 0011 item 4; parent-tracked child delegation remains a separate open question in decision 0010."
       ]
     },
     {
@@ -2543,6 +2564,124 @@
       "verify": "CI green including cargo test (workspace) and tauri build across all 3 OSes; owner smoke: inspect taskbar/tray/installer icon",
       "undo": "cheap",
       "size": "S"
+    },
+    {
+      "id": "O24",
+      "title": "Work-Day Start Summary viewer in Vantage",
+      "kind": "task",
+      "source": "ROADMAP.md#O24",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O17b",
+          "hard": true,
+          "why": "reuses SpinoffDialog and the Spinoff registry for decision-consolidated launch and provisional-decision reversal"
+        },
+        {
+          "on": "O21",
+          "hard": true,
+          "why": "lists and launches queued spinoff briefs from disk"
+        },
+        {
+          "on": "O19",
+          "hard": true,
+          "why": "reuses handoffs_scan across pinned repos"
+        },
+        {
+          "on": "C7b",
+          "hard": true,
+          "why": "reads cached in-memory plan-usage status when enabled without blocking render"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/",
+        "cockpit/ui/src-tauri/src/",
+        "cockpit/ui/e2e/"
+      ],
+      "done_when": "The Work-Day Start Summary viewer in Vantage renders the two-category ultra-brief digest (Category 1: Overnight Runs with highlighted provisional decisions and Accept / Spin off fix actions; Category 2: Cross-Project Workspace Status across pinned repos) plus decision-consolidated Spinoff cards with inline answers and Apply & Launch, reading local sources first without blocking on network or disabled C7b",
+      "verify": "CI green including \"cargo test (workspace)\", vitest, and Playwright E2E on fixture overnight runs and spinoff briefs, plus two-stage review; owner smoke: orient in < 2 minutes and launch a decision-consolidated spinoff",
+      "undo": "wide",
+      "size": "M",
+      "open": [
+        "Spec: docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md §3 (decision 0015)"
+      ]
+    },
+    {
+      "id": "G-R5",
+      "title": "Owner's go-ahead for Remote Control PWA v2 (R5) security boundary",
+      "kind": "gate",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "R-build",
+          "hard": true,
+          "why": "phone smoke of R1-R4 validates the existing remote baseline before expanding remote mutations"
+        }
+      ],
+      "done_when": "The owner approves the R5 security boundary in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md §4 (decision 0008): /api/ws-only bounded frames, non-rechecked Pause Overnight, and action-bound WebAuthn re-check for all remote mutations",
+      "open": [
+        "Approve full R5 (/api/ws-only summary + non-rechecked Pause Overnight + WebAuthn re-check on brief creation with origin: remote, queue: overnight, launch, and broadcast) or keep R5 read-only digest + Pause Overnight only? (decision 0008)"
+      ]
+    },
+    {
+      "id": "R5",
+      "title": "Remote Control PWA v2: Work-Day Start Summary, Spinoff queue, and Overnight control",
+      "kind": "task",
+      "source": "ROADMAP.md#R",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-R5",
+          "hard": true,
+          "why": "security-sensitive: adds remote mutations (brief creation, session launch, overnight broadcast) under decision 0008"
+        },
+        {
+          "on": "R-build",
+          "hard": true,
+          "why": "extends the phone-verified R1-R4 Remote Control PWA"
+        },
+        {
+          "on": "O17b",
+          "hard": true,
+          "why": "exposes the provider-agnostic Spinoff registry"
+        },
+        {
+          "on": "O21",
+          "hard": true,
+          "why": "exposes queued spinoff briefs and queue: overnight"
+        },
+        {
+          "on": "O24",
+          "hard": true,
+          "why": "serves the two-category Work-Day Start Summary"
+        },
+        {
+          "on": "O14b",
+          "hard": true,
+          "why": "R5 exposes Pause Overnight and Broadcast Overnight controls backed by the O14b orchestrator; also shares app files"
+        },
+        {
+          "on": "O2e",
+          "hard": false,
+          "why": "one order for shared app files"
+        },
+        {
+          "on": "O2c",
+          "hard": false,
+          "why": "one order for shared app files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/remote/",
+        "cockpit/ui/src-tauri/src/remote/",
+        "cockpit/ui/src-tauri/src/handoffs.rs",
+        "cockpit/ui/src-tauri/src/lib.rs"
+      ],
+      "done_when": "Over the existing authenticated /api/ws channel (bounded under 64 KiB per frame, no new HTTP routes), a paired phone views the two-category Work-Day Start Summary and Spinoff queue, can Pause Overnight with normal Passkey sign-in, and requires action-bound WebAuthn re-check for every remote mutation (creating origin: remote briefs with server-generated slugs, toggling queue: overnight, provisional actions, launching sessions, and broadcasting overnight); unauthorized, un-rechecked, or keyed-profile mutations are refused in tests",
+      "verify": "CI green including \"cargo test (workspace)\" (Rust refusal and re-check tests), vitest (remote bundle isolation & plain-text rendering), and two-stage review; owner smoke from a phone",
+      "undo": "wide",
+      "size": "M"
     }
   ]
 }

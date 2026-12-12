@@ -18,19 +18,25 @@ are frozen history). The front-matter above was read by the Projects board, whic
 
 <!-- repo-state:summary — rewritten by `repo-state wrap`; delete this line to keep a hand-written summary -->
 
-- **Updated:** 2026-12-11
-- **Branch:** `main` (`313cde4`)
-- **Focus:** Closed all remaining agent-ready work-graph nodes (`O15a` `#185`, `O2f` `#186`, `C7b` `#187`, `O8b` `#188`), closed `LEDGER-q` (`#190`), `O5b` carryovers (`#191`), `O15a` E2E + `REQUIREMENTS.md` drift (`#192`), cleaned resolved spec statuses (`#189`, trimming `owner-inbox` from 77 to 21 genuine items including `O23-q`), and reconciled `work-graph.json`, `ROADMAP.md`, and `STATUS.md` (54/82 done, 0 doing, 28 todo — zero agent-ready tasks left; all remaining items are owner-gated or external).
-- **Active handoff:** none (closed [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md)).
+- **Updated:** 2026-12-12
+- **Branch:** `main` (`3fcc25d`)
+- **Focus:** Merged Antigravity wrapper parity & 5-tab Settings trim (`#194`), Spinoff/Overnight/Work-Day Start Summary decisions & spec (`#195`, Decision 0010 amended + Decision 0015), and the native provider-agnostic Spinoff Registry (`#196`, `O17b` + `O21` with `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`, background-tab Start now, disk-backed Start later, `handoff_close`, and `14-native-spinoff.spec.ts`). Reconciled `work-graph.json`, `work-graph.md`, `ROADMAP.md`, and `STATUS.md` (57/85 done, 0 doing, 28 todo — 1 agent-ready task: `O24` Work-Day Start Summary viewer; added `O24`, `G-R5`, and `R5` Remote Control PWA v2).
+- **Active handoff:** none (two untracked local spinoff briefs remain in `docs/handoffs/` untouched).
 - **Open PRs:** none (once coordinator sync merges).
-- **Worktrees / cleanup:** primary checkout holds local WIP branch `feat/google-parity-and-settings-trim` (untouched); `vantage-wt/daily` remains at `b7c54cc` (owner's daily copy — ready for rebuild whenever the owner chooses); locked `vantage-wt/o9b` and 4 legacy `.claude/worktrees/` folders remain for housekeeping.
+- **Worktrees / cleanup:** `feat/google-parity-and-settings-trim`, `feat/native-spinoff-registry`, and `docs/spinoff-overnight-decisions-and-spec` are merged and deleted; `vantage-wt/daily` remains at `b7c54cc` (owner's daily copy — ready for rebuild once the owner quits it so they can test Antigravity parity + native Spinoff); locked `vantage-wt/o9b` and 4 legacy `.claude/worktrees/` folders remain for housekeeping.
 - **Next steps:**
-  - Architecture & performance audit across Vantage.
-  - Then owner smoke/decision gates (`O2b`, `R-build`, `O11-trial`, `O19-watch`, `O14-q`, `O17-q`, `O23-q`, `G-HB`, `G-history`).
+  - Rebuild `vantage-wt/daily` once the owner quits the running copy (`pwsh scripts/vantage-daily.ps1 build -Source .`) for manual testing via Antigravity.
+  - Build `O24` (Work-Day Start Summary viewer in Vantage — now ready in Wave 1) and resolve the 5 open questions in [`docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) (including `G-R5` and remaining `O14-q` items).
+  - Remaining owner smoke/decision gates (`O2b`, `R-build`, `O11-trial`, `O19-watch`, `O14-q`, `O23-q`, `G-HB`, `G-history`, `G-R5`).
   - All PR merges continue to follow the two-stage review gate (`0005`/`0011`): strong cross-provider reviewer + independent specialized reviewer.
 - **Open questions:** see `node tools/owner-inbox.mjs inbox`.
 
 ## Session log
+
+### 2026-12-12 — Antigravity parity (#194), Overnight/Summary decisions & spec (#195), Native Spinoff Registry (#196), and coordinator sync
+- **Branch:** `docs/coordinator-sync-2026-12-12`
+- **Merged:** #194 (`feat/google-parity-and-settings-trim` — Antigravity wrapper parity, 5-tab Settings trim with `PlanUsageSettings` under `Providers` and StatusBar deep-links), #195 (`docs/spinoff-overnight-decisions-and-spec` — amended Decision 0010, added Decision 0015 and `2026-12-11-overnight-broadcast-and-workday-summary-design.md`), #196 (`feat/native-spinoff-registry` — `O17b` + `O21` native provider-agnostic Spinoff Registry, `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`, background-tab Start now, `handoff_create`/`handoff_close`, immediate chat-idle rescan, and `14-native-spinoff.spec.ts`, 35/35 E2E green).
+- Reconciled `work-graph.json`, `work-graph.md`, `ROADMAP.md`, and `STATUS.md`: marked `O17-q`, `O17b`, and `O21` done, updated `O14-q`, and added `O24` (Work-Day Start Summary viewer — ready in Wave 1), `G-R5`, and `R5` (Remote Control PWA v2) — 57/85 done, 0 conflicts.
 
 ### 2026-12-11 — Remaining agent-ready work graph closed (#185–#192) and coordinator sync
 - **Branch:** `docs/coordinator-sync-2026-12-11`
@@ -41,9 +47,5 @@ are frozen history). The front-matter above was read by the Projects board, whic
 - **Branch:** `docs/handoff-finish-work-graph`
 - Merged: #175 (Remote Control `R1`–`R4` on owner go-ahead, `4389adb`), #182 (`O15-q` Decision 0014), #183 (Playwright E2E bridge `remote_*` handlers, 29/29 E2E + 2/2 `ipc_contract` green).
 - Amended decisions `0005` and `0011` with the owner's two-stage review merge gate; marked `R1`–`R4` done in `work-graph.json` (49/80 done, 0 conflicts); wrote handoff [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
-
-### 2026-12-09 — PR reconciliation, #175 security hardening, #163 live verification, and CI-wired E2E suite
-- **Branch:** `docs/coordinator-sync-2026-12-09`
-- **Merged:** #168 (`feat/perf-foundation`), #176 (live Windows hidden-desktop verification of #163; 3/3 passed), #177 (composer wrap overflow fix caught by E2E), #179 (deduplicate `chat_set_model` caught by E2E), #180 (`REQUIREMENTS.md`, 29-test Playwright E2E suite, Rust `ipc_contract` test, CI `agent-host tests`, `playwright e2e` on `ubuntu-24.04`, staged `agent-host` bundle guard), #181 (coordinator sync marking `O4b`, `O6b`, `O13d`, `O18`, `O20`, `N1`, `O9c`, `O10` done and closing `31fabd3c`).
 
 _Older entries are in `git log -- <this file>`._
