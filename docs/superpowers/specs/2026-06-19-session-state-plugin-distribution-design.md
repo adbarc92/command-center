@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-06-19
+---
+
 # Session-State Plugin Distribution — Design Spec
 
 > Status: design in adversarial-critique (Rounds 1–2 applied), pre-implementation. **Design only.**

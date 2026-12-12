@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-12-03
+---
+
 # Resume from handoffs: design
 
 **Status:** approved by the owner on 2026-12-03 and built the same day on `feat/resume-handoffs`. Not yet

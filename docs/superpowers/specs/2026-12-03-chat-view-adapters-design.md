@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-12-03
+---
+
 # Chat view through adapters — design
 
 **Date:** 2026-12-03 · **Status:** approved by the owner 2026-12-03 · **Roadmap:** O12 · **Decision record:**

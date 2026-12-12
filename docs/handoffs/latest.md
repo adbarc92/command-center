@@ -2,7 +2,6 @@
 type: handoff
 status: closed
 session: n/a
-claimed_by:
 repo: adbarc92/command-center
 branch: main
 goal: "After the overnight run: the owner's waiting decisions, a daily-copy rebuild, then the graph-view trial"

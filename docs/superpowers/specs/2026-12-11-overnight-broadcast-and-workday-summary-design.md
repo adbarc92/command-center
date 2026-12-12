@@ -1,3 +1,9 @@
+---
+type: spec
+status: draft
+updated: 2026-12-11
+---
+
 # Overnight Broadcast, Work-Day Start Summary, and Remote Control PWA v2 — Design
 
 **Date:** 2026-12-11 · **Status:** proposed (direction decided 2026-12-11 in [Decision 0015](../../decisions/0015-overnight-work-and-workday-start-summary.md) and [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)) · **Roadmap / Work Graph:** `O14b`, `O22`, plus follow-up coordinator graph additions `O24` (Work-Day Start Summary viewer), `G-R5` (security gate), and `R5` (Remote Control PWA v2).

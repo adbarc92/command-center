@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-12-06
+---
+
 # Steering a running agent: how a message sent mid-turn reaches it — design
 
 **Date:** 2026-12-06 · **Status:** built (O13c in PR #155, O13d in PR #170 and PR #171; "Send now" deferred)

@@ -1,3 +1,10 @@
+---
+type: spec
+status: superseded
+superseded_by: 2026-06-19-session-state-plugin-distribution-design.md
+updated: 2026-06-19
+---
+
 # Session-State Resume — Design Spec
 
 > Status: **design approved** (brainstorming complete, 3 adversarial critique rounds passed),

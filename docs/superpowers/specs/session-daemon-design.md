@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-12-06
+---
+
 # Session daemon: who owns the terminals, how the app reconnects, who may connect — design
 
 **Date:** 2026-12-06 · **Status:** built (approved 2026-12-06 in decision 0012, gate G-O4; O4b implemented in PR #156).

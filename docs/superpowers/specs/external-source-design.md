@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-12-06
+---
+
 # External sources: how a program outside Vantage supplies sessions and work items — design
 
 **Date:** 2026-12-06 · **Status:** built (O5b implemented in PR #152 behind the "Show external sources" setting

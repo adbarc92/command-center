@@ -1,3 +1,10 @@
+---
+type: spec
+status: superseded
+superseded_by: ../../decisions/0010-spinoff-start-now-or-later.md
+updated: 2026-12-11
+---
+
 # Spawn sessions into new tabs — design
 
 **Date:** 2026-12-06 · **Status:** superseded in part (2026-12-11, [decision 0010](../../decisions/0010-spinoff-start-now-or-later.md): Claude-SDK MCP `spawn_session` and parent `report_to_parent` are superseded by the provider-agnostic disk registry and fire-and-forget separation; see Decision 0010 for remaining Start-now defaults built ahead under decision 0011 item 4). · **Roadmap:** O17 (work-graph

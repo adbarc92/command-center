@@ -1,3 +1,9 @@
+---
+type: spec
+status: done
+updated: 2026-12-06
+---
+
 # Remote Control: seeing and answering sessions from away-from-desk — design
 
 **Date:** 2026-12-06 · **Status:** built (approved 2026-12-06 in decision 0012, gate G-R; probes in PR #160; R1–R4 merged in PR #175; awaiting owner phone smoke `R-build`).
