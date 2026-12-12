@@ -5,6 +5,7 @@
   import X from '@lucide/svelte/icons/x';
   import { agentDisplayName } from '../../model-catalog';
   import { remoteDesk } from '../../remote/state.svelte';
+  import { workbench } from '../../shell/workbench.svelte';
   import { runningTool, type ChatChannel } from '../chat.svelte';
   import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
   import Conversation from '../Conversation.svelte';
@@ -163,6 +164,13 @@
       {providerSource}
       model={activeModel}
       onselectmodel={(chosen) => store.setPendingModel(summary.id, chosen)}
+      onspinoff={(goal) =>
+        (workbench.spinoff = {
+          folder: summary.projectDir || undefined,
+          goal,
+          parentSession: summary.id,
+          profileId: profile?.id,
+        })}
     />
     {#if channel}
       <StatusLine usage={channel.usage} onmodel={() => composer?.openPanel('/model')} />

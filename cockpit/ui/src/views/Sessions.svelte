@@ -29,6 +29,7 @@
   import { listenForFileDrops } from '../lib/sessions/file-drop';
   import { byPointer } from '../lib/sessions/guard';
   import HandoffDialog from '../lib/sessions/HandoffDialog.svelte';
+  import SpinoffDialog from '../lib/sessions/SpinoffDialog.svelte';
   import History from '../lib/sessions/History.svelte';
   import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
@@ -112,6 +113,7 @@
       store?.stop();
       workbench.store = null;
       workbench.newSession = null;
+      workbench.spinoff = null;
       workbench.switcher = null;
       workbench.asking = false;
       workbench.cover = null;
@@ -450,6 +452,22 @@
         workbench.newSession = { profileSource: 'antigravity' };
       },
     },
+    spinoff: {
+      can: ready,
+      run: ({ pointer }) => {
+        const currentTab = store?.inFront ?? null;
+        const currentSession = sessionInFront();
+        const folder = currentTab ? store?.folderOfTab(currentTab) || undefined : undefined;
+        const profileId = currentSession ? store?.profileOf(currentSession.sessionId)?.id : undefined;
+        workbench.show('sessions', { pointer });
+        workbench.spinoff = {
+          folder,
+          goal: '',
+          parentSession: currentSession?.sessionId ?? null,
+          profileId,
+        };
+      },
+    },
     resume: { can: canResume, run: () => void store?.resume(sessionInFront()!.sessionId) },
     setAside: {
       can: canArchive,
@@ -602,16 +620,28 @@
   }
 
   /** Starts a session on a brief. A failure is shown with the brief. */
-  async function pickUp(h: Handoff) {
+  async function pickUp(h: Handoff, profileId?: string) {
     if (!store) return;
     editBrief(h, () => ({ busy: true, error: null }));
     try {
-      await store.pickUp(h.id);
+      await store.pickUp(h.id, profileId ? { profileId } : {});
       if (brief?.handoff.id === h.id) brief = null;
     } catch (err) {
       const message = `Could not pick it up: ${errorText(err)}`;
       if (brief?.handoff.id === h.id) editBrief(h, () => ({ busy: false, error: message }));
       else openBrief(h, message);
+    }
+  }
+
+  /** Marks a brief closed on disk and closes the dialog. */
+  async function dismissBrief(h: Handoff) {
+    if (!store) return;
+    editBrief(h, () => ({ busy: true, error: null }));
+    try {
+      await store.closeHandoff(h.id);
+      if (brief?.handoff.id === h.id) brief = null;
+    } catch (err) {
+      editBrief(h, () => ({ busy: false, error: `Could not dismiss the brief: ${errorText(err)}` }));
     }
   }
 
@@ -911,6 +941,17 @@
       />
     {/if}
 
+    {#if workbench.spinoff}
+      <SpinoffDialog
+        {store}
+        folder={workbench.spinoff.folder}
+        goal={workbench.spinoff.goal}
+        parentSession={workbench.spinoff.parentSession}
+        profileId={workbench.spinoff.profileId}
+        onclose={() => (workbench.spinoff = null)}
+      />
+    {/if}
+
     {#if brief}
       {@const open = brief}
       <HandoffDialog
@@ -919,7 +960,8 @@
         text={open.text}
         error={open.error}
         busy={open.busy}
-        onpickup={() => void pickUp(open.handoff)}
+        onpickup={(profileId) => void pickUp(open.handoff, profileId)}
+        ondismiss={() => void dismissBrief(open.handoff)}
         onclose={() => (brief = null)}
       />
     {/if}

@@ -257,4 +257,35 @@ describe('picking up a brief', () => {
     ]);
     expect(store.resumable[0]).toMatchObject({ status: 'active', claimedBy: 'id-1' });
   });
+
+  it('createSpinoff queues on disk with overnight tag and closeHandoff removes it', async () => {
+    const { store, api } = await start({ sessions: [summary()] });
+    const created = await store.createSpinoff({
+      folder: 'C:/work/alpha',
+      goal: 'Fix watcher reconnect',
+      body: 'Check backoff loop',
+      queue: 'overnight',
+    });
+    expect(created.file).toBe('docs/handoffs/spinoff-fix-watcher-reconnect.md');
+    expect(store.resumable).toHaveLength(1);
+    expect(store.resumable[0]).toMatchObject({ kind: 'spinoff', queue: 'overnight' });
+
+    await store.closeHandoff(created.id);
+    expect(api.callsTo('handoffClose')).toEqual([['C:/work/alpha', created.file]]);
+    expect(store.resumable).toEqual([]);
+  });
+
+  it('createSpinoff with startNow opens a background tab beside the active one without stealing focus', async () => {
+    const { store } = await start({ sessions: [summary({ id: 'parent' })] });
+    store.openSession('parent');
+    expect(store.inFront).toBe('s:parent');
+    await store.createSpinoff({
+      folder: 'C:/work/alpha',
+      goal: 'Separate audit task',
+      startNow: true,
+      profileId: 'claude',
+    });
+    expect(store.inFront).toBe('s:parent');
+    expect(store.tabs).toEqual(['s:parent', 's:id-1']);
+  });
 });

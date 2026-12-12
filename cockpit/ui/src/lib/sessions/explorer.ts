@@ -34,6 +34,10 @@ export interface ResumeRow {
   /** What the row says about that, or ''. */
   claim: string;
   pickLabel: string;
+  /** True when the brief is a spinoff (`kind: spinoff` or `spinoff-*.md`). */
+  isSpinoff: boolean;
+  /** Optional queue lane such as `'overnight'`. */
+  queue: string | null;
 }
 
 export interface ResumeSection {
@@ -76,6 +80,8 @@ export function resumeSection(handoffs: readonly Handoff[], { matches, collapsed
       claimant: state,
       claim: state ? claimWords(state) : '',
       pickLabel: active ? 'Pick up anyway' : 'Pick up',
+      isSpinoff: h.kind === 'spinoff' || /(?:^|\/)spinoff-/i.test(h.file),
+      queue: h.queue ?? null,
     };
   });
   if (rows.length === 0) return null;

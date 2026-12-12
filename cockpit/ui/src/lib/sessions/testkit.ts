@@ -369,6 +369,34 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       if (text === undefined) throw new Error(`no such brief: ${file}`);
       return text;
     },
+    async handoffCreate(req) {
+      api.calls.push({ name: 'handoffCreate', args: [req] });
+      const slug = (req.slug || req.goal).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'task';
+      const file = `docs/handoffs/spinoff-${slug}.md`;
+      const created: Handoff = {
+        id: `owner/repo|spinoff-${slug}.md`,
+        folder: req.folder,
+        file,
+        status: 'open',
+        goal: req.goal.trim(),
+        session: null,
+        claimedBy: null,
+        repo: 'owner/repo',
+        branch: 'main',
+        updated: '2026-12-11',
+        mtimeMs: now(),
+        kind: 'spinoff',
+        parentSession: req.parentSession ?? null,
+        queue: req.queue ?? null,
+      };
+      api.handoffs = [created, ...api.handoffs];
+      api.briefs[file] = `# Spinoff — ${created.goal}\n\n${req.body ?? ''}\n`;
+      return structuredClone(created);
+    },
+    async handoffClose(folder, file) {
+      api.calls.push({ name: 'handoffClose', args: [folder, file] });
+      api.handoffs = api.handoffs.filter((h) => !(h.folder === folder && h.file === file));
+    },
     async workGraphRead(folder) {
       api.calls.push({ name: 'workGraphRead', args: [folder] });
       const file = api.graphs[folder];

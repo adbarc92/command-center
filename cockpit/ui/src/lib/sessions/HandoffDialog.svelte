@@ -2,7 +2,8 @@
   // A handoff brief, read-only, with Pick up as its main action. What it says is untrusted: it is shown
   // as Markdown the way a transcript is, and its links are followed the same way: a file opens in the
   // editor, anything else outside the app. A click on one never navigates the app window.
-  import { claimWords, handoffAgeMs, handoffGoal } from './handoffs';
+  import { untrack } from 'svelte';
+  import { claimWords, handoffAgeMs, handoffGoal, supportsPromptPickup } from './handoffs';
   import { displayText, relativeTime } from './format';
   import { followLink } from './link-click';
   import MarkdownBlock from './MarkdownBlock.svelte';
@@ -18,11 +19,16 @@
     /** Why it could not be read or picked up. */
     error: string | null;
     busy: boolean;
-    onpickup: () => void;
+    onpickup: (profileId?: string) => void;
+    ondismiss?: () => void;
     onclose: () => void;
   }
-  let { store, handoff: h, text, error, busy, onpickup, onclose }: Props = $props();
+  let { store, handoff: h, text, error, busy, onpickup, ondismiss, onclose }: Props = $props();
 
+  let profileId = $state(untrack(() => store.config.defaultProfileId || store.profiles[0]?.id || ''));
+  const selectedProfile = $derived(store.profiles.find((p) => p.id === profileId) ?? store.profiles[0]);
+  const tells = $derived(selectedProfile ? supportsPromptPickup(selectedProfile) : store.pickUpTells);
+  const isSpinoff = $derived(h.kind === 'spinoff' || /(?:^|\/)spinoff-/i.test(h.file));
   const active = $derived(h.status === 'active');
   const claim = $derived(active ? claimWords(h.claimedBy ? store.claimantOf(h.claimedBy) : 'gone') : '');
   const now = (_el: Element, callback: () => void) => {
@@ -41,6 +47,8 @@
 
 <Modal title={displayText(handoffGoal(h))} wide {onclose}>
   <p class="meta" data-testid="handoff-meta">
+    {#if isSpinoff}<span class="ui-badge" data-testid="handoff-kind">Spinoff</span>{/if}
+    {#if h.queue === 'overnight'}<span class="ui-badge" data-testid="handoff-queue">Overnight</span>{/if}
     <span>{store.nameOfFolder(h.folder)}</span>
     {#if h.branch}<span class="mono">{displayText(h.branch)}</span>{/if}
     <span>{relativeTime(handoffAgeMs(h), store.now)}</span>
@@ -65,7 +73,17 @@
     {/if}
   </div>
   {#if notice}<p class="quiet note" role="status" data-testid="handoff-notice">{notice}</p>{/if}
-  {#if !store.pickUpTells}
+  {#if store.profiles.length > 1}
+    <div class="launch-row">
+      <label class="ui-label" for="handoff-profile">Launch with</label>
+      <select id="handoff-profile" class="ui-select" data-testid="handoff-profile" bind:value={profileId} disabled={busy}>
+        {#each store.profiles as p (p.id)}
+          <option value={p.id}>{displayText(p.label)}</option>
+        {/each}
+      </select>
+    </div>
+  {/if}
+  {#if !tells}
     <p class="quiet note" data-testid="handoff-untold">
       Your default profile doesn't accept a handoff prompt automatically, so Pick up opens it in this folder without
       telling it about this brief. You can point it at {displayText(h.file)} yourself.
@@ -73,8 +91,13 @@
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <div class="row end">
+    {#if ondismiss}
+      <button type="button" class="ui-btn ghost dismiss" data-testid="handoff-dismiss" disabled={busy} onclick={ondismiss}>
+        Dismiss
+      </button>
+    {/if}
     <button type="button" class="ui-btn ghost" onclick={onclose}>Close</button>
-    <button type="button" class="ui-btn primary" data-autofocus disabled={busy} onclick={onpickup}>
+    <button type="button" class="ui-btn primary" data-autofocus disabled={busy} onclick={() => onpickup(profileId || undefined)}>
       {active ? 'Pick up anyway' : 'Pick up'}
     </button>
   </div>
@@ -122,5 +145,17 @@
   }
   .end {
     justify-content: flex-end;
+  }
+  .dismiss {
+    margin-right: auto;
+  }
+  .launch-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+  .launch-row select {
+    max-width: 240px;
   }
 </style>

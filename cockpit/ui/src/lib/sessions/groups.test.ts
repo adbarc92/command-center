@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addTab,
+  addTabAfter,
   allTabs,
   closeTab,
   directionOf,
@@ -93,6 +94,14 @@ describe('the preview tab', () => {
     const l = openTab(one('a'), 'p', { preview: true });
     expect(splitWith(l, 'p', 2).preview).toBeNull();
     expect(closeTab(l, 'p').preview).toBeNull();
+  });
+
+  it('addTabAfter places a background tab right after the parent without stealing focus', () => {
+    const base = openTab(one('a', 'b', 'c'), 'a');
+    expect(show(addTabAfter(base, 'child', 'a'))).toBe('(a* child b c)');
+    expect(show(addTabAfter(two(), 'child', 'a'))).toBe('a* child b | (c*)');
+    expect(show(addTabAfter(two(), 'child', null))).toBe('a* b | (c* child)');
+    expect(show(addTabAfter(emptyLayout, 'child', null))).toBe('(child*)');
   });
 });
 

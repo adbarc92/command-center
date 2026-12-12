@@ -409,6 +409,40 @@ export class VantageHarness {
         const file = String(args.file ?? '');
         return ok(this.state.handoffBodies[file] ?? '# Handoff\n');
       }
+      case 'handoff_create': {
+        const req = (args.req ?? {}) as Record<string, unknown>;
+        const folder = norm(req.folder);
+        const goal = String(req.goal ?? '').trim();
+        const body = String(req.body ?? '');
+        const slugRaw = String(req.slug ?? goal);
+        const slug = slugRaw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'task';
+        const file = `docs/handoffs/spinoff-${slug}.md`;
+        const created = {
+          id: `${folder}|spinoff-${slug}.md`,
+          folder,
+          file,
+          status: 'open' as const,
+          goal,
+          session: null,
+          claimedBy: null,
+          repo: 'demo/vantage',
+          branch: 'main',
+          updated: '2026-12-11',
+          mtimeMs: Date.now(),
+          kind: 'spinoff',
+          parentSession: typeof req.parentSession === 'string' ? req.parentSession : null,
+          queue: req.queue === 'overnight' ? 'overnight' : null,
+        };
+        this.state.handoffs = [created, ...this.state.handoffs];
+        this.state.handoffBodies[file] = `# Spinoff — ${goal}\n\n${body || 'Spun off for separate attention.'}\n`;
+        return ok(structuredClone(created));
+      }
+      case 'handoff_close': {
+        const folder = norm(args.folder);
+        const file = String(args.file ?? '');
+        this.state.handoffs = this.state.handoffs.filter((h) => !(norm(h.folder) === folder && h.file === file));
+        return ok(null);
+      }
       case 'work_graph_read': {
         const folder = norm(args.folder);
         if (folder in this.state.workGraphs) {

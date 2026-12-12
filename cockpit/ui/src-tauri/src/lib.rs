@@ -202,6 +202,8 @@ pub fn run() {
             live::sessions_live,
             handoffs::handoffs_scan,
             handoffs::handoff_read,
+            handoffs::handoff_create,
+            handoffs::handoff_close,
             graph::work_graph_read,
             pty::pty_spawn,
             pty::pty_write,

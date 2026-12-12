@@ -76,6 +76,8 @@
               <span class="ui-truncate title" dir="auto">{displayText(row.goal)}</span>
               <span class="second">
                 <span class="ui-truncate place" dir="auto">{row.project}</span>
+                {#if row.isSpinoff}<span class="tag" data-testid="handoff-spinoff-tag">Spinoff</span>{/if}
+                {#if row.queue === 'overnight'}<span class="tag overnight" data-testid="handoff-overnight-tag">Overnight</span>{/if}
                 <span class="age">{row.age}</span>
               </span>
               {#if row.active}
@@ -193,6 +195,19 @@
   }
   .age {
     flex: none;
+  }
+  .tag {
+    flex: none;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs, 3px);
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--fg-muted);
+  }
+  .tag.overnight {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .claim {
     line-height: var(--lh-row-sm);

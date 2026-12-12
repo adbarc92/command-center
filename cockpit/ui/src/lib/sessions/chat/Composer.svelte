@@ -10,10 +10,12 @@
   import ModelPicker from './ModelPicker.svelte';
   import SlashPanel from './SlashPanel.svelte';
   import {
+    APP_COMMANDS,
     buildMenu,
     cacheCommands,
     cachedCommands,
     findCommand,
+    isAppCommand,
     NO_COMMANDS_TEXT,
     PANELS,
     type MenuItem,
@@ -37,6 +39,8 @@
     model?: string | null;
     /** Shows the inline model picker when provided. */
     onselectmodel?: (model: string) => void;
+    /** Opens Vantage's native Spinoff dialog when `/spinoff` (or `/spawn`) is run. */
+    onspinoff?: (initialGoal: string) => void;
     text?: string;
   }
   let {
@@ -49,6 +53,7 @@
     providerSource = null,
     model = null,
     onselectmodel,
+    onspinoff,
     text = $bindable(''),
   }: Props = $props();
 
@@ -75,7 +80,7 @@
     void typing;
     return cachedCommands(cwd);
   });
-  const items = $derived(typing ? buildMenu(commands, text) : []);
+  const items = $derived(typing ? buildMenu(commands, text, onspinoff ? APP_COMMANDS : []) : []);
   const menu = $derived(typing && (items.length > 0 || commands === null));
 
   async function load(from: ChatChannel, folder: string) {
@@ -110,6 +115,11 @@
 
   function choose(item: MenuItem) {
     if (item.kind === 'unavailable') return;
+    if (item.kind === 'app' && onspinoff) {
+      write('');
+      onspinoff('');
+      return;
+    }
     if (item.kind === 'send' && text !== item.name) return write(`${item.name} `);
     if (item.kind === 'panel') {
       write('');
@@ -141,6 +151,10 @@
     if (Object.hasOwn(PANELS, name)) {
       write('');
       openPanel(name);
+    } else if (onspinoff && isAppCommand(commands, name)) {
+      const rest = value.slice(name.length).trim();
+      write('');
+      onspinoff(rest);
     } else if (findCommand(commands, name)?.kind === 'unavailable') {
       note = `${name} is not in chat yet.`;
     } else {

@@ -66,6 +66,7 @@ import {
 import {
   addFirst,
   addTab,
+  addTabAfter,
   allTabs,
   closeTab,
   directionOf,
@@ -130,6 +131,8 @@ interface StartOptions {
   model?: string;
   /** Open the new session beside the active tab when a tab is already open. */
   side?: boolean;
+  /** Open the new session right after this tab without bringing it to front (background spinoff). */
+  afterTab?: string | null;
   /** Tells this start from others in the same folder with the same profile. */
   tag?: string;
   /** The arguments, instead of the profile's own for a new session. */
@@ -1923,7 +1926,8 @@ export class SessionsStore {
       this.#setChat(sessionId, { channel: null, cwd, profileId: profile.id, model, fresh: true, startedAtMs: now, statusSinceMs: now });
       this.#unhide(cwd);
       const tabKey = sessionTab(sessionId);
-      if (opts.side && this.tabs.length > 0) this.openToSide(tabKey);
+      if (opts.afterTab !== undefined) this.#arrange(addTabAfter(this.layout, tabKey, opts.afterTab));
+      else if (opts.side && this.tabs.length > 0) this.openToSide(tabKey);
       else this.#openStarted(tabKey, at);
       return sessionId;
     }
@@ -1931,14 +1935,21 @@ export class SessionsStore {
       throw new Error(`the folder is on ${displayHost(networkHost(cwd) ?? cwd)}, and connecting to it was not allowed.`);
     }
     const sessionId = profile.source ? this.#newId() : null;
-    const info = await this.#spawnNew(profile, cwd, sessionId, opts.args, at);
-    if (opts.side && this.tabs.length > 1) this.openToSide(this.#tabOf(info));
+    const info = await this.#spawnNew(profile, cwd, sessionId, opts.args, at, opts.afterTab);
+    if (opts.afterTab === undefined && opts.side && this.tabs.length > 1) this.openToSide(this.#tabOf(info));
     if (refused !== null) this.tabErrors = { ...this.tabErrors, [this.#tabOf(info)]: refused };
     return sessionId;
   }
 
   /** Starts a new session, or a plain terminal, in a terminal here and opens its tab. */
-  async #spawnNew(profile: LaunchProfile, cwd: string, sessionId: string | null, args: StartOptions['args'], at: Mark): Promise<PtyInfo> {
+  async #spawnNew(
+    profile: LaunchProfile,
+    cwd: string,
+    sessionId: string | null,
+    args: StartOptions['args'],
+    at: Mark,
+    afterTab?: string | null,
+  ): Promise<PtyInfo> {
     if (sessionId) this.#launching.add(sessionId);
     let info: PtyInfo;
     this.#markUses(at);
@@ -1961,7 +1972,8 @@ export class SessionsStore {
     this.#terminalFirst = new Set([...this.#terminalFirst, info.ptyId]);
     if (sessionId) this.#firstTurn = new Set([...this.#firstTurn, info.ptyId]);
     this.#unhide(cwd);
-    this.#openStarted(this.#tabOf(info), at);
+    if (afterTab !== undefined) this.#arrange(addTabAfter(this.layout, this.#tabOf(info), afterTab));
+    else this.#openStarted(this.#tabOf(info), at);
     return info;
   }
 
@@ -2144,6 +2156,8 @@ export class SessionsStore {
     if (!chat) return;
     if (event.type === 'status') {
       this.#setChat(sessionId, { ...chat, statusSinceMs: this.#clock.now() });
+      // Rescan handoffs/spinoffs when a turn settles so skill-created briefs show up right away.
+      if (event.status === 'idle') this.#lookForHandoffs(true);
       return;
     }
     if (event.sessionId === sessionId) return;
@@ -2267,19 +2281,20 @@ export class SessionsStore {
   readonly pickUpTells: boolean = $derived.by(() => !!this.#pickUpProfile && supportsPromptPickup(this.#pickUpProfile));
 
   /**
-   * Starts a successor on a brief: the default profile in the brief's folder, told (when supported)
-   * to read the brief and claim it. Only then is the brief counted as picked up. Rejects with what
-   * went wrong.
+   * Starts a successor on a brief: the chosen profile (or default) in the brief's folder, told
+   * (when supported) to read the brief and claim it. Only then is the brief counted as picked up.
+   * Rejects with what went wrong.
    */
-  async pickUp(id: string): Promise<void> {
+  async pickUp(id: string, opts: { profileId?: string; afterTab?: string | null } = {}): Promise<void> {
     const h = this.resumable.find((x) => x.id === id);
     if (!h) throw new Error('that brief is no longer there. Someone may have finished or closed it.');
-    const profile = this.#pickUpProfile;
+    const profile = (opts.profileId ? this.profile(opts.profileId) : undefined) ?? this.#pickUpProfile;
     if (!profile) throw new Error('there is no launch profile to start it with. Add one in Settings.');
     const sessionId = await this.#startOnce({
       cwd: h.folder,
       profileId: profile.id,
       tag: `handoff:${h.id}`,
+      afterTab: opts.afterTab,
       args: (p, vars) => pickUpArgs(p, vars, h.file),
     });
     const tells = supportsPromptPickup(profile);
@@ -2297,6 +2312,58 @@ export class SessionsStore {
         throw err;
       }
     }
+  }
+
+  /**
+   * Provider-agnostic Spinoff (O17b / O21): writes a brief to `<repo>/docs/handoffs/spinoff-<slug>.md`,
+   * adds it immediately to Vantage's registry, and optionally starts it right away in a background tab
+   * beside the current one without stealing focus.
+   */
+  async createSpinoff(opts: {
+    folder: string;
+    goal: string;
+    body?: string;
+    parentSession?: string | null;
+    queue?: 'overnight' | null;
+    startNow?: boolean;
+    profileId?: string;
+    afterTab?: string | null;
+  }): Promise<Handoff> {
+    if (!this.api.handoffCreate) throw new Error('Creating spinoffs is not supported in this build.');
+    const created = await this.api.handoffCreate({
+      folder: opts.folder,
+      goal: opts.goal,
+      body: opts.body,
+      parentSession: opts.parentSession ?? null,
+      queue: opts.queue ?? null,
+    });
+    this.handoffs = [created, ...this.handoffs.filter((h) => h.id !== created.id)];
+    if (opts.startNow) {
+      await this.pickUp(created.id, {
+        profileId: opts.profileId,
+        afterTab: opts.afterTab !== undefined ? opts.afterTab : this.selectedTab,
+      });
+    }
+    return created;
+  }
+
+  /** Marks a handoff or spinoff brief closed on disk and removes it from Ready to resume. */
+  async closeHandoff(id: string): Promise<void> {
+    const h = this.resumable.find((x) => x.id === id);
+    if (!h) return;
+    if (!this.api.handoffClose) throw new Error('Closing briefs is not supported in this build.');
+    await this.api.handoffClose(h.folder, h.file);
+    this.handoffs = this.handoffs.filter((x) => x.id !== id);
+    if (this.#pickedUp.has(id)) {
+      const next = new Map(this.#pickedUp);
+      next.delete(id);
+      this.#pickedUp = next;
+    }
+  }
+
+  /** Immediately rescans known folders for handoffs and spinoffs. */
+  refreshHandoffs(): void {
+    this.#lookForHandoffs(true);
   }
 
   /** A brief's text. */
