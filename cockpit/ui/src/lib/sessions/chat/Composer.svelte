@@ -347,18 +347,23 @@
     border: 1px solid var(--reply-border);
     border-radius: var(--reply-radius);
     background: var(--reply-bg);
+    box-shadow: var(--composer-shadow);
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: var(--sp-2);
+    gap: 6px;
     margin-left: auto;
     max-width: 100%;
   }
   .box:focus-within {
     border-color: var(--accent);
+    box-shadow: var(--composer-shadow), 0 0 0 3px var(--focus-ring);
   }
   textarea {
     flex: 1 1 180px;
@@ -388,9 +393,11 @@
   }
   .menu {
     margin-bottom: var(--sp-2);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    background: var(--surface-0);
+    padding: var(--sp-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pop);
+    background: var(--surface-2);
+    box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-pop);
     font-size: var(--fs-sm);
   }
   [role='listbox'] {
@@ -400,8 +407,10 @@
   .option {
     display: flex;
     gap: var(--sp-2);
-    padding: var(--sp-1) var(--sp-2);
+    padding: 5px var(--sp-2);
+    border-radius: var(--radius-sm);
     cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-out);
   }
   .option[aria-selected='true'] {
     background: var(--surface-3);

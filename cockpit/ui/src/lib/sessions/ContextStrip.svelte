@@ -260,7 +260,8 @@
   .title {
     flex: 0 1 auto;
     font-size: var(--fs-lg);
-    font-weight: 500;
+    font-weight: 600;
+    letter-spacing: -0.015em;
     color: var(--fg);
   }
   .crumb {

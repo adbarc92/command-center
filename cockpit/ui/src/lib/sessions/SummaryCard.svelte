@@ -51,7 +51,7 @@
     gap: 0.75em;
     min-width: 0;
     padding: var(--card-pad);
-    border: 1px solid var(--card-border);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--card-radius);
     overflow-wrap: anywhere;
   }
@@ -72,19 +72,22 @@
     opacity: 1;
   }
   .card.last {
+    border-color: var(--card-border);
     background: var(--card-bg);
-    box-shadow: var(--card-shadow);
+    box-shadow: inset 0 1px 0 var(--surface-sheen), var(--card-shadow);
     font-size: var(--fs-summary);
     line-height: var(--lh-summary);
   }
   .lead {
     font-weight: 600;
+    letter-spacing: -0.015em;
     text-wrap: balance;
   }
   .last .lead,
   .last .rest > :global(div > :is(h1, h2, h3):first-child) {
     font-size: var(--fs-summary-title);
     line-height: 1.35;
+    letter-spacing: -0.018em;
   }
   .working {
     display: flex;
@@ -99,11 +102,14 @@
     align-items: baseline;
     gap: 10px;
     padding: var(--ask-pad);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--ask-radius);
     background: var(--surface-3);
     font-weight: 500;
   }
   .ask[data-yours='true'] {
+    border-color: var(--border-subtle);
+    border-left: 2px solid var(--ask-border);
     background: var(--ask-bg);
     color: var(--ask-ink);
   }
