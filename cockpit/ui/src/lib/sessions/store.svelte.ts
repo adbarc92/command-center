@@ -50,7 +50,7 @@ import { badgeFor, type Badge } from './badges';
 import { ChatChannel } from './chat.svelte';
 import type { ChatEnvelope } from './chat-types';
 import type { FileLink } from './file-links';
-import { claimantState, isClaudeProgram, pickUpArgs, pickUpPrompt, type ClaimantState } from './handoffs';
+import { claimantState, initialPromptArgs, pickUpArgs, pickUpPrompt, supportsPromptPickup, type ClaimantState } from './handoffs';
 import {
   decodeBase64,
   displayHost,
@@ -2062,7 +2062,7 @@ export class SessionsStore {
     this.#dropChat(sessionId);
     this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };
     if (!fresh) throw new Error(reason);
-    const told = (p: LaunchProfile, vars: ArgVars) => [...substituteArgs(p.newArgs, vars), ...(isClaudeProgram(p.program) ? [text] : [])];
+    const told = (p: LaunchProfile, vars: ArgVars) => [...substituteArgs(p.newArgs, vars), ...initialPromptArgs(p, text)];
     await this.#spawnNew(profile, cwd, sessionId, told, at);
   }
 
@@ -2258,11 +2258,11 @@ export class SessionsStore {
     () => this.profile(this.config.defaultProfileId) ?? this.profiles[0],
   );
 
-  /** Whether picking up a brief tells the agent about it. Only Claude is told. */
-  readonly pickUpTells: boolean = $derived.by(() => !!this.#pickUpProfile && isClaudeProgram(this.#pickUpProfile.program));
+  /** Whether picking up a brief tells the agent about it (Claude Code and Antigravity). */
+  readonly pickUpTells: boolean = $derived.by(() => !!this.#pickUpProfile && supportsPromptPickup(this.#pickUpProfile));
 
   /**
-   * Starts a successor on a brief: the default profile in the brief's folder, told (when it is Claude)
+   * Starts a successor on a brief: the default profile in the brief's folder, told (when supported)
    * to read the brief and claim it. Only then is the brief counted as picked up. Rejects with what
    * went wrong.
    */
@@ -2277,8 +2277,9 @@ export class SessionsStore {
       tag: `handoff:${h.id}`,
       args: (p, vars) => pickUpArgs(p, vars, h.file),
     });
-    if (sessionId && this.#chatHosts.get(sessionId)?.fresh) await this.sendFromChat(sessionId, pickUpPrompt(h.file, sessionId));
-    if (sessionId && isClaudeProgram(profile.program)) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
+    const promptSessionId = profile.source === 'antigravity' ? null : sessionId;
+    if (sessionId && this.#chatHosts.get(sessionId)?.fresh) await this.sendFromChat(sessionId, pickUpPrompt(h.file, promptSessionId));
+    if (sessionId && supportsPromptPickup(profile)) this.#pickedUp = new Map([...this.#pickedUp, [h.id, sessionId]]);
   }
 
   /** A brief's text. */

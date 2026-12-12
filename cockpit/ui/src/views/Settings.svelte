@@ -1,9 +1,9 @@
 <script lang="ts">
-  // The Settings view: a plain form over the persisted app config.
+  // The Settings view: focused categories over the persisted app config.
   //
-  // Its sections read `appConfig.value` and change it only through `appConfig.update`, which saves
-  // shortly after each change, so there is no Save button.
-  import { onMount } from 'svelte';
+  // Sections read `appConfig.value` and change it only through `appConfig.update`, which saves
+  // automatically after each change (no Save button).
+  import { onMount, tick } from 'svelte';
   import { version } from '../../package.json';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from '../lib/config.svelte';
@@ -22,25 +22,19 @@
 
   const prefs = sharedPreferences(appConfig);
 
-  const SECTIONS = [
-    { id: 'set-profiles', label: 'Launch profiles' },
-    { id: 'set-open', label: 'Opening sessions' },
-    { id: 'set-appearance', label: 'Appearance' },
-    { id: 'set-notifications', label: 'Notifications' },
-    { id: 'set-editor', label: 'Opening files' },
-    { id: 'set-external', label: 'External sources' },
-    { id: 'set-hooks-health', label: 'Claude session hooks' },
-    { id: 'set-guard', label: 'Holding keys' },
-    { id: 'set-keys', label: 'Keyboard' },
-    { id: 'set-remote', label: 'Remote Control' },
+  type TabId = 'providers' | 'sessions' | 'appearance' | 'keyboard' | 'advanced';
+
+  const TABS: readonly { id: TabId; label: string }[] = [
+    { id: 'providers', label: 'Providers' },
+    { id: 'sessions', label: 'Sessions' },
+    { id: 'appearance', label: 'Appearance' },
+    { id: 'keyboard', label: 'Keyboard' },
+    { id: 'advanced', label: 'Advanced' },
   ];
-  let current = $state(SECTIONS[0].id);
+
+  let current = $state<TabId>('providers');
   let title: HTMLHeadingElement;
   let scroller: HTMLDivElement;
-  /** Where the section that was picked left the scrolling. It stays current until that moves. */
-  let pickedAt = -1;
-
-  const heading = (id: string) => scroller.querySelector<HTMLElement>(`#${id}`);
 
   onMount(() => {
     // Opened by a key, what had the keyboard is out of sight now: it starts here instead. Not at
@@ -52,12 +46,11 @@
     return () => clearTimeout(timer);
   });
 
-  function goTo(id: string): void {
-    const to = heading(id);
-    to?.closest('.group')?.scrollIntoView?.({ block: 'start' });
-    to?.focus({ preventScroll: true });
+  async function selectTab(id: TabId): Promise<void> {
     current = id;
-    pickedAt = scroller.scrollTop;
+    await tick();
+    if (scroller) scroller.scrollTop = 0;
+    scroller?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
   }
 
   /** Back to Sessions, except from where Escape means something else. */
@@ -67,15 +60,6 @@
     if (at.closest?.('[role="dialog"], [role="menu"], input:not([type="radio"], [type="checkbox"]), textarea, select')) return;
     event.preventDefault();
     workbench.show('sessions');
-  }
-
-  /** The section being read: the last one whose heading has come near the top. */
-  function onscroll(): void {
-    if (scroller.scrollTop === pickedAt) return;
-    pickedAt = -1;
-    const { top, height } = scroller.getBoundingClientRect();
-    const read = SECTIONS.filter((s) => (heading(s.id)?.getBoundingClientRect().top ?? Infinity) <= top + height / 6);
-    current = (read.at(-1) ?? SECTIONS[0]).id;
   }
 </script>
 
@@ -98,38 +82,42 @@
 
   <div class="body">
     <nav aria-label="Settings" data-testid="settings-nav">
-      {#each SECTIONS as s (s.id)}
+      {#each TABS as tab (tab.id)}
         <button
           type="button"
           class="ui-row"
-          class:selected={current === s.id}
-          aria-current={current === s.id ? 'true' : undefined}
+          class:selected={current === tab.id}
+          aria-current={current === tab.id ? 'true' : undefined}
           disabled={!appConfig.loaded}
-          onclick={() => goTo(s.id)}
+          onclick={() => void selectTab(tab.id)}
         >
-          {s.label}
+          {tab.label}
         </button>
       {/each}
       <p class="version ui-num" data-testid="settings-version">Version {version}</p>
     </nav>
 
-    <div class="scroll" bind:this={scroller} {onscroll}>
+    <div class="scroll" bind:this={scroller}>
       <div class="page">
         {#if !appConfig.loaded}
           <p class="ui-muted" role="status" data-testid="settings-loading">Reading your settings…</p>
-        {:else}
+        {:else if current === 'providers'}
           <div class="group"><ProfileSettings /></div>
+        {:else if current === 'sessions'}
           <div class="group">
             <OpenSettings {prefs} pickFolder={workbench.store ? (dir) => workbench.store!.api.pickFolder(dir) : undefined} />
           </div>
-          <div class="group"><AppearanceSettings {prefs} /></div>
-          <div class="group"><NotificationSettings {prefs} /></div>
           <div class="group"><EditorSettings /></div>
+          <div class="group"><NotificationSettings {prefs} /></div>
+          <div class="group"><GuardSettings {prefs} /></div>
+        {:else if current === 'appearance'}
+          <div class="group"><AppearanceSettings {prefs} /></div>
+        {:else if current === 'keyboard'}
+          <div class="group"><KeyboardSettings {prefs} /></div>
+        {:else if current === 'advanced'}
+          <div class="group"><RemoteSettings /></div>
           <div class="group"><ExternalSourceSettings {prefs} /></div>
           <div class="group"><HooksHealthSection /></div>
-          <div class="group"><GuardSettings {prefs} /></div>
-          <div class="group"><KeyboardSettings {prefs} /></div>
-          <div class="group"><RemoteSettings /></div>
         {/if}
       </div>
     </div>

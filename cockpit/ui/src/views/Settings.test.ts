@@ -24,6 +24,11 @@ async function type(el: HTMLElement, value: string) {
   await fireEvent.change(el);
 }
 
+/** Click a Settings category tab on the left nav. */
+async function openTab(getByTestId: (id: string) => HTMLElement, label: string) {
+  await fireEvent.click(within(getByTestId('settings-nav')).getByRole('button', { name: label }));
+}
+
 beforeEach(() => {
   localStorage.clear();
   appConfig.value = defaultConfig();
@@ -61,39 +66,44 @@ describe('Settings: loading and errors', () => {
     appConfig.readFailed = false;
   });
 
-  it('groups the form under sentence-case headings', () => {
+  it('groups settings into five focused tabs', async () => {
     const { getAllByRole, getByTestId } = render(Settings);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Providers']);
+
+    await openTab(getByTestId, 'Sessions');
     expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
-      'Launch profiles',
       'Opening sessions',
-      'Appearance',
-      'Notifications',
       'Opening files',
+      'Notifications',
+      'Holding keys',
+    ]);
+
+    await openTab(getByTestId, 'Appearance');
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Appearance']);
+
+    await openTab(getByTestId, 'Keyboard');
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Keyboard']);
+
+    await openTab(getByTestId, 'Advanced');
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Remote Control',
       'External sources',
       'Claude session hooks',
-      'Holding keys',
-      'Keyboard',
-      'Remote Control',
     ]);
     expect(getByTestId('settings-hooks-health')).toBeTruthy();
   });
 });
 
 describe('Settings: getting around', () => {
-  it('goes to a section from the list on the left, which marks it', async () => {
+  it('switches tabs from the list on the left and focuses the active heading', async () => {
     const { getByTestId, getByRole } = render(Settings);
     const nav = within(getByTestId('settings-nav'));
     expect(nav.getAllByRole('button').map((b) => b.textContent!.trim())).toEqual([
-      'Launch profiles',
-      'Opening sessions',
+      'Providers',
+      'Sessions',
       'Appearance',
-      'Notifications',
-      'Opening files',
-      'External sources',
-      'Claude session hooks',
-      'Holding keys',
       'Keyboard',
-      'Remote Control',
+      'Advanced',
     ]);
     await fireEvent.click(nav.getByText('Keyboard'));
     expect(nav.getByText('Keyboard').getAttribute('aria-current')).toBe('true');
@@ -133,18 +143,54 @@ describe('Settings: getting around', () => {
 });
 
 describe('Settings: launch profiles', () => {
-  it('lists the profiles, marks the default, and explains the placeholders', () => {
+  it('lists the providers, marks the default, and keeps placeholder help in Advanced', async () => {
     const { getAllByTestId, getByTestId } = render(Settings);
     const rows = getAllByTestId('profile');
     expect(rows.map((r) => r.getAttribute('data-profile-id'))).toEqual(['claude', 'shell']);
     expect(within(rows[0]).getByTestId('profile-default-badge')).not.toBeNull();
     expect(within(rows[1]).queryByTestId('profile-default-badge')).toBeNull();
     expect(rows[0].textContent).toContain('claude');
-    expect(rows[1].textContent).toContain('default shell');
+    expect(rows[1].textContent).toContain('Default shell');
 
-    const section = getByTestId('profiles').closest('section')!;
-    expect(section.textContent).toContain('{sessionId}');
-    expect(section.textContent).toContain('{cwd}');
+    await fireEvent.click(within(rows[0]).getByTestId('profile-edit'));
+    const advanced = within(rows[0]).getByTestId('profile-advanced');
+    expect(advanced.textContent).toContain('{sessionId}');
+    expect(advanced.textContent).toContain('{cwd}');
+  });
+
+  it('adds Antigravity (Google) with Google sign-in info and scoped model selector', async () => {
+    const { getByTestId, getAllByTestId } = render(Settings);
+    await fireEvent.click(getByTestId('profile-add-antigravity'));
+
+    const added = appConfig.value.profiles.find((p) => p.source === 'antigravity')!;
+    expect(added).toMatchObject({ id: 'antigravity', program: 'agy', source: 'antigravity' });
+
+    const row = within(getAllByTestId('profile').find((r) => r.dataset.profileId === 'antigravity')!);
+    await fireEvent.click(row.getByTestId('profile-edit'));
+    expect(row.getByTestId('antigravity-connection-note').textContent).toContain('agy acp --login');
+    expect(row.queryByTestId('profile-provider')).toBeNull();
+
+    const modelSelect = row.getByTestId('profile-model') as HTMLSelectElement;
+    expect(modelSelect.value).toBe('gemini-4-neon-high');
+    await fireEvent.change(modelSelect, { target: { value: 'gemini-4-carbon-high' } });
+    expect(appConfig.value.profiles.find((p) => p.id === 'antigravity')!.newArgs).toEqual([
+      '--model',
+      'gemini-4-carbon-high',
+    ]);
+  });
+
+  it('offers one-click quick-add buttons for local models (Ollama and LM Studio)', async () => {
+    const { getByTestId } = render(Settings);
+    await fireEvent.click(getByTestId('profile-add-ollama'));
+    expect(appConfig.value.profiles.find((p) => p.id === 'ollama')).toMatchObject({
+      provider: 'ollama',
+      env: expect.objectContaining({ ANTHROPIC_BASE_URL: 'http://localhost:11434' }),
+    });
+    await fireEvent.click(getByTestId('profile-add-lmstudio'));
+    expect(appConfig.value.profiles.find((p) => p.id === 'lmstudio')).toMatchObject({
+      provider: 'lmstudio',
+      env: expect.objectContaining({ ANTHROPIC_BASE_URL: 'http://localhost:1234' }),
+    });
   });
 
   it('adds a profile, splitting each argument line shell-style', async () => {
@@ -389,6 +435,7 @@ describe('Settings: appearance and holding keys', () => {
 
   it('follows the system unless told otherwise, and keeps the choice', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Appearance');
     const group = getByTestId('theme');
     expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['system', 'dark', 'light']);
     expect(choice(group, 'system').checked).toBe(true);
@@ -400,6 +447,7 @@ describe('Settings: appearance and holding keys', () => {
 
   it('has the colours, each with a sample of its own, and keeps the choice', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Appearance');
     const group = getByTestId('palette');
     expect(group.tagName).toBe('FIELDSET');
     const radios = within(group).getAllByRole('radio') as HTMLInputElement[];
@@ -418,6 +466,7 @@ describe('Settings: appearance and holding keys', () => {
 
   it('is comfortable unless told otherwise, and keeps the choice', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Appearance');
     const group = getByTestId('density');
     expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['comfortable', 'compact']);
     expect(choice(group, 'comfortable').checked).toBe(true);
@@ -429,6 +478,7 @@ describe('Settings: appearance and holding keys', () => {
 
   it('says what each way of holding keys does, and keeps the choice', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Sessions');
     const group = getByTestId('guard-mode');
     expect(group.tagName).toBe('FIELDSET');
     expect(choice(group, 'approval').checked).toBe(true);
@@ -442,8 +492,9 @@ describe('Settings: appearance and holding keys', () => {
     expect(appConfig.value.ui.workbench).toMatchObject({ guard: 'never' });
   });
 
-  it('shows Claude sessions as chats in auto mode unless told otherwise, and keeps the choices', async () => {
+  it('shows agent sessions as chats in auto mode unless told otherwise, and keeps the choices', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Sessions');
     const group = getByTestId('show-as');
     expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['chat', 'terminal']);
     expect(choice(group, 'chat').checked).toBe(true);
@@ -465,6 +516,7 @@ describe('Settings: appearance and holding keys', () => {
     workbench.store = { api: { pickFolder } } as never;
     try {
       const { getByTestId } = render(Settings);
+      await openTab(getByTestId, 'Sessions');
       const field = getByTestId('default-folder') as HTMLInputElement;
       expect(field.value).toBe('');
       await type(field, '  E:/Projects ');
@@ -485,8 +537,9 @@ describe('Settings: appearance and holding keys', () => {
 describe('Settings: notifications', () => {
   const box = (testid: string) => document.querySelector<HTMLInputElement>(`[data-testid="${testid}"]`)!;
 
-  it('are on, and only for when Vantage is in the background, until chosen otherwise', () => {
-    render(Settings);
+  it('are on, and only for when Vantage is in the background, until chosen otherwise', async () => {
+    const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Sessions');
     expect([box('notifications-on').checked, box('notifications-background').checked]).toEqual([true, true]);
     for (const id of ['notifications-on', 'notifications-background']) {
       expect(document.getElementById(box(id).getAttribute('aria-describedby')!)!.textContent).not.toBe('');
@@ -494,7 +547,8 @@ describe('Settings: notifications', () => {
   });
 
   it('keep what is chosen, and offer the second only while they are on', async () => {
-    render(Settings);
+    const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Sessions');
     await fireEvent.click(box('notifications-background'));
     expect(appConfig.value.ui.workbench).toMatchObject({ notifyOnlyInBackground: false });
     await fireEvent.click(box('notifications-on'));
@@ -511,6 +565,7 @@ describe('Settings: opening files', () => {
 
   it('offers the editors, with VS Code until one is chosen, and keeps the choice in config.editor', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Sessions');
     const group = getByTestId('editor-choice');
     expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['vscode', 'cursor', 'notepadpp', 'notepad', 'folder']);
     expect(within(group).getByText('Open files with')).toBeTruthy();
@@ -526,6 +581,7 @@ describe('Settings: opening files', () => {
   it('keeps a program of your own from the config file, and shows it', async () => {
     appConfig.value = { ...defaultConfig(), editor: { preset: 'custom', program: 'C:/Tools/zed.exe', args: ['{path}'] } };
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Sessions');
     const group = getByTestId('editor-choice');
     expect(choice(group, 'custom').checked).toBe(true);
     expect(group.textContent).toContain('Your own: C:/Tools/zed.exe');
@@ -540,8 +596,9 @@ describe('Settings: keyboard', () => {
     appConfig.value = { ...appConfig.value, ui: { workbench: { keys } } };
   };
 
-  it('lists every key the app takes, once', () => {
-    const { getAllByTestId } = render(Settings);
+  it('lists every key the app takes, once', async () => {
+    const { getAllByTestId, getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     const listed = getAllByTestId('key-row').map((r) => r.dataset.command!);
     expect(listed.sort()).toEqual(COMMANDS.map((c) => c.id).sort());
     for (const { id, label } of COMMANDS) {
@@ -558,7 +615,8 @@ describe('Settings: keyboard', () => {
   });
 
   it('gives a key to the terminal and takes it back', async () => {
-    render(Settings);
+    const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     const box = () => within(keyRow('switcher')).getByRole('checkbox', { name: /^Send to terminal instead: Ctrl\+K/ }) as HTMLInputElement;
     expect(box().checked).toBe(false);
     await fireEvent.click(box());
@@ -568,8 +626,9 @@ describe('Settings: keyboard', () => {
     expect(appConfig.value.ui.workbench).toMatchObject({ keys: { switcher: { terminal: false } } });
   });
 
-  it('has no switch for the one key that leads out of a terminal', () => {
-    render(Settings);
+  it('has no switch for the one key that leads out of a terminal', async () => {
+    const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     expect(within(keyRow('leave')).queryByRole('checkbox')).toBeNull();
     expect(keyRow('leave').textContent).toContain('Always the app');
   });
@@ -577,6 +636,7 @@ describe('Settings: keyboard', () => {
   it('says when two commands share a key, on the rows too, and puts the usual key back', async () => {
     bind({ next: { chord: 'Ctrl+Shift+P', terminal: true } });
     const { getByTestId, queryByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     expect(getByTestId('key-clash').textContent).toMatch(/Ctrl\+Shift\+P is the key for “Run a command” and “Next session/);
     expect(keyRow('next').hasAttribute('data-clash') && keyRow('commands').hasAttribute('data-clash')).toBe(true);
     expect(keyRow('split').hasAttribute('data-clash')).toBe(false);
@@ -588,15 +648,17 @@ describe('Settings: keyboard', () => {
     expect((within(keyRow('next')).getByRole('checkbox') as HTMLInputElement).checked).toBe(true); // that stays
   });
 
-  it('says when a key is not the app’s to take', () => {
+  it('says when a key is not the app’s to take', async () => {
     bind({ next: { chord: 'Ctrl+C' } });
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     expect(getByTestId('key-clash').textContent).toContain('Ctrl+C belongs to the terminal or the system');
   });
 
   it('takes a key back from a command that usually has none', async () => {
     bind({ recent: { chord: 'Ctrl+Shift+O' } });
-    const { queryByTestId } = render(Settings);
+    const { getByTestId, queryByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     const back = within(keyRow('recent')).getByTestId('key-default');
     expect(back.textContent!.trim()).toBe('Use no key again');
     expect(back.getAttribute('aria-label')).toBe('Use no key again: Recent sessions');
@@ -605,14 +667,16 @@ describe('Settings: keyboard', () => {
     expect(queryByTestId('key-default')).toBeNull();
   });
 
-  it('says what Shift+Enter sends a terminal', () => {
+  it('says what Shift+Enter sends a terminal', async () => {
     const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     expect(getByTestId('settings-keyboard').textContent!.replace(/\s+/g, ' ')).toContain('Shift+Enter sends a backslash and a line end');
   });
 
-  it('shows a command without a key as that', () => {
+  it('shows a command without a key as that', async () => {
     bind({ details: { chord: '' } });
-    render(Settings);
+    const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Keyboard');
     expect(keyRow('details').textContent).toContain('None');
     expect(within(keyRow('details')).queryByRole('checkbox')).toBeNull();
   });

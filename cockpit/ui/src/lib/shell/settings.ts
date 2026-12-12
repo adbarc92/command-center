@@ -4,9 +4,11 @@
 import { badgeFor, badgeText, savedBadge, type Badge, type BadgeShape } from '../sessions/badges';
 import type { AppConfig, LaunchProfile } from '../sessions/types';
 import {
+  antigravityModelArgs,
   codexLocalArgs,
   fieldsOf,
   formatVars,
+  isAntigravityProfile,
   mayHoldKeys,
   parseVars,
   PRESET_VARS,
@@ -186,6 +188,7 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
   if (Object.keys(env).length > 0) profile.env = env;
   else delete profile.env;
   if (preset.id === 'codex-local') profile.newArgs = codexLocalArgs(profile.newArgs, fields);
+  else if (isAntigravityProfile(profile)) profile.newArgs = antigravityModelArgs(profile.newArgs, draft.model);
   if (preset.id === 'login') delete profile.provider;
   else profile.provider = preset.id;
   const before = draftOf(profile);

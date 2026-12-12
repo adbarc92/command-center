@@ -48,11 +48,20 @@ export const ANTIGRAVITY_MODELS: readonly ModelOption[] = [
   { value: 'gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low)', description: 'Lowest latency Neon' },
   { value: 'gemini-4-carbon-high', displayName: 'Gemini 4 Carbon (High)', description: 'High-throughput coding' },
   { value: 'gemini-4-carbon-medium', displayName: 'Gemini 4 Carbon (Medium)', description: 'Fast everyday coding' },
+  { value: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', description: 'Fastest Carbon coding' },
   { value: 'gemini-4-hydrogen-xhigh', displayName: 'Gemini 4 Hydrogen (XHigh)', description: 'Deep Hydrogen reasoning' },
   { value: 'gemini-4-hydrogen-high', displayName: 'Gemini 4 Hydrogen (High)', description: 'Standard Hydrogen' },
-  { value: 'gemini-pro-orchestrator-neon', displayName: 'Gemini Pro Orchestrator (Neon)', description: 'Multi-step orchestration' },
+  { value: 'gemini-4-hydrogen-medium', displayName: 'Gemini 4 Hydrogen (Medium)', description: 'Balanced Hydrogen' },
+  { value: 'gemini-4-hydrogen-low', displayName: 'Gemini 4 Hydrogen (Low)', description: 'Fast Hydrogen' },
+  { value: 'gemini-pro-orchestrator-neon', displayName: 'Orchestrator (Neon)', description: 'Multi-step orchestration' },
+  { value: 'gemini-pro-orchestrator', displayName: 'Orchestrator (Carbon)', description: 'Multi-step orchestration' },
+  { value: 'gemini-pro-orchestrator-argon', displayName: 'Orchestrator (Argon)', description: 'Multi-step orchestration' },
   { value: 'claude-opus-5-5-high', displayName: 'Claude Opus 5.5 (High)', description: 'Claude Opus via Antigravity' },
+  { value: 'claude-opus-5-5-medium', displayName: 'Claude Opus 5.5 (Medium)', description: 'Claude Opus via Antigravity' },
+  { value: 'claude-opus-5-5-low', displayName: 'Claude Opus 5.5 (Low)', description: 'Claude Opus via Antigravity' },
   { value: 'claude-sonnet-5-5-high', displayName: 'Claude Sonnet 5.5 (High)', description: 'Claude Sonnet via Antigravity' },
+  { value: 'claude-sonnet-5-5-medium', displayName: 'Claude Sonnet 5.5 (Medium)', description: 'Claude Sonnet via Antigravity' },
+  { value: 'claude-sonnet-5-5-low', displayName: 'Claude Sonnet 5.5 (Low)', description: 'Claude Sonnet via Antigravity' },
 ];
 
 export const PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
@@ -99,6 +108,72 @@ export function antigravityProfileTemplate(model = 'gemini-4-neon-high'): Launch
     resumeArgs: ['--conversation', '{sessionId}'],
     source: 'antigravity',
     badge: { text: 'AG', shape: 'filled' },
+  };
+}
+
+/** Built-in launch profile template for Codex CLI. */
+export function codexProfileTemplate(): LaunchProfile {
+  return {
+    id: 'codex',
+    label: 'Codex',
+    program: 'codex',
+    newArgs: [],
+    resumeArgs: null,
+    source: null,
+    badge: { text: 'CX', shape: 'outline' },
+  };
+}
+
+/** Built-in launch profile template for Gemini CLI. */
+export function geminiCliProfileTemplate(): LaunchProfile {
+  return {
+    id: 'gemini-cli',
+    label: 'Gemini CLI',
+    program: 'gemini',
+    newArgs: [],
+    resumeArgs: null,
+    source: null,
+    badge: { text: 'GM', shape: 'outline' },
+  };
+}
+
+/** Built-in launch profile template for local Ollama via Claude Code. */
+export function ollamaProfileTemplate(model = ''): LaunchProfile {
+  return {
+    id: 'ollama',
+    label: 'Ollama (Local)',
+    program: 'claude',
+    newArgs: ['--session-id', '{sessionId}'],
+    resumeArgs: ['--resume', '{sessionId}'],
+    source: 'claude-code',
+    provider: 'ollama',
+    env: {
+      ANTHROPIC_BASE_URL: 'http://localhost:11434',
+      ANTHROPIC_AUTH_TOKEN: 'ollama',
+      ANTHROPIC_API_KEY: '',
+      ...(model.trim() ? { ANTHROPIC_MODEL: model.trim() } : {}),
+    },
+    badge: { text: 'OL', shape: 'rounded' },
+  };
+}
+
+/** Built-in launch profile template for local LM Studio via Claude Code. */
+export function lmStudioProfileTemplate(model = ''): LaunchProfile {
+  return {
+    id: 'lmstudio',
+    label: 'LM Studio (Local)',
+    program: 'claude',
+    newArgs: ['--session-id', '{sessionId}'],
+    resumeArgs: ['--resume', '{sessionId}'],
+    source: 'claude-code',
+    provider: 'lmstudio',
+    env: {
+      ANTHROPIC_BASE_URL: 'http://localhost:1234',
+      ANTHROPIC_AUTH_TOKEN: 'lmstudio',
+      CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+      ...(model.trim() ? { ANTHROPIC_MODEL: model.trim() } : {}),
+    },
+    badge: { text: 'LM', shape: 'rounded' },
   };
 }
 

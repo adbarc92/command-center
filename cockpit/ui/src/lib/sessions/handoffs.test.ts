@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { HANDOFFS_KEY, handoffKey, resumeKeys, resumeSection } from './explorer';
-import { claimantState, handoffAgeMs, isClaudeProgram, pickUpArgs, pickUpPrompt, type ClaimantState } from './handoffs';
+import {
+  claimantState,
+  handoffAgeMs,
+  initialPromptArgs,
+  isAntigravityProgram,
+  isClaudeProgram,
+  pickUpArgs,
+  pickUpPrompt,
+  supportsPromptPickup,
+  type ClaimantState,
+} from './handoffs';
 import { handoff, T0 } from './testkit';
 import type { LaunchProfile } from './types';
 
@@ -24,6 +34,36 @@ describe('isClaudeProgram', () => {
     for (const p of ['', 'pwsh', 'claude-code-router', 'agy', '/opt/claude/bin/other']) {
       expect(isClaudeProgram(p), p).toBe(false);
     }
+  });
+});
+
+describe('isAntigravityProgram & supportsPromptPickup', () => {
+  it('recognises agy with or without folder or extension', () => {
+    for (const p of ['agy', 'AGY', 'agy.exe', 'C:\\WinGet\\Links\\agy.exe', '/usr/local/bin/agy']) {
+      expect(isAntigravityProgram(p), p).toBe(true);
+    }
+    for (const p of ['', 'claude', 'pwsh', 'agy-helper']) {
+      expect(isAntigravityProgram(p), p).toBe(false);
+    }
+  });
+
+  it('delivers initial prompts to Antigravity via --prompt-interactive', () => {
+    const agy: LaunchProfile = {
+      id: 'antigravity',
+      label: 'Antigravity (Neon)',
+      program: 'agy',
+      newArgs: ['--model', 'gemini-4-neon-high'],
+      resumeArgs: ['--conversation', '{sessionId}'],
+      source: 'antigravity',
+    };
+    expect(supportsPromptPickup(agy)).toBe(true);
+    expect(initialPromptArgs(agy, 'hello')).toEqual(['--prompt-interactive', 'hello']);
+    expect(pickUpArgs(agy, { sessionId: 'new-1', cwd: 'C:/work/alpha' }, 'docs/handoffs/a.md')).toEqual([
+      '--model',
+      'gemini-4-neon-high',
+      '--prompt-interactive',
+      pickUpPrompt('docs/handoffs/a.md', null),
+    ]);
   });
 });
 

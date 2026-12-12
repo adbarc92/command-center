@@ -16,6 +16,30 @@ export function isClaudeProgram(program: string): boolean {
   return /^claude(\.(exe|cmd|bat|ps1))?$/i.test(name);
 }
 
+/** True when a profile's program is Antigravity (`agy`), with or without a folder or extension. */
+export function isAntigravityProgram(program: string): boolean {
+  const name = program.split(/[\\/]/).pop() ?? '';
+  return /^agy(\.(exe|cmd|bat|ps1))?$/i.test(name);
+}
+
+/** True when a profile can be given an initial prompt when picking up a brief or falling back to terminal. */
+export function supportsPromptPickup(profile: Pick<LaunchProfile, 'program' | 'source'>): boolean {
+  return (
+    isClaudeProgram(profile.program) ||
+    profile.source === 'antigravity' ||
+    isAntigravityProgram(profile.program)
+  );
+}
+
+/** Trailing arguments that deliver an initial interactive prompt to `profile`, or empty when unsupported. */
+export function initialPromptArgs(profile: Pick<LaunchProfile, 'program' | 'source'>, prompt: string): string[] {
+  if (isClaudeProgram(profile.program)) return [prompt];
+  if (profile.source === 'antigravity' || isAntigravityProgram(profile.program)) {
+    return ['--prompt-interactive', prompt];
+  }
+  return [];
+}
+
 /** What the successor is told. `sessionId` is null when the app cannot know the agent's id. */
 export function pickUpPrompt(file: string, sessionId: string | null): string {
   const id = sessionId ?? '<your session id>';
@@ -23,15 +47,15 @@ export function pickUpPrompt(file: string, sessionId: string | null): string {
 }
 
 /**
- * The arguments that start a successor with `profile`: its own for a new session, then, for Claude,
- * the prompt as one more argument. The prompt names the app's id for the session only when the
- * profile hands that id to the agent.
+ * The arguments that start a successor with `profile`: its own for a new session, then, for Claude
+ * Code or Antigravity, the prompt arguments. The prompt names the app's id for the session only
+ * when the profile hands that id to the agent.
  */
 export function pickUpArgs(profile: LaunchProfile, vars: ArgVars, file: string): string[] {
   const args = substituteArgs(profile.newArgs, vars);
-  if (!isClaudeProgram(profile.program)) return args;
+  if (!supportsPromptPickup(profile)) return args;
   const known = profile.newArgs.some((a) => a.includes('{sessionId}'));
-  return [...args, pickUpPrompt(file, known && vars.sessionId ? vars.sessionId : null)];
+  return [...args, ...initialPromptArgs(profile, pickUpPrompt(file, known && vars.sessionId ? vars.sessionId : null))];
 }
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;

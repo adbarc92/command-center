@@ -80,11 +80,34 @@ describe('reading a brief', () => {
     expect(within(await screen.findByRole('dialog')).queryByTestId('handoff-untold')).toBeNull();
   });
 
-  it('warns that a profile that is not Claude Code is not told about the brief', async () => {
+  it('warns that a profile that does not support automatic prompts is not told about the brief', async () => {
     await mountView({ ...world(), handoffs: [handoff()], briefs: { 'docs/handoffs/a.md': BRIEF }, config: { defaultProfileId: 'shell' } });
     await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByTestId('handoff-untold').textContent).toMatch(/isn't Claude Code/);
+    expect(within(dialog).getByTestId('handoff-untold').textContent).toMatch(/doesn't accept a handoff prompt automatically/);
+  });
+
+  it('has no warning when the default profile is Antigravity', async () => {
+    await mountView({
+      ...world(),
+      handoffs: [handoff()],
+      briefs: { 'docs/handoffs/a.md': BRIEF },
+      config: {
+        defaultProfileId: 'antigravity',
+        profiles: [
+          {
+            id: 'antigravity',
+            label: 'Antigravity (Neon)',
+            program: 'agy',
+            newArgs: ['--model', 'gemini-4-neon-high'],
+            resumeArgs: ['--conversation', '{sessionId}'],
+            source: 'antigravity',
+          },
+        ],
+      },
+    });
+    await fireEvent.click(within(briefRow('owner/alpha|a.md')).getAllByRole('button')[0]);
+    expect(within(await screen.findByRole('dialog')).queryByTestId('handoff-untold')).toBeNull();
   });
 
   it('opens a file its text links to in the editor, from the brief\'s folder, and never navigates the app', async () => {
