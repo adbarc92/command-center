@@ -68,10 +68,32 @@ export interface BackendState {
   hooksHealth: { settingsPath: string; checkedHooks: number; issues: Array<Record<string, string>> };
   externalSources: Array<Record<string, unknown>>;
   externalFeeds: Array<Record<string, unknown>>;
+  /** What `plan_usage_read` answers while the saved setting is on (C7b). Made-up figures. */
+  planUsage: Record<string, unknown>;
   discoveredFolders: string[];
   discoveredProviders: Array<Record<string, unknown>>;
   providerModels: Record<string, Array<Record<string, unknown>>>;
   savedKeys: Record<string, boolean>;
+  /** The benchmark runner (O8b): what the operator answers in the system dialog, the one unused confirmation, and the runs. */
+  benchmark: {
+    operatorConfirms: boolean;
+    confirmation: { id: string; plan: string } | null;
+    runs: Array<Record<string, unknown>>;
+  };
+  /** Fenced worker quota probe response (`worker_quota`, O15a). */
+  workerQuota: {
+    ok: boolean;
+    fiveHour: { utilization: number | null; resetsAt: number | null; status: string | null } | null;
+    sevenDay: { utilization: number | null; resetsAt: number | null; status: string | null } | null;
+    maxUtilization: number | null;
+    rejected: boolean;
+    pacing: 'burn' | 'pace' | 'stop' | 'unknown';
+    exitCode: number;
+    wallS: number;
+    stderrTail: string;
+  };
+  /** Per-call override results merged into `worker_dispatch` reports in FIFO order (O15a). */
+  workerDispatchQueue: Array<Record<string, unknown>>;
   chats: Record<string, ChatState>;
   ptys: Record<string, PtyState>;
   windowShown: boolean;
@@ -84,6 +106,7 @@ export interface BackendState {
 
 export function createInitialBackendState(now = Date.now()): BackendState {
   const { sessions, live, transcripts } = defaultSeedSessions(now);
+  const nowSec = Math.floor(now / 1000);
   return {
     config: defaultSeedConfig(),
     sessions,
@@ -129,6 +152,14 @@ export function createInitialBackendState(now = Date.now()): BackendState {
     },
     externalSources: [],
     externalFeeds: [],
+    planUsage: {
+      state: 'windows',
+      readAtMs: now,
+      windows: [
+        { kind: 'fiveHour', label: null, utilization: 42, utilizationPrecise: 41.6, resetsAtMs: now + 2 * 3600_000 },
+        { kind: 'sevenDay', label: null, utilization: 61, utilizationPrecise: null, resetsAtMs: now + 3 * 86_400_000 },
+      ],
+    },
     discoveredFolders: ['/work/discovered-gamma'],
     discoveredProviders: [
       {
@@ -165,6 +196,19 @@ export function createInitialBackendState(now = Date.now()): BackendState {
       ],
     },
     savedKeys: {},
+    benchmark: { operatorConfirms: true, confirmation: null, runs: [] },
+    workerQuota: {
+      ok: true,
+      fiveHour: { utilization: 0.22, resetsAt: nowSec + 10800, status: 'allowed' },
+      sevenDay: { utilization: 0.35, resetsAt: nowSec + 345600, status: 'allowed' },
+      maxUtilization: 0.35,
+      rejected: false,
+      pacing: 'burn',
+      exitCode: 0,
+      wallS: 0.2,
+      stderrTail: '',
+    },
+    workerDispatchQueue: [],
     chats: {},
     ptys: {},
     windowShown: true,
@@ -480,6 +524,12 @@ export class VantageHarness {
       case 'external_sources_read':
         return ok(structuredClone(this.state.externalFeeds));
 
+      // Plan usage (C7b — off by default). As the backend does, it goes by the saved setting.
+      case 'plan_usage_read': {
+        const saved = (this.state.config.ui as Record<string, unknown>).workbench as Record<string, unknown> | undefined;
+        return ok(saved?.planUsage === true ? structuredClone(this.state.planUsage) : { state: 'off' });
+      }
+
       // Tray & Window
       case 'tray_set_waiting':
         return ok(null);
@@ -766,6 +816,77 @@ export class VantageHarness {
         return ok(null);
       }
 
+      // Benchmark runner (O8b): nothing starts without the operator's confirmation for that plan.
+      case 'benchmark_plan': {
+        const profileId = String(args.profileId ?? '');
+        const prof = this.state.config.profiles.find((p) => p.id === profileId);
+        if (!prof) return { ok: false, error: 'That launch profile no longer exists.' };
+        return ok({
+          profileId,
+          profileLabel: prof.label,
+          program: '/usr/local/bin/claude',
+          model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : null,
+          keyed: false,
+          sendsTo: "the provider's own address (no base URL set)",
+          suite: 'vantage-basic-v1',
+          prompts: ['Reply with exactly one word: ready', 'What is 17 multiplied by 23? Reply with the number only.', 'In one sentence, say what a prompt cache is.'],
+          cwd: '/app-data/benchmarks',
+          costNote: 'Cost unknown. Each prompt starts a full agent turn, and Vantage sets no spending limit.',
+        });
+      }
+      case 'benchmark_confirm': {
+        this.state.benchmark.confirmation = null;
+        if (!this.state.benchmark.operatorConfirms) return { ok: false, error: 'Not started: the benchmark was not confirmed.' };
+        const id = `confirmation-${this.state.calls.length}`;
+        this.state.benchmark.confirmation = { id, plan: JSON.stringify(args.plan) };
+        return ok(id);
+      }
+      case 'benchmark_start': {
+        const confirmed = this.state.benchmark.confirmation;
+        this.state.benchmark.confirmation = null;
+        if (!confirmed || confirmed.id !== args.confirmation || confirmed.plan !== JSON.stringify(args.plan)) {
+          return { ok: false, error: 'Not started: the benchmark was not confirmed.' };
+        }
+        const n = this.state.benchmark.runs.length + 1;
+        const run = {
+          id: `bench-run-${n}`,
+          plan: structuredClone(args.plan),
+          status: 'running',
+          promptsDone: 0,
+          sessionId: `bench-session-${n}`,
+          storeKey: null,
+          error: null,
+          startedAtMs: Date.now(),
+          endedAtMs: null,
+        };
+        this.state.benchmark.runs.unshift(run);
+        return ok(structuredClone(run));
+      }
+      case 'benchmark_stop': {
+        const run = this.state.benchmark.runs.find((r) => r.id === args.runId);
+        if (!run) return { ok: false, error: 'There is no such benchmark run.' };
+        if (run.status === 'running') Object.assign(run, { status: 'stopped', endedAtMs: Date.now() });
+        return ok(structuredClone(run));
+      }
+      case 'benchmark_runs': {
+        // A run is listed as running once, then has finished and saved its transcript.
+        for (const run of this.state.benchmark.runs) {
+          if (run.status !== 'running') continue;
+          if (run.polled) {
+            const plan = run.plan as { prompts: unknown[] };
+            Object.assign(run, { status: 'finished', promptsDone: plan.prompts.length, storeKey: 'benchmarks', endedAtMs: Date.now() });
+          }
+          run.polled = true;
+        }
+        return ok(
+          this.state.benchmark.runs.map((run) => {
+            const listed = structuredClone(run);
+            delete listed.polled;
+            return listed;
+          }),
+        );
+      }
+
       // Remote Control (PR #175 — off by default)
       case 'remote_status':
       case 'remote_turn_off':
@@ -830,6 +951,61 @@ export class VantageHarness {
         });
       case 'remote_publish_sessions':
         return ok(null);
+
+      // Fenced worker lanes & quota pacing (O15a)
+      case 'worker_quota': {
+        const q = structuredClone(this.state.workerQuota);
+        const paceAt = typeof args.paceAt === 'number' && Number.isFinite(args.paceAt) ? args.paceAt : undefined;
+        const stopAt = typeof args.stopAt === 'number' && Number.isFinite(args.stopAt) ? args.stopAt : undefined;
+        if (q.rejected || q.exitCode === 75) {
+          q.pacing = 'stop';
+        } else if (typeof q.maxUtilization === 'number' && Number.isFinite(q.maxUtilization)) {
+          if (stopAt !== undefined && q.maxUtilization >= stopAt) {
+            q.pacing = 'stop';
+          } else if (paceAt !== undefined && q.maxUtilization >= paceAt && q.pacing === 'burn') {
+            q.pacing = 'pace';
+          }
+        }
+        if (!q.ok && q.pacing !== 'stop') {
+          q.pacing = 'unknown';
+        }
+        return ok(q);
+      }
+      case 'worker_dispatch': {
+        const req = (args.req ?? args) as Record<string, unknown>;
+        const freeze = Array.isArray(req.freeze) ? req.freeze.map(String) : [];
+        const allow = Array.isArray(req.allow) ? req.allow.map(String) : [];
+        const checks = Array.isArray(req.checks) ? req.checks.map(String) : [];
+        const model = typeof req.model === 'string' && req.model.trim() ? req.model.trim() : 'claude-opus-5-5';
+        const baseReport: Record<string, unknown> = {
+          schema: 'claude-worker.report.v1',
+          verdict: 'PASS',
+          exitCode: 0,
+          mode: String(req.mode ?? 'restricted'),
+          cwd: String(req.cwd ?? PROJECT_ALPHA),
+          model,
+          effort: typeof req.effort === 'string' ? req.effort : '',
+          wallS: 0.4,
+          timedOut: false,
+          changedFiles: allow.length ? [`${allow[0]}/example.ts`] : [],
+          headMoved: false,
+          freeze: { ok: true, frozenFileCount: freeze.length, violations: [] },
+          scope: { ok: true, disallowed: [] },
+          checks: checks.map((command) => ({
+            command,
+            exitCode: 0,
+            timedOut: false,
+            durationMs: 120,
+            stdoutTail: 'ok',
+            stderrTail: '',
+          })),
+          usage: null,
+          untrustedWorkerOutput: 'Worker completed cleanly.',
+          stderrTail: '',
+        };
+        const override = this.state.workerDispatchQueue.shift() ?? {};
+        return ok({ ...baseReport, ...override });
+      }
       default:
         this.state.unhandledCommands.push(cmd);
         return { ok: false, error: `Unhandled Tauri command in E2E harness: ${cmd}` };

@@ -1,8 +1,8 @@
 # C7a: where the plan-usage panel gets its figures
 
 Research note, 2026-12-06 (overnight run). Work-graph node **C7a**, roadmap item **C7** (in O3).
-Status: findings checked on this machine with Claude Code 2.1.337 and Agent SDK 0.3.336; the
-recommendation is **proposed**, not decided. The owner decides.
+Status: implemented (findings checked with Claude Code 2.1.337 and Agent SDK 0.3.336; C7b
+plan-usage panel merged in PR #187, off by default).
 
 No token, credential, account id or usage figure is copied into this note; only field names and shapes.
 

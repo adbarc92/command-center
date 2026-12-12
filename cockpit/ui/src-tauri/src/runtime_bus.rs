@@ -28,6 +28,16 @@ pub enum RuntimeEvent {
         channel_id: String,
         session_id: String,
     },
+    /// PLAN USAGE (C7b): a chat on the operator's own login was told that a plan window changed
+    /// state. It carries no usage figures.
+    PlanRateLimit {
+        /// `five_hour`, `seven_day` and so on; none when the agent did not say.
+        window: Option<String>,
+        /// The window now refuses requests.
+        rejected: bool,
+        /// When the window resets, in Unix seconds.
+        resets_at_s: Option<u64>,
+    },
 }
 
 type Subscriber = Arc<dyn Fn(&RuntimeEvent) + Send + Sync + 'static>;

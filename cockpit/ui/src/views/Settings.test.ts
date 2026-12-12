@@ -31,6 +31,7 @@ async function openTab(getByTestId: (id: string) => HTMLElement, label: string) 
 
 beforeEach(() => {
   localStorage.clear();
+  workbench.settingsTab = 'providers';
   appConfig.value = defaultConfig();
   appConfig.loaded = true;
   appConfig.error = null;
@@ -68,7 +69,7 @@ describe('Settings: loading and errors', () => {
 
   it('groups settings into five focused tabs', async () => {
     const { getAllByRole, getByTestId } = render(Settings);
-    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Providers']);
+    expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Providers', 'Plan usage']);
 
     await openTab(getByTestId, 'Sessions');
     expect(getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([

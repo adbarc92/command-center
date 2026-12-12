@@ -8,7 +8,7 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from '../lib/config.svelte';
   import { sharedPreferences } from '../lib/preferences.svelte';
-  import { workbench } from '../lib/shell/workbench.svelte';
+  import { workbench, type SettingsTab } from '../lib/shell/workbench.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import EditorSettings from './settings/EditorSettings.svelte';
   import ExternalSourceSettings from './settings/ExternalSourceSettings.svelte';
@@ -17,14 +17,13 @@
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
+  import PlanUsageSettings from './settings/PlanUsageSettings.svelte';
   import ProfileSettings from './settings/ProfileSettings.svelte';
   import RemoteSettings from './settings/RemoteSettings.svelte';
 
   const prefs = sharedPreferences(appConfig);
 
-  type TabId = 'providers' | 'sessions' | 'appearance' | 'keyboard' | 'advanced';
-
-  const TABS: readonly { id: TabId; label: string }[] = [
+  const TABS: readonly { id: SettingsTab; label: string }[] = [
     { id: 'providers', label: 'Providers' },
     { id: 'sessions', label: 'Sessions' },
     { id: 'appearance', label: 'Appearance' },
@@ -32,7 +31,7 @@
     { id: 'advanced', label: 'Advanced' },
   ];
 
-  let current = $state<TabId>('providers');
+  const current = $derived(workbench.settingsTab);
   let title: HTMLHeadingElement;
   let scroller: HTMLDivElement;
 
@@ -46,8 +45,8 @@
     return () => clearTimeout(timer);
   });
 
-  async function selectTab(id: TabId): Promise<void> {
-    current = id;
+  async function selectTab(id: SettingsTab): Promise<void> {
+    workbench.settingsTab = id;
     await tick();
     if (scroller) scroller.scrollTop = 0;
     scroller?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
@@ -103,6 +102,7 @@
           <p class="ui-muted" role="status" data-testid="settings-loading">Reading your settings…</p>
         {:else if current === 'providers'}
           <div class="group"><ProfileSettings /></div>
+          <div class="group"><PlanUsageSettings {prefs} /></div>
         {:else if current === 'sessions'}
           <div class="group">
             <OpenSettings {prefs} pickFolder={workbench.store ? (dir) => workbench.store!.api.pickFolder(dir) : undefined} />

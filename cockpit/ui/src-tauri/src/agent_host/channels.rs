@@ -818,6 +818,17 @@ impl Channel {
                     self.on_lifecycle(out, &uuid, state);
                 }
             }
+            // PLAN USAGE (C7b): told on the bus, not to the chat. Only of a chat on the
+            // operator's own login: a keyed profile's limits are another account's.
+            Converted::RateLimit(note) => {
+                if self.adapter == AdapterKind::Claude && !self.keyed {
+                    out.bus.push(RuntimeEvent::PlanRateLimit {
+                        window: note.window,
+                        rejected: note.rejected,
+                        resets_at_s: note.resets_at_s,
+                    });
+                }
+            }
             Converted::Ignore => {}
         }
         self.sync_status(out);
@@ -1304,17 +1315,24 @@ impl Channels {
         outcome
     }
 
-    /// Snapshot of all hosted channels for Remote Control.
+    /// Snapshot of all hosted channels for Remote Control. Benchmark channels are excluded.
     pub fn remote_list(&self) -> Vec<RemoteChannelInfo> {
         let state = self.lock();
-        let mut list: Vec<RemoteChannelInfo> =
-            state.channels.values().map(Channel::remote_info).collect();
+        let mut list: Vec<RemoteChannelInfo> = state
+            .channels
+            .values()
+            .filter(|channel| !crate::benchmark::is_benchmark_channel(&channel.id))
+            .map(Channel::remote_info)
+            .collect();
         list.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
         list
     }
 
-    /// Snapshot of one hosted channel for Remote Control.
+    /// Snapshot of one hosted channel for Remote Control. Benchmark channels are excluded.
     pub fn remote_channel(&self, channel_id: &str) -> Option<RemoteChannelInfo> {
+        if crate::benchmark::is_benchmark_channel(channel_id) {
+            return None;
+        }
         self.lock()
             .channels
             .get(channel_id)
@@ -3464,6 +3482,42 @@ mod tests {
                     session_id: "s-a".into(),
                 },
             ]
+        );
+    }
+
+    /// PLAN USAGE (C7b). A made-up event in the shape of the SDK's.
+    #[test]
+    fn a_rate_limit_event_goes_to_the_bus_only_from_a_chat_on_the_operators_own_login() {
+        let (chats, fake) = host();
+        let bus = RuntimeBus::new();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&recorded);
+        bus.subscribe(move |ev| {
+            if matches!(ev, RuntimeEvent::PlanRateLimit { .. }) {
+                sink.lock().unwrap().push(ev.clone());
+            }
+        });
+        chats.set_bus(Arc::clone(&bus));
+        chats.open(open_req("a", "s-a")).unwrap();
+        // A keyed profile's limits are another account's.
+        chats
+            .open(OpenRequest {
+                keyed: true,
+                ..open_req("k", "s-k")
+            })
+            .unwrap();
+        let limit = json!({
+            "type": "rate_limit_event",
+            "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1_893_474_000, "utilization": 1.0},
+        });
+        fake.feed(&chats, [sdk("k", limit.clone()), sdk("a", limit)]);
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![RuntimeEvent::PlanRateLimit {
+                window: Some("five_hour".into()),
+                rejected: true,
+                resets_at_s: Some(1_893_474_000),
+            }]
         );
     }
 

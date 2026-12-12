@@ -8,7 +8,7 @@
   import { onMount, untrack } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { appConfig } from './lib/config.svelte';
-  import { linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
+  import { externalWaiterOf, itemKey, linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
   import { externalSources } from './lib/external/store.svelte';
   import { sharedPreferences } from './lib/preferences.svelte';
   import { defaultRemoteApi } from './lib/remote/api';
@@ -24,24 +24,44 @@
   import TopBar from './lib/shell/TopBar.svelte';
   import { WaitingAlerts } from './lib/shell/waiting-alerts';
   import { workbench } from './lib/shell/workbench.svelte';
+  import { tellOfCrossing } from './lib/usage/alert';
+  import { planUsage } from './lib/usage/store.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
   const prefs = sharedPreferences(appConfig);
   workbench.show('sessions');
   const view = $derived(workbench.view);
+  const alertPort = defaultAlertPort();
   /** Tells the operator, outside the window, that a session has started waiting for them. */
-  const alerts = new WaitingAlerts(defaultAlertPort(), { goTo });
+  const alerts = new WaitingAlerts(alertPort, { goTo });
 
   /** Back from an alert: to the first of `ids` that still waits, or else maybe to the next. Not past a question. */
   function goTo(ids: readonly string[], orNext: boolean) {
     const store = workbench.store;
     if (!store || workbench.blocked) return;
-    const id = ids.find((id) => store.sections.waiting.some((s) => s.id === id));
-    if (!id && !orNext) return;
+    let sessionId: string | undefined;
+    for (const id of ids) {
+      if (store.sections.waiting.some((s) => s.id === id)) {
+        sessionId = id;
+        break;
+      }
+      if (!prefs.externalSources) continue;
+      for (const f of externalSources.feeds) {
+        if (!f.attention || !f.feed) continue;
+        const item = f.feed.items.find((i) => i.status === 'waiting' && itemKey(f.key, i.id) === id);
+        const found = item?.session ? store.byId.get(item.session.id) : undefined;
+        if (item?.session && found?.source === item.session.source) {
+          sessionId = found.id;
+          break;
+        }
+      }
+      if (sessionId) break;
+    }
+    if (!sessionId && !orNext) return;
     workbench.cover?.close();
     workbench.show('sessions');
-    if (id) store.openSession(id);
+    if (sessionId) store.openSession(sessionId);
     else workbench.run('next');
   }
 
@@ -78,15 +98,21 @@
   $effect(() => {
     const store = workbench.store;
     const settings = { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground };
-    const now =
-      store?.ready && appConfig.loaded
-        ? {
-            waiting: store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id)))),
-            isShown: (id: string) => store.isShown(id),
-            // The external sources' waiting items add at most 1 each to the tray's count.
-            extra: trayExtra(waitingRows(prefs.externalSources ? externalSources.feeds : [], linkWaiting(store.byId, store.sections.waiting), Date.now())),
-          }
-        : null;
+    let now = null;
+    if (store?.ready && appConfig.loaded) {
+      const sessionWaiters = store.sections.waiting.map((s) => waiterOf(s, store.nameOfFolder(store.folderOf(s.id))));
+      const extWaiting = waitingRows(
+        prefs.externalSources ? externalSources.feeds : [],
+        linkWaiting(store.byId, store.sections.waiting),
+        Date.now(),
+      );
+      now = {
+        waiting: [...sessionWaiters, ...extWaiting.map(externalWaiterOf)],
+        isShown: (id: string) => store.isShown(id),
+        // The external sources' waiting items add at most 1 each to the tray's count.
+        trayCount: store.sections.waiting.length + trayExtra(extWaiting),
+      };
+    }
     alerts.update(now, settings);
   });
   // External sources (O5) are read while their setting is on, and forgotten at once when it goes off.
@@ -94,6 +120,23 @@
     const on = appConfig.loaded && prefs.externalSources;
     untrack(() => (on ? externalSources.start() : externalSources.stop()));
     return () => untrack(() => externalSources.stop());
+  });
+  // Plan usage (C7b) is read only while its setting is on, which it is not unless the operator
+  // turned it on; off, nothing is asked and what was read is forgotten at once. The backend goes by
+  // the saved setting, so the first reading waits for the save.
+  $effect(() => {
+    if (!(appConfig.loaded && prefs.planUsage)) return;
+    let on = true;
+    void appConfig.settled().then(() => {
+      if (!on) return;
+      planUsage.start((rows) =>
+        tellOfCrossing(rows, alertPort, { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground }, document.hasFocus()),
+      );
+    });
+    return () => {
+      on = false;
+      untrack(() => planUsage.stop());
+    };
   });
   // Until the settings are read, the theme is the one that was in effect last (see main.ts). So it
   // is while they cannot be read, unless one is chosen meanwhile. The colours and the density

@@ -1,14 +1,34 @@
 <script lang="ts">
   // The bottom bar: Settings at its left, at the foot of the explorer whether that is there or not, or
   // the way back from it in the same place; and Next and Return, over the sheet. Its space is always
-  // there, whatever it has to say.
+  // there, whatever it has to say. At its right, plan usage (C7b): the most used window while the
+  // setting is on, and the way to the panel either way.
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import Gauge from '@lucide/svelte/icons/gauge';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import { tick } from 'svelte';
   import { byPointer } from '../sessions/guard';
   import NextReturn from '../sessions/NextReturn.svelte';
   import { remoteDesk } from '../remote/state.svelte';
+  import { WARN_AT_PERCENT } from '../usage/logic';
+  import PlanUsagePanel from '../usage/PlanUsagePanel.svelte';
+  import { planUsage, type PlanUsageStore } from '../usage/store.svelte';
   import { workbench } from './workbench.svelte';
+
+  interface Props {
+    /** The plan usage on show: the app's own, unless a test gives another. */
+    usage?: Pick<PlanUsageStore, 'running' | 'reading' | 'loading' | 'rows' | 'highest' | 'refresh'>;
+  }
+  let { usage = planUsage }: Props = $props();
+
+  /** The plan usage panel is open. */
+  let usageOpen = $state(false);
+  const top = $derived(usage.highest);
+  const usageSays = $derived.by(() => {
+    if (!usage.running) return 'Plan usage (off)';
+    if (!top) return 'Plan usage';
+    return `Plan usage: ${top.label} ${top.percentText} used${top.note ? `, ${top.note}` : ''}`;
+  });
 
   const inSettings = $derived(workbench.view === 'settings');
   const chord = $derived(workbench.store?.prefs.chord('settings') ?? '');
@@ -59,12 +79,45 @@
       class="remote-pill"
       data-testid="status-remote"
       title="Remote Control — signed in from {remoteDesk.signedIn.join(', ')}"
-      onclick={(event) => workbench.show('settings', { pointer: byPointer(event) })}
+      onclick={(event) => workbench.show('settings', { pointer: byPointer(event), tab: 'advanced' })}
     >
       Remote: {remoteDesk.signedIn.join(', ')}
     </button>
   {/if}
+  <button
+    type="button"
+    class="usage"
+    data-plan-usage-button
+    data-testid="status-plan-usage"
+    data-level={top?.level ?? 'none'}
+    aria-label={usageSays}
+    aria-haspopup="dialog"
+    aria-expanded={usageOpen}
+    title={usageSays}
+    onclick={() => (usageOpen = !usageOpen)}
+  >
+    <Gauge size={15} aria-hidden="true" />
+    {#if top}
+      <span class="figure">{top.percentText}</span>
+      {#if top.level === 'warning'}
+        <span class="ui-badge" data-tone="waiting">{WARN_AT_PERCENT}%+</span>
+      {:else if top.level === 'limit'}
+        <span class="ui-badge" data-tone="error">limit</span>
+      {/if}
+    {/if}
+  </button>
 </footer>
+<!-- Outside the bar, which clips what is in it. -->
+{#if usageOpen}
+  <PlanUsagePanel
+    {usage}
+    onclose={() => (usageOpen = false)}
+    onsettings={() => {
+      usageOpen = false;
+      workbench.show('settings', { tab: 'providers' });
+    }}
+  />
+{/if}
 
 <style>
   .statusbar {
@@ -103,5 +156,35 @@
     font-size: var(--fs-sm);
     cursor: pointer;
     white-space: nowrap;
+  }
+  .usage {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 100%;
+    margin-left: auto;
+    padding: 0 var(--sp-3);
+    border: 0;
+    background: none;
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .remote-pill + .usage {
+    margin-left: 0;
+  }
+  .usage:hover,
+  .usage[aria-expanded='true'] {
+    background: var(--surface-3);
+    color: var(--fg);
+  }
+  .usage[data-level='warning'] {
+    color: var(--fg);
+  }
+  .usage[data-level='limit'] {
+    color: var(--st-error);
   }
 </style>

@@ -35,6 +35,9 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 mod agent_host;
 mod agents;
 mod antigravity;
+// The benchmark runner (O8b): a fixed prompt set run against one profile, only after the operator
+// confirms in a native dialog. Its results are read by the metrics view.
+mod benchmark;
 mod changes;
 mod config;
 // Opening a file named in a terminal or a conversation in the operator's editor.
@@ -180,6 +183,8 @@ pub fn run() {
         .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
         .manage(remote::RemoteControl::default())
+        // PLAN USAGE (C7b): lets one reading run at a time. Nothing runs while the setting is off.
+        .manage(Arc::new(agent_host::usage::PlanUsageGate::default()))
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
         .on_window_event(tray::on_window_event)
@@ -252,6 +257,14 @@ pub fn run() {
             // FENCED WORKER LANES (O15a).
             workers::worker_quota,
             workers::worker_dispatch,
+            // PLAN USAGE (C7b; off by default; spec: docs/research/2026-12-06-c7a-plan-usage-source.md).
+            agent_host::usage::plan_usage_read,
+            // BENCHMARK RUNNER (O8b): nothing starts without the operator's native confirmation.
+            benchmark::benchmark_plan,
+            benchmark::benchmark_confirm,
+            benchmark::benchmark_start,
+            benchmark::benchmark_stop,
+            benchmark::benchmark_runs,
         ])
         .setup(|app| {
             // LANE-P → HOST: activate the updater runtime. Lane B already wired
@@ -273,6 +286,8 @@ pub fn run() {
                 let tray_app = app.handle().clone();
                 bus.subscribe(move |_| tray::refresh(&tray_app));
             }
+            // PLAN USAGE (C7b): a chat's `rate_limit_event` tells the page to read the usage again.
+            agent_host::usage::forward_rate_limits(app.handle(), &bus);
             app.manage(bus);
 
             // MODEL PROVIDERS: the credential store, named after this build's identifier, and
@@ -282,6 +297,10 @@ pub fn run() {
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.
             app.manage(agent_host::commands::manage(app.handle()));
+
+            // BENCHMARK RUNNER: after the chats and the providers, which it uses. It starts
+            // nothing either.
+            app.manage(benchmark::manage(app.handle()));
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(

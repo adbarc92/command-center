@@ -1,8 +1,10 @@
 # Command Center — Roadmap
 
 > The single roadmap for the Command Center: everything planned, deferred or parked.
-> Last updated: **2026-11-30** (item **D**, the UI design pass, is done: the owner chose the Workbench
-> design, and it is built on `feat/session-organizer`. The watched run, **O2**, is next).
+> Last updated: **2026-12-11** (all agent-ready items in the work graph — including O1, D, O3–O10, O12,
+> O13, O15a, O18, O20, N1, and Remote Control R1–R4 — are merged to `main`; remaining items are
+> owner-gated smokes/decisions or external waits. Earlier on 2026-11-30, item **D**, the UI design pass,
+> completed with the owner choosing the Workbench design and merged in #100).
 > On 2026-11-29 it was decided that the Command Center is **only** a session organizer: the fleet engine,
 > the Projects board and the plugin runtime were removed from this repository, and the engine's roadmap
 > items moved with it. Earlier that day the direction changed to a session organizer and decision **P5** was resolved.
@@ -30,7 +32,7 @@ roadmap items in the `product` lane.
 | **Cheap** (cache and plan awareness) | 1 Cache timer (now also in the app) · C7 Plan-usage panel |
 | **Attention** (know which session needs you) | session status in O1 · C8 Notifications |
 | **Open to other sources** | O5 External-source contract · O6 More session sources and launch profiles |
-| **Interface quality** | **D UI design pass** (done 2026-11-30, on the branch) |
+| **Interface quality** | **D UI design pass** (done 2026-11-30, merged #100) |
 | **Remote reach** (last) | **R Remote Control** |
 | **Workflow lane** (how the agent operates; unchanged by the direction change) | 2 Swarm Handoff · 3 Context offload · 5 Rate-limit retry · 6 Budget discipline |
 
@@ -46,20 +48,20 @@ roadmap items in the `product` lane.
 > priority: **spawning separate agent sessions into new tabs** (**O17**). Everything else in O16 waits.
 
 1. **The session organizer's first build** (**O1**) — the new shell, the session index, hosted
-   terminals, and the cache and status indicators. 🛠️ **Built on `feat/session-organizer` (not
-   merged) and reviewed by several independent automated passes. Not operated by a person; no
-   interactive agent session has run inside it; on macOS and Linux it is built by CI, and tested by CI on
-   Linux, but the app has not been run there.**
-2. **UI design pass** (**D**) — ✅ **done on 2026-11-30, on the same branch: the owner chose the
-   Workbench design.**
-3. **Hardening and a watched smoke run** (**O2**) — 💡 **next:** on Windows, then macOS and Linux.
-4. **Notifications when a session needs the operator, and a plan-usage panel** (**O3** = **C8** + **C7**).
-5. **A session daemon** (**O4**) — so sessions survive the app itself exiting or updating.
+   terminals, and the cache and status indicators. ✅ **Merged to `main` (#100, 2026-11-30) and reviewed
+   by several independent automated passes; still awaiting the owner's watched smoke run (O2b on Windows,
+   O2d on macOS and Linux).**
+2. **UI design pass** (**D**) — ✅ **done and merged 2026-11-30 (#100): the owner chose the Workbench
+   design.**
+3. **Hardening and a watched smoke run** (**O2**) — 🛠️ **prep merged (O2a #136/#154, packaging #162,
+   O2f #186); Windows (O2b) and macOS/Linux (O2d) watched runs are human-gated.**
+4. **Notifications when a session needs the operator, and a plan-usage panel** (**O3** = **C8** + **C7**) — ✅ **merged (C8 #107, C7a #121, C7b #187 off by default).**
+5. **A session daemon** (**O4**) — so sessions survive the app itself exiting or updating. ✅ **Merged (spec #138 / Decision 0012 / G-O4, implementation O4b #156).**
 6. **The external-source contract** (**O5**) — how a program outside this repository, such as the
-   orchestrator, supplies sessions and work items.
+   orchestrator, supplies sessions and work items. ✅ **Merged (#152, carryovers closed #191).**
 7. **More session sources and launch profiles for other agent tools** (**O6**) — Antigravity is the
-   first named candidate.
-8. **Remote Control** (**R**).
+   first named candidate. ✅ **Merged (O6a #121, O6b #167/#173).**
+8. **Remote Control** (**R**) — 🛠️ **R1–R4 merged (#175) + E2E bridge (#183); awaiting owner phone smoke (R-build).**
 
 This supersedes the order locked on 2026-07-16. Of that order, plugin embedding shipped (#49) and was
 removed on 2026-11-29; the design overhaul (#56) became O1's interface and then item D; Remote Control
@@ -90,14 +92,16 @@ spend, a product decision, or out-of-repo procurement.
 | # | Item | Why only you | Unblocks |
 |---|---|---|---|
 | ~~**P5**~~ | ✅ **RESOLVED 2026-11-29 — environment.** The question was "engine or environment?". The Command Center is the operator's environment, in a narrower form than the question imagined: a session board. The engine is no longer in this repository. | — | Done. |
-| **Smoke** | **Watched smoke run of the session organizer's first build** (O2). A person operates the built app on Windows, then macOS and Linux, and each result is recorded against a criterion written beforehand. **Still to do (2026-11-30); it is the next step.** An automated run of the earlier layout exists: a script drove the packaged app on Windows 11 on 2026-11-29 with no person watching (recorded in [`STATUS.md`](STATUS.md)). The watched run must add what it did not cover: a person seeing and operating the window; an interactive Claude Code session started in the app and a real one resumed, with the status and cache indicators changing while the agent works; Next, Return and held keys with a session that is waiting; the tray icon and its menu; the folder picker returning a chosen path; quitting with live sessions; an installed build; and macOS and Linux, where the app has not been opened. | A watched/visual session on three operating systems. | Any claim that the first build works; every later step in the build order. |
+| **Smoke** | **Watched smoke run of the session organizer's first build** (O2). A person operates the built app on Windows, then macOS and Linux, and each result is recorded against a criterion written beforehand. **Still human-gated (2026-12-11; O2b on Windows, O2d on macOS/Linux).** Automated prep (O2a #136/#154), packaging (#162), and README screenshot (O2f #186) are merged. An automated run of the earlier layout exists: a script drove the packaged app on Windows 11 on 2026-11-29 with no person watching (recorded in [`STATUS.md`](STATUS.md)). The watched run must add what it did not cover: a person seeing and operating the window; an interactive Claude Code session started in the app and a real one resumed, with the status and cache indicators changing while the agent works; Next, Return and held keys with a session that is waiting; the tray icon and its menu; the folder picker returning a chosen path; quitting with live sessions; an installed build; and macOS and Linux, where the app has not been opened. | A watched/visual session on three operating systems. | Any claim that the first build works; every later step in the build order. |
 | **History** | **One-time rewrite of this repository's git history.** Run it only on the owner's explicit go-ahead, after `feat/session-organizer` has merged and no other branches are open. **Decided 2026-12-05 ([decision 0006](decisions/0006-rewrite-history-then-ask-support.md)): rewrite, then ask GitHub Support to purge the old objects (#52) in one request; both wait for the owner's go.** | An owner decision: a rewrite invalidates every open branch and requires a force-push to `main`. | — |
 | **Certs** | **Code-signing certs.** Apple Developer ID ($99/yr + notarization) + Windows Authenticode. Wiring + exact secret names already done, but never run — see [`docs/release/signing-and-updates.md`](release/signing-and-updates.md) §4; `release.yml` consumes them by name. A Windows certificate sold on a hardware token or cloud service needs different wiring (§2.2). **Decided 2026-12-05 ([decision 0007](decisions/0007-certificates-after-the-smoke-run-then-release.md)): buy after the watched smoke run passes; the owner names the release version.** | Procurement (CA / Apple Developer Program) — out of repo. | The **signed cross-platform release run** (CI is otherwise ready). |
 
-**Status of the rest (2026-11-30):** the session organizer's first build (O1) and its design (D) are
-merged (#100, 2026-11-30). The record of the machine checks is in [`STATUS.md`](STATUS.md). No person
-has operated the app, it has not been opened on macOS or Linux, and nothing is released. Remaining to a
-**first signed release** = O1 and D verified by O2 + certs + one signed release run.
+**Status of the rest (2026-12-11):** the session organizer's first build (O1), its design (D, #100), and
+all remaining agent-ready product features — including O3–O10, O12, O13, O15a, O18, O20, N1, and Remote
+Control R1–R4 (#175/#183) through PRs #185–#192 — are merged to `main`. The record of the machine checks
+is in [`STATUS.md`](STATUS.md). Nothing is formally released yet; the formal watched smoke runs (O2b/O2d),
+phone smoke (R-build), and open design decisions remain owner-gated. Remaining to a **first signed release**
+= O2 watched runs + certs + one signed release run.
 
 > **CI.** Actions is free for this public repository. `cargo test (workspace)` is the only required check
 > on `main`, and its job must keep that exact name: a required check that no longer reports blocks every
@@ -105,13 +109,13 @@ has operated the app, it has not been opened on macOS or Linux, and nothing is r
 
 ---
 
-## O. Session organizer  ·  🛠️ first build built, watched run still to do  ·  lane: product
+## O. Session organizer  ·  🛠️ core features merged to main, owner smoke runs and decisions remaining  ·  lane: product
 
-The product, as decided on 2026-11-29. The order of these items is the build order above. O1 has been
-built, reviewed by automated passes and checked by machine, and D has been built on it; no person has
-operated the app yet. The status of each later item is on its own heading.
+The product, as decided on 2026-11-29. The order of these items is the build order above. O1 and D merged
+(#100) along with all subsequent agent-ready items through PR #192; formal watched smoke runs (O2b/O2d)
+and owner decisions remain. The status of each item is on its own heading.
 
-### O1. First build  ·  🛠️ built on `feat/session-organizer` · not yet operated by a person
+### O1. First build  ·  ✅ merged to `main` (#100, 2026-11-30) · awaiting O2b/O2d watched run
 
 The new shell, the session index, hosted terminals, and the cache and status indicators. The scope is
 the list of requirements the product is built to:
@@ -142,11 +146,11 @@ the list of requirements the product is built to:
 *Done when:* every requirement above has been exercised in O2's watched run. The interface-to-backend
 contract for this build is `cockpit/ui/src/lib/sessions/types.ts`.
 
-*Where that stands (2026-11-30):* **not met.** The watched run has not happened, so every requirement
-still waits on O2. What exists is machine evidence: CI passed on 2026-11-30 for the commit before the
-design was merged (builds on Windows, macOS and Linux; tests on Linux), several independent automated
-reviews have been made, and on 2026-11-29 a script drove the packaged app on Windows with no person
-watching. The record is in [`STATUS.md`](STATUS.md).
+*Where that stands (2026-12-11):* **merged to `main` (#100); formal watched run still pending.** The formal
+O2 watched run has not closed, so the release-grade verification gate still waits on O2b/O2d. Machine
+evidence on `main` now includes full CI across Windows/macOS/Linux, Rust IPC contract tests, and a
+Playwright E2E suite (see [`STATUS.md`](STATUS.md)), building on the earlier 2026-11-29/11-30 automated
+passes:
 
 - **Exercised by that automated run on Windows, in the earlier layout, still to be seen by a person:** one
   window with sessions grouped by project; cache readouts in the list of sessions; a past session's
@@ -190,66 +194,67 @@ describe the earlier product's interface and are history: [`design/claude-design
 and [`design/current-state.md`](design/current-state.md). Issue #56 (design overhaul) is the nearest
 existing issue; closing it is the owner's decision.
 
-### O2. Hardening and a watched smoke run  ·  💡 next · human-gated (**Smoke** above)
+### O2. Hardening and a watched smoke run  ·  🛠️ prep merged (O2a #136/#154, packaging #162, O2f #186) · O2b/O2d human-gated (**Smoke** above)
 
 Fix what the first build's own tests and first use turn up, then run a watched smoke: a person
 operates the app while each result is recorded against a criterion written beforehand. **Windows
-first, then macOS and Linux.**
+first (O2b), then macOS and Linux (O2d).**
 
-- **Re-run the automated checks and the scripted run first,** on the build the person will use.
+- **Re-run the automated checks and the scripted run first,** on the build the person will use. ✅ Automated prep (`O2a`, #136/#154) and packaging hardening (#162) are merged.
 - **Smoke the packaged build, not only the dev build.** Earlier smoke runs of this shell found five
   defects of one shape: the dev path was exercised and the path that ships was not (`GAP-132` in
   [`testing/PLAN.md`](testing/PLAN.md)).
-- A README screenshot of the new interface (#59) can be taken during this run.
+- A README screenshot of the new interface (#59) — ✅ merged in `O2f` (#186).
 - **Build (2026-12-05, [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md), proposed-applied):** `main`, as a guided run against criteria written first.
 
-### O3. Attention and plan usage  ·  💡 after O2
+### O3. Attention and plan usage  ·  ✅ merged (C8 #107, C7a #121, C7b #187)
 
 Two carried-over items, moved up from the competitive-gap list. They are independent of each other.
 
-- **C8. Notifications when a session needs the operator**  ·  lane: product. OS notifications from the
+- **C8. Notifications when a session needs the operator**  ·  ✅ merged (#107)  ·  lane: product. OS notifications from the
   Tauri shell when a session moves to "waiting on you". This is the desk-side precursor to R's phone
   push; both should share one notification event model. *Depends on:* the session status from O1.
-- **C7. Plan-usage panel**  ·  lane: product. Show the operator's subscription plan windows (5-hour /
-  daily / weekly), resets and burn, with a warning at 80%, as Orca and Omarchy both do. Where the
-  figures come from is not designed yet.
-  Source research (C7a, proposed): [`research/2026-12-06-c7a-plan-usage-source.md`](research/2026-12-06-c7a-plan-usage-source.md).
+- **C7. Plan-usage panel**  ·  ✅ merged (C7a #121, C7b #187, off by default)  ·  lane: product. Show the operator's subscription plan windows (5-hour /
+  daily / weekly), resets and burn, with a warning at 80%, as Orca and Omarchy both do.
+  Source research (C7a, #121): [`research/2026-12-06-c7a-plan-usage-source.md`](research/2026-12-06-c7a-plan-usage-source.md).
 
-### O4. Session daemon  ·  💡 not designed
+### O4. Session daemon  ·  ✅ merged (spec #138, Decision 0012 / G-O4, O4b #156)
 
 In the first build the hosted sessions belong to the app's own process, so they end when the app exits
 or updates. Move ownership of the terminals into a small background process that outlives the app, and
-have the app reconnect to it on start. It must work on Windows, macOS and Linux. Needs its own
-brainstorm→spec, which the owner approves before building ([decision 0008](decisions/0008-owner-approves-each-security-design.md)). Reference designs from the 2026-09-27 research pass: Herdr (a server owns the
+have the app reconnect to it on start. It must work on Windows, macOS and Linux. Spec
+([`superpowers/specs/session-daemon-design.md`](superpowers/specs/session-daemon-design.md), #138) approved by the owner
+([decision 0012](decisions/0012-security-designs-approved-2026-12-06.md), gate `G-O4`, per [decision 0008](decisions/0008-owner-approves-each-security-design.md)) and implemented in `O4b` (#156). Reference designs from the 2026-09-27 research pass: Herdr (a server owns the
 terminals) and Orca's `orca serve` (a headless server owns the agents; other programs are clients).
 
-### O5. External-source contract  ·  ✅ built 2026-12-06 (#152, behind the setting "Show external sources"); contract v1 in [external-sources.md](external-sources.md); OS notifications for external items and the macOS/Linux network-mount check still open
+### O5. External-source contract  ·  ✅ merged (#152, carryovers closed #191); contract v1 in [external-sources.md](external-sources.md)
 
 A documented way for a source outside this repository to supply sessions and work items to the app.
 The adapter always lives on the other side, for example in the orchestrator. If fleet units are ever
-shown here again, they come this way too. Needs its own brainstorm→spec. Open questions for that spec:
+shown here again, they come this way too. Designed in
+[`superpowers/specs/external-source-design.md`](superpowers/specs/external-source-design.md) and documented in
+[`external-sources.md`](external-sources.md); implemented behind the setting "Show external sources" (#152), with
+OS notifications for external items and the macOS/Linux network-mount check closed in #191.
 
-- What must an external item carry to appear in the sidebar (identity, project, status)?
-- How does the app find an external source, and how does the operator turn one on or off?
-- Can the operator act on an external item from the app, or only see it?
-
-### O6. More session sources and launch profiles  ·  💡 after O5
+### O6. More session sources and launch profiles  ·  ✅ merged (O6a #121, O6b #167/#173)
 
 Support for other agent tools. **Antigravity** is the first named candidate; the aim is to show its
 sessions beside Claude's **without sharing context between them**. A launch profile is configuration
 and can be added at any time. A session source is code, and the first task for any new tool is to find
 out what session history it keeps on disk and whether it can be read. This is the organizer's route to
 agent breadth.
-Antigravity's history (O6a, proposed): [`research/2026-12-06-o6a-antigravity-session-history.md`](research/2026-12-06-o6a-antigravity-session-history.md).
+Antigravity's history research (O6a, #121): [`research/2026-12-06-o6a-antigravity-session-history.md`](research/2026-12-06-o6a-antigravity-session-history.md);
+implementation merged in `O6b` (#167/#173).
 
-### O7. Turn view  ·  🛠️ built 2026-11-30 on `feat/conversation-view`, not merged, not used by a person  ·  lane: product
+### O7. Turn view  ·  ✅ merged (#102/#107)  ·  lane: product
 
 When a session's turn comes back to the operator, the context for answering it is at hand. Partial
 responses written between tool calls are not buried; commands and their output are folded away and can be
 expanded; the closing summary of the turn stands out most; subagents' reports are visible beside the main
 conversation. Claude Code's transcript holds the turn, and each subagent's transcript is in the session's
-`subagents` folder, which the app does not read today. Open: where the view appears next to a hosted
-session's terminal. Needs a design before any code.
+`subagents` folder. Designed in
+[`superpowers/specs/2026-11-30-conversation-view-design.md`](superpowers/specs/2026-11-30-conversation-view-design.md) and
+merged in #102/#107.
 
 The owner added on 2026-11-30 that the interface reads as too businesslike: it should also be easy to use
 and nice to look at, with Claude Code desktop and Antigravity named as reference points (for feel, not to
@@ -259,20 +264,20 @@ The owner preferred the mockup in which the conversation is the main surface, an
 detail of the Workbench design. To keep, by the owner's choice (2026-11-30): the lines and the countdown,
 cost and context, and project information.
 
-### O8. Metrics and benchmarks  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
+### O8. Metrics and benchmarks  ·  ✅ merged (O8a #141/#169, O8b #188)  ·  lane: product
 
 Performance figures for sessions and models, in a convenient place, and a way to benchmark. First view (2026-12-05, [decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md),
-proposed-applied): cost and cache per session. Measuring what already ran needs only the saved transcripts;
-a benchmark starts agents and can cost money, so it must ask first.
+proposed-applied): cost and cache per session (`O8a`, merged #141/#169). Measuring what already ran needs only the saved transcripts;
+a benchmark starts agents and can cost money, so it must ask first (`O8b`, merged #188).
 
-### O9. Model providers, hosted and local  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: product
+### O9. Model providers, hosted and local  ·  ✅ merged (spec #137, Decision 0012 / G-O9, O9b #153, O9c #170)  ·  lane: product
 
 Settings for connecting agents to different model providers, including models that run on this computer or
 the local network. A launch profile already carries environment variables, which is the natural place for
-a provider to take effect. Open: where keys are kept (not in `config.json`), and which agents work with
-which providers. The owner approves the key storage design when its spec lands ([decision 0008](decisions/0008-owner-approves-each-security-design.md)). Relates to O6.
+a provider to take effect. Key-storage and provider design ([`superpowers/specs/model-providers-design.md`](superpowers/specs/model-providers-design.md), #137) was approved by the owner
+([decision 0012](decisions/0012-security-designs-approved-2026-12-06.md), gate `G-O9`, per [decision 0008](decisions/0008-owner-approves-each-security-design.md)) and implemented in `O9b` (#153) and `O9c` (#170). Relates to O6.
 
-### O10. The session hooks, built in  ·  💡 requested by the owner 2026-11-30, not designed  ·  lane: workflow
+### O10. The session hooks, built in  ·  ✅ merged (Decision 0009, #169/#173)  ·  lane: workflow
 
 The hooks that live in `tools/` (cache countdown, budget checkpoint, context offload) are installed as
 copies, with settings edited by hand. On 2026-11-30 four such entries on the owner's machine were found not
@@ -280,69 +285,71 @@ to run: each had its whole command line in `command` and an empty `args` list, w
 for a program with that full name. `plugins/session-state` ships as a plugin with its hooks in the right
 form, and runs. The owner wants these built into the system rather than installed apart. Decided 2026-12-05
 ([decision 0009](decisions/0009-delegated-rulings-applied-2026-12-05.md), proposed-applied): the app reports a failing hook;
-no new hooks are built yet.
+no new hooks are built yet. Failing-hook reporting merged in #169/#173.
 
-### O19. Resume from handoffs  ·  🛠️ built 2026-12-03 on `feat/resume-handoffs`, awaiting a watched run  ·  lane: product
+### O19. Resume from handoffs  ·  🛠️ merged (#107), awaiting watched run (O19-watch)  ·  lane: product
 
 Handoff briefs that agents leave in `docs/handoffs/` with front matter (`status: open` or `active`) are
 listed under **Ready to resume**, above Waiting on you; **Pick up** starts a successor session in the
 brief's folder with the default profile and tells it to claim the brief with `repo-state handoff claim`.
 Design (approved by the owner 2026-12-03):
 [`superpowers/specs/2026-12-03-resume-from-handoffs-design.md`](superpowers/specs/2026-12-03-resume-from-handoffs-design.md).
-Needs the writer side, claude-kit PR #50, for briefs to carry front matter. Still to do: a person picks up a
+Merged in #107; needs the writer side, claude-kit PR #50, for briefs to carry front matter. Still to do (`O19-watch`): a person picks up a
 real brief in the app and watches the successor claim it.
 
-### O12. Chat view through adapters  ·  ✅ design approved 2026-12-03, not built  ·  lane: product
+### O12. Chat view through adapters  ·  ✅ merged (#107/#110)  ·  lane: product
 
 The app draws its own chat for an agent session instead of showing the agent's terminal, so the owner can
 work fully in Vantage rather than in the VS Code extension's window. For Claude Code the adapter drives the
 same `claude` program in its structured mode, as the VS Code extension itself does (the Agent SDK's
 `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio`), so sessions and
 transcripts stay shared with VS Code and the CLI. This reverses the vision's "terminal, not a chat view"
-decision (owner, 2026-12-02). Design: [`superpowers/specs/2026-12-03-chat-view-adapters-design.md`](superpowers/specs/2026-12-03-chat-view-adapters-design.md).
+decision (owner, 2026-12-02). Design: [`superpowers/specs/2026-12-03-chat-view-adapters-design.md`](superpowers/specs/2026-12-03-chat-view-adapters-design.md). Merged in #107/#110.
 
-### O13. Steering a running agent, not only queueing  ·  ✅ steer and queue built 2026-12-06 (#155); per-message cancel and "Send now" still open (O13d)  ·  lane: product
+### O13. Steering a running agent, not only queueing  ·  ✅ merged (O13c #155, O13d #170/#171; "Send now" deferred)  ·  lane: product
 
 Claude Code only queues a message sent while it works; the message is read at the next turn boundary. The
 owner wants to steer: to change what the agent is doing mid-turn. Likely needs the second-layer harness of
 O14 (for example, interrupt and resume with the new instruction, or a harness that owns the agent loop).
-Design (proposed, after the O13a probe): [`superpowers/specs/2026-12-06-steering-mid-turn-design.md`](superpowers/specs/2026-12-06-steering-mid-turn-design.md).
+Design (after the O13a probe): [`superpowers/specs/2026-12-06-steering-mid-turn-design.md`](superpowers/specs/2026-12-06-steering-mid-turn-design.md). Steer and queue merged in `O13c` (#155), per-message cancel merged in `O13d` (#170/#171), and "Send now" is deferred.
 
-### O14. A second-layer orchestration harness around Claude Code  ·  💡 named by the owner 2026-12-03, not designed  ·  lane: product
+### O14. A second-layer orchestration harness around Claude Code  ·  🛠️ draft (#108) & pilot O14a (#116) merged · awaiting O14-q  ·  lane: product
 
 The owner expects Vantage to grow into an orchestration layer around Claude Code: owning the session's
 loop well enough to steer (O13), verify and route work. Relates to the separate private orchestrator,
-which today owns orchestration; where the line between them falls is open.
+which today owns orchestration; where the line between them falls is open. Project-mode draft
+([`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md), #108) and pilot `O14a` (#116) are merged; awaiting owner answers on `O14-q`.
 
-### O15. Cross-provider verification and convergence (Gemini first)  ·  💡 proposed design (2026-12-08)  ·  lane: product
+### O15. Cross-provider verification and convergence (Gemini first)  ·  ✅ O15a merged (Decision 0014 #182, O15a #185 + E2E #192)  ·  lane: product
 
 The end goal: several providers' agents check each other's work and converge, under orchestration. Gemini
 via a token was the first ask. The owner, 2026-12-03: *"If we need to wrap Antigravity to make that happen
 without violating Google TOS, so be it."* Re-opened 2026-12-08 to evaluate integrating the **orchestrator-verified
 untrusted worker** pattern (orchestrator owns spec, frozen oracle, checks, cross-family review, and merge;
 fenced headless worker executes patches in `restricted`/`sandbox-shell`/`audit` modes with quota pacing).
-Design (proposed): [`superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md`](superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md).
+Design: [`superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md`](superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md),
+approved in [decision 0014](decisions/0014-untrusted-worker-lanes-o15.md) (#182); `O15a` merged in #185 with E2E & requirements reconciliation in #192.
 Relates to O6, O9, O11, O14 and C7.
 
-### O17. Spawn separate agent sessions into new tabs  ·  ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
+### O17. Spawn separate agent sessions into new tabs  ·  🛠️ spec O17a merged (#126), awaiting O17-q · ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
 
 When something comes up mid-session that deserves its own agent, start a separate session for it that
 opens in a new tab, without leaving the current one. The owner: *"It would be nice if I could spawn separate
 agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
 prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
 both), and what the new session is told.
-Design (proposed, not yet decided): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
+Design (`O17a`, #126, awaiting owner answers on `O17-q`): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
 Named **Spinoff** and merged with O21 as its **Start now** half (owner, 2026-12-06,
 [decision 0010](decisions/0010-spinoff-start-now-or-later.md)).
 
-### O18. Chat view on macOS and Linux  ·  💡 lower priority (owner, 2026-12-03)  ·  lane: product
+### O18. Chat view on macOS and Linux  ·  ✅ merged (#170/#173) · lower priority (owner, 2026-12-03)  ·  lane: product
 
-The first chat view (O12) is Windows-only, because it relies on a Windows Job Object to end every process
-it started. On macOS and Linux, Claude sessions keep the terminal until process-group containment and
-cross-platform tests are added. The owner: *"Expanding 7 should stay on the roadmap, but is lower
+The first chat view (O12) was Windows-only, because it relied on a Windows Job Object to end every process
+it started. On macOS and Linux, process-group containment and cross-platform tests were merged in #170/#173
+(awaiting macOS/Linux watched smoke `O2d`). The owner: *"Expanding 7 should stay on the roadmap, but is lower
 priority."*
 
-### O20. A turn is the owner's only when every subagent has finished  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+### O20. A turn is the owner's only when every subagent has finished  ·  ✅ merged (#169/#173)  ·  lane: product
 
 The owner's words: "It should not register as my turn until all subagents have finished. Any relevant
 information from subagent runs should be included in the final output. The main agent should wait for all
@@ -351,14 +358,14 @@ is synchronized and that no data is lost or overlooked." So a session whose main
 background subagents still run shows as running, not "waiting on you", and the turn it hands back carries
 what those subagents reported.
 
-### O21. Queued work: "in utero" sessions from handoffs  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+### O21. Queued work: "in utero" sessions from handoffs  ·  🔗 merged into Spinoff (Decision 0010 #144), awaiting O17-q  ·  lane: product
 
 The owner's words: "In session mode, when a handoff is triggered by me that will continue the conversation in
 another session, an 'in utero' session should be created and live in a 'queued work' section of the sidebar
 that can be started with the relevant context when I decide to do so." Relates to O19 (resume from handoffs),
 which already lists open briefs under Ready to resume.
 Merged into Spinoff as its **Start later** half (owner, 2026-12-06,
-[decision 0010](decisions/0010-spinoff-start-now-or-later.md)); designed with O17, not apart. Until it is
+[decision 0010](decisions/0010-spinoff-start-now-or-later.md), #144); designed with O17, not apart, awaiting `O17-q`. Until it is
 built, the `spinoff` skill (claude-kit) writes open briefs that Ready to resume lists.
 
 ### O22. A standing strategy for overnight work  ·  💡 raised by the owner 2026-12-05, not designed  ·  lane: workflow
@@ -368,12 +375,12 @@ overnight as long as we manage our usage properly to allow for any questions to 
 time." Depends on project mode's pilot and its group B questions (design:
 [`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md)).
 
-### O23. A new app icon  ·  💡 requested by the owner 2026-12-05, not designed  ·  lane: product
+### O23. A new app icon  ·  🛠️ 4 options proposed (#120), awaiting owner choice (O23-q)  ·  lane: product
 
 The owner's words: "We need a new app icon." The app still ships the icon set in
 `cockpit/ui/src-tauri/icons/` (listed in `tauri.conf.json`). Nothing about the new design is decided yet:
 start by putting options to the owner, then regenerate every size from one source image. Four proposed
-options, with a contact sheet, are in [`design/app-icon/`](design/app-icon/README.md) (2026-12-05).
+options, with a contact sheet, are in [`design/app-icon/`](design/app-icon/README.md) (#120, 2026-12-05; awaiting owner choice `O23-q`).
 
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 
@@ -393,7 +400,7 @@ The only main objective now is that the owner can work in Vantage full time (O12
 **Direction (owner, 2026-12-03):** Vantage is a harness built on Claude Code for now. It changes gradually
 from there.
 
-### O11. Graph view  ·  💡 decided by the owner 2026-12-04, prototype first  ·  lane: product
+### O11. Graph view  ·  🛠️ prototype merged (#109/#114/#115/#172/#185), awaiting owner trial (O11-trial)  ·  lane: product
 
 Vantage becomes an orchestration harness as well as a session organizer. A project's work graph (nodes,
 dependencies, gates) lives as a file in that project's repository; Vantage shows it in a pane to the right
@@ -516,10 +523,12 @@ practice. Concrete mechanisms:
 
 ---
 
-## R. Remote Control  ·  🛠️ spec approved 2026-12-06 (decision 0012, gate G-R), probes done (#160), building R1 to R4  ·  lane: product
+## R. Remote Control  ·  🛠️ R1–R4 merged (#175) + E2E bridge (#183), awaiting owner phone smoke (R-build)  ·  lane: product
 
 See which sessions need the operator, and act on them, **from away-from-desk**, without being at the
-machine running the app.
+machine running the app. Spec ([`superpowers/specs/remote-control-design.md`](superpowers/specs/remote-control-design.md))
+approved 2026-12-06 ([decision 0012](decisions/0012-security-designs-approved-2026-12-06.md), gate `G-R`),
+probes done (#160), R1–R4 merged (#175), and Playwright E2E bridge updated (#183); awaiting owner phone smoke (`R-build`).
 
 > **2026-11-29:** R was written as "drive the fleet from away-from-desk" and waited on an
 > authentication change in `fleetd`. The engine is gone from this repository and so is that
@@ -630,4 +639,4 @@ release gate (H1) and the whole hardening backlog are cleared.
 
 ## Nice to have
 
-- **New session finds folders it has never seen** (owner, 2026-12-04): folder search in New session should also find folders on disk that no session has run in and that were never added.
+- **N1. New session finds folders it has never seen** (owner, 2026-12-04) · ✅ merged (#169): folder search in New session also finds folders on disk that no session has run in and that were never added.

@@ -70,7 +70,20 @@ pub enum Converted {
         uuid: String,
         state: String,
     },
+    /// PLAN USAGE (C7b): a plan window changed state. A reason to read the usage again.
+    RateLimit(RateLimitNote),
     Ignore,
+}
+
+/// What a `rate_limit_event` says that the plan-usage panel uses: no figures, only which window
+/// and whether it now refuses requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RateLimitNote {
+    /// `five_hour`, `seven_day` and so on, as the SDK names it; none when it does not say.
+    pub window: Option<String>,
+    pub rejected: bool,
+    /// When that window resets, in Unix seconds.
+    pub resets_at_s: Option<u64>,
 }
 
 /// What one message of the SDK's stream means to the chat view. Nothing in a message makes this
@@ -99,8 +112,38 @@ pub fn convert(msg: &Value) -> Converted {
             (Some(uuid), Some(state)) => Converted::Lifecycle { uuid, state },
             _ => Converted::Ignore,
         },
+        Some("rate_limit_event") => rate_limit(msg),
         _ => Converted::Ignore,
     }
+}
+
+/// A window's name is a short word; anything else is not one.
+const RATE_LIMIT_WINDOW_MAX_CHARS: usize = 40;
+
+fn rate_limit(msg: &Value) -> Converted {
+    let info = &msg["rate_limit_info"];
+    let Some(status) = info.get("status").and_then(Value::as_str) else {
+        return Converted::Ignore;
+    };
+    let window = info
+        .get("rateLimitType")
+        .and_then(Value::as_str)
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= RATE_LIMIT_WINDOW_MAX_CHARS
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(str::to_owned);
+    let resets_at_s = info
+        .get("resetsAt")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite() && *at > 0.0 && *at < 1e11)
+        .map(|at| at as u64);
+    Converted::RateLimit(RateLimitNote {
+        window,
+        rejected: status == "rejected",
+        resets_at_s,
+    })
 }
 
 fn message(msg: &Value) -> Converted {
@@ -588,6 +631,49 @@ mod tests {
         assert_eq!(parent_tool_use_id, None);
     }
 
+    /// PLAN USAGE (C7b). Synthetic events in the shape of `SDKRateLimitEvent`.
+    #[test]
+    fn a_rate_limit_event_says_which_window_and_whether_it_refuses_and_carries_no_figures() {
+        let event = |info: Value| json!({"type": "rate_limit_event", "rate_limit_info": info, "uuid": "u", "session_id": "s"});
+        let warned = event(json!({
+            "status": "allowed_warning", "rateLimitType": "seven_day", "resetsAt": 1_893_474_000,
+            "utilization": 0.81, "surpassedThreshold": 0.75,
+        }));
+        assert_eq!(
+            convert(&warned),
+            Converted::RateLimit(RateLimitNote {
+                window: Some("seven_day".into()),
+                rejected: false,
+                resets_at_s: Some(1_893_474_000),
+            })
+        );
+        let rejected = event(json!({"status": "rejected", "rateLimitType": "five_hour"}));
+        assert_eq!(
+            convert(&rejected),
+            Converted::RateLimit(RateLimitNote {
+                window: Some("five_hour".into()),
+                rejected: true,
+                resets_at_s: None,
+            })
+        );
+        // A name that is not a short word, and a time that is not one, are left out.
+        let odd =
+            event(json!({"status": "allowed", "rateLimitType": "five hour!", "resetsAt": -5}));
+        assert_eq!(
+            convert(&odd),
+            Converted::RateLimit(RateLimitNote {
+                window: None,
+                rejected: false,
+                resets_at_s: None,
+            })
+        );
+        // Without a status it says nothing.
+        assert_eq!(
+            convert(&event(json!({"rateLimitType": "five_hour"}))),
+            Converted::Ignore
+        );
+    }
+
     #[test]
     fn system_messages_map_and_unknown_ones_never_panic() {
         let status = out_of(P01, "system")
@@ -631,6 +717,8 @@ mod tests {
         ));
         for odd in [
             json!({"type": "rate_limit_event"}),
+            json!({"type": "rate_limit_event", "rate_limit_info": 5}),
+            json!({"type": "rate_limit_event", "rate_limit_info": {"resetsAt": 1}}),
             json!({"type": "command_lifecycle", "state": "queued"}),
             json!({"type": "brand_new_thing", "x": 1}),
             json!({"type": "system"}),

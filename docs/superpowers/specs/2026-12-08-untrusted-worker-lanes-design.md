@@ -1,6 +1,6 @@
 # Orchestrator-Verified Untrusted Worker Lanes (O15) — Design
 
-**Date:** 2026-12-08 · **Status:** proposed (re-opens roadmap item O15 per owner direction to potentially integrate the untrusted-worker pattern into Vantage; nothing here is approved for building yet) · **Roadmap:** O15 (work-graph nodes `O15-q` and `O15a`) · **Related:** O6 (session sources), O9 (model providers), O11 (graph view), O14 (orchestration harness), C7 (plan-usage panel).
+**Date:** 2026-12-08 · **Status:** built (decided 2026-12-09 in decision 0014, PR #182; O15a implemented in PR #185) · **Roadmap:** O15 (work-graph nodes `O15-q` and `O15a`) · **Related:** O6 (session sources), O9 (model providers), O11 (graph view), O14 (orchestration harness), C7 (plan-usage panel).
 
 ## Problem
 

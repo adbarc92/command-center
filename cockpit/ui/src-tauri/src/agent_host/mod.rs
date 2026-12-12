@@ -9,6 +9,7 @@
 //! - [`channels`]: the chats, what they are doing, and the helper they run in.
 //! - [`requests`]: the cards a chat puts to the operator, and what became of each.
 //! - [`commands`]: the Tauri commands the UI calls.
+//! - [`usage`]: one reading of the Claude plan's usage windows, by a short-lived helper (C7b).
 
 pub mod channels;
 pub mod commands;
@@ -20,6 +21,7 @@ pub mod framing;
 mod job;
 pub mod protocol;
 pub mod requests;
+pub mod usage;
 
 pub use channels::Channels;
 

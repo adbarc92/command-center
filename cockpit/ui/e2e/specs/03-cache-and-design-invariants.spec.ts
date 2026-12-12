@@ -33,6 +33,7 @@ test.describe('Cache Countdown & Design Invariants (SL-4, DS-1..DS-3)', () => {
 
     // Open Settings -> Appearance
     await page.keyboard.press('Control+,');
+    await page.getByTestId('settings-nav').getByRole('button', { name: 'Appearance' }).click();
     const appearance = page.getByTestId('settings-appearance');
     await expect(appearance).toBeVisible();
 

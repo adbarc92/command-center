@@ -84,6 +84,12 @@ export class Preferences {
   readonly notifyOnlyInBackground: boolean = $derived.by(() => flag(this.#saved.notifyOnlyInBackground, true));
   /** Show what programs outside Vantage report through the feeds the operator added (O5). */
   readonly externalSources: boolean = $derived.by(() => flag(this.#saved.externalSources, true));
+  /**
+   * Show how much of the Claude plan's usage windows is used (C7b). Off unless turned on: while on,
+   * the `claude` CLI contacts claude.ai on the operator's account every few minutes. The backend
+   * reads the same saved value (`plan_usage_enabled` in src-tauri/src/agent_host/usage.rs).
+   */
+  readonly planUsage: boolean = $derived.by(() => flag(this.#saved.planUsage, false));
   /** The terminals' font size in pixels, as zoomed to; null for the look's own. */
   readonly terminalFontSize: number | null = $derived.by(() => {
     const px = this.#saved.terminalFontSize;
@@ -138,6 +144,10 @@ export class Preferences {
 
   setExternalSources(externalSources: boolean): void {
     this.#set({ externalSources });
+  }
+
+  setPlanUsage(planUsage: boolean): void {
+    this.#set({ planUsage });
   }
 
   setKey(id: CommandId, change: KeyPref): void {

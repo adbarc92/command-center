@@ -1,6 +1,6 @@
 # Vantage — Consolidated Requirements & E2E Traceability Matrix
 
-_Canonical requirements specification derived from the vision doc (`docs/command-center-vision.md`), accepted ADRs (`docs/decisions/0001`–`0013`), approved design specs (`docs/superpowers/specs/`), `docs/ROADMAP.md`, and the `O2` test checklists (`docs/testing/o2-watched-run.md`, `docs/testing/o2-windows.md`). Every shipped requirement below is locked in by an automated E2E spec in `cockpit/ui/e2e/specs/` or a Rust/CI contract test._
+_Canonical requirements specification derived from the vision doc (`docs/command-center-vision.md`), accepted ADRs (`docs/decisions/0001`–`0014`), approved design specs (`docs/superpowers/specs/`), `docs/ROADMAP.md`, and the `O2` test checklists (`docs/testing/o2-watched-run.md`, `docs/testing/o2-windows.md`). Every shipped requirement below is locked in by an automated E2E spec in `cockpit/ui/e2e/specs/` or a Rust/CI contract test._
 
 ## Coverage Map
 
@@ -14,9 +14,11 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 | **F. Multi-Provider (Claude + Neon) & Models** | `MP-1`..`MP-3` | `cockpit/ui/e2e/specs/06-multi-provider-neon-models.spec.ts` |
 | **G. Changes Pane & Sibling Worktrees** | `CG-1`..`CG-3` | `cockpit/ui/e2e/specs/07-changes-pane-and-worktrees.spec.ts` |
 | **H. Work Graph (List + Constellation)** | `WG-1`..`WG-3` | `cockpit/ui/e2e/specs/08-work-graph-list-and-constellation.spec.ts` |
-| **I. Settings, Hooks, Providers & External** | `ST-1`..`ST-5` | `cockpit/ui/e2e/specs/09-settings-hooks-providers-external.spec.ts` |
-| **J. Hidden-Window, Scale & Preview** | `PF-1`..`PF-4`, `HD-1`..`HD-3` | `cockpit/ui/e2e/specs/10-hidden-window-scale-and-preview.spec.ts`, `src-tauri/tests/ipc_contract.rs`, `cockpit/sessiond/tests/daemon.rs` |
-| **K. Remote Control (PR #175)** | `HD-4` | `src-tauri/src/remote/server_tests.rs`, `src/remote/remote.test.ts` |
+| **I. Settings, Hooks, Providers & External** | `ST-1`..`ST-6` | `cockpit/ui/e2e/specs/09-settings-hooks-providers-external.spec.ts`, `cockpit/ui/e2e/specs/12-plan-usage.spec.ts` |
+| **J. Hidden-Window, Scale & Preview** | `PF-1`..`PF-4`, `HD-1`..`HD-3` | `cockpit/ui/e2e/specs/10-hidden-window-and-scale.spec.ts`, `cockpit/ui/e2e/specs/11-browser-preview-scale.spec.ts`, `src-tauri/tests/ipc_contract.rs`, `src-tauri/tests/tauri_command_threading.rs`, `cockpit/sessiond/tests/daemon.rs` |
+| **K. Remote Control (PR #175)** | `HD-4` | `src-tauri/src/remote/server_tests.rs`, `src/remote/remote.test.ts`, `cockpit/ui/e2e/harness/tauri-bridge.ts` (`remote_*` handlers, PR #183) |
+| **L. Benchmark Runner (O8b)** | `BM-1` | `src-tauri/src/benchmark/tests.rs`, `src/lib/benchmark/BenchmarkSection.test.ts`, `cockpit/ui/e2e/specs/13-benchmark-asks-first.spec.ts` |
+| **M. Fenced Worker Lanes & Quota Pacing (O15a)** | `WK-1`..`WK-4` | `src-tauri/tests/workers_contract.rs`, `src/lib/workers/store.svelte.test.ts`, `src/lib/graph/workerDispatch.test.ts`, `cockpit/ui/e2e/specs/08-work-graph-list-and-constellation.spec.ts` |
 
 ---
 
@@ -74,11 +76,12 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 
 ## G. Settings, Hooks, Providers, Profiles & External Sources
 
-- **ST-1** Auto-save Settings with 9 sections and no Save button (`Escape` returns to Sessions); `config_get` failure shows error banner + Retry and blocks writes to protect real config. *(Quickstart, `App.svelte`)*
+- **ST-1** Auto-save Settings with 11 sections and no Save button (`Escape` returns to Sessions); `config_get` failure shows error banner + Retry and blocks writes to protect real config. *(Quickstart, `App.svelte`)*
 - **ST-2** Launch profiles & provider key storage (`O9b`/`O9c`): presets, plain-HTTP non-loopback warning, secret env-var rejection from plain `env`, OS credential store only (`provider_key_*`, `profile_keyed_set`). *(Decision 0008/0012, PR #153/#170)*
 - **ST-3** Read-only `HooksHealthSection` (`O10`) in Settings calls `hooks_health_check`, reports misconfigured/failing hooks with `fixHint`, and offers `Re-check`. *(Decision 0009, PR #169/#173)*
 - **ST-4** External sources (`O5b`) off by default; toggling off immediately clears feeds and stops polling; read-only items only. *(O5b, PR #152)*
 - **ST-5** Keyboard customization lists all commands, supports rebinding + clash warnings, and locks `Ctrl+Shift+L` so terminals can always be escaped. *(Quickstart)*
+- **ST-6** Plan usage (`C7b`) off by default: while "Show plan usage" is off, `plan_usage_read` is never invoked (and answers `off` without starting anything), and the status-bar panel says how to turn it on. On, the panel shows one row per plan window in use with its percentage, reset time and burn; `80%+` from 80% and the limit at 100% or after a rejected `plan-usage://rate-limit` event; "Usage unavailable" with no numbers on any shape mismatch; the first crossing of 80% per window per reset period raises the attention signal. *(`docs/research/2026-12-06-c7a-plan-usage-source.md`, `e2e/specs/12-plan-usage.spec.ts`)*
 
 ## H. Performance, Design & Platform Contracts
 
@@ -86,3 +89,15 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 - **DS-1..DS-4** Amber (`--urgent`) strictly exclusive to imminent cache expiry (Decision 0004); 7 palettes x 2 modes WCAG AA; Compact vs Comfortable density; keyboard safety & ARIA semantics. *(Decision 0004, `app.css.test.ts`)*
 - **HD-1..HD-4** Close-to-tray & single-instance (`tray.rs`), `#163` read-while-hidden signal (`window-shown` / `window_is_shown`, verified on Windows in `docs/runs/2026-12-08-verify-hidden-window-fix.md`), `O4b` session daemon (`cockpit/sessiond`), and Remote Control (`PR #175`, off by default).
 - **IPC Contract (`GAP-069`)** Every frontend `invoke('<cmd>')` matches a registered command in `tauri::generate_handler![...]` in `cockpit/ui/src-tauri/src/lib.rs`, enforced statically by `cockpit/ui/src-tauri/tests/ipc_contract.rs`.
+- **Main-Thread Safety (`O2f`)** Every `#[tauri::command]` is `async fn` or dispatches blocking work to an OS thread so no command freezes Tauri's main event loop, enforced statically by `cockpit/ui/src-tauri/tests/tauri_command_threading.rs`.
+
+## I. Benchmark Runner
+
+- **BM-1** Benchmark runner (`O8b`): `benchmark_plan` says exactly what would run (profile, program, model, where it sends, the built-in prompt count, a cost note) and starts nothing; `benchmark_confirm` asks in a native dialog the page cannot answer; `benchmark_start` starts the agent only with that unused, unexpired confirmation for the same plan and unchanged profile, and any refusal starts no process; `benchmark_stop` ends a running one; `benchmark_runs` lists the runs, whose figures Details shows under `Benchmark result` through the same `session_metrics` reading as `CH-8`. *(O8, Decision 0009)*
+
+## J. Fenced Worker Lanes & Quota Pacing
+
+- **WK-1** Fail-closed untrusted verdict & quarantine (`AC-1`, `AC-2`, `AC-3`): `worker_dispatch` (`claude-worker.report.v1`) and `WorkerLaneStore.classifyReport` recompute verdicts solely from mechanical evidence (freeze check, allowlist scope check, independent checks, exit code) and never trust `untrustedWorkerOutput` or a spoofed `PASS`. Any frozen-path violation (`TAMPERED`, exit `2`), out-of-scope edit (`SCOPE_VIOLATION`, exit `3`), or timeout (`TIMEOUT`, exit `124`) quarantines the lane (`needsReset`) and disables dispatch until the operator resets the worktree and clicks `Acknowledge reset`. *(O15a, Decision 0014)*
+- **WK-2** On-demand quota probe & pacing gate (`AC-4`): `worker_quota` runs only when the operator refreshes or before a first dispatch — never automatically on load — using default thresholds `paceAt = 0.85` and `stopAt = 0.92` (`burn | pace | stop | unknown`). A `stop` reading, rejected probe, or exit `75` pauses dispatch (`PAUSED (QUOTA)`) with zero `worker_dispatch` calls; a failed or `unknown` probe blocks spending in error state. *(O15a, Decision 0014)*
+- **WK-3** Cross-platform fenced runner & path safety (`AC-5`): `run_worker_dispatch` rejects relative or UNC/network-drive `cwd` and `reportPath` (`reach::walk`), blocks flag-injection/control characters, writes prompts to a temporary `--prompt-file` removed on drop, defaults to `claude-opus-5-5`, and invokes `claude-worker` directly through Node (unwrapping Windows `.cmd` shims without `cmd.exe`). *(O15a, Decision 0014)*
+- **WK-4** Graph-pane lane dispatch & bounded repairs: task nodes (`kind: 'task'`, excluding `gate` nodes) expose a per-node worker panel in `GraphPane` pre-filled from `writes` (`allow`) and `verify` (`checks`) via `buildNodeDispatch`, bounded repair turns (`maxRepairTurns = 2`) seeded with independent check failures rather than worker prose, and parallel Best-of-N dispatch that preserves highest-severity quarantine across candidates. *(O15a, Decision 0014)*
