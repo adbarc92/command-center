@@ -1,8 +1,8 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "74d2d16",
-  "updated": "2026-12-09",
+  "built_from": "313cde4",
+  "updated": "2026-12-11",
   "constraints": [
     {
       "id": "K1",
@@ -380,9 +380,8 @@
       "size": "M",
       "open": [
         "Scope is unknown until O2b; split into one node per fix then",
-        "Known already: sessions deleted from disk stay listed until restart",
-        "Known already: item D records one defect only partly fixed (folder names cut on some rows) and ten later problems, seven of them fixed",
-        "Known already: chat-view quirks (STATUS 2026-12-05): a new chat's header says \"Past session\" until the first send; context \"of 1M\" vs /context 400000; a chat ran Opus despite the Sonnet setting; edit diffs cut at 2000 characters. The model one may need cockpit/ui/agent-host/src/ in writes"
+        "Known already: sessions deleted from disk stay listed until restart (store.svelte.ts incremental #merge never prunes deleted entries)",
+        "Known already: item D records one defect partly fixed (folder names cut on some narrow rows) and three remaining minor problems; verify during O2b whether they or any model-selection mismatch still reproduce"
       ]
     },
     {
@@ -458,11 +457,6 @@
           "on": "C7b",
           "hard": false,
           "why": "K10: moved from done N1"
-        },
-        {
-          "on": "P-release",
-          "hard": false,
-          "why": "K10: moved from done N1"
         }
       ],
       "writes": [
@@ -484,7 +478,7 @@
       "title": "README screenshot of the new interface",
       "kind": "task",
       "source": "ROADMAP.md#O2",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O2b",
@@ -503,7 +497,7 @@
         "docs/assets/"
       ],
       "done_when": "README shows a screenshot of the current interface with no private project names or paths in it",
-      "verify": "owner smoke: view the rendered README and inspect the image",
+      "verify": "owner smoke: view the rendered README and inspect the image. Done: PR #186 (docs/assets/vantage-workbench.png + deterministic Playwright capture).",
       "undo": "cheap",
       "size": "S"
     },
@@ -858,11 +852,6 @@
           "on": "C7b",
           "hard": false,
           "why": "K10: moved from done O6b"
-        },
-        {
-          "on": "P-release",
-          "hard": false,
-          "why": "K10: moved from done O6b"
         }
       ],
       "writes": [
@@ -946,16 +935,6 @@
         },
         {
           "on": "C7b",
-          "hard": false,
-          "why": "K10: moved from done O6b"
-        },
-        {
-          "on": "P-release",
-          "hard": false,
-          "why": "K10: moved from done O6b"
-        },
-        {
-          "on": "O14b",
           "hard": false,
           "why": "K10: moved from done O6b"
         }
@@ -1074,16 +1053,6 @@
           "on": "C7b",
           "hard": false,
           "why": "K10: moved from done O20"
-        },
-        {
-          "on": "P-release",
-          "hard": false,
-          "why": "K10: moved from done O20"
-        },
-        {
-          "on": "O14b",
-          "hard": false,
-          "why": "K10: moved from done O20"
         }
       ],
       "writes": [
@@ -1184,7 +1153,7 @@
       "title": "Plan-usage panel: build it",
       "kind": "task",
       "source": "ROADMAP.md#O3",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "C7a",
@@ -1213,7 +1182,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "The app shows the plan windows with reset times and burn, and warns at 80% in a test with fixture figures",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff. Done: PR #187 (bacad04, plan-usage panel off by default + 12-plan-usage.spec.ts + ST-6).",
       "undo": "wide",
       "size": "M"
     },
@@ -1381,7 +1350,7 @@
       "size": "M",
       "open": [
         "If a source can act or run code, add an owner gate",
-        "Merged #152 (5460fd9). Not built: OS notifications for external waiting items (the spec's C8 event; only the tray count is wired), and the network-mount check on macOS and Linux (a stub)."
+        "Merged #152 (5460fd9). Both previously unbuilt carryovers (OS notifications for external waiting items with per-source cooldown, and macOS/Linux Unix fd locality/network-mount checks) are now closed in PR #191."
       ],
       "branch": "feat/o5b-external-sources"
     },
@@ -1420,8 +1389,8 @@
         },
         {
           "on": "O2b",
-          "hard": true,
-          "why": "roadmap: a new session source waits until the source interface has been through O2"
+          "hard": false,
+          "why": "roadmap preferred O2 first; O6b built ahead in PR #167 per decision 0011"
         },
         {
           "on": "O5b",
@@ -1763,7 +1732,7 @@
       "title": "Benchmark runner that asks before spending",
       "kind": "task",
       "source": "ROADMAP.md#O8",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O8-q",
@@ -1817,7 +1786,7 @@
         "cockpit/ui/package*.json"
       ],
       "done_when": "A test shows a benchmark cannot start an agent until the operator confirms, and its results appear in the metrics view",
-      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff",
+      "verify": "CI green including \"cargo test (workspace)\", plus a fresh-context review of the diff. Done: PR #188 (a765524, native-confirmed benchmark runner + channel isolation + 13-benchmark-asks-first.spec.ts + BM-1).",
       "undo": "wide",
       "size": "M"
     },
@@ -2339,7 +2308,7 @@
       "open": [
         "Run the rewrite at all, and after which branches close?",
         "Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.",
-        "Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (on 2026-12-05: 50 remote branches besides main, PRs #122-#125 open)."
+        "Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (as of 2026-12-11: ~108 remote branch refs besides main; close/prune open feature branches before rewrite)."
       ]
     },
     {
@@ -2426,12 +2395,13 @@
       "title": "Token ledger: two low-stakes follow-ups (decision 0011)",
       "kind": "decision",
       "source": "ROADMAP.md#O8",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner has seen both questions in the inbox; agents then apply the recommendations, recorded proposed-applied (decision 0011, item 3)",
       "open": [
         "Tie fan-out worker agent ids to lanes automatically, so `ledger.mjs record` finds a worker's transcript without `--sessions`? Recommended: yes.",
-        "Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read."
+        "Add OpenAI and Gemini list prices to cockpit/ui/src/lib/sessions/metrics.ts, so Codex and Antigravity rows get a cost? Recommended: yes, with the date the prices were read.",
+        "Done: OpenAI/Gemini pricing landed in PR #169/#173; automatic subagent-to-lane branch attribution in tools/ledger.mjs + tools/lane.mjs landed in PR #190 (e16a26f)."
       ]
     },
     {
@@ -2451,7 +2421,7 @@
       "title": "Fenced untrusted worker lanes and quota pacing in Vantage",
       "kind": "task",
       "source": "ROADMAP.md#O15",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O15-q",
@@ -2531,9 +2501,48 @@
         "cockpit/ui/src-tauri/src/lib.rs"
       ],
       "done_when": "Vantage dispatches a fenced worker lane (restricted/sandbox-shell/audit) via claude-worker.report.v1, enforces freeze/scope/check exit codes (0/1/2/3/75/124), surfaces five-hour and seven-day quota pacing bands, and passes all five L0 acceptance criteria (AC-1 to AC-5) on fakes",
-      "verify": "CI green including \"cargo test (workspace)\" and vitest on fake-worker fixtures covering tamper (exit 2), scope violation (exit 3), independent check fail (exit 1), and quota stop (exit 75)",
+      "verify": "CI green including \"cargo test (workspace)\" and vitest on fake-worker fixtures covering tamper (exit 2), scope violation (exit 3), independent check fail (exit 1), and quota stop (exit 75). Done: PR #185 (e2be7a1) + PR #192 (O15a E2E bridge/spec & REQUIREMENTS.md WK-1..WK-4).",
       "undo": "wide",
       "size": "M"
+    },
+    {
+      "id": "O23-q",
+      "title": "App icon: owner chooses an icon design option",
+      "kind": "decision",
+      "source": "ROADMAP.md#O23",
+      "status": "todo",
+      "deps": [],
+      "done_when": "The owner picks an app icon from options A-D in docs/design/app-icon/README.md or specifies a new direction",
+      "open": [
+        "Choose an app icon option (A-D in docs/design/app-icon/README.md) and confirm alignment with Decision 0004 (amber exclusive to cache urgency)."
+      ]
+    },
+    {
+      "id": "O23",
+      "title": "Regenerate app icon assets from the chosen design",
+      "kind": "task",
+      "source": "ROADMAP.md#O23",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O23-q",
+          "hard": true,
+          "why": "regenerates icons from the option the owner picks"
+        },
+        {
+          "on": "O2e",
+          "hard": false,
+          "why": "one order for shared src-tauri/ files"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src-tauri/icons/",
+        "cockpit/ui/src-tauri/tauri.conf.json"
+      ],
+      "done_when": "All icon sizes in cockpit/ui/src-tauri/icons/ are regenerated from the chosen source image and verified in tauri build",
+      "verify": "CI green including cargo test (workspace) and tauri build across all 3 OSes; owner smoke: inspect taskbar/tray/installer icon",
+      "undo": "cheap",
+      "size": "S"
     }
   ]
 }
