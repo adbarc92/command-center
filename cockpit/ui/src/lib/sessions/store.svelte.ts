@@ -2223,6 +2223,11 @@ export class SessionsStore {
     return { list, key: [...list].sort().join('\n') };
   });
 
+  /** The folder paths currently scanned for handoff and spinoff briefs (read-only view). */
+  get handoffFolders(): readonly string[] {
+    return this.#handoffFolders.list;
+  }
+
   /** The briefs to show: as the last look found them, with those picked up here counted as taken. */
   readonly resumable: Handoff[] = $derived.by(() =>
     this.handoffs.map((h) => {

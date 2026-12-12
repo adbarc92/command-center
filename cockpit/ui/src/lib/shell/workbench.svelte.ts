@@ -8,7 +8,7 @@ import { flushSync } from 'svelte';
 import { commandFor, type CommandId } from '../sessions/keys';
 import type { SessionsStore } from '../sessions/store.svelte';
 
-export type Destination = 'sessions' | 'settings';
+export type Destination = 'sessions' | 'brief' | 'settings';
 export type SettingsTab = 'providers' | 'sessions' | 'appearance' | 'keyboard' | 'advanced';
 
 /** The keys that go past a view over the sessions, which they close first: they go somewhere else. */

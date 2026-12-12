@@ -31,10 +31,13 @@
   });
 
   const inSettings = $derived(workbench.view === 'settings');
+  const inBrief = $derived(workbench.view === 'brief');
+  const awayFromSessions = $derived(inSettings || inBrief);
   const chord = $derived(workbench.store?.prefs.chord('settings') ?? '');
   /** What is over it begins there. */
   const left = $derived.by(() => {
     if (inSettings) return 'var(--settings-nav-w)';
+    if (inBrief) return '0px';
     return workbench.store?.explorerOpen ? `min(${workbench.store.sidebarWidth}px, 60%)` : '0px';
   });
 
@@ -42,7 +45,7 @@
 
   async function onclick(event: MouseEvent) {
     const by = { pointer: byPointer(event) };
-    if (inSettings) return workbench.show('sessions', by);
+    if (awayFromSessions) return workbench.show('sessions', by);
     workbench.run('settings', by);
     const had = bar.contains(document.activeElement);
     await tick();
@@ -52,7 +55,7 @@
 
 <footer class="statusbar ui-num" aria-label="Status bar" data-testid="status-bar" bind:this={bar}>
   <div class="foot" style:min-width={left}>
-    {#if inSettings}
+    {#if awayFromSessions}
       <button type="button" class="ui-icon-btn gear" data-testid="nav-sessions" aria-label="Back to sessions" title="Back to sessions (Escape)" {onclick}>
         <ArrowLeft size={17} aria-hidden="true" />
       </button>
