@@ -1,3 +1,9 @@
+---
+type: spec
+status: proposed
+updated: 2026-12-05
+---
+
 # Project mode: an orchestrator working through a work graph — design (draft)
 
 **Status:** draft, 2026-12-05. Being brainstormed with the owner; nothing here is approved for building

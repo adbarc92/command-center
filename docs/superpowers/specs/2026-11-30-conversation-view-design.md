@@ -1,3 +1,9 @@
+---
+type: spec
+status: built
+updated: 2026-11-30
+---
+
 # Conversation view and a softer look: design
 
 **Status:** built on 2026-11-30 at the owner's word ("build A+ before the trial"). Roadmap O7 and part of D.

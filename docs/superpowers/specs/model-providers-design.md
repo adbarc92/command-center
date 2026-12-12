@@ -1,3 +1,9 @@
+---
+type: spec
+status: built
+updated: 2026-12-06
+---
+
 # Model providers: where keys are kept, which agents use which providers, how a launch profile applies them — design
 
 **Date:** 2026-12-06 · **Status:** built (approved 2026-12-06 in decision 0012, gate G-O9; O9b built in PR #153,

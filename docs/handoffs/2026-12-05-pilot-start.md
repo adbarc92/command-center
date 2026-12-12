@@ -1,3 +1,12 @@
+---
+type: handoff
+status: closed
+repo: adbarc92/command-center
+branch: docs/resume-and-chat-view-design
+session: n/a
+updated: 2026-12-05
+---
+
 # Handoff — Run the project-mode pilot: orchestrate O11b, O11c and a steering/fork probe through the work graph with automated review and agent merges, logging the measures
 
 **Written:** 2026-12-05T21:00:14.614Z  ·  **Branch:** `docs/resume-and-chat-view-design`  ·  **Session:** `n/a`

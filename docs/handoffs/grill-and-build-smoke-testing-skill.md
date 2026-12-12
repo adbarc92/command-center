@@ -1,3 +1,12 @@
+---
+type: handoff
+status: closed
+repo: adbarc92/command-center
+branch: feat/plugin-runtime
+session: 4503b448-49ac-4b8c-9cd8-495937693183
+updated: 2026-08-15
+---
+
 # Handoff — grill the operator, then build the interactive-smoke-testing skill properly
 
 > **Note (2026-11-29).** The fleet engine, the Projects board and the plugin runtime were removed from this repository, with the documents that described them. Links here to files that no longer exist are now plain text. Git history keeps those files.
