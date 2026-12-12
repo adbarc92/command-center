@@ -1,6 +1,6 @@
 ---
 type: spec
-status: done
+status: built
 updated: 2026-11-30
 ---
 

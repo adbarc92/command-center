@@ -1,6 +1,6 @@
 ---
 type: spec
-status: draft
+status: proposed
 updated: 2026-12-05
 ---
 
