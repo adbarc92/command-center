@@ -214,4 +214,5 @@ Reads two local sources:
 ## Open questions for the owner
 
 1. **Optional AI narrative trigger (future follow-up):** Should the optional AI narrative summary hook stay strictly manual (on-demand button using a fast model) or auto-generate once per morning after an overnight run completes? **Recommend:** strictly manual on-demand button so morning load stays zero-token and sub-second by default.
+2. **Batch launch concurrency cap:** Should the `Launch all ready` concurrency cap stay fixed at 4 per click or become configurable in Settings once real multi-repo mornings are measured? **Recommend:** keep fixed at 4 in v1 and only add a setting if empirical usage hits the cap routinely.
 
