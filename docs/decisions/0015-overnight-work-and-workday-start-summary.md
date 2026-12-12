@@ -2,42 +2,41 @@
 
 ## Current state
 
-Status: decided 2026-12-11 (resolves `O14-q` Group B direction and defines the Work-Day Start Summary & Remote Control PWA expansion). Design spec: [`docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](../superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md).
+Status: decided in part 2026-12-11 (settles Work-Day Start Summary structure & viewer, simultaneous overnight broadcast direction, daily-share weekly usage budget default, provisional-decision severity rule, and Remote Control PWA expansion direction; leaves Project Mode Group B items `B2` subscription-vs-API-key, `B3` failure/retry limits, and `B5` interruption counting open). Design spec: [`docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](../superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md).
 
 **Decision:**
 1. **Work-Day Start Summary (in-app viewer in Vantage):**
-   - Contains **two distinct top-level categories** in one digest across all pinned projects:
-     1. **Overnight orchestrator work** (what actually completed, usage spent, provisional decisions made overnight, parked items).
-     2. **Cross-project workspace status & next steps** (non-overnight changes, open PRs / CI, remaining quota, next steps).
-   - Kept **extremely brief** at the top so the operator can orient in minutes, followed by a series of **Spinoff-type contexts that consolidate all open decisions up front** so agents can be loosed again immediately.
-   - Lives in an **in-app viewer in Vantage** first; later expands into Vantage's **Remote Control PWA** (building on `R1`–`R4`, merged in PR `#175`, with a follow-up work-graph node for PWA summary/spinoff/overnight control).
+   - Contains **two distinct top-level categories** in one cross-project digest: (a) overnight orchestrator work and (b) workspace/project status & next steps across pinned repos.
+   - Kept **extremely brief** at the top to orient quickly, followed by **Spinoff-type contexts that consolidate all open decisions up front** so agents can be loosed again immediately.
+   - Lives in an **in-app viewer in Vantage** first; later expands into Vantage's **Remote Control PWA** (to be fleshed out and added to the work graph).
 2. **Overnight Broadcast & Daily-Share Weekly Usage Budget:**
-   - Vantage broadcasts a start signal to queued/ready agents **simultaneously**, bounded by a **configurable usage allocation** whose default is **today's proportional share of remaining weekly usage** (`remaining_weekly_pct / days_remaining_in_week`).
-   - Up-front planning / pre-flight decision consolidation is used before broadcasting so overnight runs stay largely autonomous and minimize provisional decisions.
+   - Vantage broadcasts the start signal to agents **simultaneously**, bounded by a **configurable usage allocation** whose default is **the percentage allocated to that day relative to the remaining usage for the week**.
+   - Requires up-front planning so overnight runs stay mostly autonomous and limit provisional decisions.
 3. **Unexpected Questions Overnight (Severity + Provisional Tagging):**
-   - Governed by severity: **non-critical** decisions may be made autonomously overnight, **marked `provisional`**, and highlighted in the next day's Work-Day Start Summary; critical or hard-to-undo questions park for the operator.
+   - Governed by severity: **non-critical** decisions may be made overnight, **marked `provisional`**, and highlighted the next day; critical questions wait for the operator.
 
 **Open questions:**
-- Exact UX for confirming or reversing a `provisional` decision inside the Work-Day Start Summary viewer (proposed in the spec; raised 2026-12-11).
-- Exact scope of phone-initiated actions in Remote Control PWA v2 (read-only digest + confirm provisional decisions vs starting spinoffs/overnight broadcast from phone under WebAuthn re-check; raised 2026-12-11).
+- Remaining Project Mode Group B items (`B2`: subscription vs API key; `B3`: per-node time/turn/retry limits; `B5`: what counts as an interruption; raised 2026-12-05).
+- Whether Overnight Broadcast drains all unblocked ready work-graph nodes automatically or only explicitly tagged items (raised 2026-12-11).
+- Provisional-decision reversal UX in the Work-Day Start Summary and Remote Control PWA v2 (`R5`) security gate (`G-R5`) (raised 2026-12-11).
 
 ## History
 
 ### 2026-12-05 — raised: overnight strategy (`O22`) and Project Mode Group B (`O14-q`)
 
 - Who: owner raised `O22`; agent drafted Group B questions (`B0`–`B5`) in `docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md`.
-- What: asked how overnight work is queued, how usage is budgeted so daytime questions remain answerable, how unexpected questions are handled overnight, and how the morning hand-off is delivered.
-- Evidence: `docs/ROADMAP.md` §O22; `docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md` §B.
+- What: requested a consistent strategy to organize overnight work while managing usage so daytime questions remain resolvable.
+- Evidence: owner's words quoted in `docs/ROADMAP.md` §O22: *"a concrete and consistent strategy for how to organize work so that we are always working overnight as long as we manage our usage properly to allow for any questions to be resolved during the day time."*; `docs/superpowers/specs/2026-12-05-project-mode-orchestration-design.md` §B.
 
 ### 2026-12-11 — decided: Work-Day Start Summary, simultaneous overnight broadcast, daily-share weekly budget, and provisional-decision handling
 
-- Who: agent asked 5 scoping questions covering morning orientation, digest scope, viewer surface, overnight queuing, and usage/question guardrails; owner decided.
+- Who: agent asked 5 scoping questions with options; owner decided.
 - What:
-  - **2.1 (Digest & decision-consolidated spinoffs):** Ultra-brief cross-project digest of completed work + next steps, followed by Spinoff-type contexts consolidating all decisions up front so agents can be loosed again.
-  - **2.2 (Two separate categories):** Overnight runs and cross-project workspace status appear as two distinct categories on the same digest.
-  - **2.3 (Surface & Remote PWA):** In-app viewer in Vantage now; flesh out and add Remote Control PWA expansion to the work graph.
-  - **2.4 (Broadcast & pre-planning):** Broadcast start signal to all queued agents simultaneously, gated by a configured usage allocation, with up-front planning to minimize provisional decisions.
-  - **2.5 (Budget default & severity rule):** Configurable usage budget defaulting to today's share of remaining weekly usage; non-critical unexpected questions may be decided overnight, marked provisional, and highlighted the next day.
+  - **Question 2.1 (First 2 minutes at the desk):** asked what the owner currently pieces together manually in the morning and what decisions they want to knock out from the summary. Owner chose an extremely brief cross-project digest of completed work + next steps, followed by Spinoff-type contexts consolidating all decisions up front so agents can be loosed again.
+  - **Question 2.2 (Scope — overnight-only vs whole workspace):** offered overnight-orchestrator-only vs synthesizing everything across pinned repos since yesterday. Owner chose **both as two separate categories** on the same digest.
+  - **Question 2.3 (Where it lives):** offered an in-app viewer in Vantage, a markdown packet in `docs/runs/`, and/or phone digest via Remote Control. Owner chose an **in-app viewer in Vantage** for now, and asked to flesh out and add Remote Control PWA functionality to the work graph.
+  - **Question 2.4 (How to queue overnight work):** offered explicitly tagging specific nodes/spinoffs into an overnight queue vs auto-draining ready nodes. Owner chose **broadcasting the start signal simultaneously to all agents**, bounded by an allocated portion of usage, plus planning work up front to stay autonomous and limit provisional decisions. (Auto-drain vs explicit tag remains an open detail.)
+  - **Question 2.5 (Usage budget & unexpected questions overnight):** asked which providers to use, what utilization ceiling reserves daytime capacity (offered 65–75% example), and whether unexpected questions should follow the undo rule vs always park. Owner specified a **configurable budget defaulting to today's share of remaining weekly usage**, and a **severity rule** where non-critical decisions are made, marked provisional, and highlighted the next day.
 - Evidence: owner's words, 2026-12-11:
   - 2.1: *"What work was actually completed and what are next steps. I want a digest across all of the projects so that I can quickly get up to speed. Ideally, I want an extremely brief digest in order to get oriented, and then a series of 'spinoff'-type contexts that consolidate all decisions up front so that agents could be loosed again."*
   - 2.2: *"These should be two separate categories, both on the digest. The purpose of the document is quickly orienting so that work can begin and decisions can be made intelligently."*

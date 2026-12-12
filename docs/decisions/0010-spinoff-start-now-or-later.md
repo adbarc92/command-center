@@ -2,14 +2,21 @@
 
 ## Current state
 
-Status: decided 2026-12-11 (resolves `O17-q`; supersedes the Claude-SDK-MCP / parent-reporting portions of `docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`). Ready to build in `O17b`/`O21`.
+Status: decided in part 2026-12-11 (provider-agnostic registry, disk storage, fire-and-forget decoupling settled; remaining `O17` Start-now mechanics proposed under Decision 0011 item 4). Feature name: **Spinoff** (`O17` **Start now** and `O21` **Start later** merged on 2026-12-06); native implementation in progress (`PR #196`).
 
 **Decision:**
-- **Provider-agnostic registry, no MCP server required:** Spinoff works across all providers (Claude Code, Antigravity, Codex, terminals) via a registry in Vantage backed by Markdown briefs on disk (`docs/handoffs/spinoff-*.md`), written either by Vantage's native UI (`/spinoff`, `Ctrl+Shift+O`) or by any agent invoking the `/spinoff` skill.
-- **Start now or Start later (default: queued for later):** Splitting off a task either queues it on disk in Vantage's Spinoff / Ready to resume registry (**Start later**) or immediately launches a separate background tab beside the parent (**Start now**) with any chosen launch profile.
-- **Fire-and-forget separation (decoupled from parent):** Spinoff separates tasks into their own context for individualized attention; the parent session does not track, wait on, or receive automatic reports back from a spun-off context. Parent-tracked delegation / reporting back is a separate feature if ever needed.
+- **Name & merge (2026-12-06):** The feature is named **Spinoff**, merging **Start now** (`O17`) and **Start later** (`O21`).
+- **Provider-agnostic registry, no MCP server (2026-12-11):** Spinoff works across providers via a registry in Vantage rather than a provider-specific MCP server; invoking a skill splits relevant context into a separate queued context.
+- **Disk-backed storage (2026-12-11):** Start-later spinoffs are stored as `docs/handoffs/spinoff-*.md` briefs on disk so Vantage's **Ready to resume** registry and external CLI tools share one source of truth.
+- **Fire-and-forget separation (2026-12-11):** Spinoff separates tasks into their own context for individualized attention; the parent session does not track or consider the spun-off task thereafter.
 
-**Open questions:** none.
+**Proposed defaults (not individually ruled on by the owner; built with cheap undo per Decision 0011):**
+- Native triggers: `Ctrl+Shift+O`, Command Palette, and composer `/spinoff` (yielding to any user skill named `spinoff`), defaulting the dialog to **Queue for later** (`Start later`), with **Start now** opening a background tab beside the parent using any chosen launch profile.
+- Parent-tracked child delegation (`report_to_parent`) is kept out of Spinoff as a separate future feature if ever needed (answering the owner's question in 1.3; proposed).
+
+**Open questions:**
+- Remaining unconfirmed Start-now mechanics from `docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md` (fork vs fresh for Start now, same folder vs worktree, concurrency limits — proposed-applied per Decision 0011 item 4; raised 2026-12-06).
+- Whether parent-tracked child delegation (`report_to_parent`) warrants its own roadmap item later (owner asked in 1.3; agent recommends yes as a separate feature; raised 2026-12-11).
 
 ## History
 
@@ -63,13 +70,13 @@ Status: decided 2026-12-11 (resolves `O17-q`; supersedes the Claude-SDK-MCP / pa
   claimed with `repo-state handoff claim` in a scratch repository (`open` became `active`). Merge not
   recorded at the time of writing.
 
-### 2026-12-11 — resolved: provider-agnostic registry on disk, no MCP server, decoupled from parent (`O17-q`)
+### 2026-12-11 — resolved: provider-agnostic registry on disk, no MCP server, decoupled from parent
 
-- Who: agent presented the remaining `O17-q` / `O21` choices (Antigravity parity vs Claude SDK MCP, disk handoffs vs app config, parent reporting back); owner decided.
+- Who: agent put 3 questions with options to the owner; owner decided (and asked one follow-up question in 1.3).
 - What:
-  1. Spinoff must be **provider-agnostic**, using a registry in Vantage rather than a provider-specific MCP server: invoking a skill (or Vantage's native trigger) splits relevant context into a separate context queued for work later (or started in a separate tab).
-  2. Accepted the recommendation to store Start-later spinoffs as `docs/handoffs/spinoff-*.md` briefs on disk so both Vantage and external CLI tools share one registry.
-  3. Spinoff is strictly **fire-and-forget separation** for individualized attention; the parent does not track or consider the spinoff thereafter (parent-tracked reporting back is out of scope for Spinoff and would be a separate feature if ever needed).
+  - **Question 1.1 (Antigravity parity vs Claude SDK MCP):** offered supporting owner-triggered Spinoff across Claude and Antigravity while keeping the agent-called `spawn_session` MCP tool Claude-first, or wiring agent-initiated spinoff on Antigravity ACP too. Owner chose a **provider-agnostic registry in Vantage** (no MCP server), driven by invoking a skill to split context into a queued task.
+  - **Question 1.2 (Where Start-later items live):** offered `docs/handoffs/spinoff-*.md` files on disk (recommended) vs private inside Vantage's app config. Owner accepted the recommendation (`docs/handoffs/spinoff-*.md` on disk).
+  - **Question 1.3 (Child reports back):** offered auto-waking the parent on `report_to_parent` vs holding every report for manual **Send to parent**. Owner rejected parent coupling altogether — spinoffs are separated for individualized attention and need not be considered by the parent thereafter — and asked whether parent-tracked delegation is different enough to be a separate feature (agent proposes keeping it separate).
 - Evidence: owner's words, 2026-12-11:
   - 1.1: *"Ideally, this implementation should be provider-agnostic. Simply put, I want to be able to invoke a skill and that splits the relevant context off into a separate context that is queued for work, later. Do we need integration with the MCP server? It seems to me that we should be able to create a registry in Vantage."*
   - 1.2: *"Whichever you recommend is fine."*

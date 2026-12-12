@@ -1,6 +1,8 @@
 # Overnight Broadcast, Work-Day Start Summary, and Remote Control PWA v2 — Design
 
-**Date:** 2026-12-11 · **Status:** proposed (direction decided 2026-12-11 in [Decision 0015](../../decisions/0015-overnight-work-and-workday-start-summary.md) and [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)) · **Roadmap / Work Graph:** `O14b`, `O22`, `O24` (new: Work-Day Start Summary viewer), `R5` (new: Remote Control PWA v2).
+**Date:** 2026-12-11 · **Status:** proposed (direction decided 2026-12-11 in [Decision 0015](../../decisions/0015-overnight-work-and-workday-start-summary.md) and [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)) · **Roadmap / Work Graph:** `O14b`, `O22`, plus follow-up coordinator graph additions `O24` (Work-Day Start Summary viewer), `G-R5` (security gate), and `R5` (Remote Control PWA v2).
+
+**Security-sensitive (§4 `R5`):** under [Decision 0008](../../decisions/0008-owner-approves-each-security-design.md), all new Remote Control mutation capabilities in §4 require explicit owner approval at gate `G-R5` before building.
 
 **Builds on:**
 - Provider-agnostic **Spinoff Registry** (`O17b` + `O21`, `docs/handoffs/spinoff-*.md`, `queue: overnight`)
@@ -16,51 +18,55 @@ Vantage operates as a continuous **Day ↔ Night** cycle across all pinned repos
 
 1. **During the day (Spinoff & Pre-Flight):**
    - Whenever a separate task or follow-up emerges in *any* provider (Antigravity, Claude Code, Codex, terminal), the operator or `/spinoff` skill writes a fire-and-forget brief to `<repo>/docs/handoffs/spinoff-*.md`.
-   - Items intended for unattended execution carry `queue: overnight` (set via SpinoffDialog or `/spinoff`).
-   - Before stepping away, a **Pre-Flight Decision Sweep** inspects queued overnight items + ready work-graph nodes across pinned repos, surfaces any open ambiguities in one compact checklist, and records the operator's rulings so overnight runs stay largely autonomous with minimal provisional decisions.
+   - Items intended for unattended execution carry `queue: overnight` (set via `SpinoffDialog` or `/spinoff`).
+   - Before stepping away, a **Pre-Flight Decision Sweep** inspects eligible overnight items across pinned repos, surfaces any open ambiguities in one compact checklist, and records the operator's rulings so overnight runs stay mostly autonomous and limit provisional decisions.
 2. **At night (Simultaneous Overnight Broadcast):**
-   - One action — **Broadcast Overnight** — releases all queued/ready write-disjoint lanes across pinned projects simultaneously, subject to a **per-provider usage budget** (defaulting to today's proportional share of remaining weekly quota) and two-stage automated review (`Decision 0005` / `0011`).
-   - Non-critical surprises are resolved autonomously, **tagged `provisional`**, and recorded in the run log; critical / hard-to-undo questions park cleanly.
+   - One action — **Broadcast Overnight** — releases eligible write-disjoint lanes across pinned projects simultaneously, subject to a **per-provider usage budget** (defaulting to today's proportional share of remaining weekly quota) and two-stage automated review (`Decision 0005` / `0011`).
+   - Non-critical surprises are resolved autonomously, **tagged `provisional`**, and recorded in the run log; critical, security, money, or hard-to-undo questions park cleanly.
 3. **Start of the workday (Work-Day Start Summary):**
-   - Opening Vantage presents (or lets the operator open via top-bar / `Ctrl+Shift+U` or switcher) the **Work-Day Start Summary** viewer:
+   - Opening Vantage lets the operator open the **Work-Day Start Summary** viewer (top-bar button, Command Palette `> Work-Day Start Summary`, unbound default shortcut customizable in Settings — never `Ctrl+Shift+U`, which is forbidden on Linux per `keys.ts:7-8` and `K5`):
      - **Top half — Ultra-brief 2-category orientation digest** (< 2 minutes to scan):
        - **Category A: Overnight Runs** (completed PRs, checks/review state, usage spent vs budget, **Provisional decisions** highlighted, parked/failed lanes).
        - **Category B: Cross-Project Workspace Status** (all pinned repos: non-overnight merges/commits since yesterday, open PRs / red CI, remaining weekly & 5-hour quota, top next steps).
      - **Bottom half — Decision-Consolidated Spinoff Contexts:**
-       - All pending decisions, provisional rulings needing review, and next unblocked streams are grouped into **ready-to-launch Spinoff contexts** ("decision packets") with every required decision consolidated up front — click **Confirm / Decide** inline, then **Launch** (or **Launch all ready**) to loose agents immediately.
+       - All pending decisions, provisional rulings needing review, and next unblocked streams are grouped into **ready-to-launch Spinoff contexts** ("decision packets") with every required decision consolidated up front — record answers inline, then click **Apply & Launch** (or **Launch all ready**, still bounded by the concurrency cap and usage budget) to loose agents immediately.
 
 ---
 
 ## 2. Overnight Broadcast & Daily-Share Weekly Budget (`O22` / `O14b`)
 
-### 2.1 Usage Budget Formula (Default + Override)
+### 2.1 Usage Budget Formula (Default + Override, Fail-Closed)
 
-The operator configures a **Usage Budget** per provider (in Settings → Providers / Overnight), defaulting to **today's fair share of remaining weekly quota**:
+The operator configures a **Usage Budget** per provider, defaulting to **today's remaining fair share of remaining weekly quota**:
 
 ```text
-remaining_week_pct = clamp(100 - weekly_used_pct, 0, 100)
-days_remaining     = max(1, ceil((weekly_reset_ms - now_ms) / 86_400_000))
-daily_share_pct    = remaining_week_pct / days_remaining
+// Snapshot taken at start of the local day (or when the broadcast window begins if no day-start baseline exists):
+remaining_week_pct      = clamp(100 - weekly_used_at_day_start_pct, 0, 100)
+days_remaining          = max(1, ceil((weekly_reset_ms - day_start_ms) / 86_400_000))
+daily_share_pct         = remaining_week_pct / days_remaining
+overnight_available_pct = max(0, daily_share_pct - today_spent_pct)
 ```
 
-- **Default overnight allocation:** `daily_share_pct` (configurable as either a percentage of remaining weekly quota, a fixed weekly-% delta like `+12%`, or a hard ceiling like `stop when weekly >= X%`).
-- **Daytime reserve safety floor:** Even if `daily_share_pct` is large (e.g., final day before reset), a configurable **5-hour window stop ceiling** (default `85%`, reusing `O15a` pacing defaults) prevents locking out immediate morning interactive work unless the operator overrides it.
-- **Multi-provider awareness:**
-  - Claude Code / `claude-worker`: reads `C7b` (`plan_usage_read` 5-hour & 7-day windows) + `O15a` quota pacing.
-  - Antigravity (Neon / Gemini): reads `agy usage` (or tracks session/token ledger when CLI window percentages are unavailable) and respects the same budget gate.
-- **Stop behavior:** Once an overnight broadcast's spent delta hits the allocated budget (or a provider enters `pace`/`stop`), the broadcast halts new lane dispatches while allowing already-running lanes to finish their current PR/commit cleanly (or checkpoint to a handoff brief).
+- **No day + night double-spend:** Subtracting `today_spent_pct` (spend since local day start) ensures daytime + overnight combined stay within the fair daily share rather than spending 2× on active days. (Operators can override with an explicit weekly-% delta or hard weekly ceiling.)
+- **Final-day morning reserve (proposed default: `15%` weekly reserve):** When `< 24 h` remain before weekly reset (`days_remaining == 1`) and the reset occurs *after* the next workday starts, cap overnight spend at `max(0, remaining_week_pct - morning_reserve_pct)` so the final night cannot lock out morning interactive work.
+- **5-hour pacing & hard stop (`O15a` alignment):**
+  - Reuses `O15a`'s pacing model (`cockpit/ui/src-tauri/src/workers/mod.rs` / Decision 0014): `pace_at = 0.85` stops launching *new* overnight lanes once the 5-hour window reaches 85% (leaving morning headroom), while `stop_at = 0.92` acts as a **hard stop** that interrupts in-flight overnight lanes if concurrent lanes overshoot the soft budget.
+- **Fail-closed when readings are missing/stale:**
+  - Because `C7b` (`plan_usage_read`) ships **off by default** (`PlanUsageReading::Off`) and can return `NoPlanLimits`, `Unavailable`, or `resets_at_ms = None`, Overnight Broadcast **fails closed** (refuses unattended dispatch with an actionable prompt) whenever the selected provider has no fresh quota reading — unless the operator explicitly enables a fixed token-ledger cap override.
+  - **Antigravity (`agy`):** Probe whether `agy usage` exposes machine-readable weekly/5h windows; until verified, Antigravity overnight runs require an explicit token-ledger cap or operator confirmation (fail closed by default).
 
-### 2.2 Pre-Flight Planning (Limiting Provisional Decisions)
+### 2.2 Pre-Flight Planning & Failure Limits (Limiting Provisional Decisions)
 
-To avoid waking up to 15 half-guesses or parked branches, **Overnight Pre-Flight** runs a fast static + read-only check over the queued items before broadcasting:
-1. **Write-disjointness check:** Verifies queued work-graph nodes (`writes` globs) and spinoff briefs don't collide on the same files; assigns each lane an isolated sibling worktree (`<repo>-wt/<lane>`).
-2. **Ambiguity / missing-oracle check:** Flags any queued spinoff or node lacking a clear `done-when` check, or carrying an unresolved `## Open questions` section, so the operator can answer them in 60 seconds before hitting **Broadcast**.
-3. **Undo-tier & severity tagging:** Each queued item carries an expected severity (`cheap` / `wide` / `hard`).
+Before broadcasting, **Overnight Pre-Flight** runs a read-only check over eligible items:
+1. **Write-disjointness check:** Verifies queued work-graph nodes (`writes` globs) and spinoff briefs do not collide on the same files; assigns each lane an isolated sibling worktree (`<repo>-wt/<lane>`).
+2. **Ambiguity / missing-oracle check:** Flags any queued spinoff or node lacking a clear `done-when` check, or carrying an unresolved `## Open questions` section, so the operator can resolve them before hitting **Broadcast**.
+3. **Per-node failure & retry limits (proposed `B3` defaults):** Maximum 1 initial attempt + 1 bounded repair retry (`maxRepairTurns = 2`, matching `O15a`), 25-minute wall-clock timeout per lane; repeated failure parks the lane with the failure summary and frees its slot.
 
-### 2.3 Simultaneous Broadcast & Provisional Decision Contract
+### 2.3 Simultaneous Broadcast & Severity Rule (Category Wins Over Undo Tier)
 
-- **Broadcast signal:** Dispatches all pre-flighted, write-disjoint lanes simultaneously (up to a configurable concurrency cap per machine, default `4` across repos / `3` per repo to avoid git/disk thrash).
+- **Broadcast signal:** Dispatches all pre-flighted, write-disjoint lanes simultaneously up to a configurable concurrency cap (proposed default: 4 lanes across repos, 3 per repo).
 - **Severity rule for unexpected questions overnight:**
+  - **Category always overrides undo tier (Decision 0011 item 3):** Any question touching **security boundaries, credentials/keys, money/paid APIs, destructive git/data ops, or public releases** is ALWAYS critical and **parks immediately**, even if nominally cheap to revert.
   - **Non-critical (`cheap` / reversible — naming, minor layout, test structure, standard defaults):** Agent decides, records a structured block in the run log & PR description:
     ```yaml
     provisional_decisions:
@@ -69,25 +75,26 @@ To avoid waking up to 15 half-guesses or parked branches, **Overnight Pre-Flight
         pr: 198
         summary: "Placed Overnight toggle under Sessions tab"
         rationale: "Matches Notification & Guard controls; 1-line move if undesired"
+        category: ux
         undo: cheap
     ```
-  - **Critical (`wide` / `hard` — security boundaries, destructive data/git operations, paid APIs, architectural splits):** Agent **parks** the lane cleanly, writes an open spinoff/handoff brief with the exact question and options, and frees its slot for the next queued item.
+  - **Critical (`wide` / `hard` or excluded category):** Agent parks the lane cleanly, writes an open spinoff/handoff brief with the exact question and options, and frees its slot.
 
 ---
 
 ## 3. Work-Day Start Summary Viewer in Vantage (`O24`)
 
 ### 3.1 Placement & Trigger
-- Accessible as a dedicated view/sheet in Vantage (**Start Summary** button in the top bar / Explorer header, plus `Ctrl+Shift+U` and Command Palette `> Work-Day Start Summary`).
-- Optional toggle (on by default after an overnight run completes): opens automatically on the first morning launch when an unacknowledged overnight run exists.
+- Accessible as a dedicated view/sheet in Vantage (**Start Summary** button in the top bar / Explorer header, plus Command Palette `> Work-Day Start Summary`; shortcut unbound by default and user-bindable in Settings).
+- Optional toggle (off until enabled, or auto-open once after an unacknowledged overnight run completes).
 
 ### 3.2 Structure (Strictly Brief Top → Actionable Spinoff Queue Below)
 
-1. **Header bar:** Time window (`Since yesterday 21:30`), **Refresh**, and per-provider quota chips (`Claude: 38% wk · 12% 5h`, `Antigravity: ...`).
-2. **Category 1 — Overnight Runs** *(collapsed to 1–2 lines per lane, expandable)*:
+1. **Header bar:** Time window (`Since yesterday 21:30`), **Refresh**, and per-provider quota chips (showing cached in-memory reading when `C7b` is enabled, or `"Plan usage off"` / **Check now** without blocking render).
+2. **Category 1 — Overnight Runs** *(1–2 lines per lane, expandable)*:
    - **Completed:** Repo · PR `#N` · one-line outcome · checks (`CI ✓`, `Stage 1 ✓`, `Stage 2 ✓`).
    - **Usage:** Spent vs allocated budget (`+9.2% / 11.4% daily share`).
-   - **Provisional Decisions (highlighted badge):** Each non-critical decision made overnight with one-click **Accept** (clears highlight) or **Spin off reversal** (creates a targeted fix spinoff pre-filled with the PR + diff context).
+   - **Provisional Decisions (highlighted badge):** Each non-critical decision made overnight with two actions: **Accept** (clears highlight) or **Spin off fix** (opens `SpinoffDialog` pre-filled with the PR, rationale, and requested reversal).
    - **Parked / Failed:** Exact blocker line + **Open brief / Retry**.
 3. **Category 2 — Cross-Project Workspace Status (All Pinned Repos):**
    - Grouped by pinned repo (skipping repos with zero activity/alerts to keep it ultra-brief):
@@ -98,43 +105,48 @@ To avoid waking up to 15 half-guesses or parked branches, **Overnight Pre-Flight
 4. **Decision-Consolidated Spinoff Contexts ("Ready to Loose"):**
    - Groups open decisions, parked overnight questions, and queued `docs/handoffs/spinoff-*.md` items into **consolidated decision cards** per repo/stream:
      - Shows the consolidated questions up front (with recommended defaults) so you can record answers in one pass.
-     - Clicking **Apply & Launch** writes your answers directly into the spinoff brief's `## Decisions` section and launches the agent (with your chosen profile — Antigravity, Claude Code, etc.), or queues it for the next overnight broadcast.
+     - Clicking **Apply & Launch** writes your answers directly into the spinoff brief's `## Decisions` section (bumping `updated` so worktree dedup selects the edited copy) and launches the agent with your chosen profile; **Launch all ready** respects the concurrency cap and usage budget.
 
-### 3.3 Backend Data Sources (Read-Only Aggregation + Local Run Logs)
-- Reads locally first (zero slow network calls blocking render):
+### 3.3 Backend Data Sources (Local-First, Non-Blocking)
+- Reads locally first (zero slow network calls blocking initial render):
   - Overnight run logs (`<appData>/overnight/runs/*.json` and `<repo>/docs/runs/*.md`)
   - `handoffs_scan` (open spinoffs/handoffs across all pinned folders)
   - `docs/work-graph.json` per repo (ready/blocked/waiting counts)
   - Local `git log --since=...` per pinned repo
-  - `C7b` plan usage snapshot
+  - Last in-memory `C7b` reading when enabled (never auto-spawning the 60 s `plan_usage_read` helper when `planUsage` is off)
 - Enriches asynchronously when `gh` / network is available (open PRs, CI status checks).
 
 ---
 
 ## 4. Remote Control PWA Expansion (`R5`, Follow-Up to `R1`–`R4`)
 
-Vantage already ships a working Remote Control PWA (`R1`–`R4`, merged in PR `#175`: `cockpit/ui/src/remote/RemoteApp.svelte` over Tailscale/WireGuard HTTPS + WebSocket + WebAuthn Passkeys + Web Push). Today `R1`–`R4` covers watching live sessions and answering permission/question cards (`R-spec#q9` deferred starting sessions and summaries to a follow-up).
+Vantage already ships a working Remote Control PWA (`R1`–`R4`, merged in PR `#175`: `cockpit/ui/src/remote/RemoteApp.svelte` over Tailscale/WireGuard HTTPS + `/api/ws` WebSocket + WebAuthn Passkeys + Web Push). Today `R1`–`R4` covers watching live sessions and answering permission/question cards (`R-spec#q9` deferred starting sessions and picking up handoffs to a follow-up).
 
-**`R5` — Remote Control PWA v2 (Summary, Spinoffs & Overnight Control):**
-1. **Morning Digest tab in the PWA:** Serves the exact same **Work-Day Start Summary** JSON over the authenticated Remote WebSocket/HTTPS endpoint (plain-text sanitized, respecting project-name push privacy settings), letting the operator scan overnight results and **Accept / Flag** provisional decisions from their phone before reaching the desk.
-2. **Spinoff Queue tab in the PWA:** Read open `docs/handoffs/spinoff-*.md` briefs, toggle `queue: overnight`, or create a new **Start later** spinoff brief from the phone (safe: writes only a markdown brief under an already-pinned repo's `docs/handoffs/`).
-3. **Passkey-gated Launch & Overnight Broadcast (security-sensitive — requires `G-R5` owner gate):**
-   - Starting a live agent session from a Spinoff or triggering **Broadcast Overnight** / **Pause Overnight** from the phone requires a fresh WebAuthn **user-verification re-check** (same pattern as `R3` tool approvals) and obeys the desk's configured usage budget cap.
-4. **Work-graph placement:** `R5` depends on `R-build` (phone smoke of `R1`–`R4`), `O17b`/`O21` (Native Spinoff Registry), and `O24` (Work-Day Start Summary), gated by a security review + `G-R5` approval per Decision 0008.
+**`R5` — Remote Control PWA v2 (Summary, Spinoffs & Overnight Control) — all mutation routes gated by `G-R5` (Decision 0008):**
+1. **Transport (`/api/ws` only, bounded frames):** Serves the Work-Day Start Summary and Spinoff queue exclusively over the existing authenticated `/api/ws` channel (never adding a new unauthenticated or separate HTTP JSON route). Payloads are truncated/paginated to stay well under `server.rs`'s `64 KiB` `MAX_MESSAGE` frame limit (never streaming raw `256 KiB` briefs in one frame). Web Push lock-screen notifications remain strictly Vantage-authored text per `remote/push.rs` (`R4`), separate from the authenticated WS digest.
+2. **Read-only Morning Digest & Emergency Brake (normal Passkey sign-in):**
+   - View the two-category Work-Day Start Summary and inspect queued spinoffs on the phone.
+   - **Pause Overnight** works with normal Passkey sign-in (no WebAuthn re-check), matching `R1`–`R4`'s non-rechecked emergency-brake rule for stop/cancel actions.
+3. **Passkey Re-Check for ALL Remote Mutations (under `G-R5`, matching `R3` threat model):**
+   - Creating a phone-authored spinoff brief, toggling `queue: overnight`, accepting/spinning off a provisional decision, launching a live session from a Spinoff, or triggering **Broadcast Overnight** all require an action-bound **WebAuthn user-verification re-check** (`AuthLevel::Recheck`), plain-text sanitization (`remote-control-design.md:79`), server-generated slugs (no client-supplied file paths), and a keyed-profile block.
+   - Phone-created briefs carry `origin: remote` in front matter so desk-side policies can distinguish or require desk confirmation before unattended overnight execution.
+4. **Work-graph placement (to be added in coordinator PR):** `O24` (Work-Day Start Summary viewer), `G-R5` (owner security gate), and `R5` (depends on `R-build`, `O17b`/`O21`, `O24`, and `G-R5`).
 
 ---
 
 ## 5. Proposed Implementation Sequence
 
-1. **Now (`O17b` + `O21`):** Build the provider-agnostic **Native Spinoff Registry** (`handoff_create` / `handoff_close`, `SpinoffDialog`, `/spinoff` + `Ctrl+Shift+O`, `Start now` background tab + `Start later` queue + `Overnight` tag).
-2. **Next (`O24`):** Build the **Work-Day Start Summary** viewer in Vantage (two-category brief digest + provisional-decision cards + decision-consolidated Spinoff launcher).
-3. **Then (`O22` + `O14b`):** Build the **Overnight Broadcast** engine (pre-flight decision sweep, daily-share weekly usage budget enforcement, simultaneous multi-repo dispatch, provisional decision logging).
-4. **Follow-up (`R5`):** Expose the Work-Day Start Summary, Spinoff queue, and Passkey-gated Overnight controls in the existing **Remote Control PWA** after `R-build` phone smoke.
+1. **Now (`O17b` + `O21`):** Provider-agnostic **Native Spinoff Registry** (`PR #196`).
+2. **Next (`O24`):** **Work-Day Start Summary** viewer in Vantage (two-category brief digest + provisional-decision cards + decision-consolidated Spinoff launcher).
+3. **Then (`O22` + `O14b`):** **Overnight Broadcast** engine (pre-flight decision sweep, daily-share weekly budget with morning reserve & fail-closed gating, simultaneous multi-repo dispatch, provisional decision logging).
+4. **Follow-up (`G-R5` → `R5`):** Expose the Work-Day Start Summary, Spinoff queue, and Passkey-rechecked Overnight controls in the existing **Remote Control PWA** after `R-build` phone smoke.
 
 ---
 
 ## Open questions for the owner
 
-1. **Provisional-decision reversal UX in the Work-Day Start Summary.** Recommend: each provisional decision card offers **Accept** (clears highlight) and **Spin off fix** (creates a targeted spinoff pre-filled with the PR & rationale), rather than automated `git revert`.
-2. **Remote Control PWA v2 (`R5`) action boundary.** Recommend: read-only digest + **Accept/Flag** provisional decisions + creating **Start later** spinoff briefs work with normal Passkey sign-in; launching live agents or triggering **Broadcast Overnight** from the phone requires a fresh WebAuthn user-verification re-check (matching `R3` tool approvals) and waits on `G-R5`.
-
+1. **What Overnight Broadcast pulls automatically.** Options: only explicitly tagged items (`queue: overnight` spinoffs + tagged work-graph nodes); or all unblocked ready work-graph nodes plus tagged spinoffs. Recommend: explicitly tagged items + ready work-graph nodes that pass Pre-Flight with zero open questions.
+2. **Final-day morning reserve & `O15a` 5-hour ceiling.** Options: reserve 15% weekly headroom on the final day + stop new overnight launches at 85% 5h (`O15a` `pace_at`) with 92% hard stop (`O15a` `stop_at`); or allow spending down to 92% with no morning reserve. Recommend: 15% final-day reserve + 85% soft / 92% hard stop.
+3. **Remaining Project Mode Group B items (`B2`, `B3`, `B5`).** Options: subscription plans only for overnight, 25 min / 2-retry per-node cap, and counting each morning summary batch as 1 interruption; or custom limits. Recommend: subscription plans only, 25 min / 2-retry cap, 1 interruption per morning batch.
+4. **Provisional-decision reversal UX in the Work-Day Start Summary.** Options: **Accept** + **Spin off fix** (opens a pre-filled spinoff); or one-click automated `git revert`. Recommend: **Accept** + **Spin off fix**.
+5. **Remote Control PWA v2 (`R5`) security boundary (`G-R5`).** Options: approve `/api/ws`-only digest + non-rechecked **Pause Overnight** + action-bound WebAuthn re-check for all remote mutations (brief creation with `origin: remote`, `queue: overnight`, launch, broadcast); or keep `R5` read-only digest + Pause Overnight only. Recommend: full `R5` with WebAuthn re-check on every mutation.
