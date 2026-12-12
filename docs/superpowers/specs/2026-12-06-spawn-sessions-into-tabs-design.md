@@ -1,6 +1,6 @@
 # Spawn sessions into new tabs — design
 
-**Date:** 2026-12-06 · **Status:** superseded in part (2026-12-11, [decision 0010](../../decisions/0010-spinoff-start-now-or-later.md): Claude-SDK MCP `spawn_session` and parent `report_to_parent` are superseded by the provider-agnostic disk registry and fire-and-forget separation; remaining Start-now defaults are proposed-applied under decision 0011 item 4). · **Roadmap:** O17 (work-graph
+**Date:** 2026-12-06 · **Status:** superseded in part (2026-12-11, [decision 0010](../../decisions/0010-spinoff-start-now-or-later.md): Claude-SDK MCP `spawn_session` and parent `report_to_parent` are superseded by the provider-agnostic disk registry and fire-and-forget separation; see Decision 0010 for remaining Start-now defaults built ahead under decision 0011 item 4). · **Roadmap:** O17 (work-graph
 node O17a; the build is O17b + O21) · **Builds on:** the chat view (O12,
 [`2026-12-03-chat-view-adapters-design.md`](2026-12-03-chat-view-adapters-design.md)) · **Touches:** O19,
 O20, O21, project mode ([`2026-12-05-project-mode-orchestration-design.md`](2026-12-05-project-mode-orchestration-design.md)).

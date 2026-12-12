@@ -15,7 +15,7 @@ Status: decided in part 2026-12-11 (provider-agnostic registry, disk storage, fi
 - Parent-tracked child delegation (`report_to_parent`) is kept out of Spinoff as a separate future feature if ever needed (answering the owner's question in 1.3; proposed).
 
 **Open questions:**
-- Remaining unconfirmed Start-now mechanics from `docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md` (fork vs fresh for Start now, same folder vs worktree, concurrency limits — proposed-applied per Decision 0011 item 4; raised 2026-12-06).
+- Remaining unconfirmed Start-now mechanics from `docs/superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md` (including who can spawn, fork vs fresh for Start now, parent status under O20, same folder vs worktree, and concurrency limits — built ahead with cheap undo per Decision 0011 item 4; raised 2026-12-06).
 - Whether parent-tracked child delegation (`report_to_parent`) warrants its own roadmap item later (owner asked in 1.3; agent recommends yes as a separate feature; raised 2026-12-11).
 
 ## History

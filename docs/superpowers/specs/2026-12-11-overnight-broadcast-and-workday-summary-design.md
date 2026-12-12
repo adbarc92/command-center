@@ -48,9 +48,9 @@ overnight_available_pct = max(0, daily_share_pct - today_spent_pct)
 ```
 
 - **No day + night double-spend:** Subtracting `today_spent_pct` (spend since local day start) ensures daytime + overnight combined stay within the fair daily share rather than spending 2× on active days. (Operators can override with an explicit weekly-% delta or hard weekly ceiling.)
-- **Final-day morning reserve (proposed default: `15%` weekly reserve):** When `< 24 h` remain before weekly reset (`days_remaining == 1`) and the reset occurs *after* the next workday starts, cap overnight spend at `max(0, remaining_week_pct - morning_reserve_pct)` so the final night cannot lock out morning interactive work.
+- **Final-day morning reserve (proposed default: `15%` weekly reserve):** When `< 24 h` remain before weekly reset (`days_remaining == 1`) and the reset occurs *after* the next workday starts, apply `min(overnight_available_pct, max(0, remaining_week_pct - today_spent_pct - morning_reserve_pct))` so the final night always preserves `morning_reserve_pct` for morning interactive work even after daytime spend.
 - **5-hour pacing & hard stop (`O15a` alignment):**
-  - Reuses `O15a`'s pacing model (`cockpit/ui/src-tauri/src/workers/mod.rs` / Decision 0014): `pace_at = 0.85` stops launching *new* overnight lanes once the 5-hour window reaches 85% (leaving morning headroom), while `stop_at = 0.92` acts as a **hard stop** that interrupts in-flight overnight lanes if concurrent lanes overshoot the soft budget.
+  - Reuses `O15a`'s pacing model (`cockpit/ui/src-tauri/src/workers/mod.rs` / Decision 0014): `pace_at = 0.85` stops launching *new* overnight lanes once the 5-hour window reaches 85%, while `stop_at = 0.92` acts as a **hard stop** on the 5-hour window that interrupts in-flight lanes; similarly, a weekly hard stop (`overnight_available_pct + 3%` grace) interrupts in-flight lanes if concurrent lanes overshoot the overnight weekly allocation.
 - **Fail-closed when readings are missing/stale:**
   - Because `C7b` (`plan_usage_read`) ships **off by default** (`PlanUsageReading::Off`) and can return `NoPlanLimits`, `Unavailable`, or `resets_at_ms = None`, Overnight Broadcast **fails closed** (refuses unattended dispatch with an actionable prompt) whenever the selected provider has no fresh quota reading — unless the operator explicitly enables a fixed token-ledger cap override.
   - **Antigravity (`agy`):** Probe whether `agy usage` exposes machine-readable weekly/5h windows; until verified, Antigravity overnight runs require an explicit token-ledger cap or operator confirmation (fail closed by default).
@@ -60,7 +60,7 @@ overnight_available_pct = max(0, daily_share_pct - today_spent_pct)
 Before broadcasting, **Overnight Pre-Flight** runs a read-only check over eligible items:
 1. **Write-disjointness check:** Verifies queued work-graph nodes (`writes` globs) and spinoff briefs do not collide on the same files; assigns each lane an isolated sibling worktree (`<repo>-wt/<lane>`).
 2. **Ambiguity / missing-oracle check:** Flags any queued spinoff or node lacking a clear `done-when` check, or carrying an unresolved `## Open questions` section, so the operator can resolve them before hitting **Broadcast**.
-3. **Per-node failure & retry limits (proposed `B3` defaults):** Maximum 1 initial attempt + 1 bounded repair retry (`maxRepairTurns = 2`, matching `O15a`), 25-minute wall-clock timeout per lane; repeated failure parks the lane with the failure summary and frees its slot.
+3. **Per-node failure & retry limits (proposed `B3` defaults):** Maximum 1 initial attempt + 2 bounded repair retries (`maxRepairTurns = 2`, matching `O15a`), 25-minute wall-clock timeout per lane; repeated failure parks the lane with the failure summary and frees its slot.
 
 ### 2.3 Simultaneous Broadcast & Severity Rule (Category Wins Over Undo Tier)
 
