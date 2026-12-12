@@ -44,19 +44,21 @@
 </script>
 
 <section data-testid="section" data-section="handoffs" aria-label={section.label}>
-  <h2 data-row={HANDOFFS_KEY}>
-    <button
-      type="button"
-      class="head"
-      data-nav={HANDOFFS_KEY}
-      tabindex={nav.stop === HANDOFFS_KEY ? 0 : -1}
-      aria-expanded={section.open}
-      onclick={() => store.toggleSection(HANDOFFS_SECTION)}
-    >
-      <ChevronRight class="chev" size={14} aria-hidden="true" />
-      <span class="ui-truncate label">{section.label}</span>
-      <span class="ui-num count">{section.count}</span>
-    </button>
+  <div class="head-bar">
+    <h2 data-row={HANDOFFS_KEY}>
+      <button
+        type="button"
+        class="head"
+        data-nav={HANDOFFS_KEY}
+        tabindex={nav.stop === HANDOFFS_KEY ? 0 : -1}
+        aria-expanded={section.open}
+        onclick={() => store.toggleSection(HANDOFFS_SECTION)}
+      >
+        <ChevronRight class="chev" size={14} aria-hidden="true" />
+        <span class="ui-truncate label">{section.label}</span>
+        <span class="ui-num count">{section.count}</span>
+      </button>
+    </h2>
     <select
       class="sort"
       data-testid="handoff-sort"
@@ -69,7 +71,7 @@
       <option value="project">Project</option>
       <option value="recent">Recent</option>
     </select>
-  </h2>
+  </div>
   {#if section.open}
     <ul>
       {#each section.rows as row (row.key)}
@@ -128,25 +130,28 @@
     margin: 0;
     padding: 0;
   }
-  h2 {
+  .head-bar {
     position: sticky;
     top: 0;
     z-index: 1;
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    margin: 0;
     padding-right: calc(var(--row-inset) + var(--row-pad));
     background: var(--surface-1);
+  }
+  h2 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
     font-size: var(--fs-sm);
     font-weight: 400;
   }
   .head {
-    flex: 1;
-    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    width: 100%;
     height: var(--section-h);
     padding: 0 0 0 calc(var(--row-inset) + var(--row-pad));
     border: 0;

@@ -3,7 +3,7 @@
 
 import { cacheWords } from './attention';
 import type { MenuItem } from './ContextMenu.svelte';
-import { displayText, relativeTime, terminalTitle } from './format';
+import { displayText, errorText, relativeTime, terminalTitle } from './format';
 import { byPointer } from './guard';
 import { HANDOFF_PRIORITIES, handoffGoal, normalizePriority } from './handoffs';
 import { STATUS_WORDS } from './status';
@@ -87,7 +87,11 @@ export function folderMenu(store: SessionsStore, node: ProjectNode, { onnew }: R
 export function handoffMenu(
   store: SessionsStore,
   id: string,
-  handlers: { onhandoff: (h: Handoff) => void; onpickup: (h: Handoff) => void },
+  handlers: {
+    onhandoff: (h: Handoff) => void;
+    onpickup: (h: Handoff) => void;
+    onerror?: (message: string) => void;
+  },
 ): RowMenu | null {
   const h = store.resumable.find((x) => x.id === id);
   if (!h) return null;
@@ -97,12 +101,25 @@ export function handoffMenu(
     { label: h.status === 'active' ? 'Pick up anyway' : 'Pick up', onselect: () => handlers.onpickup(h) },
     ...HANDOFF_PRIORITIES.map((p): MenuItem => ({
       label: current === p ? `✓ Priority: ${p}` : `Priority: ${p}`,
-      onselect: () => void store.setHandoffPriority(id, p).catch(() => undefined),
+      onselect: () => {
+        if (current === p) return;
+        void store.setHandoffPriority(id, p).catch((err) => handlers.onerror?.(`Could not update priority: ${errorText(err)}`));
+      },
     })),
     ...(current !== null
-      ? [{ label: 'Clear priority', onselect: () => void store.setHandoffPriority(id, null).catch(() => undefined) }]
+      ? [
+          {
+            label: 'Clear priority',
+            onselect: () =>
+              void store.setHandoffPriority(id, null).catch((err) => handlers.onerror?.(`Could not update priority: ${errorText(err)}`)),
+          },
+        ]
       : []),
-    { label: 'Dismiss', danger: true, onselect: () => void store.closeHandoff(id).catch(() => undefined) },
+    {
+      label: 'Dismiss',
+      danger: true,
+      onselect: () => void store.closeHandoff(id).catch((err) => handlers.onerror?.(`Could not dismiss the brief: ${errorText(err)}`)),
+    },
   ];
   return { title: handoffGoal(h), items };
 }

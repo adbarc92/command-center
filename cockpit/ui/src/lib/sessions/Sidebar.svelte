@@ -58,10 +58,12 @@
     onhandoff: (h: Handoff) => void;
     /** Start a session that carries on from a brief. */
     onpickup: (h: Handoff) => void;
+    /** Report a failed background row action (e.g. context menu priority/dismiss). */
+    onactionerror?: (message: string) => void;
     /** The external sources (O5); the app's own by default. */
     external?: ExternalSources;
   }
-  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup, external = externalSources }: Props = $props();
+  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup, onactionerror, external = externalSources }: Props = $props();
 
   let body = $state<HTMLElement | null>(null);
   let filterInput: HTMLInputElement;
@@ -285,7 +287,7 @@
     const id = key.slice(2);
     if (key.startsWith('s:')) return sessionMenu(store, id, handlers);
     if (key.startsWith('t:')) return terminalMenu(store, id, handlers);
-    if (key.startsWith('h:')) return handoffMenu(store, id, { onhandoff, onpickup });
+    if (key.startsWith('h:')) return handoffMenu(store, id, { onhandoff, onpickup, onerror: onactionerror });
     const node = key.startsWith('f:') ? tree.projects.find((p) => p.key === id) : undefined;
     return node ? folderMenu(store, node, handlers) : null;
   }

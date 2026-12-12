@@ -85,7 +85,12 @@
         data-testid="handoff-priority"
         value={priority ?? ''}
         disabled={busy}
-        onchange={(e) => onpriority(normalizePriority((e.currentTarget as HTMLSelectElement).value))}
+        onchange={(e) => {
+          const select = e.currentTarget as HTMLSelectElement;
+          const chosen = normalizePriority(select.value);
+          select.value = priority ?? '';
+          onpriority(chosen);
+        }}
       >
         <option value="">None</option>
         <option value="P0">P0 — Urgent</option>
@@ -133,6 +138,20 @@
     margin: 0 0 var(--sp-3);
     font-size: var(--fs-sm);
     color: var(--fg-muted);
+  }
+  .meta [data-priority='P0'] {
+    border-color: var(--st-error, var(--accent));
+    color: var(--st-error, var(--accent));
+    font-weight: 600;
+  }
+  .meta [data-priority='P1'] {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .meta [data-priority='P2'] {
+    border-color: var(--border-strong, var(--border));
+    color: var(--fg);
   }
   .mono {
     font-family: var(--font-mono);

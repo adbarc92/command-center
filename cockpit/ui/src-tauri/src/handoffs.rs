@@ -360,7 +360,8 @@ struct Cached {
 /// Remembers what each brief said at a given size and time, so a scan reads only what changed.
 #[derive(Default)]
 pub struct HandoffIndex {
-    cache: Mutex<HashMap<PathBuf, Cached>>,
+    cache: Mutex<HashMap<String, Cached>>,
+    gen: std::sync::atomic::AtomicU64,
 }
 
 struct Copy {
@@ -389,7 +390,7 @@ impl HandoffIndex {
                 continue;
             }
             for (path, name, mtime_ms) in brief_files(&place.root, &ok) {
-                seen_files.insert(path.clone());
+                seen_files.insert(path_key(&path));
                 if let Some(brief) = self.brief_at(&path, mtime_ms) {
                     let order = copies.len();
                     copies.push(Copy {
@@ -408,10 +409,12 @@ impl HandoffIndex {
         newest_copies(copies)
     }
 
-    /// Drops any cached entry for `path` (e.g. after `close_brief` rewrites the file in-place).
+    /// Drops any cached entry for `path` (e.g. after `close_brief` or `set_brief_priority`).
     pub fn invalidate(&self, path: &Path) {
+        self.gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if let Ok(mut cache) = self.cache.lock() {
-            cache.remove(path);
+            cache.remove(&path_key(path));
         }
     }
 
@@ -420,9 +423,11 @@ impl HandoffIndex {
         if size > MAX_FILE_BYTES {
             return None;
         }
+        let key = path_key(path);
+        let gen = self.gen.load(std::sync::atomic::Ordering::Acquire);
         if let Ok(cache) = self.cache.lock() {
             if let Some(c) = cache
-                .get(path)
+                .get(&key)
                 .filter(|c| c.mtime_ms == mtime_ms && c.size == size)
             {
                 return c.brief.clone();
@@ -431,14 +436,16 @@ impl HandoffIndex {
         let bytes = fs::read(path).ok()?;
         let brief = brief_of(&String::from_utf8_lossy(&bytes));
         if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(
-                path.to_path_buf(),
-                Cached {
-                    mtime_ms,
-                    size,
-                    brief: brief.clone(),
-                },
-            );
+            if self.gen.load(std::sync::atomic::Ordering::Acquire) == gen {
+                cache.insert(
+                    key,
+                    Cached {
+                        mtime_ms,
+                        size,
+                        brief: brief.clone(),
+                    },
+                );
+            }
         }
         brief
     }
@@ -936,7 +943,7 @@ fn atomic_replace(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), String>
     let pid = std::process::id();
     for _ in 0..16 {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".close-{pid}-{n}.tmp"));
+        let tmp = dir.join(format!(".brief-{pid}-{n}.tmp"));
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1953,5 +1960,21 @@ mod tests {
         assert!(set_brief_priority_with(&root, "docs/handoffs/a.md", Some("P1"), &|_| false).is_err());
         #[cfg(windows)]
         assert!(set_brief_priority(Path::new(r"\\server\share\repo"), "docs/handoffs/a.md", Some("P1")).is_err());
+
+        // Non-handoff file is refused.
+        write(&root, "doc.md", "---\ntype: doc\nstatus: open\n---\n\nHi\n");
+        assert!(set_brief_priority(&root, "docs/handoffs/doc.md", Some("P1")).is_err());
+
+        // Deduplicates repeated priority lines and handles inline comments/single-quoted values.
+        write(
+            &root,
+            "dup.md",
+            "---\ntype: handoff\nstatus: open\npriority: 'p2' # old\npriority: p3\n---\nBody",
+        );
+        set_brief_priority(&root, "docs/handoffs/dup.md", Some("p1")).unwrap();
+        let updated = read_brief(&root, "docs/handoffs/dup.md").unwrap();
+        assert_eq!(updated.matches("priority:").count(), 1);
+        assert!(updated.contains("priority: P1\n"));
+        assert!(updated.ends_with("---\nBody"));
     }
 }

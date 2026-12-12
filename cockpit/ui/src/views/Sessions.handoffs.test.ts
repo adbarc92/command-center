@@ -206,6 +206,14 @@ describe('priority badges, sorting, and editing', () => {
 
     const sort = screen.getByTestId('handoff-sort') as HTMLSelectElement;
     expect(sort.value).toBe('priority');
+    // Sort control lives outside h2/[data-row] so ExplorerNav does not hijack ArrowDown on it.
+    expect(sort.closest('h2')).toBeNull();
+    expect(sort.closest('[data-row]')).toBeNull();
+    sort.focus();
+    const arrow = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    sort.dispatchEvent(arrow);
+    expect(arrow.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(sort);
 
     await fireEvent.change(sort, { target: { value: 'project' } });
     await settle();
@@ -238,6 +246,7 @@ describe('priority badges, sorting, and editing', () => {
     };
     await fireEvent.change(select, { target: { value: 'P3' } });
     await waitFor(() => expect(within(dialog).getAllByRole('alert')[0].textContent).toMatch('Could not update priority: permission denied'));
+    expect(select.value).toBe('P0');
     expect(within(briefRow('a')).getByTestId('handoff-priority-tag').textContent).toBe('P0');
   });
 
@@ -252,6 +261,17 @@ describe('priority badges, sorting, and editing', () => {
     await fireEvent.click(within(menu).getByRole('menuitem', { name: /Priority: P1/ }));
     await waitFor(() => expect(api.callsTo('handoffSetPriority')).toEqual([['C:/work/alpha', 'docs/handoffs/a.md', 'P1']]));
     expect(within(briefRow('a')).getByTestId('handoff-priority-tag').textContent).toBe('P1');
+
+    // Context menu errors surface visibly rather than failing silently.
+    api.handoffSetPriorityImpl = async () => {
+      throw new Error('read-only fs');
+    };
+    await fireEvent.contextMenu(briefRow('a'));
+    const menu2 = await screen.findByRole('menu');
+    await fireEvent.click(within(menu2).getByRole('menuitem', { name: /Priority: P2/ }));
+    await waitFor(() =>
+      expect(screen.getAllByRole('alert').some((el) => /Could not update priority: read-only fs/.test(el.textContent ?? ''))).toBe(true),
+    );
 
     workbench.spinoff = { folder: 'C:/work/alpha', goal: 'High leverage fix' };
     const spinoffDialog = await screen.findByTestId('spinoff-dialog');

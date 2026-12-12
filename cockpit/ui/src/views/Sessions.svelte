@@ -722,6 +722,7 @@
           onresume={resume}
           onhandoff={(h) => openBrief(h)}
           onpickup={(h) => void pickUp(h)}
+          onactionerror={(message) => (actionError = message)}
         />
       </div>
       <div class="resizer">

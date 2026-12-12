@@ -68,6 +68,10 @@ function compareRecency(a: Handoff, b: Handoff): number {
   return b.mtimeMs - a.mtimeMs;
 }
 
+function compareId(a: Handoff, b: Handoff): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /**
  * Briefs that are open, or were picked up by a session that has since stopped, ordered by `sort`;
  * null when there are none to show. One that a session here still works on is not ready to resume:
@@ -110,6 +114,7 @@ export function resumeSection(
         a.row.project.localeCompare(b.row.project, undefined, { sensitivity: 'base' }) ||
         priorityRank(a.row.priority) - priorityRank(b.row.priority) ||
         compareRecency(a.row.handoff, b.row.handoff) ||
+        compareId(a.row.handoff, b.row.handoff) ||
         a.index - b.index
       );
     }
@@ -117,10 +122,11 @@ export function resumeSection(
       return (
         priorityRank(a.row.priority) - priorityRank(b.row.priority) ||
         compareRecency(a.row.handoff, b.row.handoff) ||
+        compareId(a.row.handoff, b.row.handoff) ||
         a.index - b.index
       );
     }
-    return compareRecency(a.row.handoff, b.row.handoff) || a.index - b.index;
+    return compareRecency(a.row.handoff, b.row.handoff) || compareId(a.row.handoff, b.row.handoff) || a.index - b.index;
   });
   const rows = indexed.map((item) => item.row);
   return { label: 'Ready to resume', open: !collapsed.has(HANDOFFS_SECTION), count: rows.length, sort, rows };

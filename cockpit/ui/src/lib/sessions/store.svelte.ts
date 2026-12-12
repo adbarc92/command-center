@@ -2378,19 +2378,35 @@ export class SessionsStore {
     return created;
   }
 
+  /** Per-brief promise tail so rapid priority edits serialize cleanly instead of racing on disk. */
+  #priorityOps = new Map<string, Promise<void>>();
+
   /** Updates or clears `priority` (`P0`..`P3`) on a handoff/spinoff brief on disk. */
   async setHandoffPriority(id: string, priority: HandoffPriority | null): Promise<void> {
-    const h = this.resumable.find((x) => x.id === id);
-    if (!h) return;
-    if (!this.api.handoffSetPriority) throw new Error('Updating brief priority is not supported in this build.');
+    const prev = this.#priorityOps.get(id) ?? Promise.resolve();
     const next = normalizePriority(priority);
-    await this.api.handoffSetPriority(h.folder, h.file, next);
-    const today = new Date(this.#clock.now()).toISOString().slice(0, 10);
-    const updated = h.updated && h.updated >= today ? h.updated : today;
-    this.#handoffLook.gen++;
-    this.handoffs = this.handoffs.map((x) =>
-      x.id === id ? { ...x, priority: next, updated, mtimeMs: this.#clock.now() } : x,
-    );
+    const run = prev
+      .catch(() => undefined)
+      .then(async () => {
+        const h = this.resumable.find((x) => x.id === id);
+        if (!h) return;
+        if (!this.api.handoffSetPriority) throw new Error('Updating brief priority is not supported in this build.');
+        await this.api.handoffSetPriority(h.folder, h.file, next);
+        const now = this.#clock.now();
+        const today = new Date(now).toISOString().slice(0, 10);
+        this.#handoffLook.gen++;
+        this.handoffs = this.handoffs.map((x) => {
+          if (x.id !== id) return x;
+          const updated = x.updated && x.updated >= today ? x.updated : today;
+          return { ...x, priority: next, updated, mtimeMs: now };
+        });
+      });
+    this.#priorityOps.set(id, run);
+    try {
+      await run;
+    } finally {
+      if (this.#priorityOps.get(id) === run) this.#priorityOps.delete(id);
+    }
   }
 
   /** Marks a handoff or spinoff brief closed on disk and removes it from Ready to resume. */
