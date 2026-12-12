@@ -1,9 +1,11 @@
 # Command Center — Roadmap
 
 > The single roadmap for the Command Center: everything planned, deferred or parked.
-> Last updated: **2026-12-11** (all agent-ready items in the work graph — including O1, D, O3–O10, O12,
-> O13, O15a, O18, O20, N1, and Remote Control R1–R4 — are merged to `main`; remaining items are
-> owner-gated smokes/decisions or external waits. Earlier on 2026-11-30, item **D**, the UI design pass,
+> Last updated: **2026-12-12** (all agent-ready items from the earlier build order — O1, D, O3–O10, O12,
+> O13, O15a, O17, O18, O20, O21, N1, and Remote Control R1–R4 — plus Antigravity parity & Settings trim (#194),
+> Decisions 0010/0015 & the Overnight/Work-Day Start Summary/PWA v2 spec (#195), and the Native Spinoff Registry
+> (#196) are merged to `main`; next ready product item is **O24** Work-Day Start Summary viewer, alongside
+> owner-gated smokes/decisions and external waits. Earlier on 2026-11-30, item **D**, the UI design pass,
 > completed with the owner choosing the Workbench design and merged in #100).
 > On 2026-11-29 it was decided that the Command Center is **only** a session organizer: the fleet engine,
 > the Projects board and the plugin runtime were removed from this repository, and the engine's roadmap
@@ -61,7 +63,7 @@ roadmap items in the `product` lane.
    orchestrator, supplies sessions and work items. ✅ **Merged (#152, carryovers closed #191).**
 7. **More session sources and launch profiles for other agent tools** (**O6**) — Antigravity is the
    first named candidate. ✅ **Merged (O6a #121, O6b #167/#173).**
-8. **Remote Control** (**R**) — 🛠️ **R1–R4 merged (#175) + E2E bridge (#183); awaiting owner phone smoke (R-build).**
+8. **Remote Control** (**R**) — 🛠️ **R1–R4 merged (#175) + E2E bridge (#183); awaiting owner phone smoke (R-build); PWA v2 expansion (`R5`, gated by `G-R5`) specified (#195).**
 
 This supersedes the order locked on 2026-07-16. Of that order, plugin embedding shipped (#49) and was
 removed on 2026-11-29; the design overhaul (#56) became O1's interface and then item D; Remote Control
@@ -313,12 +315,12 @@ owner wants to steer: to change what the agent is doing mid-turn. Likely needs t
 O14 (for example, interrupt and resume with the new instruction, or a harness that owns the agent loop).
 Design (after the O13a probe): [`superpowers/specs/2026-12-06-steering-mid-turn-design.md`](superpowers/specs/2026-12-06-steering-mid-turn-design.md). Steer and queue merged in `O13c` (#155), per-message cancel merged in `O13d` (#170/#171), and "Send now" is deferred.
 
-### O14. A second-layer orchestration harness around Claude Code  ·  🛠️ draft (#108) & pilot O14a (#116) merged · awaiting O14-q  ·  lane: product
+### O14. A second-layer orchestration harness around Claude Code  ·  🛠️ draft (#108), pilot O14a (#116), & direction Decision 0015 (#195) merged · awaiting remaining O14-q  ·  lane: product
 
 The owner expects Vantage to grow into an orchestration layer around Claude Code: owning the session's
 loop well enough to steer (O13), verify and route work. Relates to the separate private orchestrator,
 which today owns orchestration; where the line between them falls is open. Project-mode draft
-([`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md), #108) and pilot `O14a` (#116) are merged; awaiting owner answers on `O14-q`.
+([`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md), #108) and pilot `O14a` (#116) are merged; [decision 0015](decisions/0015-overnight-work-and-workday-summary.md) (#195) and [`superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) partially settle `O14-q` (`B0`/`B1`/`B2`-budget/`B4`), leaving `B2` (sub vs API), `B3` (retry/time limits), and `B5` (interruption count) open.
 
 ### O15. Cross-provider verification and convergence (Gemini first)  ·  ✅ O15a merged (Decision 0014 #182, O15a #185 + E2E #192)  ·  lane: product
 
@@ -331,16 +333,15 @@ Design: [`superpowers/specs/2026-12-08-untrusted-worker-lanes-design.md`](superp
 approved in [decision 0014](decisions/0014-untrusted-worker-lanes-o15.md) (#182); `O15a` merged in #185 with E2E & requirements reconciliation in #192.
 Relates to O6, O9, O11, O14 and C7.
 
-### O17. Spawn separate agent sessions into new tabs  ·  🛠️ spec O17a merged (#126), awaiting O17-q · ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
+### O17. Spawn separate agent sessions into new tabs  ·  ✅ merged (#196) · ⭐ priority right after O12 (owner, 2026-12-03)  ·  lane: product
 
 When something comes up mid-session that deserves its own agent, start a separate session for it that
 opens in a new tab, without leaving the current one. The owner: *"It would be nice if I could spawn separate
 agent sessions in situations like this that popped up in new tabs. That's a major feature that we should
-prioritize as soon as we're done with the basics here."* Open: who triggers it (the operator, the agent, or
-both), and what the new session is told.
-Design (`O17a`, #126, awaiting owner answers on `O17-q`): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
-Named **Spinoff** and merged with O21 as its **Start now** half (owner, 2026-12-06,
-[decision 0010](decisions/0010-spinoff-start-now-or-later.md)).
+prioritize as soon as we're done with the basics here."*
+Design (`O17a`, #126, superseded in part by #195): [`superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md`](superpowers/specs/2026-12-06-spawn-sessions-into-tabs-design.md).
+Named **Spinoff** and merged with O21 as its **Start now** half (owner, 2026-12-06 & 2026-12-11,
+[decision 0010](decisions/0010-spinoff-start-now-or-later.md)): provider-agnostic registry in Vantage (no MCP server), disk-backed briefs (`docs/handoffs/spinoff-*.md`), and fire-and-forget decoupling from the parent session. Native implementation (`SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`, background-tab Start now, `14-native-spinoff.spec.ts`) merged in #196.
 
 ### O18. Chat view on macOS and Linux  ·  ✅ merged (#170/#173) · lower priority (owner, 2026-12-03)  ·  lane: product
 
@@ -358,22 +359,20 @@ is synchronized and that no data is lost or overlooked." So a session whose main
 background subagents still run shows as running, not "waiting on you", and the turn it hands back carries
 what those subagents reported.
 
-### O21. Queued work: "in utero" sessions from handoffs  ·  🔗 merged into Spinoff (Decision 0010 #144), awaiting O17-q  ·  lane: product
+### O21. Queued work: "in utero" sessions from handoffs  ·  ✅ merged into Spinoff (#196, Decision 0010 #144/#195)  ·  lane: product
 
 The owner's words: "In session mode, when a handoff is triggered by me that will continue the conversation in
 another session, an 'in utero' session should be created and live in a 'queued work' section of the sidebar
 that can be started with the relevant context when I decide to do so." Relates to O19 (resume from handoffs),
 which already lists open briefs under Ready to resume.
-Merged into Spinoff as its **Start later** half (owner, 2026-12-06,
-[decision 0010](decisions/0010-spinoff-start-now-or-later.md), #144); designed with O17, not apart, awaiting `O17-q`. Until it is
-built, the `spinoff` skill (claude-kit) writes open briefs that Ready to resume lists.
+Merged into Spinoff as its **Start later** half (owner, 2026-12-06 & 2026-12-11,
+[decision 0010](decisions/0010-spinoff-start-now-or-later.md), #144/#195) and built natively in #196: provider-agnostic disk registry (`docs/handoffs/spinoff-*.md`), optional `queue: overnight` tagging, immediate chat-idle rescan, profile picker, and Dismiss (`handoff_close`).
 
-### O22. A standing strategy for overnight work  ·  💡 raised by the owner 2026-12-05, not designed  ·  lane: workflow
+### O22. A standing strategy for overnight work  ·  🛠️ direction decided (Decision 0015 #195) & spec proposed; awaiting remaining O14-q  ·  lane: workflow
 
 The owner wants "a concrete and consistent strategy for how to organize work so that we are always working
 overnight as long as we manage our usage properly to allow for any questions to be resolved during the day
-time." Depends on project mode's pilot and its group B questions (design:
-[`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md)).
+time." Direction decided 2026-12-11 in [decision 0015](decisions/0015-overnight-work-and-workday-start-summary.md) (#195): simultaneous overnight broadcast gated by a configurable usage allocation defaulting to today's share of remaining weekly usage, pre-flight planning to limit provisional decisions, and severity-based provisional tagging for non-critical questions. Design spec: [`superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) (also builds on project mode's pilot and remaining `O14-q` items in [`superpowers/specs/2026-12-05-project-mode-orchestration-design.md`](superpowers/specs/2026-12-05-project-mode-orchestration-design.md)).
 
 ### O23. A new app icon  ·  🛠️ 4 options proposed (#120), awaiting owner choice (O23-q)  ·  lane: product
 
@@ -381,6 +380,13 @@ The owner's words: "We need a new app icon." The app still ships the icon set in
 `cockpit/ui/src-tauri/icons/` (listed in `tauri.conf.json`). Nothing about the new design is decided yet:
 start by putting options to the owner, then regenerate every size from one source image. Four proposed
 options, with a contact sheet, are in [`design/app-icon/`](design/app-icon/README.md) (#120, 2026-12-05; awaiting owner choice `O23-q`).
+
+### O24. Work-Day Start Summary viewer in Vantage  ·  🛠️ direction decided (Decision 0015 #195), ready to build  ·  lane: product
+
+An in-app viewer in Vantage for quickly orienting at the start of the workday and loosing agents again. Direction decided 2026-12-11 ([decision 0015](decisions/0015-overnight-work-and-workday-start-summary.md), #195) and specified in [`superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) §3:
+- **Ultra-brief top digest with two distinct categories:** (1) Overnight Runs (completed PRs, checks, usage vs budget, highlighted provisional decisions, parked/failed lanes) and (2) Cross-Project Workspace Status across all pinned repos (non-overnight commits/PRs, red CI, open gates, next ready nodes).
+- **Decision-consolidated Spinoff contexts below:** groups open decisions, provisional rulings, and queued `docs/handoffs/spinoff-*.md` briefs with all required decisions consolidated up front so answers can be recorded inline and agents launched immediately.
+- **Follow-up in Remote Control PWA (`R5`):** once `R-build` phone smoke and `G-R5` pass, expose the Work-Day Start Summary, Spinoff queue, and Passkey-rechecked Overnight controls in the existing Remote Control PWA.
 
 ### O16. Owner's idea list, after the full-time switch  ·  💡 noted 2026-12-03, not designed  ·  lane: product
 
@@ -523,12 +529,13 @@ practice. Concrete mechanisms:
 
 ---
 
-## R. Remote Control  ·  🛠️ R1–R4 merged (#175) + E2E bridge (#183), awaiting owner phone smoke (R-build)  ·  lane: product
+## R. Remote Control  ·  🛠️ R1–R4 merged (#175) + E2E bridge (#183), awaiting owner phone smoke (R-build); R5 PWA v2 specified (#195, gated by G-R5)  ·  lane: product
 
 See which sessions need the operator, and act on them, **from away-from-desk**, without being at the
 machine running the app. Spec ([`superpowers/specs/remote-control-design.md`](superpowers/specs/remote-control-design.md))
 approved 2026-12-06 ([decision 0012](decisions/0012-security-designs-approved-2026-12-06.md), gate `G-R`),
 probes done (#160), R1–R4 merged (#175), and Playwright E2E bridge updated (#183); awaiting owner phone smoke (`R-build`).
+PWA v2 expansion (`R5`: `/api/ws`-only bounded Work-Day Start Summary & Spinoff queue, non-rechecked Pause Overnight, and action-bound WebAuthn re-check for all remote mutations including `origin: remote` briefs, `queue: overnight`, session launch, and Overnight Broadcast) is specified in [`superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) §4 and gated by `G-R5` ([decision 0008](decisions/0008-owner-approves-each-security-design.md)).
 
 > **2026-11-29:** R was written as "drive the fleet from away-from-desk" and waited on an
 > authentication change in `fleetd`. The engine is gone from this repository and so is that
