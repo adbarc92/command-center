@@ -2,6 +2,7 @@
 // feeds. Pure: feeds in, rows out. An item only ever has a row of its own; it never writes on the
 // operator's session rows.
 
+import type { Waiter } from '../sessions/alerts';
 import { displayText, projectKey } from '../sessions/format';
 import { matchesWords } from '../sessions/search';
 import type { Feed, FeedItem, Problem } from './types';
@@ -148,6 +149,22 @@ export function waitingRows(
 
 /** What the sources add to the tray's count: at most 1 each. */
 export const trayExtra = (rows: readonly ItemRow[]): number => new Set(rows.map((r) => r.sourceKey)).size;
+
+/** An external waiting item, as the OS alert system speaks of it. */
+export function externalWaiterOf(row: ItemRow): Waiter {
+  const title = displayText(row.item.title);
+  const detail = row.item.detail ? displayText(row.item.detail) : '';
+  return {
+    id: itemKey(row.sourceKey, row.item.id),
+    // Stable while waiting so a feed bumping `updatedAt` on an already-waiting item cannot spam alerts.
+    episode: 'ext:waiting',
+    sinceMs: row.sortMs,
+    project: displayText(row.label),
+    why: detail ? `${title} — ${detail}` : title,
+    sure: true,
+    cooldownKey: row.sourceKey,
+  };
+}
 
 /** One source's mark on a graph node: its newest item there. */
 export interface ExternalMark {

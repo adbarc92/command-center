@@ -9,8 +9,9 @@
 //!   commands below: the page owns `config.json` and saves its whole copy, so an entry kept there
 //!   would be lost on its next save.
 //! - **It never connects anywhere.** The path is walked with `reach` at every read; the feed itself
-//!   must not be a link, and is opened without following one; on Windows, where the open file
-//!   really is is checked after opening. Nothing of a file that is not a feed is ever shown.
+//!   must not be a link, and is opened without following one; where the open file really is is
+//!   checked after opening on Windows, macOS and Linux. Nothing of a file that is not a feed is
+//!   ever shown.
 //! - **It never runs, writes or listens.** Items are bounded plain text and names; what the page
 //!   does with them goes through paths the app already has.
 
@@ -310,7 +311,7 @@ pub fn read_feed_bytes(path: &Path, reach: Reach) -> Result<Vec<u8>, Problem> {
     if is_link(&meta) || !meta.is_file() {
         return Err(Problem::NotAFeed);
     }
-    if !opened_here(&file) {
+    if !opened_here(&file, path) {
         return Err(Problem::Away);
     }
     if meta.len() > MAX_FEED_BYTES {
@@ -365,11 +366,133 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-/// Where the open file really is, by its handle: on this computer, not on a share. Elsewhere a
-/// network mount looks like any folder, so there is nothing to check by path; the walk and the
-/// no-follow open are what hold.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MACOS_MNT_LOCAL: u32 = 0x0000_1000;
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LINUX_FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_macos_local_flags(flags: u32) -> bool {
+    flags & MACOS_MNT_LOCAL != 0
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_remote_linux_magic(f_type: u64) -> bool {
+    // NFS, CIFS, SMB, SMB2, NCP, Coda, AFS (two magics), 9p (v9fs), Ceph.
+    matches!(
+        f_type,
+        0x6969
+            | 0xff53_4d42
+            | 0x517b
+            | 0xfe53_4d42
+            | 0x564c
+            | 0x7375_7245
+            | 0x5346_414f
+            | 0x6b41_4653
+            | 0x0102_1997
+            | 0x00c3_6400
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_remote_mount_fstype(fstype: &str) -> bool {
+    let lower = fstype.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "nfs"
+            | "nfs4"
+            | "cifs"
+            | "smb"
+            | "smb3"
+            | "smbfs"
+            | "ncpfs"
+            | "coda"
+            | "afs"
+            | "9p"
+            | "ceph"
+            | "glusterfs"
+            | "lustre"
+            | "davfs"
+            | "fuse.sshfs"
+            | "fuse.gvfsd-fuse"
+            | "fuse.kio-fuse"
+            | "fuse.rclone"
+            | "fuse.s3fs"
+            | "fuse.gcsfuse"
+            | "fuse.blobfuse"
+            | "fuse.blobfuse2"
+            | "fuse.davfs"
+            | "fuse.davfs2"
+            | "fuse.webdav"
+            | "fuse.curlftpfs"
+            | "fuse.smbnetfs"
+            | "fuse.cifs"
+            | "fuse.nfs"
+            | "fuse.nfs4"
+            | "fuse.glusterfs"
+            | "fuse.ceph"
+            | "fuse.goofys"
+            | "fuse.ossfs"
+            | "fuse.sftp"
+            | "fuse.ftpfs"
+            | "fuse.afpfs"
+            | "fuse.dropbox"
+            | "fuse.google-drive-ocamlfuse"
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_dev_major_minor(dev: u64) -> (u32, u32) {
+    let major = ((dev & 0x0000_0000_000f_ff00) >> 8) | ((dev & 0xffff_f000_0000_0000) >> 32);
+    let minor = (dev & 0x0000_0000_0000_00ff) | ((dev & 0x0000_0fff_fff0_0000) >> 12);
+    (major as u32, minor as u32)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn mountinfo_fstype(mountinfo: &str, major: u32, minor: u32) -> Option<&str> {
+    let dev = format!("{major}:{minor}");
+    for line in mountinfo.lines() {
+        let Some(dev_col) = line.split(' ').nth(2) else {
+            continue;
+        };
+        if dev_col != dev {
+            continue;
+        }
+        let mut rest = line.split(' ').skip(6);
+        if rest.any(|f| f == "-") {
+            return rest.next();
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn canonical_expected(expected: &Path) -> Option<PathBuf> {
+    let name = expected.file_name()?;
+    let parent = match expected.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Some(std::fs::canonicalize(parent).ok()?.join(name))
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn same_opened_target(opened: &Path, expected_canonical: &Path) -> bool {
+    if opened.as_os_str().is_empty()
+        || !opened.has_root()
+        || !expected_canonical.has_root()
+        || opened.file_name().is_none()
+    {
+        return false;
+    }
+    reach::lexical(opened) == reach::lexical(expected_canonical)
+}
+
+/// Where the open file really is, by its handle or descriptor: on a local filesystem on this
+/// computer and at the path we expected to open, not on a share or swapped target.
 #[cfg(windows)]
-fn opened_here(file: &std::fs::File) -> bool {
+fn opened_here(file: &std::fs::File, _expected: &Path) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
     let mut buf = vec![0u16; 1024];
@@ -394,8 +517,83 @@ fn opened_here(file: &std::fs::File) -> bool {
     false
 }
 
-#[cfg(not(windows))]
-fn opened_here(_: &std::fs::File) -> bool {
+#[cfg(target_os = "macos")]
+fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+
+    const _: () = assert!(MACOS_MNT_LOCAL == libc::MNT_LOCAL as u32);
+
+    let fd = file.as_raw_fd();
+    let mut st = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `fd` is open for the call and `st` points to writable `statfs` storage.
+    if unsafe { libc::fstatfs(fd, st.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `fstatfs` returned 0, so `st` is initialized.
+    let st = unsafe { st.assume_init() };
+    if !is_macos_local_flags(st.f_flags) {
+        return false;
+    }
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: `fd` is open for the call and `buf` holds `PATH_MAX` (`MAXPATHLEN`) bytes.
+    let rc = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr().cast::<libc::c_char>()) };
+    if rc == -1 {
+        return false;
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let opened = Path::new(OsStr::from_bytes(&buf[..len]));
+    let Some(target) = canonical_expected(expected) else {
+        return false;
+    };
+    same_opened_target(opened, &target)
+}
+
+#[cfg(target_os = "linux")]
+fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
+    let fd = file.as_raw_fd();
+    let mut st = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `fd` is open for the call and `st` points to writable `statfs` storage.
+    if unsafe { libc::fstatfs(fd, st.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `fstatfs` returned 0, so `st` is initialized.
+    let st = unsafe { st.assume_init() };
+    #[allow(clippy::unnecessary_cast)]
+    let magic = u64::from(st.f_type as u32);
+    if is_remote_linux_magic(magic) {
+        return false;
+    }
+    if magic == LINUX_FUSE_SUPER_MAGIC {
+        let Ok(meta) = file.metadata() else {
+            return false;
+        };
+        let (major, minor) = linux_dev_major_minor(meta.dev());
+        let Ok(mountinfo) = std::fs::read_to_string("/proc/self/mountinfo") else {
+            return false;
+        };
+        let Some(fstype) = mountinfo_fstype(&mountinfo, major, minor) else {
+            return false;
+        };
+        if is_remote_mount_fstype(fstype) {
+            return false;
+        }
+    }
+    let Ok(opened) = std::fs::read_link(format!("/proc/self/fd/{fd}")) else {
+        return false;
+    };
+    let Some(target) = canonical_expected(expected) else {
+        return false;
+    };
+    same_opened_target(&opened, &target)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn opened_here(_: &std::fs::File, _: &Path) -> bool {
     true
 }
 
@@ -1038,5 +1236,127 @@ mod tests {
         let before = fs::read(dir.join(FILE_NAME)).unwrap();
         crate::config::save_to(&dir, &crate::config::AppConfig::default()).unwrap();
         assert_eq!(fs::read(dir.join(FILE_NAME)).unwrap(), before);
+    }
+
+    #[test]
+    fn unix_locality_helpers_classify_flags_magics_mounts_and_paths() {
+        assert!(is_macos_local_flags(MACOS_MNT_LOCAL));
+        assert!(is_macos_local_flags(MACOS_MNT_LOCAL | 0x0000_0001));
+        assert!(!is_macos_local_flags(0));
+        assert!(!is_macos_local_flags(0x0000_0001));
+
+        for remote in [
+            0x6969,
+            0xff53_4d42,
+            0x517b,
+            0xfe53_4d42,
+            0x564c,
+            0x7375_7245,
+            0x5346_414f,
+            0x6b41_4653,
+            0x0102_1997,
+            0x00c3_6400,
+        ] {
+            assert!(is_remote_linux_magic(remote), "{remote:#x}");
+        }
+        // Local filesystems (ext4, tmpfs, btrfs, xfs) and FUSE (handled via mountinfo).
+        for local in [
+            0xef53,
+            0x0102_1994,
+            0x9123_683e,
+            0x5846_5342,
+            LINUX_FUSE_SUPER_MAGIC,
+        ] {
+            assert!(!is_remote_linux_magic(local), "{local:#x}");
+        }
+
+        for remote_fs in [
+            "nfs",
+            "nfs4",
+            "cifs",
+            "fuse.sshfs",
+            "fuse.gvfsd-fuse",
+            "fuse.kio-fuse",
+            "fuse.rclone",
+            "fuse.s3fs",
+            "FUSE.SSHFS",
+        ] {
+            assert!(is_remote_mount_fstype(remote_fs), "{remote_fs}");
+        }
+        for local_fs in [
+            "ext4",
+            "tmpfs",
+            "btrfs",
+            "fuse",
+            "fuseblk",
+            "fuse.encfs",
+            "fuse.overlayfs",
+        ] {
+            assert!(!is_remote_mount_fstype(local_fs), "{local_fs}");
+        }
+
+        assert_eq!(linux_dev_major_minor((8 << 8) | 1), (8, 1));
+        assert_eq!(linux_dev_major_minor(42), (0, 42));
+        assert_eq!(
+            linux_dev_major_minor((259 << 8) | 0x2c | (0x100 << 12)),
+            (259, 300)
+        );
+
+        let mountinfo = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+36 22 0:42 / /mnt/remote rw,nosuid,nodev shared:21 - fuse.sshfs user@host:/path rw
+37 22 0:43 / /mnt/local rw - fuse.encfs /var/enc rw
+";
+        assert_eq!(mountinfo_fstype(mountinfo, 8, 1), Some("ext4"));
+        assert_eq!(mountinfo_fstype(mountinfo, 0, 42), Some("fuse.sshfs"));
+        assert_eq!(mountinfo_fstype(mountinfo, 0, 43), Some("fuse.encfs"));
+        assert_eq!(mountinfo_fstype(mountinfo, 0, 99), None);
+
+        assert!(same_opened_target(
+            Path::new("/private/var/folders/a/feed.json"),
+            Path::new("/private/var/folders/a/feed.json"),
+        ));
+        assert!(same_opened_target(
+            Path::new("/tmp/a/../b/feed.json"),
+            Path::new("/tmp/b/feed.json"),
+        ));
+        assert!(!same_opened_target(
+            Path::new("/etc/passwd"),
+            Path::new("/tmp/b/feed.json"),
+        ));
+        assert!(!same_opened_target(
+            Path::new("/tmp/b/feed.json (deleted)"),
+            Path::new("/tmp/b/feed.json"),
+        ));
+        assert!(!same_opened_target(
+            Path::new("relative/feed.json"),
+            Path::new("relative/feed.json"),
+        ));
+        assert!(!same_opened_target(
+            Path::new(""),
+            Path::new("/tmp/feed.json")
+        ));
+        assert!(!same_opened_target(Path::new("/"), Path::new("/")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_opened_here_accepts_local_file_and_rejects_mismatched_path() {
+        let dir = tmp();
+        let real_dir = dir.join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+        let feed_path = real_dir.join("feed.json");
+        fs::write(&feed_path, serde_json::to_vec(&feed(vec![])).unwrap()).unwrap();
+        let file = open_no_follow(&feed_path).unwrap();
+        assert!(opened_here(&file, &feed_path));
+        assert!(!opened_here(&file, &real_dir.join("other.json")));
+
+        // A symlinked parent directory (like macOS `/var` -> `/private/var`) still matches.
+        let alias_dir = dir.join("alias");
+        if std::os::unix::fs::symlink(&real_dir, &alias_dir).is_ok() {
+            let via_alias = alias_dir.join("feed.json");
+            let file_via_alias = open_no_follow(&via_alias).unwrap();
+            assert!(opened_here(&file_via_alias, &via_alias));
+        }
     }
 }

@@ -44,6 +44,8 @@ export interface WaitingNow {
   isShown: (id: string) => boolean;
   /** Added to the tray's count: what the external sources wait on (at most 1 each). */
   extra?: number;
+  /** Explicit tray count when `waiting` includes items with their own per-source tray cap. */
+  trayCount?: number;
 }
 
 export interface WaitingAlertsOptions {
@@ -97,7 +99,7 @@ export class WaitingAlerts {
     this.#settings = settings;
     this.#last = now;
     if (!now) return;
-    const count = now.waiting.length + (now.extra ?? 0);
+    const count = now.trayCount ?? now.waiting.length + (now.extra ?? 0);
     if (this.#trayCount !== count) {
       this.#trayCount = count;
       this.#port.setTrayWaiting(count);
