@@ -597,6 +597,12 @@
     box-shadow: inset 0 1px 0 var(--surface-sheen);
     color: var(--fg);
   }
+  @media (forced-colors: active) {
+    .pill[aria-pressed='true']:not(:focus-visible) {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
+  }
   .pill-count {
     color: var(--fg-subtle);
   }

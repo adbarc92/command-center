@@ -45,4 +45,11 @@
     background: var(--surface-3);
     color: var(--fg);
   }
+  .chip:focus-visible {
+    border-color: var(--accent);
+  }
+  .chip:disabled {
+    color: var(--fg-faint);
+    cursor: default;
+  }
 </style>

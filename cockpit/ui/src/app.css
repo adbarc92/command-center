@@ -318,7 +318,6 @@
   /* Motion. */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 130ms;
-  --dur-med: 180ms;
 
   /* Layers within the window. */
   --z-head: 4;
@@ -762,7 +761,11 @@ input[type='radio']:focus-visible {
 }
 .ui-btn:active:not(:disabled) {
   background: var(--btn-soft-hover);
-  transform: scale(0.985);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ui-btn:active:not(:disabled) {
+    transform: scale(0.985);
+  }
 }
 .ui-btn:disabled {
   color: var(--fg-faint);

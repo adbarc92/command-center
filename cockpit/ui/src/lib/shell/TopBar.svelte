@@ -91,7 +91,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: calc(var(--control-h) - 6px);
+    height: max(var(--control-sm-h), calc(var(--control-h) - 6px));
     min-width: 0;
     padding: 0 var(--sp-3);
     border: 1px solid var(--border-subtle);
