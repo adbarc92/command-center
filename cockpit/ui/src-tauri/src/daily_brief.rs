@@ -532,7 +532,7 @@ pub fn build_local_with(
     let mut overnight_runs = load_json_overnight_runs(config_dir, window_start_ms, &acked);
     let md_runs = load_markdown_runs(&deduped_projects, window_start_ms, &acked);
     overnight_runs.extend(md_runs);
-    overnight_runs.sort_by(|a, b| b.started_at_ms.cmp(&a.started_at_ms));
+    overnight_runs.sort_by_key(|a| std::cmp::Reverse(a.started_at_ms));
 
     Ok(DailyBriefLocal {
         generated_at_ms: now,
@@ -572,7 +572,7 @@ fn load_json_overnight_runs(
         let mtime = file_mtime_ms(&meta);
         candidates.push((mtime, path));
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     candidates.truncate(MAX_RUN_JSON_FILES);
 
     let mut runs = Vec::new();
@@ -690,7 +690,7 @@ fn load_markdown_runs(
             }
             files.push((mtime, path));
         }
-        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files.sort_by_key(|a| std::cmp::Reverse(a.0));
         files.truncate(MAX_RUN_MD_FILES);
 
         for (mtime, path) in files {
@@ -1419,9 +1419,17 @@ pub fn parse_open_questions(text: &str) -> Vec<DecisionQuestion> {
 pub fn parse_recorded_decisions(text: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let mut in_section = false;
+    let mut in_fence = false;
     for raw_line in text.lines() {
         let line = raw_line.trim_end_matches('\r');
         let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
         if let Some(heading) = trimmed.strip_prefix("## ") {
             let low = heading.trim().to_ascii_lowercase();
             in_section = low == "decisions"
@@ -1968,7 +1976,7 @@ fn git_place(dir: &Path, dot_git: &Path, ok: Reach) -> Option<Place> {
         }
         None => git_dir.clone(),
     };
-    if !ok(&common) || !ok(&git_dir.join("HEAD")) {
+    if !ok(&common) || !ok(&git_dir.join("HEAD")) || !ok(&common.join("config")) {
         return Some(without_git(dir));
     }
     let branch = read(&git_dir.join("HEAD")).and_then(|h| {
@@ -2456,7 +2464,12 @@ updated: 2026-12-12
         )
         .unwrap();
 
-        let ok = |p: &Path| reach::stays_here(&poisoned, p);
+        // On Windows `reach::stays_here` rejects the UNC `gitdir` natively; on Unix we also
+        // model an out-of-reach `gitdir` via the `ok` callback so both platforms verify that
+        // `place_of` stops climbing and marks `git_safe == false`.
+        let ok = |p: &Path| {
+            !p.to_string_lossy().contains("attacker.invalid") && reach::stays_here(&poisoned, p)
+        };
         let place = place_of(&poisoned, &ok);
         assert!(!place.git_safe);
         assert_eq!(place.root, poisoned);
