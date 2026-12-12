@@ -379,7 +379,9 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       mtimeMs: t0 - DAY,
     },
   ];
+  const customBriefs = new Map<string, string>();
   const briefText = (h: Handoff) =>
+    customBriefs.get(`${h.folder}\n${h.file}`) ??
     `---\ntype: handoff\nstatus: ${h.status}\nrepo: ${h.repo}\nbranch: ${h.branch}\ngoal: "${h.goal}"\nupdated: ${h.updated}\n---\n\n` +
     `# Handoff — ${h.goal}\n\n**Branch:** \`${h.branch}\`\n\n## State\n\n- The happy path works and has tests.\n- Retries back off, but the limit is not settled.\n\n` +
     `## Successor next action\n\n1. Read the open questions below.\n2. Run \`npm test\` and fix what fails.\n\n## Open questions\n\n- Should a retry give up after five tries or ten?\n`;
@@ -688,6 +690,35 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       const h = handoffs.find((x) => x.folder === folder && x.file === file);
       if (!h) throw `No such brief: ${file}`;
       return briefText(h);
+    },
+
+    async handoffCreate(req) {
+      const slug = (req.slug || req.goal).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'task';
+      const file = `docs/handoffs/spinoff-${slug}.md`;
+      const created: Handoff = {
+        id: `${req.folder}|spinoff-${slug}.md`,
+        folder: req.folder,
+        file,
+        status: 'open',
+        goal: req.goal.trim(),
+        session: null,
+        claimedBy: null,
+        repo: null,
+        branch: null,
+        updated: new Date().toISOString().slice(0, 10),
+        mtimeMs: Date.now(),
+        kind: 'spinoff',
+        parentSession: req.parentSession ?? null,
+        queue: req.queue ?? null,
+      };
+      handoffs.unshift(created);
+      customBriefs.set(`${created.folder}\n${created.file}`, `# Spinoff — ${created.goal}\n\n${req.body ?? ''}\n`);
+      return structuredClone(created);
+    },
+
+    async handoffClose(folder, file) {
+      const i = handoffs.findIndex((x) => x.folder === folder && x.file === file);
+      if (i >= 0) handoffs.splice(i, 1);
     },
 
     async workGraphRead(folder) {

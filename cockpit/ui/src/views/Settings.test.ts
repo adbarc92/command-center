@@ -684,7 +684,7 @@ describe('Settings: keyboard', () => {
   });
 
   it('takes a key back from a command that usually has none', async () => {
-    bind({ recent: { chord: 'Ctrl+Shift+O' } });
+    bind({ recent: { chord: 'Ctrl+Shift+Q' } });
     const { getByTestId, queryByTestId } = render(Settings);
     await openTab(getByTestId, 'Keyboard');
     const back = within(keyRow('recent')).getByTestId('key-default');

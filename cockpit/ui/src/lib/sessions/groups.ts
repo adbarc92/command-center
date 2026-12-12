@@ -159,6 +159,20 @@ export function addTab(layout: Layout, key: string, group = layout.focus): Layou
   return patch(layout, group, { tabs: [...g.tabs, key], selected: g.selected ?? key });
 }
 
+/**
+ * Adds a tab right after `afterKey` in its group without bringing it to the front (or at the end
+ * of the focused group when `afterKey` is not open), keeping focus where the operator is.
+ */
+export function addTabAfter(layout: Layout, key: string, afterKey: string | null): Layout {
+  if (groupOf(layout, key) >= 0) return layout;
+  const group = afterKey ? groupOf(layout, afterKey) : -1;
+  if (group < 0) return addTab(layout, key, layout.focus);
+  const g = layout.groups[group];
+  const at = g.tabs.indexOf(afterKey!);
+  const tabs = [...g.tabs.slice(0, at + 1), key, ...g.tabs.slice(at + 1)];
+  return patch(layout, group, { tabs, selected: g.selected ?? key });
+}
+
 /** Adds tabs before those of the first group, without bringing any to the front. */
 export function addFirst(layout: Layout, keys: readonly string[]): Layout {
   const fresh = [...new Set(keys)].filter((key) => groupOf(layout, key) < 0);

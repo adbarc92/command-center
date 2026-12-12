@@ -46,6 +46,8 @@ class Workbench {
   switcher = $state.raw<{ query: string } | null>(null);
   /** The New session dialog is open, with this folder and optional profile source chosen. */
   newSession = $state.raw<{ folder?: string; profileSource?: string } | null>(null);
+  /** The Spinoff dialog is open, splitting a task into its own queued context or background tab. */
+  spinoff = $state.raw<{ folder?: string; goal?: string; parentSession?: string | null; profileId?: string } | null>(null);
   /** A question is on screen that a key must not go past. */
   asking = $state(false);
   /** A view is open over the sessions. See `Cover`. */
@@ -58,7 +60,7 @@ class Workbench {
 
   /** A dialog is open, and keeps the keyboard. */
   readonly blocked: boolean = $derived.by(
-    () => this.asking || this.switcher !== null || this.newSession !== null || !!this.store?.cycling,
+    () => this.asking || this.switcher !== null || this.newSession !== null || this.spinoff !== null || !!this.store?.cycling,
   );
 
   /** A menu has opened. Returns what to call once it has closed. */
@@ -137,6 +139,7 @@ class Workbench {
     this.store = null;
     this.switcher = null;
     this.newSession = null;
+    this.spinoff = null;
     this.asking = false;
     this.cover = null;
     this.#closeMenu = null;

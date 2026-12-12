@@ -54,6 +54,12 @@ pub struct Handoff {
     pub branch: Option<String>,
     pub updated: Option<String>,
     pub mtime_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -150,6 +156,9 @@ struct Brief {
     repo: Option<String>,
     branch: Option<String>,
     updated: Option<String>,
+    kind: Option<String>,
+    parent_session: Option<String>,
+    queue: Option<String>,
 }
 
 fn brief_of(text: &str) -> Option<Brief> {
@@ -175,6 +184,9 @@ fn brief_of(text: &str) -> Option<Brief> {
         repo: field("repo"),
         branch: field("branch"),
         updated: field("updated"),
+        kind: field("kind"),
+        parent_session: field("parent_session"),
+        queue: field("queue"),
     })
 }
 
@@ -381,6 +393,13 @@ impl HandoffIndex {
         newest_copies(copies)
     }
 
+    /// Drops any cached entry for `path` (e.g. after `close_brief` rewrites the file in-place).
+    pub fn invalidate(&self, path: &Path) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.remove(path);
+        }
+    }
+
     fn brief_at(&self, path: &Path, mtime_ms: i64) -> Option<Brief> {
         let size = fs::metadata(path).ok()?.len();
         if size > MAX_FILE_BYTES {
@@ -459,18 +478,29 @@ fn newest_copies(copies: Vec<Copy>) -> Vec<Handoff> {
     let mut list: Vec<Handoff> = best
         .into_iter()
         .filter(|(_, c)| matches!(c.brief.status.as_str(), "open" | "active"))
-        .map(|(id, c)| Handoff {
-            id,
-            folder: c.place.root.to_string_lossy().into_owned(),
-            file: format!("{HANDOFFS_DIR}/{}", c.name),
-            status: c.brief.status,
-            goal: c.brief.goal,
-            session: c.brief.session,
-            claimed_by: c.brief.claimed_by,
-            repo: c.brief.repo,
-            branch: c.brief.branch,
-            updated: c.brief.updated,
-            mtime_ms: c.mtime_ms,
+        .map(|(id, c)| {
+            let kind = c.brief.kind.or_else(|| {
+                c.name
+                    .to_ascii_lowercase()
+                    .starts_with("spinoff-")
+                    .then(|| "spinoff".to_string())
+            });
+            Handoff {
+                id,
+                folder: c.place.root.to_string_lossy().into_owned(),
+                file: format!("{HANDOFFS_DIR}/{}", c.name),
+                status: c.brief.status,
+                goal: c.brief.goal,
+                session: c.brief.session,
+                claimed_by: c.brief.claimed_by,
+                repo: c.brief.repo,
+                branch: c.brief.branch,
+                updated: c.brief.updated,
+                mtime_ms: c.mtime_ms,
+                kind,
+                parent_session: c.brief.parent_session,
+                queue: c.brief.queue,
+            }
         })
         .collect();
     list.sort_by(|a, b| {
@@ -510,24 +540,7 @@ pub fn read_brief(folder: &Path, file: &str) -> Result<String, String> {
 }
 
 fn read_brief_with(folder: &Path, file: &str, ok: Reach) -> Result<String, String> {
-    let name = file
-        .replace('\\', "/")
-        .strip_prefix(&format!("{HANDOFFS_DIR}/"))
-        .map(str::to_string)
-        .ok_or_else(|| "that is not a handoff brief".to_string())?;
-    // A ':' would name a drive (`C:x.md`) or a stream (`a.md:s.md`) on Windows, not a file here.
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains(':')
-        || name.contains("..")
-        || !name.to_ascii_lowercase().ends_with(".md")
-        || !matches!(
-            Path::new(&name).components().collect::<Vec<_>>()[..],
-            [std::path::Component::Normal(_)]
-        )
-    {
-        return Err("that is not a handoff brief".into());
-    }
+    let name = validate_brief_name(file)?;
     let path = folder.join(HANDOFFS_DIR).join(&name);
     if !ok(&path) {
         return Err("it leads to another computer, so it was not read".into());
@@ -550,6 +563,402 @@ fn read_error(e: std::io::Error) -> String {
     } else {
         e.to_string()
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Creating and closing Spinoff / Handoff briefs (O17b / O21 provider-agnostic disk registry)
+// ---------------------------------------------------------------------------------------------
+
+const MAX_GOAL_CHARS: usize = 240;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_SLUG_CHARS: usize = 48;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateHandoffRequest {
+    pub folder: String,
+    pub goal: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub parent_session: Option<String>,
+    #[serde(default)]
+    pub queue: Option<String>,
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= MAX_SLUG_CHARS {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn yaml_scalar(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// Current UTC calendar date (`YYYY-MM-DD`) without external date crates.
+fn today_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn validate_brief_name(file: &str) -> Result<String, String> {
+    let name = file
+        .replace('\\', "/")
+        .strip_prefix(&format!("{HANDOFFS_DIR}/"))
+        .map(str::to_string)
+        .ok_or_else(|| "that is not a handoff brief".to_string())?;
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains(':')
+        || name.contains("..")
+        || !name.to_ascii_lowercase().ends_with(".md")
+        || !matches!(
+            Path::new(&name).components().collect::<Vec<_>>()[..],
+            [std::path::Component::Normal(_)]
+        )
+    {
+        return Err("that is not a handoff brief".into());
+    }
+    Ok(name)
+}
+
+/// Rejects any existing path component that is a symlink/junction (prevents local symlink escapes).
+fn reject_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err("refusing to write through a symbolic link".into())
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Writes a new open spinoff brief under `<worktree>/docs/handoffs/spinoff-<slug>.md`.
+pub fn create_spinoff(req: &CreateHandoffRequest) -> Result<Handoff, String> {
+    let folder = Path::new(req.folder.trim());
+    create_spinoff_with(folder, req, &|path| reach::stays_here(folder, path))
+}
+
+fn create_spinoff_with(
+    folder: &Path,
+    req: &CreateHandoffRequest,
+    ok: Reach,
+) -> Result<Handoff, String> {
+    let goal: String = req
+        .goal
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_GOAL_CHARS)
+        .collect();
+    if goal.is_empty() {
+        return Err("give the spinoff a short title or goal".into());
+    }
+    if req.body.len() > MAX_BODY_BYTES {
+        return Err("the spinoff brief is too large (max 64 KB)".into());
+    }
+    if !folder.is_absolute() {
+        return Err("choose an absolute folder path".into());
+    }
+    if matches!(reach::root_of(folder), reach::Root::Remote) || !ok(folder) {
+        return Err("that folder leads to another computer, so nothing was written".into());
+    }
+    reject_symlink(folder)?;
+    let meta = fs::metadata(folder).map_err(|_| "that folder does not exist".to_string())?;
+    if !meta.is_dir() {
+        return Err("that path is not a folder".into());
+    }
+    let place = place_of(folder, ok);
+    let docs_dir = place.root.join("docs");
+    let handoffs_dir = place.root.join(HANDOFFS_DIR);
+    if !ok(&docs_dir) || !ok(&handoffs_dir) {
+        return Err("docs/handoffs leads to another computer, so nothing was written".into());
+    }
+    reject_symlink(&docs_dir)?;
+    reject_symlink(&handoffs_dir)?;
+    fs::create_dir_all(&handoffs_dir)
+        .map_err(|e| format!("could not create docs/handoffs: {e}"))?;
+    if !ok(&handoffs_dir) {
+        return Err("docs/handoffs leads to another computer, so nothing was written".into());
+    }
+    reject_symlink(&docs_dir)?;
+    reject_symlink(&handoffs_dir)?;
+
+    let base_slug = sanitize_slug(req.slug.as_deref().unwrap_or(&goal));
+    let updated = today_utc();
+    let parent_session = req
+        .parent_session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+        .map(str::to_string);
+    let queue = req
+        .queue
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| *s == "overnight")
+        .map(str::to_string);
+
+    let mut content = String::new();
+    content.push_str("---\n");
+    content.push_str("type: handoff\n");
+    content.push_str("kind: spinoff\n");
+    content.push_str("status: open\n");
+    content.push_str(&format!("repo: {}\n", yaml_scalar(&place.repo_key)));
+    if let Some(branch) = &place.branch {
+        content.push_str(&format!("branch: {}\n", yaml_scalar(branch)));
+    }
+    content.push_str(&format!("goal: {}\n", yaml_scalar(&goal)));
+    if let Some(parent) = &parent_session {
+        content.push_str(&format!("parent_session: {}\n", yaml_scalar(parent)));
+    }
+    if let Some(q) = &queue {
+        content.push_str(&format!("queue: {}\n", yaml_scalar(q)));
+    }
+    content.push_str(&format!("updated: {}\n", yaml_scalar(&updated)));
+    content.push_str("---\n\n");
+    content.push_str(&format!("# Spinoff — {goal}\n\n"));
+    let body = req.body.trim();
+    if body.is_empty() {
+        content.push_str("Spun off for separate attention.\n");
+    } else {
+        content.push_str(body);
+        content.push('\n');
+    }
+
+    let mut chosen: Option<(PathBuf, String)> = None;
+    for n in 1..=99u32 {
+        let name = if n == 1 {
+            format!("spinoff-{base_slug}.md")
+        } else {
+            format!("spinoff-{base_slug}-{n}.md")
+        };
+        let path = handoffs_dir.join(&name);
+        if !ok(&path) {
+            return Err("the brief path leads to another computer, so nothing was written".into());
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                if let Err(e) = f.write_all(content.as_bytes()) {
+                    drop(f);
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("could not write the brief: {e}"));
+                }
+                chosen = Some((path, name));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not create the brief: {e}")),
+        }
+    }
+    let (path, name) =
+        chosen.ok_or_else(|| "too many spinoffs with that name already exist".to_string())?;
+    let mtime_ms = fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+
+    Ok(Handoff {
+        id: format!("{}|{name}", place.repo_key.to_lowercase()),
+        folder: place.root.to_string_lossy().into_owned(),
+        file: format!("{HANDOFFS_DIR}/{name}"),
+        status: "open".to_string(),
+        goal: Some(goal),
+        session: None,
+        claimed_by: None,
+        repo: Some(place.repo_key),
+        branch: place.branch,
+        updated: Some(updated),
+        mtime_ms,
+        kind: Some("spinoff".to_string()),
+        parent_session,
+        queue,
+    })
+}
+
+/// Marks a brief `status: closed` in its YAML front matter so it leaves Ready to resume.
+pub fn close_brief(folder: &Path, file: &str) -> Result<PathBuf, String> {
+    close_brief_with(folder, file, &|path| reach::stays_here(folder, path))
+}
+
+fn close_brief_with(folder: &Path, file: &str, ok: Reach) -> Result<PathBuf, String> {
+    if !folder.is_absolute() {
+        return Err("choose an absolute folder path".into());
+    }
+    if matches!(reach::root_of(folder), reach::Root::Remote) || !ok(folder) {
+        return Err("it leads to another computer, so it was not changed".into());
+    }
+    let name = validate_brief_name(file)?;
+    let docs_dir = folder.join("docs");
+    let handoffs_dir = folder.join(HANDOFFS_DIR);
+    let path = handoffs_dir.join(&name);
+    if !ok(&docs_dir) || !ok(&handoffs_dir) || !ok(&path) {
+        return Err("it leads to another computer, so it was not changed".into());
+    }
+    reject_symlink(folder)?;
+    reject_symlink(&docs_dir)?;
+    reject_symlink(&handoffs_dir)?;
+    let sym = fs::symlink_metadata(&path).map_err(read_error)?;
+    if !sym.file_type().is_file() {
+        return Err("that is not a handoff brief".into());
+    }
+    if sym.len() > MAX_FILE_BYTES {
+        return Err("the brief is too large to modify here".into());
+    }
+    let raw = fs::read(&path).map_err(read_error)?;
+    let text =
+        std::str::from_utf8(&raw).map_err(|_| "that brief is not valid UTF-8 text".to_string())?;
+    if brief_of(text).is_none() {
+        return Err("that file is not a valid handoff brief".into());
+    }
+    let updated_text = set_front_matter_status(text, "closed", &today_utc())
+        .ok_or_else(|| "that file has no valid handoff front matter".to_string())?;
+    atomic_replace(&handoffs_dir, &path, updated_text.as_bytes())?;
+    Ok(path)
+}
+
+/// Writes `bytes` to a unique temporary file in `dir` and renames it over `target`.
+fn atomic_replace(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".close-{pid}-{n}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+                    drop(f);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("could not update brief: {e}"));
+                }
+                drop(f);
+                if let Err(e) = fs::rename(&tmp, target) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("could not replace brief: {e}"));
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not create temp brief: {e}")),
+        }
+    }
+    Err("could not create temp file to update brief".into())
+}
+
+fn set_front_matter_status(text: &str, new_status: &str, today: &str) -> Option<String> {
+    let (bom, body) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines = body.split_inclusive('\n');
+    let first = lines.next()?;
+    let first_trimmed = first.trim_end_matches(['\r', '\n']);
+    if first_trimmed != "---" {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    out.push_str(bom);
+    out.push_str(first);
+    let mut found_status = false;
+    let mut found_updated = false;
+    let mut closed_fence = false;
+    for raw_line in lines {
+        if closed_fence {
+            out.push_str(raw_line);
+            continue;
+        }
+        let line_eol = if raw_line.ends_with("\r\n") {
+            "\r\n"
+        } else if raw_line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let line = &raw_line[..raw_line.len() - line_eol.len()];
+        if line.trim_end_matches([' ', '\t']) == "---" {
+            if !found_status {
+                out.push_str(&format!("status: {new_status}{eol}"));
+            }
+            if !found_updated {
+                out.push_str(&format!("updated: {}{eol}", yaml_scalar(today)));
+            }
+            out.push_str(raw_line);
+            closed_fence = true;
+            continue;
+        }
+        if let Some((key, val)) = key_value(line) {
+            if key == "status" {
+                out.push_str(&format!("status: {new_status}{line_eol}"));
+                found_status = true;
+                continue;
+            }
+            if key == "updated" {
+                let existing = parse_scalar(val);
+                let chosen = if existing.as_str() >= today {
+                    existing
+                } else {
+                    today.to_string()
+                };
+                out.push_str(&format!("updated: {}{line_eol}", yaml_scalar(&chosen)));
+                found_updated = true;
+                continue;
+            }
+        }
+        out.push_str(raw_line);
+    }
+    if !closed_fence {
+        return None;
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -579,6 +988,31 @@ pub async fn handoff_read(folder: String, file: String) -> Result<String, String
     tauri::async_runtime::spawn_blocking(move || read_brief(Path::new(&folder), &file))
         .await
         .map_err(|e| format!("handoff read failed: {e}"))?
+}
+
+/// `handoff_create { req } -> Handoff`.
+#[tauri::command]
+pub async fn handoff_create(req: CreateHandoffRequest) -> Result<Handoff, String> {
+    tauri::async_runtime::spawn_blocking(move || create_spinoff(&req))
+        .await
+        .map_err(|e| format!("handoff create failed: {e}"))?
+}
+
+/// `handoff_close { folder, file } -> ()`.
+#[tauri::command]
+pub async fn handoff_close(
+    index: tauri::State<'_, Arc<HandoffIndex>>,
+    folder: String,
+    file: String,
+) -> Result<(), String> {
+    let index = Arc::clone(index.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = close_brief(Path::new(&folder), &file)?;
+        index.invalidate(&path);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("handoff close failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -1093,5 +1527,150 @@ mod tests {
             read_brief(&root, "docs/handoffs/missing.md").unwrap_err(),
             "it is no longer there"
         );
+    }
+
+    #[test]
+    fn create_spinoff_writes_brief_dedups_slugs_and_roundtrips_through_scan() {
+        let root = tmp();
+        let req = CreateHandoffRequest {
+            folder: root.to_string_lossy().into_owned(),
+            goal: "Fix: \"quoted\" #watcher race".into(),
+            body: "Split out for separate attention.".into(),
+            slug: None,
+            parent_session: Some("sess-parent-1".into()),
+            queue: Some("overnight".into()),
+        };
+        let first = create_spinoff(&req).unwrap();
+        assert_eq!(
+            first.file,
+            "docs/handoffs/spinoff-fix-quoted-watcher-race.md"
+        );
+        assert_eq!(first.kind.as_deref(), Some("spinoff"));
+        assert_eq!(first.queue.as_deref(), Some("overnight"));
+        assert_eq!(first.parent_session.as_deref(), Some("sess-parent-1"));
+        assert_eq!(first.goal.as_deref(), Some("Fix: \"quoted\" #watcher race"));
+
+        let second = create_spinoff(&req).unwrap();
+        assert_eq!(
+            second.file,
+            "docs/handoffs/spinoff-fix-quoted-watcher-race-2.md"
+        );
+
+        let scanned = scan(&[&root]);
+        assert_eq!(scanned.len(), 2);
+        assert!(scanned.iter().all(|h| h.kind.as_deref() == Some("spinoff")));
+        assert!(scanned
+            .iter()
+            .all(|h| h.queue.as_deref() == Some("overnight")));
+        assert!(scanned
+            .iter()
+            .all(|h| h.goal.as_deref() == Some("Fix: \"quoted\" #watcher race")));
+
+        close_brief(&root, &first.file).unwrap();
+        let after = scan(&[&root]);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].file, second.file);
+        let closed_text = read_brief(&root, &first.file).unwrap();
+        assert!(closed_text.contains("status: closed"));
+        assert!(closed_text.contains("Split out for separate attention."));
+        assert!(
+            !closed_text.ends_with("\n\n"),
+            "close_brief must not append an extra blank line"
+        );
+    }
+
+    #[test]
+    fn set_front_matter_status_preserves_crlf_bom_and_exact_eof() {
+        let crlf_bom =
+            "\u{feff}---\r\ntype: handoff\r\nstatus: open\r\nupdated: 2020-01-01\r\n---\r\n\r\nBody\r\n";
+        let res = set_front_matter_status(crlf_bom, "closed", "2026-12-11").unwrap();
+        assert_eq!(
+            res,
+            "\u{feff}---\r\ntype: handoff\r\nstatus: closed\r\nupdated: \"2026-12-11\"\r\n---\r\n\r\nBody\r\n"
+        );
+        let no_eof_nl = "---\ntype: handoff\n---\nBody";
+        let res2 = set_front_matter_status(no_eof_nl, "closed", "2026-12-11").unwrap();
+        assert_eq!(
+            res2,
+            "---\ntype: handoff\nstatus: closed\nupdated: \"2026-12-11\"\n---\nBody"
+        );
+        assert!(set_front_matter_status(
+            "---\ntype: handoff\nstatus: open\n",
+            "closed",
+            "2026-12-11"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn close_brief_bumps_updated_beats_sibling_worktree_and_invalidates_cache() {
+        let wt_a = tmp();
+        let wt_b = tmp();
+        let old_open = brief(&[
+            ("type", "handoff"),
+            ("status", "open"),
+            ("repo", "owner/repo"),
+            ("updated", "2020-01-01"),
+        ]);
+        let path_a = write(&wt_a, "spinoff-old.md", &old_open);
+        let path_b = write(&wt_b, "spinoff-old.md", &old_open);
+        let index = HandoffIndex::default();
+        assert_eq!(index.scan(&[wt_a.clone(), wt_b.clone()]).len(), 1);
+
+        let closed = close_brief(&wt_a, "docs/handoffs/spinoff-old.md").unwrap();
+        index.invalidate(&closed);
+        assert_eq!(closed, path_a);
+        // Even if worktree B's file is touched later (newer mtime), A's bumped `updated` keeps it closed.
+        let future = SystemTime::now() + Duration::from_secs(120);
+        touch_at(&path_b, future);
+        assert!(index.scan(&[wt_a, wt_b]).is_empty());
+    }
+
+    #[test]
+    fn create_spinoff_and_close_refuse_remote_relative_and_non_handoff_inputs() {
+        let root = tmp();
+        let away = root.join("docs");
+        let req = CreateHandoffRequest {
+            folder: root.to_string_lossy().into_owned(),
+            goal: "Test".into(),
+            body: String::new(),
+            slug: None,
+            parent_session: None,
+            queue: Some("unknown".into()),
+        };
+        assert!(create_spinoff_with(&root, &req, &|p| !p.starts_with(&away)).is_err());
+        let relative = CreateHandoffRequest {
+            folder: "relative/path".into(),
+            ..req.clone()
+        };
+        assert!(create_spinoff(&relative).is_err());
+        #[cfg(windows)]
+        {
+            let unc = CreateHandoffRequest {
+                folder: r"\\server\share\repo".into(),
+                ..req.clone()
+            };
+            assert!(create_spinoff(&unc).is_err());
+            assert!(close_brief(Path::new(r"\\server\share\repo"), "docs/handoffs/a.md").is_err());
+        }
+        let empty_goal = CreateHandoffRequest {
+            goal: "   ".into(),
+            ..req.clone()
+        };
+        assert!(create_spinoff(&empty_goal).is_err());
+
+        let created = create_spinoff(&req).unwrap();
+        assert_eq!(created.queue, None); // unrecognized queue values are dropped
+        assert!(close_brief(&root, "docs/handoffs/../secret.md").is_err());
+        assert!(close_brief(&root, "docs/handoffs/a.md:stream.md").is_err());
+        assert!(close_brief_with(&root, &created.file, &|_| false).is_err());
+
+        // Non-handoff Markdown file (type: doc) is refused by close_brief.
+        write(
+            &root,
+            "readme.md",
+            "---\ntype: doc\nstatus: open\n---\n\nHi\n",
+        );
+        assert!(close_brief(&root, "docs/handoffs/readme.md").is_err());
     }
 }

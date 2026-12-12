@@ -32,6 +32,8 @@
 //                      relative path is found in `cwd`; never the system's default handler)
 //   handoffs_scan      { folders: string[] }                        -> Handoff[] (open and active, newest first)
 //   handoff_read       { folder: string, file: string }             -> string (a brief's text; docs/handoffs/*.md only)
+//   handoff_create     { req: CreateHandoffRequest }                -> Handoff (writes docs/handoffs/spinoff-<slug>.md)
+//   handoff_close      { folder: string, file: string }             -> void (sets status: closed in front matter)
 //   git_changes        { folder: string }                           -> GitChanges (since the last commit)
 //   git_diff           { folder: string, path: string, untracked: boolean } -> FileDiff (one file's unified diff)
 //   tray_set_waiting   { count: number }                            -> void   (sessions waiting on you, for the tray)
@@ -349,6 +351,22 @@ export interface Handoff {
   /** `YYYY-MM-DD`. */
   updated: string | null;
   mtimeMs: number;
+  /** `'spinoff'` when written as a spinoff brief (`kind: spinoff` or `spinoff-*.md`). */
+  kind?: string | null;
+  /** Optional originating session id (informational only; spinoffs are decoupled from parent). */
+  parentSession?: string | null;
+  /** Optional queue lane such as `'overnight'`. */
+  queue?: string | null;
+}
+
+/** Input to `handoff_create`: writes a provider-agnostic spinoff brief to `docs/handoffs/spinoff-<slug>.md`. */
+export interface CreateHandoffRequest {
+  folder: string;
+  goal: string;
+  body?: string;
+  slug?: string | null;
+  parentSession?: string | null;
+  queue?: 'overnight' | null;
 }
 
 /** What has changed in a folder's git repository since its last commit (`git_changes`). */

@@ -17,6 +17,7 @@ import type {
   QueryMethod,
 } from './chat-types';
 import type {
+  CreateHandoffRequest,
   FileDiff,
   GitChanges,
   Handoff,
@@ -54,6 +55,10 @@ export interface SessionsApi {
   handoffsScan(folders: string[]): Promise<Handoff[]>;
   /** A brief's text. `file` is `docs/handoffs/<name>.md` under `folder`. */
   handoffRead(folder: string, file: string): Promise<string>;
+  /** Writes a new open spinoff brief under `docs/handoffs/spinoff-<slug>.md`. */
+  handoffCreate?(req: CreateHandoffRequest): Promise<Handoff>;
+  /** Marks a brief `status: closed` in its YAML front matter. */
+  handoffClose?(folder: string, file: string): Promise<void>;
   /** The `docs/work-graph.json` of the repository `folder` is in, read now; null when it has none. Never writes it. */
   workGraphRead(folder: string): Promise<WorkGraphFile | null>;
   /** What has changed in the repository `folder` is in, since its last commit. */
@@ -131,6 +136,8 @@ export function createTauriApi(): SessionsApi {
     pickFolder: (startDir) => invoke<string | null>('pick_folder', startDir ? { startDir } : {}),
     handoffsScan: (folders) => invoke<Handoff[]>('handoffs_scan', { folders }),
     handoffRead: (folder, file) => invoke<string>('handoff_read', { folder, file }),
+    handoffCreate: (req) => invoke<Handoff>('handoff_create', { req }),
+    handoffClose: (folder, file) => invoke<void>('handoff_close', { folder, file }),
     workGraphRead: (folder) => invoke<WorkGraphFile | null>('work_graph_read', { folder }),
     gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
     gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),

@@ -230,10 +230,10 @@ describe('the switcher: with the keyboard', () => {
     expect(screen.getByTestId('switcher')).toBeTruthy();
     await press('Escape');
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
-    workbench.store!.prefs.setKey('switcher', { chord: 'Ctrl+Shift+O' });
-    await chord('O', 'KeyO');
+    workbench.store!.prefs.setKey('switcher', { chord: 'Ctrl+Shift+Q' });
+    await chord('Q', 'KeyQ');
     expect(dialog().textContent).not.toContain('sends it');
-    await press('O', { code: 'KeyO', ctrlKey: true, shiftKey: true });
+    await press('Q', { code: 'KeyQ', ctrlKey: true, shiftKey: true });
     expect(screen.queryByTestId('switcher')).toBeNull();
     expect(api.callsTo('ptyWrite')).toEqual([]);
   });
@@ -340,11 +340,11 @@ describe('most-recent switching', () => {
   });
 
   it('letting go ends it as well when only the way back has a key', async () => {
-    await mount({ ui: { workbench: { keys: { recentBack: { chord: 'Ctrl+Shift+O' } } } } });
+    await mount({ ui: { workbench: { keys: { recentBack: { chord: 'Ctrl+Shift+Q' } } } } });
     await click(rowButton('ask'));
     await click(rowButton('turn'));
     await waitFor(() => expect(focusedPane()).toBe('p-turn'));
-    await chord('O', 'KeyO');
+    await chord('Q', 'KeyQ');
     await screen.findByTestId('cycle');
     await fireEvent.keyUp(document.activeElement!, { key: 'Control' });
     await waitFor(() => expect(focusedPane()).toBe('p-ask'));

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import p04 from '../../../../agent-host/samples/p04-commands-skill.ndjson?raw';
-import { buildMenu, cacheCommands, cachedCommands, type SdkCommand } from './slash';
+import { APP_COMMANDS, buildMenu, cacheCommands, cachedCommands, isAppCommand, type SdkCommand } from './slash';
 
 /** What `supportedCommands()` answered in probe 4. */
 const COMMANDS: SdkCommand[] = p04
@@ -43,6 +43,21 @@ describe('buildMenu', () => {
       ['/clear', 'run'],
       ['/compact', 'run'],
     ]);
+  });
+
+  it('offers app-level /spinoff (alias /spawn) unless shadowed by a user skill of the same name', () => {
+    expect(buildMenu(null, '/spin', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spinoff', 'app']]);
+    expect(buildMenu(null, '/spawn', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spinoff', 'app']]);
+    expect(isAppCommand(null, '/spinoff')).toBe(true);
+    expect(isAppCommand(null, '/spawn')).toBe(true);
+    const shadowed: SdkCommand[] = [{ name: 'spinoff', description: 'User skill' }];
+    expect(buildMenu(shadowed, '/spin', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spinoff', 'send']]);
+    expect(isAppCommand(shadowed, '/spinoff')).toBe(false);
+    expect(isAppCommand(shadowed, '/spawn')).toBe(false);
+    const spawnSkill: SdkCommand[] = [{ name: 'spawn', description: 'User spawn skill' }];
+    expect(buildMenu(spawnSkill, '/spawn', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spawn', 'send']]);
+    expect(isAppCommand(spawnSkill, '/spawn')).toBe(false);
+    expect(isAppCommand(spawnSkill, '/spinoff')).toBe(true);
   });
 });
 

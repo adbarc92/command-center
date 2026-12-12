@@ -25,6 +25,7 @@ export type CommandId =
   | 'forward'
   | 'newSession'
   | 'newNeonSession'
+  | 'spinoff'
   | 'resume'
   | 'setAside'
   | 'details'
@@ -86,6 +87,13 @@ export const COMMANDS: readonly Command[] = [
   { id: 'forward', label: 'Forward', scope: 'app', chord: { mac: 'Meta+BracketRight', other: 'Ctrl+Shift+BracketRight' } },
   { id: 'newSession', label: 'New session', scope: 'app', chord: shifted('N') },
   { id: 'newNeonSession', label: 'New Antigravity (Neon) session', scope: 'app', chord: both('') },
+  {
+    id: 'spinoff',
+    label: 'Spinoff task to separate context',
+    note: 'Split off a separate task to queue for later or start in a background tab.',
+    scope: 'app',
+    chord: shifted('O'),
+  },
   { id: 'resume', label: 'Resume this session', scope: 'sessions', chord: shifted('R') },
   { id: 'setAside', label: 'Archive, or unarchive', scope: 'sessions', chord: shifted('S') },
   { id: 'details', label: 'Show or hide details', scope: 'sessions', chord: shifted('D') },
