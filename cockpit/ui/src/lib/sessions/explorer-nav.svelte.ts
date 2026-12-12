@@ -76,6 +76,7 @@ export class ExplorerNav {
   key(event: KeyboardEvent): void {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     const target = event.target as HTMLElement;
+    if (target.tagName === 'SELECT' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
     const key = target.closest<HTMLElement>('[data-row]')?.dataset.row;
     if (key === undefined) return;
     const keys = this.#source.keys();

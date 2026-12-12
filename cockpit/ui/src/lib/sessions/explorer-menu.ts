@@ -3,11 +3,13 @@
 
 import { cacheWords } from './attention';
 import type { MenuItem } from './ContextMenu.svelte';
-import { displayText, relativeTime, terminalTitle } from './format';
+import { displayText, errorText, relativeTime, terminalTitle } from './format';
 import { byPointer } from './guard';
+import { HANDOFF_PRIORITIES, handoffGoal, normalizePriority } from './handoffs';
 import { STATUS_WORDS } from './status';
 import { sessionTab, terminalTab, type SessionsStore, type TabView } from './store.svelte';
 import type { ProjectNode } from './tree';
+import type { Handoff } from './types';
 
 export interface RowHandlers {
   /** Ask to end a running terminal; the view confirms first. */
@@ -80,6 +82,41 @@ export function folderMenu(store: SessionsStore, node: ProjectNode, { onnew }: R
     if (!node.hidden) items.push({ label: 'Hide folder', onselect: () => store.hideFolder(path) });
   }
   return { title: node.name, items };
+}
+
+export function handoffMenu(
+  store: SessionsStore,
+  id: string,
+  handlers: {
+    onhandoff: (h: Handoff) => void;
+    onpickup: (h: Handoff) => void;
+    onerror?: (message: string) => void;
+  },
+): RowMenu | null {
+  const h = store.resumable.find((x) => x.id === id);
+  if (!h) return null;
+  const current = normalizePriority(h.priority);
+  const items: MenuItem[] = [
+    { label: 'Open brief', onselect: () => handlers.onhandoff(h) },
+    { label: h.status === 'active' ? 'Pick up anyway' : 'Pick up', onselect: () => handlers.onpickup(h) },
+    ...HANDOFF_PRIORITIES.map((p): MenuItem => ({
+      label: current === p ? `✓ Priority: ${p}` : `Priority: ${p}`,
+      onselect: () => {
+        if (current === p) return;
+        void store.setHandoffPriority(id, p).catch((err) => handlers.onerror?.(`Could not update priority: ${errorText(err)}`));
+      },
+    })),
+    ...(current !== null
+      ? [
+          {
+            label: 'Clear priority',
+            onselect: () =>
+              void store.setHandoffPriority(id, null).catch((err) => handlers.onerror?.(`Could not update priority: ${errorText(err)}`)),
+          },
+        ]
+      : []),
+  ];
+  return { title: handoffGoal(h), items };
 }
 
 export function sessionTooltip(store: SessionsStore, id: string): string {

@@ -34,7 +34,7 @@
     resumeKeys,
     resumeSection,
   } from './explorer';
-  import { folderMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
+  import { folderMenu, handoffMenu, sessionMenu, terminalMenu, type RowMenu } from './explorer-menu';
   import { ExplorerNav } from './explorer-nav.svelte';
   import ExplorerFolders from './ExplorerFolders.svelte';
   import { displayText } from './format';
@@ -58,10 +58,12 @@
     onhandoff: (h: Handoff) => void;
     /** Start a session that carries on from a brief. */
     onpickup: (h: Handoff) => void;
+    /** Report a failed background row action (e.g. context menu priority/dismiss). */
+    onactionerror?: (message: string) => void;
     /** The external sources (O5); the app's own by default. */
     external?: ExternalSources;
   }
-  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup, external = externalSources }: Props = $props();
+  let { store, onnew, onaddfolder, onend, onresume, onhandoff, onpickup, onactionerror, external = externalSources }: Props = $props();
 
   let body = $state<HTMLElement | null>(null);
   let filterInput: HTMLInputElement;
@@ -200,11 +202,12 @@
       : resumeSection(store.resumable, {
           matches: (h) =>
             words.length === 0 ||
-            matchesWords([h.goal, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
+            matchesWords([h.goal, h.priority, h.file, h.branch, h.folder, store.nameOfFolder(h.folder)].join('\n').toLowerCase(), words),
           collapsed: store.collapsedSections,
           project: (folder) => store.nameOfFolder(folder),
           claimant: (id) => store.claimantOf(id),
           nowMs: store.now,
+          sort: store.handoffSort,
         }),
   );
   const shownExtSections = $derived(statusOnly ? [] : extSections);
@@ -284,6 +287,7 @@
     const id = key.slice(2);
     if (key.startsWith('s:')) return sessionMenu(store, id, handlers);
     if (key.startsWith('t:')) return terminalMenu(store, id, handlers);
+    if (key.startsWith('h:')) return handoffMenu(store, id, { onhandoff, onpickup, onerror: onactionerror });
     const node = key.startsWith('f:') ? tree.projects.find((p) => p.key === id) : undefined;
     return node ? folderMenu(store, node, handlers) : null;
   }

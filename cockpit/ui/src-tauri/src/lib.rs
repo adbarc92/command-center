@@ -204,6 +204,7 @@ pub fn run() {
             handoffs::handoff_read,
             handoffs::handoff_create,
             handoffs::handoff_close,
+            handoffs::handoff_set_priority,
             graph::work_graph_read,
             pty::pty_spawn,
             pty::pty_write,

@@ -5,7 +5,7 @@
 // while `flush()` / `stop()` / `pagehide` ensure the final state is never lost.
 
 import type { Layout } from './groups';
-import type { AppConfig } from './types';
+import type { AppConfig, HandoffSort } from './types';
 
 /** Default coalesce window for transient workbench UI updates in production. */
 export const UI_PERSIST_DELAY_MS = 500;
@@ -20,6 +20,8 @@ export interface SessionsUiState {
   /** Folders, by project key. */
   collapsed: string[];
   collapsedSections: string[];
+  /** Ordering mode for Ready to resume (`'priority'`, `'project'`, or `'recent'`). */
+  handoffSort?: HandoffSort;
   /** When each session was archived. */
   archived: Record<string, number>;
   /** What was chosen by hand to be shown of each session. */
