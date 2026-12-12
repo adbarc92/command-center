@@ -185,3 +185,102 @@ describe('picking up a brief', () => {
     await waitFor(() => expect(within(dialog).getAllByRole('alert')[0].textContent).toMatch('Could not pick it up: claude was not found on PATH'));
   });
 });
+
+describe('priority badges, sorting, and editing', () => {
+  const rowIds = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="handoff-row"]')).map((el) => el.dataset.handoffId);
+
+  it('sorts by priority by default, switches to project and recent without folding, and renders priority tags', async () => {
+    await mountView({
+      ...world(),
+      handoffs: [
+        handoff({ id: 'a-none', folder: 'C:/work/Alpha', goal: 'Alpha untagged', updated: '2026-12-12', priority: null }),
+        handoff({ id: 'b-p2', folder: 'C:/work/beta', goal: 'Beta med', updated: '2026-12-11', priority: 'P2' }),
+        handoff({ id: 'z-p0', folder: 'C:/work/Zeta', goal: 'Zeta urgent', updated: '2026-12-09', priority: 'P0' }),
+        handoff({ id: 'b-p1', folder: 'C:/work/Beta', goal: 'Beta high', updated: '2026-12-10', priority: 'P1' }),
+      ],
+    });
+
+    // Priority order disagrees with project order.
+    expect(rowIds()).toEqual(['z-p0', 'b-p1', 'b-p2', 'a-none']);
+    expect(within(briefRow('z-p0')).getByTestId('handoff-priority-tag').textContent).toBe('P0');
+    expect(within(briefRow('a-none')).queryByTestId('handoff-priority-tag')).toBeNull();
+
+    const sort = screen.getByTestId('handoff-sort') as HTMLSelectElement;
+    expect(sort.value).toBe('priority');
+    // Sort control lives outside h2/[data-row] so ExplorerNav does not hijack ArrowDown on it.
+    expect(sort.closest('h2')).toBeNull();
+    expect(sort.closest('[data-row]')).toBeNull();
+    sort.focus();
+    const arrow = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    sort.dispatchEvent(arrow);
+    expect(arrow.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(sort);
+
+    await fireEvent.change(sort, { target: { value: 'project' } });
+    await settle();
+    expect(rowIds()).toEqual(['a-none', 'b-p1', 'b-p2', 'z-p0']);
+    expect(document.querySelectorAll('[data-testid="handoff-row"]')).toHaveLength(4);
+
+    await fireEvent.change(sort, { target: { value: 'recent' } });
+    await settle();
+    expect(rowIds()).toEqual(['a-none', 'b-p2', 'b-p1', 'z-p0']);
+  });
+
+  it('updates priority from HandoffDialog and surfaces errors on failure', async () => {
+    const { api } = await mountView({
+      ...world(),
+      handoffs: [handoff({ id: 'a', priority: 'P2' })],
+      briefs: { 'docs/handoffs/a.md': BRIEF },
+    });
+
+    await fireEvent.click(within(briefRow('a')).getAllByRole('button')[0]);
+    const dialog = await screen.findByRole('dialog');
+    const select = within(dialog).getByTestId('handoff-priority') as HTMLSelectElement;
+    expect(select.value).toBe('P2');
+
+    await fireEvent.change(select, { target: { value: 'P0' } });
+    await waitFor(() => expect(api.callsTo('handoffSetPriority')).toEqual([['C:/work/alpha', 'docs/handoffs/a.md', 'P0']]));
+    expect(within(briefRow('a')).getByTestId('handoff-priority-tag').textContent).toBe('P0');
+
+    api.handoffSetPriorityImpl = async () => {
+      throw new Error('permission denied');
+    };
+    await fireEvent.change(select, { target: { value: 'P3' } });
+    await waitFor(() => expect(within(dialog).getAllByRole('alert')[0].textContent).toMatch('Could not update priority: permission denied'));
+    expect(select.value).toBe('P0');
+    expect(within(briefRow('a')).getByTestId('handoff-priority-tag').textContent).toBe('P0');
+  });
+
+  it('sets priority from row context menu and passes priority from SpinoffDialog', async () => {
+    const { api } = await mountView({
+      ...world(),
+      handoffs: [handoff({ id: 'a', priority: null })],
+    });
+
+    await fireEvent.contextMenu(briefRow('a'));
+    const menu = await screen.findByRole('menu');
+    // No unconfirmed Dismiss action in the right-click menu.
+    expect(within(menu).queryByRole('menuitem', { name: /Dismiss/i })).toBeNull();
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: /Priority: P1/ }));
+    await waitFor(() => expect(api.callsTo('handoffSetPriority')).toEqual([['C:/work/alpha', 'docs/handoffs/a.md', 'P1']]));
+    expect(within(briefRow('a')).getByTestId('handoff-priority-tag').textContent).toBe('P1');
+
+    // Context menu errors surface visibly rather than failing silently.
+    api.handoffSetPriorityImpl = async () => {
+      throw new Error('read-only fs');
+    };
+    await fireEvent.contextMenu(briefRow('a'));
+    const menu2 = await screen.findByRole('menu');
+    await fireEvent.click(within(menu2).getByRole('menuitem', { name: /Priority: P2/ }));
+    await waitFor(() =>
+      expect(screen.getAllByRole('alert').some((el) => /Could not update priority: read-only fs/.test(el.textContent ?? ''))).toBe(true),
+    );
+
+    workbench.spinoff = { folder: 'C:/work/alpha', goal: 'High leverage fix' };
+    const spinoffDialog = await screen.findByTestId('spinoff-dialog');
+    await fireEvent.change(within(spinoffDialog).getByTestId('spinoff-priority'), { target: { value: 'P0' } });
+    await fireEvent.click(within(spinoffDialog).getByTestId('spinoff-submit'));
+    await waitFor(() => expect(screen.queryByTestId('spinoff-dialog')).toBeNull());
+    expect(api.callsTo('handoffCreate')[0][0]).toMatchObject({ goal: 'High leverage fix', priority: 'P0' });
+  });
+});

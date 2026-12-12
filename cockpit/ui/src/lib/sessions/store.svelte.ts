@@ -50,7 +50,16 @@ import { badgeFor, type Badge } from './badges';
 import { ChatChannel } from './chat.svelte';
 import type { ChatEnvelope } from './chat-types';
 import type { FileLink } from './file-links';
-import { claimantState, initialPromptArgs, pickUpArgs, pickUpPrompt, supportsPromptPickup, type ClaimantState } from './handoffs';
+import {
+  claimantState,
+  initialPromptArgs,
+  isHandoffSort,
+  normalizePriority,
+  pickUpArgs,
+  pickUpPrompt,
+  supportsPromptPickup,
+  type ClaimantState,
+} from './handoffs';
 import {
   decodeBase64,
   displayHost,
@@ -108,6 +117,8 @@ import type {
   FileDiff,
   GitChanges,
   Handoff,
+  HandoffPriority,
+  HandoffSort,
   LaunchProfile,
   LiveSession,
   PtyDataEvent,
@@ -541,6 +552,8 @@ export class SessionsStore {
   explorerOpen = $state(true);
   /** Sections of the explorer that are folded, by id. */
   collapsedSections = $state.raw<ReadonlySet<string>>(new Set());
+  /** Ordering mode for Ready to resume. */
+  handoffSort = $state<HandoffSort>('priority');
   collapsed = $state.raw<ReadonlySet<string>>(new Set());
   opened = $state.raw<ReadonlySet<string>>(new Set());
 
@@ -2345,6 +2358,7 @@ export class SessionsStore {
     body?: string;
     parentSession?: string | null;
     queue?: 'overnight' | null;
+    priority?: HandoffPriority | null;
     startNow?: boolean;
     profileId?: string;
     afterTab?: string | null;
@@ -2356,6 +2370,7 @@ export class SessionsStore {
       body: opts.body,
       parentSession: opts.parentSession ?? null,
       queue: opts.queue ?? null,
+      priority: normalizePriority(opts.priority),
     });
     this.#handoffLook.gen++;
     this.handoffs = [created, ...this.handoffs.filter((h) => h.id !== created.id)];
@@ -2366,6 +2381,37 @@ export class SessionsStore {
       });
     }
     return created;
+  }
+
+  /** Per-brief promise tail so rapid priority edits serialize cleanly instead of racing on disk. */
+  #priorityOps = new Map<string, Promise<void>>();
+
+  /** Updates or clears `priority` (`P0`..`P3`) on a handoff/spinoff brief on disk. */
+  async setHandoffPriority(id: string, priority: HandoffPriority | null): Promise<void> {
+    const prev = this.#priorityOps.get(id) ?? Promise.resolve();
+    const next = normalizePriority(priority);
+    const run = prev
+      .catch(() => undefined)
+      .then(async () => {
+        const h = this.resumable.find((x) => x.id === id);
+        if (!h) throw new Error('that brief is no longer there. Someone may have finished or closed it.');
+        if (!this.api.handoffSetPriority) throw new Error('Updating brief priority is not supported in this build.');
+        await this.api.handoffSetPriority(h.folder, h.file, next);
+        const now = this.#clock.now();
+        const today = new Date(now).toISOString().slice(0, 10);
+        this.#handoffLook.gen++;
+        this.handoffs = this.handoffs.map((x) => {
+          if (x.id !== id) return x;
+          const updated = x.updated && x.updated >= today ? x.updated : today;
+          return { ...x, priority: next, updated, mtimeMs: now };
+        });
+      });
+    this.#priorityOps.set(id, run);
+    try {
+      await run;
+    } finally {
+      if (this.#priorityOps.get(id) === run) this.#priorityOps.delete(id);
+    }
   }
 
   /** Marks a handoff or spinoff brief closed on disk and removes it from Ready to resume. */
@@ -2958,6 +3004,13 @@ export class SessionsStore {
     this.#persist();
   }
 
+  /** Sets and persists the ordering mode for Ready to resume. */
+  setHandoffSort(sort: HandoffSort): void {
+    if (!isHandoffSort(sort) || this.handoffSort === sort) return;
+    this.handoffSort = sort;
+    this.#persist();
+  }
+
   // ── workspaces ─────────────────────────────────────────────────────────────
 
   /** Asks for a folder and pins it. Returns the path, or null when the operator cancelled. */
@@ -3011,6 +3064,7 @@ export class SessionsStore {
     if (typeof saved.explorerOpen === 'boolean') this.explorerOpen = saved.explorerOpen;
     this.collapsed = new Set(asStringArray(saved.collapsed));
     this.collapsedSections = new Set(asStringArray(saved.collapsedSections));
+    this.handoffSort = isHandoffSort(saved.handoffSort) ? saved.handoffSort : 'priority';
     this.#archived = new Map([...asTimes(saved.archived), ...this.#archived]);
     const views = new Map(asViews(saved.views).slice(-VIEWS_MAX));
     // Later choices are kept for longer.
@@ -3050,6 +3104,7 @@ export class SessionsStore {
       explorerOpen: this.explorerOpen,
       collapsed: [...this.collapsed],
       collapsedSections: [...this.collapsedSections],
+      ...(this.handoffSort !== 'priority' ? { handoffSort: this.handoffSort } : {}),
       archived: Object.fromEntries(this.#archived),
       views: Object.fromEntries(this.#views),
       layout: this.layout,

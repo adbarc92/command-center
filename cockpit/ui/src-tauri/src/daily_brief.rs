@@ -26,7 +26,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -56,6 +56,7 @@ const GRAPH_FILE: &str = "docs/work-graph.json";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static STATE_LOCK: Mutex<()> = Mutex::new(());
+static BRIEF_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 type Reach<'a> = &'a dyn Fn(&Path) -> bool;
 
@@ -224,6 +225,8 @@ pub struct RecordDecisionsRequest {
     pub folder: String,
     pub file: String,
     pub answers: Vec<DecisionAnswerInput>,
+    #[serde(default)]
+    pub expected_mtime_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -242,6 +245,7 @@ pub struct RecordDecisionsResult {
     pub updated: String,
     pub recorded_count: usize,
     pub unanswered_count: usize,
+    pub mtime_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -346,9 +350,7 @@ pub async fn daily_brief_local(
 }
 
 #[tauri::command]
-pub async fn daily_brief_remote(
-    project_folders: Vec<String>,
-) -> Result<DailyBriefRemote, String> {
+pub async fn daily_brief_remote(project_folders: Vec<String>) -> Result<DailyBriefRemote, String> {
     tokio::task::spawn_blocking(move || fetch_remote_for_folders(&project_folders))
         .await
         .map_err(|e| format!("daily brief remote enrichment failed: {e}"))?
@@ -360,7 +362,12 @@ pub async fn daily_brief_record_decisions(
 ) -> Result<RecordDecisionsResult, String> {
     tokio::task::spawn_blocking(move || {
         let folder = Path::new(req.folder.trim());
-        record_decisions_with(folder, &req, &|p| reach::stays_here(folder, p), &today_utc())
+        record_decisions_with(
+            folder,
+            &req,
+            &|p| reach::stays_here(folder, p),
+            &today_utc(),
+        )
     })
     .await
     .map_err(|e| format!("could not record decisions: {e}"))?
@@ -695,8 +702,10 @@ fn load_markdown_runs(
                 .and_then(|n| n.to_str())
                 .unwrap_or("run.md");
             let run_id = format!("md:{}:{}", place.repo_key, file_name);
-            let title = first_h1(&text).unwrap_or_else(|| file_name.trim_end_matches(".md").to_string());
-            let mut provisionals = parse_md_provisional_decisions(&text, &run_id, &place.repo_key, &place.root);
+            let title =
+                first_h1(&text).unwrap_or_else(|| file_name.trim_end_matches(".md").to_string());
+            let mut provisionals =
+                parse_md_provisional_decisions(&text, &run_id, &place.repo_key, &place.root);
             for p in &mut provisionals {
                 p.acknowledged = acked.contains(&ack_key(&run_id, &p.id));
             }
@@ -743,21 +752,23 @@ pub fn parse_md_provisional_decisions(
     let flush = |cur: &mut Option<HashMap<String, String>>, out: &mut Vec<ProvisionalDecision>| {
         if let Some(map) = cur.take() {
             if let Some(summary) = map.get("summary").filter(|s| !s.is_empty()) {
+                let repo = map
+                    .get("repo")
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| default_repo.to_string());
+                let pr = map.get("pr").and_then(|v| v.parse::<u64>().ok());
                 let id = map
                     .get("id")
                     .cloned()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("prov-{}", out.len() + 1));
+                    .unwrap_or_else(|| stable_provisional_id(&repo, pr, summary));
                 out.push(ProvisionalDecision {
                     id,
                     run_id: run_id.to_string(),
-                    repo: map
-                        .get("repo")
-                        .cloned()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| default_repo.to_string()),
+                    repo,
                     folder: Some(folder.to_string_lossy().into_owned()),
-                    pr: map.get("pr").and_then(|v| v.parse::<u64>().ok()),
+                    pr,
                     summary: summary.clone(),
                     rationale: map.get("rationale").cloned().filter(|s| !s.is_empty()),
                     category: map.get("category").cloned().filter(|s| !s.is_empty()),
@@ -851,7 +862,7 @@ fn scan_one_project(
     run_git: bool,
 ) -> ProjectStatusSummary {
     let commits = if run_git {
-        read_recent_commits(&place.root, window_start_ms)
+        read_recent_commits(place, window_start_ms)
     } else {
         Vec::new()
     };
@@ -870,8 +881,8 @@ fn scan_one_project(
     }
 }
 
-fn read_recent_commits(root: &Path, window_start_ms: i64) -> Vec<CommitSummary> {
-    if !root.join(".git").exists() {
+fn read_recent_commits(place: &Place, window_start_ms: i64) -> Vec<CommitSummary> {
+    if !place.git_safe {
         return Vec::new();
     }
     let since_secs = (window_start_ms / 1000).max(0);
@@ -892,9 +903,16 @@ fn read_recent_commits(root: &Path, window_start_ms: i64) -> Vec<CommitSummary> 
     let Some(stdout) = run_subprocess(
         "git",
         &args,
-        root,
+        &place.root,
         GIT_TIMEOUT,
-        &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_ALLOW_PROTOCOL", "")],
+        &[
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_ALLOW_PROTOCOL", "none"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("LC_ALL", "C"),
+        ],
+        &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"],
     ) else {
         return Vec::new();
     };
@@ -1054,20 +1072,27 @@ fn fetch_remote_for_folders(project_folders: &[String]) -> Result<DailyBriefRemo
 }
 
 fn gh_is_available() -> bool {
-    let mut cmd = Command::new("gh");
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    let cwd = std::env::temp_dir();
+    run_subprocess(
+        "gh",
+        &["--version"],
+        &cwd,
+        Duration::from_secs(2),
+        &[("GH_PROMPT_DISABLED", "1")],
+        &[],
+    )
+    .is_some()
 }
 
 fn fetch_remote_for_one_place(place: &Place) -> RemoteRepoStatus {
+    if !place.git_safe {
+        return RemoteRepoStatus {
+            repo_key: place.repo_key.clone(),
+            folder: place.root.to_string_lossy().into_owned(),
+            prs: Vec::new(),
+            error: None,
+        };
+    }
     let args = [
         "pr",
         "list",
@@ -1078,7 +1103,18 @@ fn fetch_remote_for_one_place(place: &Place) -> RemoteRepoStatus {
         "--limit",
         "10",
     ];
-    let Some(stdout) = run_subprocess("gh", &args, &place.root, GH_TIMEOUT, &[]) else {
+    let Some(stdout) = run_subprocess(
+        "gh",
+        &args,
+        &place.root,
+        GH_TIMEOUT,
+        &[
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GH_PROMPT_DISABLED", "1"),
+        ],
+        &["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"],
+    ) else {
         return RemoteRepoStatus {
             repo_key: place.repo_key.clone(),
             folder: place.root.to_string_lossy().into_owned(),
@@ -1189,7 +1225,7 @@ fn summarize_checks_rollup(val: Option<&Value>) -> String {
 // ---------------------------------------------------------------------------------------------
 
 fn scan_spinoff_cards(handoff_folders: &[String]) -> Vec<SpinoffDecisionCard> {
-    let mut best_by_id: HashMap<String, (String, i64, SpinoffDecisionCard)> = HashMap::new();
+    let mut best_by_id: HashMap<String, (String, i64, bool, SpinoffDecisionCard)> = HashMap::new();
     let mut seen_roots: HashSet<String> = HashSet::new();
 
     for raw in handoff_folders.iter().take(MAX_HANDOFF_FOLDERS) {
@@ -1217,13 +1253,18 @@ fn scan_spinoff_cards(handoff_folders: &[String]) -> Vec<SpinoffDecisionCard> {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
         let mut count = 0usize;
-        for entry in entries.flatten() {
+        for path in paths {
             if count >= MAX_FILES_PER_FOLDER {
                 break;
             }
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            if !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+            {
                 continue;
             }
             if !ok(&path) {
@@ -1261,24 +1302,30 @@ fn scan_spinoff_cards(handoff_folders: &[String]) -> Vec<SpinoffDecisionCard> {
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let id = format!("{}|{file_name}", place.repo_key.to_lowercase());
+            // Match handoffs.rs: prefer front-matter `repo:` first, else `place.repo_key`.
+            let id_repo = field("repo")
+                .unwrap_or_else(|| place.repo_key.clone())
+                .to_lowercase();
+            let id = format!("{id_repo}|{file_name}");
             let mtime_ms = file_mtime_ms(&meta);
             let updated = field("updated");
             let updated_rank = updated.clone().unwrap_or_default();
+            let brief_branch = field("branch");
+            let on_branch = brief_branch.is_some() && brief_branch == place.branch;
 
             let questions = parse_open_questions(&text);
             let unanswered_count = questions
                 .iter()
                 .filter(|q| q.recorded_answer.is_none())
                 .count();
-            let goal = field("goal")
-                .unwrap_or_else(|| file_name.trim_end_matches(".md").to_string());
+            let goal =
+                field("goal").unwrap_or_else(|| file_name.trim_end_matches(".md").to_string());
             let card = SpinoffDecisionCard {
                 handoff_id: id.clone(),
                 folder: place.root.to_string_lossy().into_owned(),
                 file: format!("{HANDOFFS_DIR}/{file_name}"),
                 repo: field("repo").unwrap_or_else(|| place.repo_key.clone()),
-                branch: field("branch").or_else(|| place.branch.clone()),
+                branch: brief_branch.or_else(|| place.branch.clone()),
                 goal,
                 status,
                 claimed_by: field("claimed_by"),
@@ -1292,19 +1339,20 @@ fn scan_spinoff_cards(handoff_folders: &[String]) -> Vec<SpinoffDecisionCard> {
 
             let replace = match best_by_id.get(&id) {
                 None => true,
-                Some((prev_updated, prev_mtime, _)) => {
-                    (updated_rank.as_str(), mtime_ms) > (prev_updated.as_str(), *prev_mtime)
+                Some((prev_updated, prev_mtime, prev_on_branch, _)) => {
+                    (updated_rank.as_str(), mtime_ms, on_branch)
+                        > (prev_updated.as_str(), *prev_mtime, *prev_on_branch)
                 }
             };
             if replace {
-                best_by_id.insert(id, (updated_rank, mtime_ms, card));
+                best_by_id.insert(id, (updated_rank, mtime_ms, on_branch, card));
             }
         }
     }
 
     let mut cards: Vec<SpinoffDecisionCard> = best_by_id
         .into_values()
-        .map(|(_, _, card)| card)
+        .map(|(_, _, _, card)| card)
         .filter(|card| card.status != "closed")
         .collect();
     // Cards needing decisions first, then newest first.
@@ -1417,18 +1465,21 @@ fn strip_list_prefix(line: &str) -> Option<&str> {
         return None;
     }
     let trimmed = line.trim_start();
-    if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+    if let Some(rest) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+    {
         let t = rest.trim();
         return (!t.is_empty()).then_some(t);
     }
     // Numbered list: `1. ...` or `12) ...`
-    let digits_end = trimmed
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let digits_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits_end > 0 {
         let after = &trimmed[digits_end..];
-        if let Some(rest) = after.strip_prefix(". ").or_else(|| after.strip_prefix(") ")) {
+        if let Some(rest) = after
+            .strip_prefix(". ")
+            .or_else(|| after.strip_prefix(") "))
+        {
             let t = rest.trim();
             return (!t.is_empty()).then_some(t);
         }
@@ -1438,7 +1489,12 @@ fn strip_list_prefix(line: &str) -> Option<&str> {
 
 fn extract_recommendation(item: &str) -> (String, Option<String>) {
     // Pattern 1: `*(Rec: ...)*` or `(Rec: ...)`
-    for (open, close) in [("*(Rec:", ")*"), ("*(Recommend:", ")*"), ("(Rec:", ")"), ("(Recommend:", ")")] {
+    for (open, close) in [
+        ("*(Rec:", ")*"),
+        ("*(Recommend:", ")*"),
+        ("(Rec:", ")"),
+        ("(Recommend:", ")"),
+    ] {
         if let Some(idx) = find_ascii_ci(item, open) {
             let after = &item[idx + open.len()..];
             if let Some(end) = after.find(close) {
@@ -1466,7 +1522,11 @@ fn extract_recommendation(item: &str) -> (String, Option<String>) {
                 .trim_end_matches('.')
                 .trim()
                 .to_string();
-            let before = item[..idx].trim().trim_end_matches(['*', '(']).trim().to_string();
+            let before = item[..idx]
+                .trim()
+                .trim_end_matches(['*', '('])
+                .trim()
+                .to_string();
             if !rec.is_empty() && !before.is_empty() {
                 return (before, Some(rec));
             }
@@ -1536,12 +1596,19 @@ pub fn record_decisions_with(
     reject_symlink(folder)?;
     reject_symlink(&docs_dir)?;
     reject_symlink(&handoffs_dir)?;
+    let _write_guard = BRIEF_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let sym = fs::symlink_metadata(&path).map_err(|e| format!("could not read brief: {e}"))?;
     if !sym.file_type().is_file() {
         return Err("that is not a handoff brief".into());
     }
     if sym.len() > MAX_BRIEF_BYTES {
         return Err("the brief is too large to modify here".into());
+    }
+    if let Some(expected) = req.expected_mtime_ms {
+        let actual = file_mtime_ms(&sym);
+        if actual != expected {
+            return Err("brief changed on disk; refresh Daily Brief and try again".into());
+        }
     }
 
     let cleaned: Vec<(String, String)> = req
@@ -1567,16 +1634,27 @@ pub fn record_decisions_with(
     }
 
     let raw = fs::read(&path).map_err(|e| format!("could not read brief: {e}"))?;
-    let text = std::str::from_utf8(&raw)
-        .map_err(|_| "that brief is not valid UTF-8 text".to_string())?;
-    if parse_front_matter(text).is_none() {
-        return Err("that file has no valid handoff front matter".into());
+    let text =
+        std::str::from_utf8(&raw).map_err(|_| "that brief is not valid UTF-8 text".to_string())?;
+    let fm = parse_front_matter(text)
+        .ok_or_else(|| "that file has no valid handoff front matter".to_string())?;
+    let status = fm.get("status").map(|s| s.trim()).unwrap_or("");
+    if !matches!(status, "open" | "active" | "closed") {
+        return Err("that file is not a valid handoff brief".into());
+    }
+    if let Some(t) = fm.get("type").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if t != "handoff" {
+            return Err("that file is not a handoff brief".into());
+        }
     }
 
     let with_decisions = merge_decisions_section(text, &cleaned, today);
     let updated_text = set_front_matter_updated(&with_decisions, today)
         .ok_or_else(|| "could not update handoff front matter".to_string())?;
     atomic_replace(&handoffs_dir, &path, updated_text.as_bytes())?;
+    let mtime_ms = fs::symlink_metadata(&path)
+        .map(|m| file_mtime_ms(&m))
+        .unwrap_or_else(|_| now_ms());
 
     let questions = parse_open_questions(&updated_text);
     let unanswered_count = questions
@@ -1587,40 +1665,61 @@ pub fn record_decisions_with(
         updated: today.to_string(),
         recorded_count: cleaned.len(),
         unanswered_count,
+        mtime_ms,
     })
 }
 
-/// Idempotently merges `(label, answer)` pairs into an existing `## Decisions` section (updating
-/// matching labels in place) or appends a new `## Decisions (<today>)` section.
+/// Idempotently merges `(label, answer)` pairs into the LAST existing `## Decisions` section
+/// (matching `parse_recorded_decisions` precedence and skipping fenced code blocks), or appends a
+/// new `## Decisions (<today>)` section.
 pub fn merge_decisions_section(text: &str, answers: &[(String, String)], today: &str) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
 
-    let mut sec_start: Option<usize> = None;
-    let mut sec_end: usize = lines.len();
+    // Find the LAST `## Decisions` section outside fenced code blocks so updates always win on read.
+    let mut in_fence = false;
+    let mut last_section: Option<(usize, usize)> = None;
+    let mut current_start: Option<usize> = None;
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
         if let Some(heading) = trimmed.strip_prefix("## ") {
+            if let Some(start) = current_start.take() {
+                last_section = Some((start, idx));
+            }
             let low = heading.trim().to_ascii_lowercase();
-            if sec_start.is_none()
-                && (low == "decisions"
-                    || low.starts_with("decisions (")
-                    || low.starts_with("decisions:"))
+            if low == "decisions" || low.starts_with("decisions (") || low.starts_with("decisions:")
             {
-                sec_start = Some(idx);
-            } else if sec_start.is_some() {
-                sec_end = idx;
-                break;
+                current_start = Some(idx);
             }
         }
     }
+    if let Some(start) = current_start {
+        last_section = Some((start, lines.len()));
+    }
 
-    let mut pending: Vec<(String, String, String)> = answers
-        .iter()
-        .map(|(l, a)| (normalize_label(l), l.clone(), a.clone()))
-        .collect();
+    // Deduplicate answers normalizing to the same label (last value wins, preserving order).
+    let mut pending: Vec<(String, String, String)> = Vec::new();
+    for (l, a) in answers {
+        let norm = normalize_label(l);
+        if let Some(slot) = pending.iter_mut().find(|(k, _, _)| *k == norm) {
+            slot.1 = l.clone();
+            slot.2 = a.clone();
+        } else {
+            pending.push((norm, l.clone(), a.clone()));
+        }
+    }
 
-    if let Some(start) = sec_start {
+    if let Some((start, sec_end)) = last_section {
         let mut out: Vec<String> = Vec::with_capacity(lines.len() + pending.len());
         for line in &lines[..start] {
             out.push((*line).to_string());
@@ -1629,22 +1728,30 @@ pub fn merge_decisions_section(text: &str, answers: &[(String, String)], today: 
 
         let mut matched: HashSet<String> = HashSet::new();
         let mut body_lines: Vec<String> = Vec::new();
+        let mut body_fence = false;
         for line in &lines[start + 1..sec_end] {
-            if let Some(item) = strip_list_prefix(line) {
-                if let Some((existing_label, _)) = parse_decision_bullet(item) {
-                    let norm = normalize_label(&existing_label);
-                    if let Some((_, new_label, new_ans)) =
-                        pending.iter().find(|(k, _, _)| *k == norm)
-                    {
-                        matched.insert(norm);
-                        body_lines.push(format!("- **{new_label}:** {new_ans}"));
-                        continue;
+            let trimmed = line.trim();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                body_fence = !body_fence;
+                body_lines.push((*line).to_string());
+                continue;
+            }
+            if !body_fence {
+                if let Some(item) = strip_list_prefix(line) {
+                    if let Some((existing_label, _)) = parse_decision_bullet(item) {
+                        let norm = normalize_label(&existing_label);
+                        if let Some((_, new_label, new_ans)) =
+                            pending.iter().find(|(k, _, _)| *k == norm)
+                        {
+                            matched.insert(norm);
+                            body_lines.push(format!("- **{new_label}:** {new_ans}"));
+                            continue;
+                        }
                     }
                 }
             }
             body_lines.push((*line).to_string());
         }
-        // Trim trailing blank lines inside the section before inserting new bullets.
         while body_lines.last().is_some_and(|l| l.trim().is_empty()) {
             body_lines.pop();
         }
@@ -1686,7 +1793,10 @@ fn set_front_matter_updated(text: &str, today: &str) -> Option<String> {
         None => ("", text),
     };
     let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    let lines: Vec<&str> = body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines: Vec<&str> = body
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     if lines.first().copied() != Some("---") {
         return None;
     }
@@ -1769,6 +1879,17 @@ struct Place {
     root: PathBuf,
     repo_key: String,
     branch: Option<String>,
+    /// True only when `.git`, `gitdir`, `commondir`, and `HEAD` were all verified local via `reach`.
+    git_safe: bool,
+}
+
+fn without_git(dir: &Path) -> Place {
+    Place {
+        root: dir.to_path_buf(),
+        repo_key: normalize_path_key(dir),
+        branch: None,
+        git_safe: false,
+    }
 }
 
 fn dedupe_project_places(folders: &[String]) -> Vec<Place> {
@@ -1811,17 +1932,14 @@ fn place_of(folder: &Path, ok: Reach) -> Place {
             _ => break,
         }
     }
-    Place {
-        root: folder.to_path_buf(),
-        repo_key: folder_display_name(folder).to_lowercase(),
-        branch: None,
-    }
+    without_git(folder)
 }
 
 fn git_place(dir: &Path, dot_git: &Path, ok: Reach) -> Option<Place> {
     let read = |p: &Path| ok(p).then(|| fs::read_to_string(p).ok()).flatten();
+    // If `.git` leads to another computer, stop climbing and refuse git/gh execution here.
     if !ok(dot_git) {
-        return None;
+        return Some(without_git(dir));
     }
     let meta = fs::metadata(dot_git).ok()?;
     let git_dir = if meta.is_dir() {
@@ -1837,12 +1955,22 @@ fn git_place(dir: &Path, dot_git: &Path, ok: Reach) -> Option<Place> {
         }
     };
     if !ok(&git_dir) {
-        return None;
+        return Some(without_git(dir));
     }
     let common = match read(&git_dir.join("commondir")) {
-        Some(rel) => git_dir.join(rel.trim()),
+        Some(rel) => {
+            let p = Path::new(rel.trim());
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                git_dir.join(p)
+            }
+        }
         None => git_dir.clone(),
     };
+    if !ok(&common) || !ok(&git_dir.join("HEAD")) {
+        return Some(without_git(dir));
+    }
     let branch = read(&git_dir.join("HEAD")).and_then(|h| {
         h.trim()
             .strip_prefix("ref: refs/heads/")
@@ -1850,11 +1978,25 @@ fn git_place(dir: &Path, dot_git: &Path, ok: Reach) -> Option<Place> {
     });
     let repo_key = read(&common.join("config"))
         .and_then(|c| origin_slug(&c))
-        .unwrap_or_else(|| folder_display_name(dir).to_lowercase());
+        .unwrap_or_else(|| {
+            // Match handoffs.rs: lexically normalize `common` and strip trailing `.git` so
+            // worktrees without an origin remote share their main checkout's repo key.
+            let common = normalize_lexical(&common);
+            let main_root = if common.file_name().is_some_and(|n| n == ".git") {
+                common.parent().map(Path::to_path_buf).unwrap_or(common)
+            } else {
+                common
+            };
+            main_root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|| normalize_path_key(&main_root))
+        });
     Some(Place {
         root: dir.to_path_buf(),
         repo_key,
         branch,
+        git_safe: true,
     })
 }
 
@@ -1901,6 +2043,20 @@ fn folder_display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn normalize_path_key(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -1913,7 +2069,8 @@ fn validate_brief_name(file: &str) -> Result<String, String> {
     let name = normalized
         .strip_prefix("docs/handoffs/")
         .ok_or_else(|| "that is not a handoff brief path".to_string())?;
-    if !name.ends_with(".md") || name.contains('/') {
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".md") || name.contains('/') || name.contains(':') {
         return Err("that is not a valid handoff brief filename".into());
     }
     let comps: Vec<Component> = Path::new(name).components().collect();
@@ -1921,6 +2078,23 @@ fn validate_brief_name(file: &str) -> Result<String, String> {
         return Err("that is not a valid handoff brief filename".into());
     }
     Ok(name.to_string())
+}
+
+fn stable_provisional_id(repo: &str, pr: Option<u64>, summary: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for chunk in [
+        repo.as_bytes(),
+        b"|",
+        pr.map(|n| n.to_string()).unwrap_or_default().as_bytes(),
+        b"|",
+        summary.as_bytes(),
+    ] {
+        for &b in chunk {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("prov-{:08x}", (hash & 0xffff_ffff) as u32)
 }
 
 fn reject_symlink(path: &Path) -> Result<(), String> {
@@ -1952,11 +2126,29 @@ fn atomic_replace(dir: &Path, target: &Path, bytes: &[u8]) -> Result<(), String>
                     return Err(format!("could not write temp file: {e}"));
                 }
                 drop(f);
-                if let Err(e) = fs::rename(&tmp, target) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(format!("could not replace file: {e}"));
+                let mut last_err = None;
+                for attempt in 0..5 {
+                    match fs::rename(&tmp, target) {
+                        Ok(()) => return Ok(()),
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 =>
+                        {
+                            last_err = Some(e);
+                            thread::sleep(Duration::from_millis(25 * (attempt + 1)));
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                            break;
+                        }
+                    }
                 }
-                return Ok(());
+                let _ = fs::remove_file(&tmp);
+                return Err(format!(
+                    "could not replace file: {}",
+                    last_err
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "unknown error".into())
+                ));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("could not create temp file: {e}")),
@@ -1971,6 +2163,7 @@ fn run_subprocess(
     cwd: &Path,
     timeout: Duration,
     envs: &[(&str, &str)],
+    remove_envs: &[&str],
 ) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -1978,6 +2171,9 @@ fn run_subprocess(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    for key in remove_envs {
+        cmd.env_remove(key);
+    }
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -1988,34 +2184,38 @@ fn run_subprocess(
     }
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
         let mut buf = Vec::new();
         let mut handle = stdout.by_ref().take(MAX_STDOUT_BYTES as u64);
         let _ = handle.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
 
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let bytes = reader.join().ok()?;
-                return status
-                    .success()
-                    .then(|| String::from_utf8_lossy(&bytes).into_owned());
+                if !status.success() {
+                    return None;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let bytes = rx
+                    .recv_timeout(remaining.max(Duration::from_millis(200)))
+                    .ok()?;
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
                     return None;
                 }
                 thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
                 let _ = child.kill();
-                let _ = reader.join();
+                let _ = child.wait();
                 return None;
             }
         }
@@ -2139,6 +2339,7 @@ updated: 2026-12-12
                     prompt: None,
                     answer: "256 MB".into(),
                 }],
+                expected_mtime_ms: None,
             },
             &ok,
             "2026-12-12",
@@ -2166,6 +2367,7 @@ updated: 2026-12-12
                         answer: "2".into(),
                     },
                 ],
+                expected_mtime_ms: Some(res1.mtime_ms),
             },
             &ok,
             "2026-12-12",
@@ -2190,11 +2392,213 @@ updated: 2026-12-12
                     prompt: None,
                     answer: "Y".into(),
                 }],
+                expected_mtime_ms: None,
             },
             &ok,
             "2026-12-12",
         );
         assert!(bad.is_err());
+
+        // NTFS ADS stream syntax rejected
+        let ads = record_decisions_with(
+            &dir,
+            &RecordDecisionsRequest {
+                folder: dir.to_string_lossy().into_owned(),
+                file: "docs/handoffs/spinoff-alpha.md:ads.md".into(),
+                answers: vec![DecisionAnswerInput {
+                    label: "X".into(),
+                    prompt: None,
+                    answer: "Y".into(),
+                }],
+                expected_mtime_ms: None,
+            },
+            &ok,
+            "2026-12-12",
+        );
+        assert!(ads.is_err());
+
+        // Stale mtime rejected without modifying disk
+        let stale = record_decisions_with(
+            &dir,
+            &RecordDecisionsRequest {
+                folder: dir.to_string_lossy().into_owned(),
+                file: "docs/handoffs/spinoff-alpha.md".into(),
+                answers: vec![DecisionAnswerInput {
+                    label: "Retries".into(),
+                    prompt: None,
+                    answer: "99".into(),
+                }],
+                expected_mtime_ms: Some(1),
+            },
+            &ok,
+            "2026-12-12",
+        );
+        assert!(stale.is_err());
+        assert!(fs::read_to_string(&brief)
+            .unwrap()
+            .contains("- **Retries:** 2"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn place_of_stops_climbing_and_marks_git_unsafe_on_remote_gitdir() {
+        let root = temp_dir("git-poison");
+        // Put a legitimate parent `.git` directory above the poisoned repo.
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let poisoned = root.join("subrepo");
+        fs::create_dir_all(&poisoned).unwrap();
+        fs::write(
+            poisoned.join(".git"),
+            "gitdir: \\\\attacker.invalid\\share\\git\n",
+        )
+        .unwrap();
+
+        let ok = |p: &Path| reach::stays_here(&poisoned, p);
+        let place = place_of(&poisoned, &ok);
+        assert!(!place.git_safe);
+        assert_eq!(place.root, poisoned);
+        assert!(place.branch.is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handoff_id_parity_and_non_git_repo_key_uniqueness() {
+        let root = temp_dir("parity");
+        let a = root.join("one/app");
+        let b = root.join("two/app");
+        fs::create_dir_all(a.join("docs/handoffs")).unwrap();
+        fs::create_dir_all(b.join("docs/handoffs")).unwrap();
+
+        // Two non-git folders with the same leaf name must get distinct repo keys.
+        let ok = |_p: &Path| true;
+        let place_a = place_of(&a, &ok);
+        let place_b = place_of(&b, &ok);
+        assert_ne!(place_a.repo_key, place_b.repo_key);
+        assert!(!place_a.git_safe);
+
+        // Worktree without origin remote derives repo key from main checkout via commondir.
+        let main_repo = root.join("main-project");
+        let wt_repo = root.join("wt-lane-1");
+        fs::create_dir_all(main_repo.join(".git/worktrees/lane-1")).unwrap();
+        fs::write(main_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            main_repo.join(".git/worktrees/lane-1/HEAD"),
+            "ref: refs/heads/feat/lane-1\n",
+        )
+        .unwrap();
+        fs::write(main_repo.join(".git/worktrees/lane-1/commondir"), "../..\n").unwrap();
+        fs::create_dir_all(&wt_repo).unwrap();
+        fs::write(
+            wt_repo.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                main_repo.join(".git/worktrees/lane-1").display()
+            ),
+        )
+        .unwrap();
+        let main_place = place_of(&main_repo, &ok);
+        let wt_place = place_of(&wt_repo, &ok);
+        assert!(main_place.git_safe);
+        assert!(wt_place.git_safe);
+        assert_eq!(main_place.repo_key, "main-project");
+        assert_eq!(wt_place.repo_key, "main-project");
+
+        // Front-matter `repo:` takes precedence over folder/origin in handoffId.
+        fs::write(
+            a.join("docs/handoffs/spinoff-x.md"),
+            "---\ntype: handoff\nkind: spinoff\nstatus: open\nrepo: custom/repo\ngoal: \"Custom\"\nupdated: 2026-12-12\n---\n",
+        )
+        .unwrap();
+        let cards = scan_spinoff_cards(&[a.to_string_lossy().into_owned()]);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].handoff_id, "custom/repo|spinoff-x.md");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_decisions_updates_last_section_skips_fences_dedupes_and_preserves_crlf_bom() {
+        let dir = temp_dir("crlf-bom");
+        let handoffs = dir.join("docs/handoffs");
+        fs::create_dir_all(&handoffs).unwrap();
+        let brief = handoffs.join("spinoff-crlf.md");
+        let initial = concat!(
+            "\u{feff}---\r\n",
+            "type: handoff\r\n",
+            "status: open\r\n",
+            "goal: \"CRLF\"\r\n",
+            "updated: 2026-12-10\r\n",
+            "---\r\n\r\n",
+            "## Open questions\r\n",
+            "1. **Mode:** Pick one?\r\n\r\n",
+            "## Decisions (2026-12-10)\r\n",
+            "- **Mode:** old-one\r\n\r\n",
+            "```md\r\n",
+            "## Decisions (fenced)\r\n",
+            "- **Mode:** fenced-example\r\n",
+            "```\r\n\r\n",
+            "## Decisions (2026-12-11)\r\n",
+            "- **Mode:** old-two\r\n",
+        );
+        fs::write(&brief, initial.as_bytes()).unwrap();
+
+        let ok = |_p: &Path| true;
+        let res = record_decisions_with(
+            &dir,
+            &RecordDecisionsRequest {
+                folder: dir.to_string_lossy().into_owned(),
+                file: "docs/handoffs/spinoff-crlf.md".into(),
+                answers: vec![
+                    DecisionAnswerInput {
+                        label: "Mode".into(),
+                        prompt: None,
+                        answer: "first".into(),
+                    },
+                    DecisionAnswerInput {
+                        label: "mode:".into(),
+                        prompt: None,
+                        answer: "final".into(),
+                    },
+                ],
+                expected_mtime_ms: None,
+            },
+            &ok,
+            "2026-12-12",
+        )
+        .unwrap();
+        assert_eq!(res.unanswered_count, 0);
+
+        let after = fs::read_to_string(&brief).unwrap();
+        assert!(after.starts_with('\u{feff}'));
+        assert!(after.contains("\r\n"));
+        assert!(!after.replace("\r\n", "").contains('\n'));
+        assert!(after.contains("## Decisions (fenced)\r\n- **Mode:** fenced-example"));
+        let qs = parse_open_questions(&after);
+        assert_eq!(qs[0].recorded_answer.as_deref(), Some("final"));
+
+        // Non-handoff front matter rejected
+        let non_handoff = handoffs.join("notes.md");
+        fs::write(&non_handoff, "---\ntype: note\nstatus: draft\n---\n").unwrap();
+        let err = record_decisions_with(
+            &dir,
+            &RecordDecisionsRequest {
+                folder: dir.to_string_lossy().into_owned(),
+                file: "docs/handoffs/notes.md".into(),
+                answers: vec![DecisionAnswerInput {
+                    label: "Mode".into(),
+                    prompt: None,
+                    answer: "final".into(),
+                }],
+                expected_mtime_ms: None,
+            },
+            &ok,
+            "2026-12-12",
+        );
+        assert!(err.is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2235,11 +2639,15 @@ provisional_decisions:
     undo: cheap
 ```
 "#;
-        let list = parse_md_provisional_decisions(md, "run-1", "fallback/repo", Path::new("C:/repo"));
+        let list =
+            parse_md_provisional_decisions(md, "run-1", "fallback/repo", Path::new("C:/repo"));
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "prov-001");
         assert_eq!(list[0].pr, Some(198));
-        assert_eq!(list[0].summary, "Placed Overnight toggle under Sessions tab");
+        assert_eq!(
+            list[0].summary,
+            "Placed Overnight toggle under Sessions tab"
+        );
         assert_eq!(list[0].undo.as_deref(), Some("cheap"));
     }
 
@@ -2318,8 +2726,16 @@ provisional_decisions:
         assert_eq!(local.spinoffs.len(), 1);
         assert_eq!(local.spinoffs[0].unanswered_count, 1);
 
-        let active = local.projects.iter().find(|p| p.name == "active-repo").unwrap();
-        let quiet = local.projects.iter().find(|p| p.name == "quiet-repo").unwrap();
+        let active = local
+            .projects
+            .iter()
+            .find(|p| p.name == "active-repo")
+            .unwrap();
+        let quiet = local
+            .projects
+            .iter()
+            .find(|p| p.name == "quiet-repo")
+            .unwrap();
         assert!(active.active);
         assert!(!quiet.active);
         assert_eq!(quiet.work_graph.as_ref().unwrap().ready_count, 1);

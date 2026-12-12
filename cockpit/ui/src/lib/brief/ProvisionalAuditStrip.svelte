@@ -4,23 +4,27 @@
   import Check from '@lucide/svelte/icons/check';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import GitBranchPlus from '@lucide/svelte/icons/git-branch-plus';
-  import { displayText } from '../sessions/format';
+  import { displayText, errorText } from '../sessions/format';
   import type { ProvisionalDecision } from './types';
 
   interface Props {
     items: readonly ProvisionalDecision[];
-    onaccept: (runId: string, decisionId: string) => void;
+    onaccept: (runId: string, decisionId: string) => Promise<void> | void;
     onspinoff: (item: ProvisionalDecision) => void;
   }
   let { items, onaccept, onspinoff }: Props = $props();
 
   let expanded = $state(false);
   let busyId = $state<string | null>(null);
+  let error = $state<string | null>(null);
 
   async function accept(item: ProvisionalDecision) {
     busyId = `${item.runId}:${item.id}`;
+    error = null;
     try {
       await onaccept(item.runId, item.id);
+    } catch (err) {
+      error = errorText(err);
     } finally {
       busyId = null;
     }
@@ -42,6 +46,9 @@
     </button>
 
     {#if expanded}
+      {#if error}
+        <p class="error" role="alert" data-testid="provisional-error">{error}</p>
+      {/if}
       <ul class="list" data-testid="provisional-audit-list">
         {#each items as item (`${item.runId}:${item.id}`)}
           {@const key = `${item.runId}:${item.id}`}
@@ -174,5 +181,10 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
+  }
+  .error {
+    margin: var(--sp-1) 0 0;
+    font-size: var(--fs-xs);
+    color: var(--st-error);
   }
 </style>

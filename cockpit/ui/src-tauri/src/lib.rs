@@ -206,6 +206,7 @@ pub fn run() {
             handoffs::handoff_read,
             handoffs::handoff_create,
             handoffs::handoff_close,
+            handoffs::handoff_set_priority,
             daily_brief::daily_brief_local,
             daily_brief::daily_brief_remote,
             daily_brief::daily_brief_record_decisions,

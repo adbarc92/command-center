@@ -1,6 +1,6 @@
 # Daily Brief (`O24` — Work-Day Start Summary Viewer) — Design
 
-**Date:** 2026-12-12 · **Status:** draft (awaiting owner approval) · **Work Graph:** `O24` · **Decisions:** [Decision 0015](../../decisions/0015-overnight-work-and-workday-summary.md), [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)
+**Date:** 2026-12-12 · **Status:** proposed (owner approved 2026-12-12 for O24 implementation) · **Work Graph:** `O24` · **Decisions:** [Decision 0015](../../decisions/0015-overnight-work-and-workday-summary.md), [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)
 
 **Builds on:**
 - [Overnight Broadcast & Work-Day Start Summary Design (2026-12-11)](./2026-12-11-overnight-broadcast-and-workday-summary-design.md) §3
@@ -65,7 +65,7 @@ This view ships before the Overnight Broadcast engine (`O22` / `O14b`). It is im
 
 - **`workbench.svelte.ts`:**
   - Extend `Destination = 'sessions' | 'brief' | 'settings'`.
-  - Keep `Sessions` mounted (`hidden={view !== 'sessions'}`) in `App.svelte`; mount `DailyBrief` inside an error boundary when `view === 'brief'` (matching `Settings`).
+  - Keep `Sessions` mounted (`hidden={view !== 'sessions'}`) in `cockpit/ui/src/App.svelte:185` (`App.svelte`); mount `DailyBrief` inside an error boundary when `view === 'brief'` (matching `Settings`).
 - **`keys.ts` & Command Palette:**
   - Add `CommandId` `'dailyBrief'` (`label: 'Daily Brief'`, `scope: 'app'`, `chord: { mac: '', other: '' }` — unbound by default and customizable in Settings → Keyboard; never `Ctrl+Shift+U` per `K5`).
   - Registered in `App.svelte` alongside `'settings'`; running it toggles `workbench.show('brief')` (or returns to `'sessions'` if already on `'brief'`).
@@ -208,3 +208,10 @@ Reads two local sources:
 - Internal helper decomposition within `daily_brief.rs` and Svelte subcomponents.
 - Exact copy and fixture payloads in `15-daily-brief.spec.ts`.
 - How `lastViewedMs` is persisted across `windowPreset === 'since_last'` (e.g., capturing `previousViewedMs` when the view opens and updating `lastViewedMs` on unmount/leave or explicit "Mark caught up", so repeated Refresh clicks keep the same morning window).
+
+---
+
+## Open questions for the owner
+
+1. **Optional AI narrative trigger (future follow-up):** Should the optional AI narrative summary hook stay strictly manual (on-demand button using a fast model) or auto-generate once per morning after an overnight run completes? **Recommend:** strictly manual on-demand button so morning load stays zero-token and sub-second by default.
+

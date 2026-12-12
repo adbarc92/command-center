@@ -134,12 +134,14 @@ export interface RecordDecisionsRequest {
   folder: string;
   file: string;
   answers: DecisionAnswerInput[];
+  expectedMtimeMs?: number | null;
 }
 
 export interface RecordDecisionsResult {
   updated: string;
   recordedCount: number;
   unansweredCount: number;
+  mtimeMs?: number;
 }
 
 export interface DailyBriefApi {

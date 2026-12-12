@@ -23,6 +23,11 @@
   let { card, brief, profiles, defaultProfileId, nowMs, onsave, onlaunch }: Props = $props();
 
   let profileId = $state(untrack(() => defaultProfileId || profiles[0]?.id || ''));
+  $effect(() => {
+    if (!profileId && (defaultProfileId || profiles[0]?.id)) {
+      profileId = defaultProfileId || profiles[0]?.id || '';
+    }
+  });
   const saving = $derived(!!brief.savingCard[card.handoffId]);
   const launching = $derived(!!brief.launchingCard[card.handoffId]);
   const busy = $derived(saving || launching || brief.launchingAll);
@@ -100,15 +105,16 @@
               <span class="saved-badge" data-testid="question-saved-badge">Saved</span>
             {/if}
             {#if q.recommended}
+              {@const safeRec = displayText(q.recommended)}
               <button
                 type="button"
                 class="rec-chip"
                 data-testid="use-recommended"
                 disabled={busy}
-                title={`Fill recommended: ${q.recommended}`}
-                onclick={() => brief.setAnswer(card.handoffId, q.id, q.recommended!)}
+                title={`Fill recommended: ${safeRec}`}
+                onclick={() => brief.setAnswer(card.handoffId, q.label, q.recommended!)}
               >
-                Use rec: {displayText(q.recommended)}
+                Use rec: {safeRec}
               </button>
             {/if}
           </div>
@@ -118,10 +124,10 @@
             type="text"
             class="ui-input q-input"
             data-testid="decision-input"
-            placeholder={q.recommended ? `e.g. ${q.recommended}` : 'Enter your decision…'}
+            placeholder={q.recommended ? `e.g. ${displayText(q.recommended)}` : 'Enter your decision…'}
             disabled={busy}
             {value}
-            oninput={(e) => brief.setAnswer(card.handoffId, q.id, e.currentTarget.value)}
+            oninput={(e) => brief.setAnswer(card.handoffId, q.label, e.currentTarget.value)}
           />
         </div>
       {/each}

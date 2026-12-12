@@ -11,7 +11,7 @@
     runs: readonly OvernightRunSummary[];
     provisionals: readonly ProvisionalDecision[];
     nowMs: number;
-    onacceptProvisional: (runId: string, decisionId: string) => void;
+    onacceptProvisional: (runId: string, decisionId: string) => Promise<void> | void;
     onspinoffProvisional: (item: ProvisionalDecision) => void;
   }
   let { runs, provisionals, nowMs, onacceptProvisional, onspinoffProvisional }: Props = $props();

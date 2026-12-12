@@ -7,7 +7,7 @@
   import Gauge from '@lucide/svelte/icons/gauge';
   import Play from '@lucide/svelte/icons/play';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import OvernightBand from '../lib/brief/OvernightBand.svelte';
   import ProjectStatusBand from '../lib/brief/ProjectStatusBand.svelte';
   import SpinoffDecisionCard from '../lib/brief/SpinoffDecisionCard.svelte';
@@ -39,17 +39,25 @@
     host?.config?.defaultProfileId ?? profiles[0]?.id ?? '',
   );
   const nowMs = $derived(brief.local?.generatedAtMs ?? Date.now());
-  const readyCount = $derived(brief.diskReadyCards.length);
+  const cards = $derived(brief.cardsFor(host));
+  const readyCount = $derived(brief.diskReadyCardsFor(host).length);
   const launchAllCount = $derived(Math.min(readyCount, LAUNCH_ALL_CAP));
   const needsDecisionCount = $derived(
-    (brief.local?.spinoffs ?? []).filter((c) => c.status === 'open' && !c.claimedBy && c.unansweredCount > 0).length,
+    cards.filter((c) => c.status === 'open' && !c.claimedBy && c.unansweredCount > 0).length,
   );
 
   let batchMessage = $state<string | null>(null);
   let markedCaughtUp = $state(false);
+  let loadedHost: BriefSessionHost | null | undefined = undefined;
 
-  onMount(() => {
-    void brief.load(host);
+  $effect(() => {
+    const currentHost = host;
+    if (!currentHost) return;
+    if (loadedHost === currentHost) return;
+    loadedHost = currentHost;
+    untrack(() => {
+      void brief.load(currentHost, { preserveWindow: brief.activeWindowStartMs !== null });
+    });
   });
 
   onDestroy(() => {
@@ -239,7 +247,7 @@
           runs={brief.local.overnightRuns}
           provisionals={brief.unackedProvisionals}
           {nowMs}
-          onacceptProvisional={(runId, id) => void brief.ackProvisional(runId, id)}
+          onacceptProvisional={(runId, id) => brief.ackProvisional(runId, id)}
           {onspinoffProvisional}
         />
 
@@ -257,7 +265,7 @@
           <div class="section-title">
             <h2>Ready to loose</h2>
             <span class="counts ui-num">
-              {brief.local.spinoffs.length} {brief.local.spinoffs.length === 1 ? 'brief' : 'briefs'}
+              {cards.length} {cards.length === 1 ? 'brief' : 'briefs'}
               {#if needsDecisionCount > 0}· {needsDecisionCount} need decisions{/if}
               {#if readyCount > 0}· {readyCount} ready{/if}
             </span>
@@ -288,13 +296,13 @@
           <p class="batch-note" role="status" data-testid="launch-all-status">{batchMessage}</p>
         {/if}
 
-        {#if brief.local.spinoffs.length === 0}
+        {#if cards.length === 0}
           <div class="empty-cards" data-testid="spinoffs-empty">
             <p>No open spinoff or handoff briefs waiting across your repositories.</p>
           </div>
         {:else}
           <div class="cards">
-            {#each brief.local.spinoffs as card (card.handoffId)}
+            {#each cards as card (card.handoffId)}
               <SpinoffDecisionCard
                 {card}
                 {brief}

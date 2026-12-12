@@ -47,7 +47,7 @@
               {#if repo.branch}<span class="branch">{displayText(repo.branch)}</span>{/if}
               <div class="chips ui-num">
                 {#if repo.commits.length > 0}
-                  <span class="chip" title={repo.commits.map((c) => `${c.hash} ${c.subject}`).join('\n')}>
+                  <span class="chip" title={repo.commits.map((c) => `${c.hash} ${displayText(c.subject)}`).join('\n')}>
                     <GitCommitHorizontal size={12} aria-hidden="true" />
                     {repo.commits.length} {repo.commits.length === 1 ? 'commit' : 'commits'}
                   </span>
@@ -80,7 +80,7 @@
             {#if repo.workGraph && repo.workGraph.topReady.length > 0}
               <p class="sub ui-truncate">
                 Next ready ({repo.workGraph.readyCount}):
-                {repo.workGraph.topReady.map((n) => `${n.id} ${displayText(n.title)}`).join(' · ')}
+                {repo.workGraph.topReady.map((n) => `${displayText(n.id)} ${displayText(n.title)}`).join(' · ')}
               </p>
             {/if}
           </li>

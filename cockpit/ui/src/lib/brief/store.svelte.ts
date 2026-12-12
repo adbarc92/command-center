@@ -33,11 +33,21 @@ export function presetWindowStart(preset: WindowPreset, nowMs: number): number |
   }
 }
 
+export function normalizeDecisionLabel(label: string): string {
+  return label
+    .trim()
+    .replace(/^\*+|\*+$/g, '')
+    .replace(/[:.?]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 export type BriefSessionHost = Pick<
   SessionsStore,
   'workspaces' | 'resumable' | 'profiles' | 'selectedTab' | 'pickUp'
 > & {
   handoffFolders?: readonly string[];
+  refreshHandoffs?: () => void;
   config?: { defaultProfileId?: string };
 };
 
@@ -53,7 +63,7 @@ export class DailyBriefStore {
   /** Optional AI narrative hook slot (inactive by default; reserved for opt-in narrative pass). */
   narrative = $state<string | null>(null);
 
-  /** Unsaved/edited draft answers: `handoffId -> questionId -> answer`. Never auto-filled with Rec. */
+  /** Unsaved/edited draft answers: `handoffId -> normalizedLabel -> answer`. Never pre-seeded with blanks or Rec. */
   draftAnswers = $state.raw<Record<string, Record<string, string>>>({});
   savingCard = $state.raw<Record<string, boolean>>({});
   launchingCard = $state.raw<Record<string, boolean>>({});
@@ -121,6 +131,35 @@ export class DailyBriefStore {
     ),
   );
 
+  /** Reconciles loaded spinoff cards against live `host.resumable` pickup/claim state. */
+  cardsFor(host: BriefSessionHost | null): SpinoffDecisionCard[] {
+    const cards = this.local?.spinoffs ?? [];
+    const list = host?.resumable;
+    if (!list || list.length === 0) return cards;
+    const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return cards.map((card) => {
+      const live =
+        list.find((h) => h.id === card.handoffId) ??
+        list.find((h) => norm(h.folder) === norm(card.folder) && h.file === card.file);
+      if (!live) return card;
+      if (live.status === 'active' || live.claimedBy) {
+        return {
+          ...card,
+          status: 'active',
+          claimedBy: live.claimedBy ?? card.claimedBy,
+        };
+      }
+      return card;
+    });
+  }
+
+  /** Reconciled open, unclaimed, disk-ready cards eligible for Launch all ready. */
+  diskReadyCardsFor(host: BriefSessionHost | null): SpinoffDecisionCard[] {
+    return this.cardsFor(host).filter(
+      (c) => c.status === 'open' && !c.claimedBy && c.unansweredCount === 0,
+    );
+  }
+
   /** Pinned non-hidden workspaces; falls back to all non-hidden workspaces when 0 are pinned. */
   projectFoldersOf(host: BriefSessionHost | null): string[] {
     if (!host) return [];
@@ -150,7 +189,7 @@ export class DailyBriefStore {
       if (!host?.resumable) return 0;
       return host.resumable.filter((h) => h.status === 'open' && !h.claimedBy).length;
     }
-    const unansweredCards = this.local.spinoffs.filter(
+    const unansweredCards = this.cardsFor(host).filter(
       (c) => c.status === 'open' && !c.claimedBy && c.unansweredCount > 0,
     ).length;
     const viewed = this.local.lastViewedMs ?? 0;
@@ -177,15 +216,18 @@ export class DailyBriefStore {
         : presetWindowStart(this.windowPreset, this.#clock());
 
     this.loadingLocal = true;
+    this.loadingRemote = false;
     this.error = null;
     try {
       const local = await api.local(projectFolders, handoffFolders, sinceMs);
       if (gen !== this.#gen) return;
       this.local = local;
       this.activeWindowStartMs = local.windowStartMs;
-      this.#syncDraftsFromLocal(local);
+      this.#pruneDrafts(local);
+      this.#ensureResumableIndexed(local.spinoffs, host);
     } catch (err) {
       if (gen !== this.#gen) return;
+      this.loadingRemote = false;
       this.error = errorText(err);
       return;
     } finally {
@@ -224,31 +266,39 @@ export class DailyBriefStore {
     await this.load(host, { preserveWindow: false });
   }
 
-  #syncDraftsFromLocal(local: DailyBriefLocal): void {
-    const next: Record<string, Record<string, string>> = { ...this.draftAnswers };
-    for (const card of local.spinoffs) {
-      const existing = next[card.handoffId] ?? {};
-      const merged: Record<string, string> = { ...existing };
-      for (const q of card.questions) {
-        if (merged[q.id] === undefined) {
-          // Initialize strictly from persisted recordedAnswer (or blank — never pre-commit Rec).
-          merged[q.id] = q.recordedAnswer ?? '';
-        }
+  #pruneDrafts(local: DailyBriefLocal): void {
+    const liveIds = new Set(local.spinoffs.map((c) => c.handoffId));
+    let changed = false;
+    const next: Record<string, Record<string, string>> = {};
+    for (const [id, map] of Object.entries(this.draftAnswers)) {
+      if (liveIds.has(id)) {
+        next[id] = map;
+      } else {
+        changed = true;
       }
-      next[card.handoffId] = merged;
     }
-    this.draftAnswers = next;
+    if (changed) this.draftAnswers = next;
+  }
+
+  #ensureResumableIndexed(cards: readonly SpinoffDecisionCard[], host: BriefSessionHost | null): void {
+    if (!host?.refreshHandoffs || cards.length === 0) return;
+    const missing = cards.some((c) => !this.#findResumableMatch(c, host));
+    if (missing) host.refreshHandoffs();
   }
 
   answerOf(card: SpinoffDecisionCard, q: DecisionQuestion): string {
-    return this.draftAnswers[card.handoffId]?.[q.id] ?? q.recordedAnswer ?? '';
+    const key = normalizeDecisionLabel(q.label);
+    const cardDrafts = this.draftAnswers[card.handoffId];
+    if (cardDrafts && key in cardDrafts) return cardDrafts[key];
+    return q.recordedAnswer ?? '';
   }
 
-  setAnswer(handoffId: string, questionId: string, value: string): void {
+  setAnswer(handoffId: string, label: string, value: string): void {
+    const key = normalizeDecisionLabel(label);
     const prev = this.draftAnswers[handoffId] ?? {};
     this.draftAnswers = {
       ...this.draftAnswers,
-      [handoffId]: { ...prev, [questionId]: value },
+      [handoffId]: { ...prev, [key]: value },
     };
   }
 
@@ -256,8 +306,8 @@ export class DailyBriefStore {
   fillRecommended(card: SpinoffDecisionCard): void {
     const prev = { ...(this.draftAnswers[card.handoffId] ?? {}) };
     for (const q of card.questions) {
-      if (q.recommended && !prev[q.id]?.trim()) {
-        prev[q.id] = q.recommended;
+      if (q.recommended && !this.answerOf(card, q).trim()) {
+        prev[normalizeDecisionLabel(q.label)] = q.recommended;
       }
     }
     this.draftAnswers = { ...this.draftAnswers, [card.handoffId]: prev };
@@ -289,8 +339,16 @@ export class DailyBriefStore {
         folder: card.folder,
         file: card.file,
         answers,
+        expectedMtimeMs: card.mtimeMs,
       });
-      this.#applyRecordedToLocal(card.handoffId, answers, res.updated, res.unansweredCount);
+      this.#applyRecordedToLocal(
+        card.handoffId,
+        answers,
+        res.updated,
+        res.unansweredCount,
+        res.mtimeMs,
+      );
+      this.#clearSavedDrafts(card.handoffId, answers);
       this.cardNotices = {
         ...this.cardNotices,
         [card.handoffId]:
@@ -327,6 +385,9 @@ export class DailyBriefStore {
         const saved = await this.saveDecisions(card);
         if (!saved) return false;
       }
+      if (!this.#findResumableMatch(card, host)) {
+        host.refreshHandoffs?.();
+      }
       await host.pickUp(this.#resolvePickupId(card, host), {
         ...(profileId ? { profileId } : {}),
         afterTab: host.selectedTab,
@@ -350,7 +411,7 @@ export class DailyBriefStore {
     host: BriefSessionHost,
     profileId?: string,
   ): Promise<{ launched: number; failed: number }> {
-    const eligible = this.diskReadyCards.slice(0, LAUNCH_ALL_CAP);
+    const eligible = this.diskReadyCardsFor(host).slice(0, LAUNCH_ALL_CAP);
     if (eligible.length === 0) return { launched: 0, failed: 0 };
     this.launchingAll = true;
     let launched = 0;
@@ -360,6 +421,9 @@ export class DailyBriefStore {
         this.launchingCard = { ...this.launchingCard, [card.handoffId]: true };
         this.#clearCardFeedback(card.handoffId);
         try {
+          if (!this.#findResumableMatch(card, host)) {
+            host.refreshHandoffs?.();
+          }
           await host.pickUp(this.#resolvePickupId(card, host), {
             ...(profileId ? { profileId } : {}),
             afterTab: host.selectedTab,
@@ -432,12 +496,32 @@ export class DailyBriefStore {
     this.launchingAll = false;
   }
 
-  #resolvePickupId(card: SpinoffDecisionCard, host: BriefSessionHost): string {
+  #findResumableMatch(card: SpinoffDecisionCard, host: BriefSessionHost) {
     const list = host.resumable ?? [];
-    if (list.some((h) => h.id === card.handoffId)) return card.handoffId;
+    const byId = list.find((h) => h.id === card.handoffId);
+    if (byId) return byId;
     const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    const match = list.find((h) => norm(h.folder) === norm(card.folder) && h.file === card.file);
-    return match ? match.id : card.handoffId;
+    return list.find((h) => norm(h.folder) === norm(card.folder) && h.file === card.file);
+  }
+
+  #resolvePickupId(card: SpinoffDecisionCard, host: BriefSessionHost): string {
+    return this.#findResumableMatch(card, host)?.id ?? card.handoffId;
+  }
+
+  #clearSavedDrafts(handoffId: string, answers: Array<{ label: string }>): void {
+    const prev = this.draftAnswers[handoffId];
+    if (!prev) return;
+    const nextCard = { ...prev };
+    for (const a of answers) {
+      delete nextCard[normalizeDecisionLabel(a.label)];
+    }
+    const next = { ...this.draftAnswers };
+    if (Object.keys(nextCard).length === 0) {
+      delete next[handoffId];
+    } else {
+      next[handoffId] = nextCard;
+    }
+    this.draftAnswers = next;
   }
 
   #clearCardFeedback(handoffId: string): void {
@@ -458,9 +542,10 @@ export class DailyBriefStore {
     answers: Array<{ label: string; answer: string }>,
     updated: string,
     unansweredCount: number,
+    mtimeMs?: number,
   ): void {
     if (!this.local) return;
-    const byNorm = new Map(answers.map((a) => [a.label.trim().toLowerCase(), a.answer]));
+    const byNorm = new Map(answers.map((a) => [normalizeDecisionLabel(a.label), a.answer]));
     this.local = {
       ...this.local,
       spinoffs: this.local.spinoffs.map((card) => {
@@ -469,8 +554,9 @@ export class DailyBriefStore {
           ...card,
           updated,
           unansweredCount,
+          ...(mtimeMs !== undefined ? { mtimeMs } : {}),
           questions: card.questions.map((q) => {
-            const matched = byNorm.get(q.label.trim().toLowerCase());
+            const matched = byNorm.get(normalizeDecisionLabel(q.label));
             return matched !== undefined ? { ...q, recordedAnswer: matched } : q;
           }),
         };

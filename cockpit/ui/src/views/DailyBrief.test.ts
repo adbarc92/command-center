@@ -215,4 +215,42 @@ describe('DailyBrief view', () => {
       afterTab: 'session:s1',
     });
   });
+
+  it('preserves activeWindowStartMs across unmount/remount after markViewed', async () => {
+    const localMock = vi.fn().mockResolvedValue(fixtureLocal());
+    const api: DailyBriefApi = {
+      local: localMock,
+      remote: vi.fn().mockResolvedValue({ status: 'ok', repos: [] }),
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed: vi.fn().mockResolvedValue(undefined),
+    };
+    const brief = new DailyBriefStore(api, () => 1_800_000_000_000);
+    const host = makeHost();
+
+    const first = render(DailyBrief, {
+      props: { brief, host, usage: { running: false, rows: [] } },
+    });
+    await waitFor(() => expect(localMock).toHaveBeenCalledTimes(1));
+    expect(localMock).toHaveBeenLastCalledWith(
+      ['C:/work/vantage', 'C:/work/docs-site'],
+      ['C:/work/vantage', 'C:/work/docs-site'],
+      null,
+    );
+
+    // Leaving Daily Brief calls markViewed on destroy
+    first.unmount();
+    expect(api.markViewed).toHaveBeenCalledTimes(1);
+
+    // Returning during the same morning preserves activeWindowStartMs instead of passing null
+    render(DailyBrief, {
+      props: { brief, host, usage: { running: false, rows: [] } },
+    });
+    await waitFor(() => expect(localMock).toHaveBeenCalledTimes(2));
+    expect(localMock).toHaveBeenLastCalledWith(
+      ['C:/work/vantage', 'C:/work/docs-site'],
+      ['C:/work/vantage', 'C:/work/docs-site'],
+      1_799_913_600_000,
+    );
+  });
 });

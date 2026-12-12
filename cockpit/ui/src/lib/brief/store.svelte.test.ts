@@ -293,6 +293,7 @@ describe('DailyBriefStore', () => {
       folder: 'C:/work/alpha',
       file: 'docs/handoffs/spinoff-a.md',
       answers: [{ label: 'Retry cap', prompt: 'Max retries?', answer: '3' }],
+      expectedMtimeMs: 1_800_000_000_000,
     });
     expect(host.pickUp).toHaveBeenCalledWith('owner/alpha|spinoff-a.md', {
       profileId: 'antigravity',
@@ -308,5 +309,76 @@ describe('DailyBriefStore', () => {
     await store.markViewed();
     expect(markViewed).toHaveBeenCalledWith(1_800_000_000_000);
     expect(store.attentionCount(host)).toBe(0);
+  });
+
+  it('shows externally saved disk answers on refresh, clears loadingRemote on failed local, and reconciles already-active resumable briefs', async () => {
+    const initialCard = makeCard({
+      handoffId: 'owner/alpha:spinoff-a.md',
+      questions: [
+        { id: 'q1', label: 'Retry cap', prompt: 'Max retries?', recommended: '3', recordedAnswer: null },
+      ],
+      unansweredCount: 1,
+    });
+    const externallyAnsweredCard = makeCard({
+      handoffId: 'owner/alpha:spinoff-a.md',
+      questions: [
+        { id: 'q1', label: 'Retry cap', prompt: 'Max retries?', recommended: '3', recordedAnswer: '5 from editor' },
+      ],
+      unansweredCount: 0,
+    });
+
+    const neverResolvingRemote = new Promise<DailyBriefRemote>(() => {});
+    const localMock = vi
+      .fn()
+      .mockResolvedValueOnce(makeLocal({ spinoffs: [initialCard] }))
+      .mockResolvedValueOnce(makeLocal({ spinoffs: [externallyAnsweredCard] }))
+      .mockRejectedValueOnce(new Error('disk offline'));
+
+    const api: DailyBriefApi = {
+      local: localMock,
+      remote: vi.fn().mockReturnValue(neverResolvingRemote),
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed: vi.fn(),
+    };
+    const refreshHandoffs = vi.fn();
+    const host = makeHost({
+      refreshHandoffs,
+      resumable: [
+        {
+          id: 'owner/alpha:spinoff-a.md',
+          folder: 'C:/work/alpha',
+          file: 'docs/handoffs/spinoff-a.md',
+          status: 'active',
+          goal: 'Fix watcher',
+          session: null,
+          claimedBy: 'sess-9',
+          repo: 'owner/alpha',
+          branch: 'main',
+          updated: '2026-12-12',
+          mtimeMs: 1_800_000_000_000,
+        },
+      ],
+    });
+    const store = new DailyBriefStore(api, () => 1_800_000_000_000);
+
+    await store.load(host);
+    expect(store.loadingRemote).toBe(true);
+    // Already-active brief in host.resumable is excluded from attentionCount and Launch all ready
+    expect(store.cardsFor(host)[0].status).toBe('active');
+    expect(store.diskReadyCardsFor(host)).toHaveLength(0);
+    // Only the 1 unseen parked overnight run counts (the already-active spinoff is excluded)
+    expect(store.attentionCount(host)).toBe(1);
+
+    // Refresh loads externally saved answer from disk — must NOT be masked by an empty draft
+    await store.refresh(host);
+    expect(store.answerOf(externallyAnsweredCard, externallyAnsweredCard.questions[0])).toBe('5 from editor');
+    expect(store.diskReadyCardsFor(host)).toHaveLength(0);
+    expect(await store.launchAllReady(host, 'antigravity')).toEqual({ launched: 0, failed: 0 });
+
+    // Superseded remote + failed local clears loadingRemote so "Checking PRs…" never sticks
+    await store.refresh(host);
+    expect(store.error).toContain('disk offline');
+    expect(store.loadingRemote).toBe(false);
   });
 });
