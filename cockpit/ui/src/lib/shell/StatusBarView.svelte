@@ -79,7 +79,7 @@
       class="remote-pill"
       data-testid="status-remote"
       title="Remote Control — signed in from {remoteDesk.signedIn.join(', ')}"
-      onclick={(event) => workbench.show('settings', { pointer: byPointer(event) })}
+      onclick={(event) => workbench.show('settings', { pointer: byPointer(event), tab: 'advanced' })}
     >
       Remote: {remoteDesk.signedIn.join(', ')}
     </button>
@@ -114,7 +114,7 @@
     onclose={() => (usageOpen = false)}
     onsettings={() => {
       usageOpen = false;
-      workbench.show('settings');
+      workbench.show('settings', { tab: 'providers' });
     }}
   />
 {/if}

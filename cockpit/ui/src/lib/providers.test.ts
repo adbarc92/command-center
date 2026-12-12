@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultConfig } from './config.svelte';
 import {
+  antigravityModelArgs,
   codexLocalArgs,
   keyedFieldsChanged,
   keyedStart,
@@ -10,6 +11,7 @@ import {
   plainHttpWarning,
   PRESETS,
   presetOf,
+  presetsFor,
   secretVarProblem,
 } from './providers';
 import { applyDraft, draftOf, draftProblem } from './shell/settings';
@@ -84,6 +86,29 @@ describe('provider presets', () => {
     applyDraft(codex, { ...draftOf(codex), provider: 'codex-local', localProvider: 'lmstudio', model: 'm1' });
     expect(codex.newArgs).toEqual(['--oss', '--local-provider', 'lmstudio', '-m', 'm1']);
     expect(draftOf(codex)).toMatchObject({ provider: 'codex-local', localProvider: 'lmstudio', model: 'm1' });
+  });
+
+  it('scopes presets per agent and round-trips Antigravity --model cleanly', () => {
+    const agy: LaunchProfile = {
+      id: 'antigravity',
+      label: 'Antigravity (Neon)',
+      program: 'agy',
+      newArgs: ['--model', 'gemini-4-neon-high'],
+      resumeArgs: ['--conversation', '{sessionId}'],
+      source: 'antigravity',
+    };
+    expect(presetsFor(agy).map((p) => p.id)).toEqual(['login']);
+    expect(presetsFor(claude()).map((p) => p.id)).toContain('ollama');
+    expect(presetsFor({ program: 'codex', source: null }).map((p) => p.id)).toEqual(['login', 'codex-local']);
+
+    expect(antigravityModelArgs(['--model', 'gemini-4-neon-high'], 'gemini-4-carbon-high')).toEqual([
+      '--model',
+      'gemini-4-carbon-high',
+    ]);
+    expect(antigravityModelArgs(['--model=gemini-4-neon-high', '--sandbox'], '')).toEqual(['--sandbox']);
+    expect(draftOf(agy).model).toBe('gemini-4-neon-high');
+    applyDraft(agy, { ...draftOf(agy), model: 'gemini-4-neon-xhigh' });
+    expect(agy.newArgs).toEqual(['--model', 'gemini-4-neon-xhigh']);
   });
 
   it('a secret-looking plain variable cannot be saved', () => {

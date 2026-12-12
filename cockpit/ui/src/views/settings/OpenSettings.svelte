@@ -38,9 +38,9 @@
     },
   };
   const MODES: Record<PermissionMode, { label: string; note: string }> = {
-    auto: { label: 'auto', note: 'Claude decides what needs your approval.' },
-    plan: { label: 'plan', note: 'Claude plans first, and asks before it changes anything.' },
-    default: { label: 'ask', note: 'Claude asks before each edit and command.' },
+    auto: { label: 'auto', note: 'The agent decides what needs your approval.' },
+    plan: { label: 'plan', note: 'The agent plans first, and asks before it changes anything.' },
+    default: { label: 'ask', note: 'The agent asks before each edit and command.' },
     acceptEdits: { label: 'accept edits', note: 'Edits go through; commands are asked about.' },
   };
   const options = SHOW_AS.map((id) => ({ id, ...WORDS[id] }));
@@ -50,12 +50,12 @@
 <section aria-labelledby="set-open" data-testid="settings-open">
   <h2 id="set-open" tabindex="-1">Opening sessions</h2>
   <p class="desc">
-    A Claude or Antigravity session shows as a chat, unless its launch profile passes arguments a chat cannot, or its
-    folder is on another computer. Where it cannot be a chat, “Chat” shows its conversation first.
+    Chat-capable agents (Claude Code and Antigravity) open in chat view unless their profile passes unsupported flags
+    or runs on a network folder.
   </p>
-  <Choices legend="Show Claude sessions as" testid="show-as" value={prefs.showAs} {options} onchoose={(id) => prefs.setShowAs(id)} />
+  <Choices legend="Show sessions as" testid="show-as" value={prefs.showAs} {options} onchoose={(id) => prefs.setShowAs(id)} />
   <Choices
-    legend="Start Claude sessions in"
+    legend="Start sessions in"
     testid="start-mode"
     value={prefs.startMode}
     options={modes}
@@ -92,11 +92,11 @@
       onchange={(e) => prefs.setSteering(e.currentTarget.checked)}
     />
     <div>
-      <label for="{uid}-steering">Queue messages while Claude works</label>
+      <label for="{uid}-steering">Queue messages while the agent works</label>
       <p id="{uid}-steering-hint" class="hint">
-        In a chat, Enter sends a message that Claude reads after its current step. With this on, {prefs.platform === 'mac'
+        In a chat, Enter sends a message the agent reads after its current step. With this on, {prefs.platform === 'mac'
           ? 'Cmd+Enter'
-          : 'Ctrl+Enter'} or Queue holds one until Claude has finished the turn.
+          : 'Ctrl+Enter'} or Queue holds one until the current turn finishes.
       </p>
     </div>
   </div>

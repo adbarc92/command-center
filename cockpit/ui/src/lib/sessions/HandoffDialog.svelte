@@ -67,8 +67,8 @@
   {#if notice}<p class="quiet note" role="status" data-testid="handoff-notice">{notice}</p>{/if}
   {#if !store.pickUpTells}
     <p class="quiet note" data-testid="handoff-untold">
-      Your default profile isn't Claude Code, so Pick up opens it in this folder without telling it about this
-      brief. You can point it at {displayText(h.file)} yourself.
+      Your default profile doesn't accept a handoff prompt automatically, so Pick up opens it in this folder without
+      telling it about this brief. You can point it at {displayText(h.file)} yourself.
     </p>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}

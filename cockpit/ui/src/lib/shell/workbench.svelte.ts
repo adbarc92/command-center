@@ -9,6 +9,7 @@ import { commandFor, type CommandId } from '../sessions/keys';
 import type { SessionsStore } from '../sessions/store.svelte';
 
 export type Destination = 'sessions' | 'settings';
+export type SettingsTab = 'providers' | 'sessions' | 'appearance' | 'keyboard' | 'advanced';
 
 /** The keys that go past a view over the sessions, which they close first: they go somewhere else. */
 const PAST_COVER: ReadonlySet<CommandId> = new Set(['next', 'return', 'switcher', 'commands']);
@@ -35,6 +36,8 @@ export interface CommandHandler {
 
 class Workbench {
   view = $state<Destination>('sessions');
+  /** Active category tab in Settings. */
+  settingsTab = $state<SettingsTab>('providers');
   /** Whether a mouse brought the view to the front. A key that did is a keyboard jump. */
   byPointer = false;
   /** Set by the Sessions view while it is mounted and its backend is there. */
@@ -66,8 +69,9 @@ class Workbench {
     };
   }
 
-  show(view: Destination, { pointer = false }: { pointer?: boolean } = {}): void {
+  show(view: Destination, { pointer = false, tab }: { pointer?: boolean; tab?: SettingsTab } = {}): void {
     this.byPointer = pointer;
+    if (tab) this.settingsTab = tab;
     this.view = view;
   }
 
@@ -128,6 +132,7 @@ class Workbench {
   /** For tests, and for a window that starts over. */
   reset(): void {
     this.view = 'sessions';
+    this.settingsTab = 'providers';
     this.byPointer = false;
     this.store = null;
     this.switcher = null;

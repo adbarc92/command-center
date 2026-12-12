@@ -4,9 +4,12 @@
 import { badgeFor, badgeText, savedBadge, type Badge, type BadgeShape } from '../sessions/badges';
 import type { AppConfig, LaunchProfile } from '../sessions/types';
 import {
+  antigravityModelArgs,
   codexLocalArgs,
   fieldsOf,
   formatVars,
+  isAntigravityProfile,
+  isCodexProgram,
   mayHoldKeys,
   parseVars,
   PRESET_VARS,
@@ -163,6 +166,7 @@ export function draftProblem(draft: ProfileDraft): string | null {
   if (secret) return secret;
   const preset = presetOf(draft.provider);
   if (preset.agent === 'claude' && !claude) return `${preset.label} is for Claude Code profiles.`;
+  if (preset.agent === 'codex' && !isCodexProgram(draft.program.trim())) return `${preset.label} is for Codex profiles.`;
   if (preset.asks.includes('baseUrl') && !/^https?:\/\/\S+$/i.test(draft.baseUrl.trim())) {
     return 'Enter the address, starting with http:// or https://.';
   }
@@ -186,6 +190,7 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
   if (Object.keys(env).length > 0) profile.env = env;
   else delete profile.env;
   if (preset.id === 'codex-local') profile.newArgs = codexLocalArgs(profile.newArgs, fields);
+  else if (isAntigravityProfile(profile)) profile.newArgs = antigravityModelArgs(profile.newArgs, draft.model);
   if (preset.id === 'login') delete profile.provider;
   else profile.provider = preset.id;
   const before = draftOf(profile);

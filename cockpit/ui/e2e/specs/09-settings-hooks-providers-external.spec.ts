@@ -30,7 +30,10 @@ test.describe('Settings, Hooks Health, External Sources & Keyboard (ST-1..ST-5)'
     await expect(settings.getByTestId('settings-saved')).toContainText('Changes are saved automatically');
     await expect(settings.getByTestId('settings-version')).toContainText('Version');
 
-    // O10 HooksHealthSection reports failing hook and supports Re-check
+    const nav = settings.getByTestId('settings-nav');
+
+    // O10 HooksHealthSection reports failing hook and supports Re-check (under Advanced)
+    await nav.getByRole('button', { name: 'Advanced' }).click();
     const hooks = settings.getByTestId('settings-hooks-health');
     await expect(hooks).toBeVisible();
     await expect(hooks).toContainText('Script file does not exist');
@@ -38,16 +41,18 @@ test.describe('Settings, Hooks Health, External Sources & Keyboard (ST-1..ST-5)'
     await hooks.getByRole('button', { name: /Re-check/i }).click();
     await expect(hooks).not.toContainText('Script file does not exist');
 
-    // O5b External sources section present and off by default
+    // O5b External sources section present and off by default (under Advanced)
     const external = settings.getByTestId('settings-external');
     await expect(external).toBeVisible();
 
-    // Keyboard settings lists commands and keeps Ctrl+Shift+L (leave) locked
+    // Keyboard settings lists commands and keeps Ctrl+Shift+L (leave) locked (under Keyboard)
+    await nav.getByRole('button', { name: 'Keyboard' }).click();
     const escapeRow = settings.locator('[data-testid="key-row"][data-command="leave"]');
     await expect(escapeRow).toBeVisible();
     await expect(escapeRow).toContainText(/terminal|tab|Ctrl\+Shift\+L/i);
 
-    // Change density to Compact -> persisted via config_set -> survives page.reload()!
+    // Change density to Compact -> persisted via config_set -> survives page.reload()! (under Appearance)
+    await nav.getByRole('button', { name: 'Appearance' }).click();
     await settings.getByTestId('settings-appearance').getByRole('radio', { name: /Compact/i }).click();
     await expect.poll(() => vantage.ipcCalls('config_set').length).toBeGreaterThan(0);
 

@@ -8,7 +8,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from './config.svelte';
-import { isClaudeProgram } from './sessions/handoffs';
+import { isAntigravityProgram, isClaudeProgram } from './sessions/handoffs';
 import type { AppConfig, LaunchProfile } from './sessions/types';
 
 export type PresetId = 'login' | 'anthropic-key' | 'gateway' | 'ollama' | 'lmstudio' | 'network' | 'codex-local';
@@ -114,18 +114,68 @@ export function presetOf(id: string | null | undefined): Preset {
   return PRESETS.find((p) => p.id === id) ?? PRESETS[0];
 }
 
+/** True when a profile targets Codex CLI. */
+export function isCodexProgram(program: string): boolean {
+  const name = program.split(/[\\/]/).pop() ?? '';
+  return /^codex(\.(exe|cmd|bat|ps1))?$/i.test(name);
+}
+
+/** True when a profile targets Gemini CLI (`gemini`). */
+export function isGeminiProgram(program: string): boolean {
+  const name = program.split(/[\\/]/).pop() ?? '';
+  return /^gemini(\.(exe|cmd|bat|ps1))?$/i.test(name);
+}
+
+/** True when a profile targets Antigravity (`agy`). */
+export function isAntigravityProfile(profile: Pick<LaunchProfile, 'program' | 'source'>): boolean {
+  return profile.source === 'antigravity' || isAntigravityProgram(profile.program);
+}
+
+/** Provider presets that apply to `profile`, keeping Claude/Codex/Antigravity options cleanly scoped. */
+export function presetsFor(profile: Pick<LaunchProfile, 'program' | 'source'>): readonly Preset[] {
+  if (isAntigravityProfile(profile)) return PRESETS.filter((p) => p.agent === 'any');
+  if (isCodexProgram(profile.program)) return PRESETS.filter((p) => p.agent === 'any' || p.agent === 'codex');
+  if (profile.source === 'claude-code' || isClaudeProgram(profile.program)) {
+    return PRESETS.filter((p) => p.agent === 'any' || p.agent === 'claude');
+  }
+  return PRESETS.filter((p) => p.agent === 'any');
+}
+
+/** Antigravity's arguments with `--model <id>` replaced (or removed when `model` is blank). */
+export function antigravityModelArgs(args: readonly string[], model: string): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--model') {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--model=')) continue;
+    kept.push(arg);
+  }
+  const m = model.trim();
+  return m ? [...kept, '--model', m] : kept;
+}
+
 /** The fields a profile's preset was filled with, read back from its variables and arguments. */
-export function fieldsOf(profile: Pick<LaunchProfile, 'env' | 'newArgs' | 'provider'>): PresetFields {
+export function fieldsOf(profile: Pick<LaunchProfile, 'env' | 'newArgs' | 'provider' | 'program' | 'source'>): PresetFields {
   const env = profile.env ?? {};
   const args = profile.newArgs;
   const at = (flag: string) => {
     const i = args.indexOf(flag);
     return i >= 0 ? (args[i + 1] ?? '') : '';
   };
+  const modelFlag = (allowShort: boolean) => {
+    const direct = (allowShort ? at('-m') : '') || at('--model');
+    if (direct) return direct;
+    const eq = args.find((a) => a.startsWith('--model='));
+    return eq ? eq.slice('--model='.length) : '';
+  };
   const codex = profile.provider === 'codex-local';
+  const agy = isAntigravityProfile(profile);
   return {
     baseUrl: env.ANTHROPIC_BASE_URL ?? '',
-    model: codex ? at('-m') || at('--model') : (env.ANTHROPIC_MODEL ?? ''),
+    model: codex ? modelFlag(true) : agy ? modelFlag(false) : (env.ANTHROPIC_MODEL ?? ''),
     localProvider: at('--local-provider') === 'lmstudio' ? 'lmstudio' : 'ollama',
   };
 }

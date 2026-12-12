@@ -230,4 +230,31 @@ describe('picking up a brief', () => {
     await expect(store.readHandoff(store.resumable[0])).resolves.toBe('# Hello');
     expect(api.callsTo('handoffRead')).toEqual([['C:/work/alpha', 'docs/handoffs/a.md']]);
   });
+
+  it('starts Antigravity terminal with --prompt-interactive when chat is off', async () => {
+    const agy: LaunchProfile = {
+      id: 'antigravity',
+      label: 'Antigravity (Neon)',
+      program: 'agy',
+      newArgs: ['--model', 'gemini-4-neon-high'],
+      resumeArgs: ['--conversation', '{sessionId}'],
+      source: 'antigravity',
+    };
+    const { store, api } = await start({
+      sessions: [summary()],
+      handoffs: [handoff({ folder: 'C:/work/alpha-wt' })],
+      config: { profiles: [...defaultConfig().profiles, agy], defaultProfileId: 'antigravity' },
+    });
+    expect(store.pickUpTells).toBe(true);
+    await store.pickUp('owner/alpha|a.md');
+    const [req] = spawned(api);
+    expect(req.program).toBe('agy');
+    expect(req.args).toEqual([
+      '--model',
+      'gemini-4-neon-high',
+      '--prompt-interactive',
+      pickUpPrompt('docs/handoffs/a.md', null),
+    ]);
+    expect(store.resumable[0]).toMatchObject({ status: 'active', claimedBy: 'id-1' });
+  });
 });
