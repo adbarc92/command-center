@@ -76,7 +76,7 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 
 ## G. Settings, Hooks, Providers, Profiles & External Sources
 
-- **ST-1** Auto-save Settings with 11 sections and no Save button (`Escape` returns to Sessions); `config_get` failure shows error banner + Retry and blocks writes to protect real config. *(Quickstart, `App.svelte`)*
+- **ST-1** Auto-save Settings grouped into 5 tabs (11 sections) and no Save button (`Escape` returns to Sessions); `config_get` failure shows error banner + Retry and blocks writes to protect real config. *(Quickstart, `App.svelte`)*
 - **ST-2** Launch profiles & provider key storage (`O9b`/`O9c`): presets, plain-HTTP non-loopback warning, secret env-var rejection from plain `env`, OS credential store only (`provider_key_*`, `profile_keyed_set`). *(Decision 0008/0012, PR #153/#170)*
 - **ST-3** Read-only `HooksHealthSection` (`O10`) in Settings calls `hooks_health_check`, reports misconfigured/failing hooks with `fixHint`, and offers `Re-check`. *(Decision 0009, PR #169/#173)*
 - **ST-4** External sources (`O5b`) off by default; toggling off immediately clears feeds and stops polling; read-only items only. *(O5b, PR #152)*
