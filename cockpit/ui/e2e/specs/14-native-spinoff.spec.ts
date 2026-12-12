@@ -48,6 +48,7 @@ test.describe('Native Spinoff Registry (O17b / O21, SP-1..SP-3)', () => {
     // Open a pinned chat tab first
     await page.getByTestId('folders').getByText('Refactor sidebar filter pills').dblclick();
     const activeBefore = await page.locator('[role="tab"][aria-selected="true"]').first().textContent();
+    const tabsBefore = await page.locator('[role="tab"]').count();
 
     // Run /spinoff inline from composer
     const composer = page.getByTestId('composer').locator('textarea');
@@ -64,12 +65,14 @@ test.describe('Native Spinoff Registry (O17b / O21, SP-1..SP-3)', () => {
     await dialog.getByTestId('spinoff-submit').click();
     await expect(dialog).toHaveCount(0);
 
-    // Original tab remains selected (background tab did not steal focus)
+    // Background tab opened beside parent without stealing focus
+    await expect(page.locator('[role="tab"]')).toHaveCount(tabsBefore + 1);
     const activeAfter = await page.locator('[role="tab"][aria-selected="true"]').first().textContent();
     expect(activeAfter).toBe(activeBefore);
 
     // Chat opened on Antigravity profile and received the spinoff prompt
     await expect.poll(() => vantage.ipcCalls('chat_open').length).toBeGreaterThan(0);
+    expect(vantage.ipcCalls('chat_open').at(-1)?.args.profileId).toBe('antigravity');
     await expect.poll(() => vantage.ipcCalls('chat_send').length).toBeGreaterThan(0);
     const sendCall = vantage.ipcCalls('chat_send').at(-1)!;
     expect(String(sendCall.args.text ?? '')).toContain('docs/handoffs/spinoff-port-benchmark-harness-to-antigravity.md');

@@ -275,10 +275,13 @@ describe('picking up a brief', () => {
     expect(store.resumable).toEqual([]);
   });
 
-  it('createSpinoff with startNow opens a background tab beside the active one without stealing focus', async () => {
-    const { store } = await start({ sessions: [summary({ id: 'parent' })] });
+  it('createSpinoff with startNow opens a background tab right after the active one without stealing focus', async () => {
+    const { store } = await start({ sessions: [summary({ id: 'parent' }), summary({ id: 'other' })] });
+    store.openSession('parent');
+    store.openSession('other');
     store.openSession('parent');
     expect(store.inFront).toBe('s:parent');
+    expect(store.tabs).toEqual(['s:parent', 's:other']);
     await store.createSpinoff({
       folder: 'C:/work/alpha',
       goal: 'Separate audit task',
@@ -286,6 +289,6 @@ describe('picking up a brief', () => {
       profileId: 'claude',
     });
     expect(store.inFront).toBe('s:parent');
-    expect(store.tabs).toEqual(['s:parent', 's:id-1']);
+    expect(store.tabs).toEqual(['s:parent', 's:id-1', 's:other']);
   });
 });

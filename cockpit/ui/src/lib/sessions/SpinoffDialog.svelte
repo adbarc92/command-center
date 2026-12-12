@@ -43,15 +43,18 @@
   let profileId = $state(
     untrack(() => {
       if (initialProfile && store.profiles.some((p) => p.id === initialProfile)) return initialProfile;
-      return store.config.defaultProfileId || store.profiles[0]?.id || '';
+      return store.profile(store.config.defaultProfileId)?.id ?? store.profiles[0]?.id ?? '';
     }),
   );
+  let savedBrief = $state.raw<import('./types').Handoff | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
   const selectedProfile = $derived(store.profiles.find((p) => p.id === profileId) ?? store.profiles[0]);
   const tellsPrompt = $derived(!!selectedProfile && supportsPromptPickup(selectedProfile));
-  const canSubmit = $derived(!busy && goal.trim().length > 0 && folder.trim().length > 0);
+  const canSubmit = $derived(
+    !busy && goal.trim().length > 0 && folder.trim().length > 0 && (mode !== 'now' || store.profiles.length > 0),
+  );
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -59,15 +62,26 @@
     busy = true;
     error = null;
     try {
-      await store.createSpinoff({
-        folder: folder.trim(),
-        goal: goal.trim(),
-        body: body.trim(),
-        parentSession,
-        queue: mode === 'later' && overnight ? 'overnight' : null,
-        startNow: mode === 'now',
-        profileId: mode === 'now' ? profileId : undefined,
-      });
+      const brief =
+        savedBrief ??
+        (await store.createSpinoff({
+          folder: folder.trim(),
+          goal: goal.trim(),
+          body: body.trim(),
+          parentSession,
+          queue: mode === 'later' && overnight ? 'overnight' : null,
+          startNow: false,
+        }));
+      savedBrief = brief;
+      if (mode === 'now') {
+        try {
+          await store.pickUp(brief.id, { profileId, afterTab: store.selectedTab });
+        } catch (err) {
+          error = `Brief saved to Ready to resume, but could not start it: ${errorText(err)}`;
+          busy = false;
+          return;
+        }
+      }
       onclose();
     } catch (err) {
       error = `Could not create spinoff: ${errorText(err)}`;
@@ -76,7 +90,7 @@
   }
 </script>
 
-<Modal title="Spinoff task" {onclose}>
+<Modal title="Spinoff task" onclose={() => { if (!busy) onclose(); }}>
   <form class="form" data-testid="spinoff-dialog" onsubmit={submit}>
     <p class="desc">
       Split a task into its own context (<span class="mono">docs/handoffs/spinoff-*.md</span>) for separate attention.
@@ -139,10 +153,20 @@
         </span>
       </label>
       <label class="choice">
-        <input type="radio" name="spinoff-mode" value="now" bind:group={mode} disabled={busy} />
+        <input
+          type="radio"
+          name="spinoff-mode"
+          value="now"
+          bind:group={mode}
+          disabled={busy || store.profiles.length === 0}
+        />
         <span>
           <strong>Start now (background tab)</strong>
-          <span class="sub">Opens beside this tab without taking focus.</span>
+          <span class="sub">
+            {store.profiles.length === 0
+              ? 'Add a launch profile in Settings to start sessions now.'
+              : 'Opens beside this tab without taking focus.'}
+          </span>
         </span>
       </label>
     </fieldset>

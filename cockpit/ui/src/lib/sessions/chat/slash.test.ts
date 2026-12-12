@@ -53,6 +53,11 @@ describe('buildMenu', () => {
     const shadowed: SdkCommand[] = [{ name: 'spinoff', description: 'User skill' }];
     expect(buildMenu(shadowed, '/spin', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spinoff', 'send']]);
     expect(isAppCommand(shadowed, '/spinoff')).toBe(false);
+    expect(isAppCommand(shadowed, '/spawn')).toBe(false);
+    const spawnSkill: SdkCommand[] = [{ name: 'spawn', description: 'User spawn skill' }];
+    expect(buildMenu(spawnSkill, '/spawn', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spawn', 'send']]);
+    expect(isAppCommand(spawnSkill, '/spawn')).toBe(false);
+    expect(isAppCommand(spawnSkill, '/spinoff')).toBe(true);
   });
 });
 

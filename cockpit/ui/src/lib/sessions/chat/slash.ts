@@ -63,21 +63,28 @@ function itemOf(command: SdkCommand, isApp = false): MenuItem {
   return { name, description: (command.menuDescription ?? command.description).replace(/\s+/g, ' '), kind };
 }
 
+function activeAppCommands(base: readonly SdkCommand[], extra: readonly SdkCommand[]): SdkCommand[] {
+  const taken = new Set(base.flatMap((c) => [c.name, ...(c.aliases ?? [])]).map((n) => n.toLowerCase()));
+  return extra
+    .filter((c) => !taken.has(c.name.toLowerCase()))
+    .map((c) => ({ ...c, aliases: c.aliases?.filter((a) => !taken.has(a.toLowerCase())) }));
+}
+
 /** True when `name` (with slash) is an app-level command not shadowed by a loaded skill. */
 export function isAppCommand(commands: SdkCommand[] | null, name: string): boolean {
   const lower = name.toLowerCase();
   if (!APP_NAMES.has(lower)) return false;
-  return !commands?.some((c) => [c.name, ...(c.aliases ?? [])].some((n) => `/${n.toLowerCase()}` === lower));
+  const active = activeAppCommands(commands ?? KNOWN, APP_COMMANDS);
+  return active.some((c) => [c.name, ...(c.aliases ?? [])].some((n) => `/${n.toLowerCase()}` === lower));
 }
 
 /** The commands matching what was typed, with or without its slash. `null`: none have been loaded. */
 export function buildMenu(commands: SdkCommand[] | null, query: string, extra: readonly SdkCommand[] = []): MenuItem[] {
   const wanted = query.replace(/^\//, '').toLowerCase();
   const base = commands ?? KNOWN;
-  const taken = new Set(base.flatMap((c) => [c.name, ...(c.aliases ?? [])]).map((n) => n.toLowerCase()));
   const entries: { command: SdkCommand; isApp: boolean }[] = [
     ...base.map((command) => ({ command, isApp: false })),
-    ...extra.filter((c) => !taken.has(c.name.toLowerCase())).map((command) => ({ command, isApp: true })),
+    ...activeAppCommands(base, extra).map((command) => ({ command, isApp: true })),
   ];
   return entries
     .flatMap(({ command, isApp }) => {

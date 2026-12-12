@@ -25,7 +25,7 @@
   }
   let { store, handoff: h, text, error, busy, onpickup, ondismiss, onclose }: Props = $props();
 
-  let profileId = $state(untrack(() => store.config.defaultProfileId || store.profiles[0]?.id || ''));
+  let profileId = $state(untrack(() => store.profile(store.config.defaultProfileId)?.id ?? store.profiles[0]?.id ?? ''));
   const selectedProfile = $derived(store.profiles.find((p) => p.id === profileId) ?? store.profiles[0]);
   const tells = $derived(selectedProfile ? supportsPromptPickup(selectedProfile) : store.pickUpTells);
   const isSpinoff = $derived(h.kind === 'spinoff' || /(?:^|\/)spinoff-/i.test(h.file));
@@ -85,7 +85,7 @@
   {/if}
   {#if !tells}
     <p class="quiet note" data-testid="handoff-untold">
-      Your default profile doesn't accept a handoff prompt automatically, so Pick up opens it in this folder without
+      This profile doesn't accept a handoff prompt automatically, so Pick up opens it in this folder without
       telling it about this brief. You can point it at {displayText(h.file)} yourself.
     </p>
   {/if}

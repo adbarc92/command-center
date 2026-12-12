@@ -602,7 +602,7 @@ export class SessionsStore {
   handoffs = $state.raw<Handoff[]>([]);
   /** Briefs picked up here, with the session started for each, until a look shows a claim. */
   #pickedUp = $state.raw<ReadonlyMap<string, string>>(new Map());
-  #handoffLook = { at: -Infinity, folders: '', data: -1, busy: false };
+  #handoffLook = { at: -Infinity, folders: '', data: -1, busy: false, again: false, gen: 0 };
   /** Hosts the operator has agreed to contact. Never saved. */
   #allowedHosts = $state.raw<ReadonlySet<string>>(new Set());
   #lastSize = DEFAULT_SIZE;
@@ -2075,7 +2075,8 @@ export class SessionsStore {
     this.tabErrors = { ...this.tabErrors, [sessionTab(sessionId)]: reason };
     if (!fresh) throw new Error(reason);
     const told = (p: LaunchProfile, vars: ArgVars) => [...substituteArgs(p.newArgs, vars), ...initialPromptArgs(p, text)];
-    await this.#spawnNew(profile, cwd, sessionId, told, at);
+    const keepInPlace = this.selectedTab !== sessionTab(sessionId) ? null : undefined;
+    await this.#spawnNew(profile, cwd, sessionId, told, at, keepInPlace);
   }
 
   /** Whether Ctrl+Shift+T can switch this session between its chat and its terminal. */
@@ -2244,22 +2245,36 @@ export class SessionsStore {
     const { list, key: folders } = this.#handoffFolders;
     const at = this.#clock.now();
     const due = now || folders !== look.folders || (this.dataNow !== look.data && at - look.at >= HANDOFF_SCAN_MS);
-    if (!due || look.busy || this.#stopped || !this.#started) return;
-    Object.assign(look, { at, folders, data: this.dataNow });
+    if (!due || this.#stopped || !this.#started) return;
+    if (look.busy) {
+      if (now) look.again = true;
+      return;
+    }
+    Object.assign(look, { at, folders, data: this.dataNow, again: false });
     if (!folders) {
       this.#tookHandoffs([]);
       return;
     }
     look.busy = true;
+    const gen = look.gen;
     this.api
       .handoffsScan(list)
       .then(
         (list) => {
-          if (!this.#stopped && Array.isArray(list)) this.#tookHandoffs(list);
+          if (!this.#stopped && Array.isArray(list)) {
+            if (gen === look.gen) this.#tookHandoffs(list);
+            else look.again = true;
+          }
         },
         () => undefined,
       )
-      .finally(() => (look.busy = false));
+      .finally(() => {
+        look.busy = false;
+        if (look.again && !this.#stopped) {
+          look.again = false;
+          this.#lookForHandoffs(true);
+        }
+      });
   }
 
   #tookHandoffs(list: readonly Handoff[]): void {
@@ -2337,6 +2352,7 @@ export class SessionsStore {
       parentSession: opts.parentSession ?? null,
       queue: opts.queue ?? null,
     });
+    this.#handoffLook.gen++;
     this.handoffs = [created, ...this.handoffs.filter((h) => h.id !== created.id)];
     if (opts.startNow) {
       await this.pickUp(created.id, {
@@ -2353,6 +2369,7 @@ export class SessionsStore {
     if (!h) return;
     if (!this.api.handoffClose) throw new Error('Closing briefs is not supported in this build.');
     await this.api.handoffClose(h.folder, h.file);
+    this.#handoffLook.gen++;
     this.handoffs = this.handoffs.filter((x) => x.id !== id);
     if (this.#pickedUp.has(id)) {
       const next = new Map(this.#pickedUp);
