@@ -26,6 +26,7 @@
   import { workbench } from './lib/shell/workbench.svelte';
   import { tellOfCrossing } from './lib/usage/alert';
   import { planUsage } from './lib/usage/store.svelte';
+  import DailyBrief from './views/DailyBrief.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
@@ -69,7 +70,13 @@
   onMount(() => {
     void appConfig.load();
     const unwatch = theme.watch();
-    const unregister = workbench.register({ settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) } });
+    const unregister = workbench.register({
+      settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) },
+      dailyBrief: {
+        run: ({ pointer }) =>
+          workbench.show(workbench.view === 'brief' ? 'sessions' : 'brief', { pointer }),
+      },
+    });
     const stopAlerts = alerts.start();
     const stopRemote = remoteDesk.start();
     // Spec (UI shell): publish the desk's sorted sidebar list to Remote Control at least every 30s.
@@ -188,6 +195,22 @@
     <div class="view" hidden={view !== 'sessions'} data-testid="view-sessions">
       <Sessions active={view === 'sessions'} />
     </div>
+
+    {#if view === 'brief'}
+      <div class="view" data-testid="view-daily-brief">
+        <svelte:boundary>
+          <DailyBrief />
+          {#snippet failed(error, reset)}
+            <div class="ui-empty" role="alert" data-testid="daily-brief-failed">
+              <h2>Daily Brief could not be shown</h2>
+              <p>{errorText(error)}</p>
+              <p>Your sessions keep running.</p>
+              <button type="button" class="ui-btn" onclick={reset}>Try again</button>
+            </div>
+          {/snippet}
+        </svelte:boundary>
+      </div>
+    {/if}
 
     {#if view === 'settings'}
       <div class="view" data-testid="view-settings">

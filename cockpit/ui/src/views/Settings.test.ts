@@ -636,6 +636,7 @@ describe('Settings: keyboard', () => {
         id === 'recentBack' ||
         id === 'newNeonSession' ||
         id === 'toggleGraph' ||
+        id === 'dailyBrief' ||
         id === 'toggleView';
       expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);
       expect(keyRow(id).textContent!.includes('None'), id).toBe(none);

@@ -44,6 +44,7 @@ export type CommandId =
   | 'toggleExplorer'
   | 'toggleGraph'
   | 'filter'
+  | 'dailyBrief'
   | 'settings';
 
 export interface Command {
@@ -130,6 +131,13 @@ export const COMMANDS: readonly Command[] = [
     note: 'In a terminal, it finds text in the terminal instead.',
     scope: 'sessions',
     chord: shifted('F'),
+  },
+  {
+    id: 'dailyBrief',
+    label: 'Daily Brief',
+    note: 'Morning orientation digest and decision-consolidated spinoffs across pinned repos.',
+    scope: 'app',
+    chord: both(''),
   },
   { id: 'settings', label: 'Settings', scope: 'app', chord: { mac: 'Meta+Comma', other: 'Ctrl+Comma' } },
 ];

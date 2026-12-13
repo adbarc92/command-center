@@ -94,6 +94,14 @@ export interface BackendState {
   };
   /** Per-call override results merged into `worker_dispatch` reports in FIFO order (O15a). */
   workerDispatchQueue: Array<Record<string, unknown>>;
+  /** Daily Brief (O24) mock state. */
+  dailyBrief: {
+    lastViewedMs: number | null;
+    overnightRuns: Array<Record<string, unknown>>;
+    projects: Array<Record<string, unknown>>;
+    spinoffs: Array<Record<string, unknown>>;
+    remote: { status: string; repos: Array<Record<string, unknown>> };
+  };
   chats: Record<string, ChatState>;
   ptys: Record<string, PtyState>;
   windowShown: boolean;
@@ -209,6 +217,134 @@ export function createInitialBackendState(now = Date.now()): BackendState {
       stderrTail: '',
     },
     workerDispatchQueue: [],
+    dailyBrief: {
+      lastViewedMs: now - 12 * 3600_000,
+      overnightRuns: [
+        {
+          runId: 'run-2026-12-12-01',
+          startedAtMs: now - 6 * 3600_000,
+          finishedAtMs: now - 4 * 3600_000,
+          usagePct: 6.4,
+          budgetPct: 11.4,
+          source: 'json',
+          lanes: [
+            {
+              laneId: 'lane-alpha',
+              repo: 'acme/alpha',
+              folder: PROJECT_ALPHA,
+              branch: 'feat/watcher-debounce',
+              pr: 205,
+              prUrl: 'https://github.com/acme/alpha/pull/205',
+              outcome: 'completed',
+              summary: 'Tightened file-watcher debounce and added unit tests',
+              checks: 'CI ✓ · S1 ✓ · S2 ✓',
+              blocker: null,
+              briefFile: null,
+              provisionalDecisions: [
+                {
+                  id: 'prov-001',
+                  runId: 'run-2026-12-12-01',
+                  repo: 'acme/alpha',
+                  folder: PROJECT_ALPHA,
+                  pr: 205,
+                  summary: 'Placed debounce toggle under Sessions tab',
+                  rationale: 'Matches Notification & Guard controls; 1-line move if undesired',
+                  category: 'ux',
+                  undo: 'cheap',
+                  acknowledged: false,
+                },
+              ],
+            },
+            {
+              laneId: 'lane-beta',
+              repo: 'acme/beta',
+              folder: PROJECT_BETA,
+              branch: 'feat/api-retry',
+              pr: null,
+              prUrl: null,
+              outcome: 'parked',
+              summary: 'Retry policy needs API key budget ruling',
+              checks: null,
+              blocker: 'Waiting on owner decision for paid API retries',
+              briefFile: 'docs/handoffs/e2e-handoff.md',
+              provisionalDecisions: [],
+            },
+          ],
+        },
+      ],
+      projects: [
+        {
+          repoKey: 'acme/alpha',
+          name: 'alpha',
+          folder: PROJECT_ALPHA,
+          branch: 'main',
+          commits: [{ hash: 'a1b2c3d', subject: 'feat: native spinoff registry', timestampMs: now - 3 * 3600_000 }],
+          workGraph: {
+            readyCount: 1,
+            doingCount: 0,
+            openGateCount: 1,
+            topReady: [{ id: 'O24', title: 'Work-Day Start Summary viewer' }],
+          },
+          openSpinoffCount: 1,
+          active: true,
+        },
+        {
+          repoKey: 'acme/beta',
+          name: 'beta',
+          folder: PROJECT_BETA,
+          branch: 'main',
+          commits: [],
+          workGraph: { readyCount: 2, doingCount: 0, openGateCount: 0, topReady: [] },
+          openSpinoffCount: 0,
+          active: false,
+        },
+      ],
+      spinoffs: [
+        {
+          handoffId: 'alpha-repo:e2e-handoff.md',
+          folder: PROJECT_ALPHA,
+          file: 'docs/handoffs/e2e-handoff.md',
+          repo: 'acme/alpha',
+          branch: 'fix/token-race',
+          goal: 'Finish token refresh hardening',
+          status: 'open',
+          claimedBy: null,
+          kind: 'spinoff',
+          queue: 'overnight',
+          updated: '2026-12-12',
+          mtimeMs: now - 2 * 3600_000,
+          questions: [
+            {
+              id: 'q1',
+              label: 'Retry cap',
+              prompt: 'Max backoff retries before parking?',
+              recommended: '3 retries',
+              recordedAnswer: null,
+            },
+          ],
+          unansweredCount: 1,
+        },
+      ],
+      remote: {
+        status: 'ok',
+        repos: [
+          {
+            repoKey: 'acme/alpha',
+            folder: PROJECT_ALPHA,
+            prs: [
+              {
+                number: 205,
+                title: 'feat: watcher debounce',
+                url: 'https://github.com/acme/alpha/pull/205',
+                isDraft: false,
+                checksState: 'failing',
+              },
+            ],
+            error: null,
+          },
+        ],
+      },
+    },
     chats: {},
     ptys: {},
     windowShown: true,
@@ -463,6 +599,66 @@ export class VantageHarness {
             ? { ...h, priority, updated: new Date().toISOString().slice(0, 10), mtimeMs: Date.now() }
             : h,
         );
+        return ok(null);
+      }
+      case 'daily_brief_local': {
+        const sinceMs = typeof args.sinceMs === 'number' ? args.sinceMs : null;
+        const now = Date.now();
+        return ok(
+          structuredClone({
+            generatedAtMs: now,
+            windowStartMs: sinceMs ?? this.state.dailyBrief.lastViewedMs ?? now - 24 * 3600_000,
+            lastViewedMs: this.state.dailyBrief.lastViewedMs,
+            overnightRuns: this.state.dailyBrief.overnightRuns,
+            projects: this.state.dailyBrief.projects,
+            spinoffs: this.state.dailyBrief.spinoffs,
+          }),
+        );
+      }
+      case 'daily_brief_remote': {
+        return ok(structuredClone(this.state.dailyBrief.remote));
+      }
+      case 'daily_brief_record_decisions': {
+        const req = (args.req ?? {}) as {
+          folder?: string;
+          file?: string;
+          answers?: Array<{ label: string; answer: string }>;
+        };
+        const folder = norm(req.folder);
+        const file = String(req.file ?? '');
+        const answers = Array.isArray(req.answers) ? req.answers : [];
+        const today = new Date().toISOString().slice(0, 10);
+        let unansweredCount = 0;
+        this.state.dailyBrief.spinoffs = this.state.dailyBrief.spinoffs.map((card) => {
+          if (norm(card.folder) !== folder || card.file !== file) return card;
+          const byNorm = new Map(answers.map((a) => [a.label.trim().toLowerCase(), a.answer.trim()]));
+          const qs = (card.questions as Array<Record<string, unknown>>).map((q) => {
+            const matched = byNorm.get(String(q.label ?? '').trim().toLowerCase());
+            return matched !== undefined ? { ...q, recordedAnswer: matched } : q;
+          });
+          unansweredCount = qs.filter((q) => !q.recordedAnswer).length;
+          return { ...card, updated: today, questions: qs, unansweredCount };
+        });
+        return ok({ updated: today, recordedCount: answers.length, unansweredCount });
+      }
+      case 'daily_brief_ack_provisional': {
+        const runId = String(args.runId ?? '');
+        const decisionId = String(args.decisionId ?? '');
+        this.state.dailyBrief.overnightRuns = this.state.dailyBrief.overnightRuns.map((run) => {
+          if (run.runId !== runId) return run;
+          const lanes = (run.lanes as Array<Record<string, unknown>>).map((lane) => ({
+            ...lane,
+            provisionalDecisions: (lane.provisionalDecisions as Array<Record<string, unknown>>).map((p) =>
+              p.id === decisionId ? { ...p, acknowledged: true } : p,
+            ),
+          }));
+          return { ...run, lanes };
+        });
+        return ok(null);
+      }
+      case 'daily_brief_mark_viewed': {
+        const ts = typeof args.viewedAtMs === 'number' ? args.viewedAtMs : Date.now();
+        this.state.dailyBrief.lastViewedMs = ts;
         return ok(null);
       }
       case 'work_graph_read': {

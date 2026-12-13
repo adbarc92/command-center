@@ -5,6 +5,8 @@
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import PanelLeft from '@lucide/svelte/icons/panel-left';
   import Search from '@lucide/svelte/icons/search';
+  import Sunrise from '@lucide/svelte/icons/sunrise';
+  import { dailyBrief } from '../brief/store.svelte';
   import { byPointer } from '../sessions/guard';
   import type { CommandId } from '../sessions/keys';
   import { workbench } from './workbench.svelte';
@@ -13,6 +15,8 @@
   const aria = (id: CommandId) => workbench.store?.prefs.binding(id).aria || undefined;
   const hint = (label: string, id: CommandId) => (chord(id) ? `${label} (${chord(id)})` : label);
   const inSessions = $derived(workbench.view === 'sessions');
+  const inBrief = $derived(workbench.view === 'brief');
+  const briefAttention = $derived(dailyBrief.attentionCount(workbench.store));
 </script>
 
 <header class="topbar" data-testid="topbar">
@@ -67,7 +71,24 @@
     <span class="ui-spacer"></span>
     {#if chord('switcher')}<kbd class="ui-kbd" aria-hidden="true">{chord('switcher')}</kbd>{/if}
   </button>
-  <div class="side"></div>
+  <div class="side end">
+    <button
+      type="button"
+      class="brief-btn"
+      class:active={inBrief}
+      data-testid="nav-daily-brief"
+      aria-pressed={inBrief}
+      aria-keyshortcuts={aria('dailyBrief')}
+      title={hint('Daily Brief — morning orientation and decisions', 'dailyBrief')}
+      onclick={(e) => workbench.run('dailyBrief', { pointer: byPointer(e) })}
+    >
+      <Sunrise size={14} aria-hidden="true" />
+      <span>Daily Brief</span>
+      {#if briefAttention > 0}
+        <span class="dot" data-testid="daily-brief-dot" aria-label={`${briefAttention} items awaiting attention`}></span>
+      {/if}
+    </button>
+  </div>
 </header>
 
 <style>
@@ -86,6 +107,41 @@
     align-items: center;
     gap: 2px;
     min-width: 0;
+  }
+  .side.end {
+    justify-content: flex-end;
+  }
+  .brief-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: calc(var(--control-h) - 4px);
+    padding: 0 var(--sp-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--fg-muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .brief-btn:hover {
+    background: var(--row-hover);
+    color: var(--fg);
+  }
+  .brief-btn.active {
+    background: var(--surface-3);
+    border-color: var(--border);
+    color: var(--fg);
+  }
+  .brief-btn .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--accent);
+    flex: none;
   }
   .goto {
     display: flex;

@@ -40,6 +40,8 @@ mod antigravity;
 mod benchmark;
 mod changes;
 mod config;
+// Daily Brief (O24): local-first morning digest, optional provisional audit, and decision-consolidated Spinoff cards.
+mod daily_brief;
 // Opening a file named in a terminal or a conversation in the operator's editor.
 mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.
@@ -205,6 +207,11 @@ pub fn run() {
             handoffs::handoff_create,
             handoffs::handoff_close,
             handoffs::handoff_set_priority,
+            daily_brief::daily_brief_local,
+            daily_brief::daily_brief_remote,
+            daily_brief::daily_brief_record_decisions,
+            daily_brief::daily_brief_ack_provisional,
+            daily_brief::daily_brief_mark_viewed,
             graph::work_graph_read,
             pty::pty_spawn,
             pty::pty_write,

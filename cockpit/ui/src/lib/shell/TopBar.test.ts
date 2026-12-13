@@ -17,7 +17,7 @@ describe('TopBar.svelte', () => {
   it('has the explorer, back and forward, and the go-to field, and no list of views', () => {
     const { getByTestId, queryByTestId } = render(TopBar);
     const names = [...getByTestId('topbar').querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.dataset.testid);
-    expect(names).toEqual(['Explorer', 'Back', 'Forward', 'goto']);
+    expect(names).toEqual(['Explorer', 'Back', 'Forward', 'goto', 'nav-daily-brief']);
     expect(queryByTestId('nav')).toBeNull();
   });
 
