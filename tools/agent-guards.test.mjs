@@ -205,11 +205,11 @@ test('workflow: the coordinator label is read when the job runs, so a re-run aft
   assert.match(wf, /pull-requests: read/);
 });
 
-test('workflow: a missing CLAUDEKIT_TOKEN warns and skips; both skips write the job summary', () => {
+test('workflow: a missing LLM_SUITE_TOKEN warns and skips; both skips write the job summary', () => {
   const wf = fs.readFileSync(new URL('../.github/workflows/agent-guards.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(wf, /::error::/);
-  assert.match(wf, /::warning::.*CLAUDEKIT_TOKEN/);
-  assert.match(wf, /work-graph check skipped: no CLAUDEKIT_TOKEN secret" >> "\$GITHUB_STEP_SUMMARY"/);
+  assert.match(wf, /::warning::.*LLM_SUITE_TOKEN/);
+  assert.match(wf, /work-graph check skipped: no LLM_SUITE_TOKEN secret" >> "\$GITHUB_STEP_SUMMARY"/);
   assert.match(wf, /work-graph check skipped: docs\/work-graph\.\* did not change" >> "\$GITHUB_STEP_SUMMARY"/);
   assert.doesNotMatch(wf, /exit 1/);
 });
