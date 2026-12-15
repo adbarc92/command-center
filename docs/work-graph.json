@@ -1,8 +1,8 @@
 {
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
-  "built_from": "3fcc25d",
-  "updated": "2026-12-12",
+  "built_from": "8cea20e",
+  "updated": "2026-12-15",
   "constraints": [
     {
       "id": "K1",
@@ -271,6 +271,10 @@
       "verify": "owner smoke: Pick up one open brief; the brief's status turns active and the successor works in its folder",
       "open": [
         "Run it on its own, or as a step of the O2 watched run?"
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "human-taste"
       ]
     },
     {
@@ -333,6 +337,10 @@
       "verify": "owner smoke: the watched-run steps on Windows",
       "open": [
         "Will you run it, and when? It covers a real new and resumed agent session, status and cache indicators, Next/Return/held keys, tray, folder picker, quit with live sessions, installed build"
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "human-taste"
       ]
     },
     {
@@ -387,7 +395,8 @@
         "Scope is unknown until O2b; split into one node per fix then",
         "Known already: sessions deleted from disk stay listed until restart (store.svelte.ts incremental #merge never prunes deleted entries)",
         "Known already: item D records one defect partly fixed (folder names cut on some narrow rows) and three remaining minor problems; verify during O2b whether they or any model-selection mismatch still reproduce"
-      ]
+      ],
+      "exec_class": "remote-decision"
     },
     {
       "id": "O2d",
@@ -414,6 +423,10 @@
       "verify": "owner smoke: the watched-run steps on each OS",
       "open": [
         "Are macOS and Linux machines available, and when?"
+      ],
+      "exec_class": "mac-only",
+      "requires_gate": [
+        "human-taste"
       ]
     },
     {
@@ -481,7 +494,8 @@
       "size": "M",
       "open": [
         "Scope is unknown until O2d"
-      ]
+      ],
+      "exec_class": "remote-decision"
     },
     {
       "id": "O2f",
@@ -628,6 +642,10 @@
       "open": [
         "What should change? How is ready work handed to agents, and where does a person's gate show?",
         "Does graph orchestration stay in this app or become a separate tool?"
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "human-taste"
       ]
     },
     {
@@ -784,7 +802,16 @@
       "open": [
         "Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)",
         "Partially answered 2026-12-11 (decision 0015, PR #195): simultaneous overnight broadcast (B0 direction), severity rule with provisional tagging for non-critical questions (B1), daily-share weekly usage budget default (B2 budget), and two-category Work-Day Start Summary viewer in Vantage + Remote Control PWA expansion (B4). Remaining open: B2 (subscription vs API key), B3 (per-node failure/retry/time limits), B5 (interruption counting), plus 5 spec questions in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md."
-      ]
+      ],
+      "exec_class": "remote-decision",
+      "decision_card": {
+        "options": {
+          "A": "Use subscription auth, 2-attempt per-node retry cap, 30m per-node timeout, and interrupt only on hard/security gates",
+          "B": "Use API key billing with custom per-node budgets and pause on any open question"
+        },
+        "default": "A",
+        "blast_radius": "dns-billing"
+      }
     },
     {
       "id": "O14a",
@@ -887,7 +914,8 @@
       "size": "L",
       "open": [
         "Split into PR-sized nodes once the design is approved; group C (side questions, zoom, parser details) is still open"
-      ]
+      ],
+      "exec_class": "remote-decision"
     },
     {
       "id": "O17a",
@@ -1117,7 +1145,8 @@
       "size": "S",
       "open": [
         "Where does it live: a playbook in this repository or the global instructions?"
-      ]
+      ],
+      "exec_class": "remote-decision"
     },
     {
       "id": "N1",
@@ -1697,6 +1726,10 @@
       "undo": "wide",
       "open": [
         "Issue #57 is rewritten in place to \"build per the approved spec\" (spec question 12, approved in decision 0012); close it when this passes"
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "human-taste"
       ]
     },
     {
@@ -2054,7 +2087,8 @@
       "open": [
         "What counts as reliable enough, and who checks?",
         "Answered 2026-12-05: one week with no failures, logged by an agent (decision 0009, proposed-applied). The test has not run."
-      ]
+      ],
+      "exec_class": "waiting"
     },
     {
       "id": "G-S3",
@@ -2098,7 +2132,8 @@
       "size": "M",
       "open": [
         "Which documents are synced first?"
-      ]
+      ],
+      "exec_class": "remote-decision"
     },
     {
       "id": "S6E",
@@ -2123,7 +2158,8 @@
       "done_when": "A released ContextCurator API offering evict and pin exists",
       "open": [
         "Answered 2026-12-05: keep waiting; no work until the API ships (decision 0009, proposed-applied)."
-      ]
+      ],
+      "exec_class": "waiting"
     },
     {
       "id": "S6B",
@@ -2150,7 +2186,11 @@
       "done_when": "In a session, a large stale tool result is evicted and a pinned fact survives, and the rule is written in the playbook",
       "verify": "a scripted session shows eviction and pin; fresh-context review of the playbook change",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "human-taste"
+      ]
     },
     {
       "id": "G-HB",
@@ -2164,7 +2204,16 @@
         "Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?",
         "Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).",
         "Ready for the owner's go: publish session-state plugin 0.2.0."
-      ]
+      ],
+      "exec_class": "remote-decision",
+      "decision_card": {
+        "options": {
+          "A": "Approve publishing session-state plugin 0.2.0 (includes H1-H4 fixes)",
+          "B": "Hold session-state plugin 0.2.0 release"
+        },
+        "default": "A",
+        "blast_radius": "prod-deploy"
+      }
     },
     {
       "id": "HB-pub",
@@ -2186,7 +2235,11 @@
       "done_when": "main carries a plugin version above 0.1.0 in both manifests, the released tree includes the H1-H4 fixes (PR #31 and #34), and it installs from the marketplace",
       "verify": "plugin tests pass; both manifests show the same version",
       "undo": "hard",
-      "size": "S"
+      "size": "S",
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "prod-deploy"
+      ]
     },
     {
       "id": "HB-inst",
@@ -2207,7 +2260,11 @@
       "done_when": "The installed plugin reports the new version and a new session surfaces saved state",
       "verify": "the plugin cache lists the new version; fresh-context check of one session start",
       "undo": "wide",
-      "size": "S"
+      "size": "S",
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "human-taste"
+      ]
     },
     {
       "id": "Certs",
@@ -2233,6 +2290,10 @@
         "Buy now? Is the Windows certificate exportable as .pfx? A token or cloud certificate needs different wiring (a new task)",
         "Answered 2026-12-05: buy after the watched smoke run passes, not now (decision 0007).",
         "Ready for the owner's go: buy the Apple Developer ID ($99/yr) and a Windows signing certificate once O2b and O2d pass."
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "web-ui"
       ]
     },
     {
@@ -2274,7 +2335,16 @@
         "Release now, and at which version?",
         "Answered 2026-12-05: release after the certificates and the smoke run (decision 0007); no version named yet, the owner names it.",
         "Ready for the owner's go: tag the first public signed release, at the version the owner names."
-      ]
+      ],
+      "exec_class": "remote-decision",
+      "decision_card": {
+        "options": {
+          "A": "Approve tagging the first signed cross-platform release once O2b/O2d and Certs complete",
+          "B": "Hold the first public signed release"
+        },
+        "default": "B",
+        "blast_radius": "prod-deploy"
+      }
     },
     {
       "id": "P-release",
@@ -2316,6 +2386,10 @@
       "open": [
         "The roadmap names this run in the Certs row but gives it no item; add one?",
         "Is the auto-updater in or out of the first release? Config changes it needs would be a separate task"
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "prod-deploy"
       ]
     },
     {
@@ -2330,7 +2404,16 @@
         "Run the rewrite at all, and after which branches close?",
         "Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.",
         "Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (as of 2026-12-11: ~108 remote branch refs besides main; close/prune open feature branches before rewrite)."
-      ]
+      ],
+      "exec_class": "remote-decision",
+      "decision_card": {
+        "options": {
+          "A": "Keep history rewrite held until stale remote branches are pruned and exact target paths are confirmed",
+          "B": "Authorize one-time history rewrite and force-push of main now"
+        },
+        "default": "A",
+        "blast_radius": "history-governance"
+      }
     },
     {
       "id": "History",
@@ -2369,6 +2452,10 @@
       "size": "M",
       "open": [
         "Other unmerged branches and PR #104 must also be closed or merged first"
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "prod-deploy"
       ]
     },
     {
@@ -2390,6 +2477,10 @@
         "File the ticket now, or together with the history rewrite?",
         "Answered 2026-12-05: one request after the history rewrite, covering #52 and the objects the rewrite leaves (decision 0006). Agents draft it; the owner sends it.",
         "Ready for the owner's go: send the GitHub Support request (draft it after the rewrite)."
+      ],
+      "exec_class": "computer-only",
+      "requires_gate": [
+        "external-send"
       ]
     },
     {
@@ -2536,7 +2627,16 @@
       "done_when": "The owner picks an app icon from options A-D in docs/design/app-icon/README.md or specifies a new direction",
       "open": [
         "Choose an app icon option (A-D in docs/design/app-icon/README.md) and confirm alignment with Decision 0004 (amber exclusive to cache urgency)."
-      ]
+      ],
+      "exec_class": "remote-decision",
+      "decision_card": {
+        "options": {
+          "A": "Choose Option A from docs/design/app-icon/README.md (aligned with Decision 0004)",
+          "B": "Choose Option B/C/D or request a new icon direction"
+        },
+        "default": "A",
+        "blast_radius": "repo"
+      }
     },
     {
       "id": "O23",
@@ -2563,14 +2663,15 @@
       "done_when": "All icon sizes in cockpit/ui/src-tauri/icons/ are regenerated from the chosen source image and verified in tauri build",
       "verify": "CI green including cargo test (workspace) and tauri build across all 3 OSes; owner smoke: inspect taskbar/tray/installer icon",
       "undo": "cheap",
-      "size": "S"
+      "size": "S",
+      "exec_class": "autonomous"
     },
     {
       "id": "O24",
       "title": "Work-Day Start Summary viewer in Vantage",
       "kind": "task",
       "source": "ROADMAP.md#O24",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O17b",
@@ -2599,7 +2700,7 @@
         "cockpit/ui/e2e/"
       ],
       "done_when": "The Work-Day Start Summary viewer in Vantage renders the two-category ultra-brief digest (Category 1: Overnight Runs with highlighted provisional decisions and Accept / Spin off fix actions; Category 2: Cross-Project Workspace Status across pinned repos) plus decision-consolidated Spinoff cards with inline answers and Apply & Launch, reading local sources first without blocking on network or disabled C7b",
-      "verify": "CI green including \"cargo test (workspace)\", vitest, and Playwright E2E on fixture overnight runs and spinoff briefs, plus two-stage review; owner smoke: orient in < 2 minutes and launch a decision-consolidated spinoff",
+      "verify": "CI green including \"cargo test (workspace)\", vitest, and Playwright E2E on fixture overnight runs and spinoff briefs, plus two-stage review; owner smoke: orient in < 2 minutes and launch a decision-consolidated spinoff Done: PR #200 merged (fc9a00b — Daily Brief morning orientation viewer, Rust aggregator, unit tests, and Playwright E2E spec 15-daily-brief).",
       "undo": "wide",
       "size": "M",
       "open": [
@@ -2622,7 +2723,16 @@
       "done_when": "The owner approves the R5 security boundary in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md §4 (decision 0008): /api/ws-only bounded frames, non-rechecked Pause Overnight, and action-bound WebAuthn re-check for all remote mutations",
       "open": [
         "Approve full R5 (/api/ws-only summary + non-rechecked Pause Overnight + WebAuthn re-check on brief creation with origin: remote, queue: overnight, launch, and broadcast) or keep R5 read-only digest + Pause Overnight only? (decision 0008)"
-      ]
+      ],
+      "exec_class": "remote-decision",
+      "decision_card": {
+        "options": {
+          "A": "Approve full R5 (/api/ws summary + non-rechecked Pause Overnight + WebAuthn re-check on remote mutations)",
+          "B": "Limit R5 to read-only digest and Pause Overnight only"
+        },
+        "default": "A",
+        "blast_radius": "permissions"
+      }
     },
     {
       "id": "R5",
@@ -2681,7 +2791,8 @@
       "done_when": "Over the existing authenticated /api/ws channel (bounded under 64 KiB per frame, no new HTTP routes), a paired phone views the two-category Work-Day Start Summary and Spinoff queue, can Pause Overnight with normal Passkey sign-in, and requires action-bound WebAuthn re-check for every remote mutation (creating origin: remote briefs with server-generated slugs, toggling queue: overnight, provisional actions, launching sessions, and broadcasting overnight); unauthorized, un-rechecked, or keyed-profile mutations are refused in tests",
       "verify": "CI green including \"cargo test (workspace)\" (Rust refusal and re-check tests), vitest (remote bundle isolation & plain-text rendering), and two-stage review; owner smoke from a phone",
       "undo": "wide",
-      "size": "M"
+      "size": "M",
+      "exec_class": "autonomous"
     }
   ]
 }
