@@ -1,7 +1,7 @@
 ---
 stage: Build
 readiness: "session organizer only; first build and the Workbench design merged to main (#100), reviewed by automated passes; CI passed; a trial by the owner on Windows is next; not released"
-updated: "2026-12-05"
+updated: "2026-12-15"
 name: "Command Center"
 base_branch: "main"
 test_cmd: "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml"
@@ -9,43 +9,44 @@ test_cmd: "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml"
 
 # Command Center — Status
 
-_Canonical, living status. The **State summary** below is rewritten in place each session; the
-**Session log** is appended newest-first. Supersedes the scattered `docs/handoff/*` snapshots (those
-are frozen history). The front-matter above was read by the Projects board, which was removed on
-2026-11-29; nothing in this repository reads it now._
+> **Archive:** the previous version of this file (through the 2026-12-12 sync) is kept verbatim in
+> [`Status-2026-12-15.md`](Status-2026-12-15.md); earlier frozen history is in
+> [`Status-2026-12-05-session-branch.md`](Status-2026-12-05-session-branch.md) and `git log -- docs/STATUS.md`.
+
+_Canonical, living status. The **State summary** is rewritten in place each session; the **Session log**
+keeps the 3 newest entries, newest-first (older ones condensed; full text in the archive). Nothing in this
+repository reads the front-matter since the Projects board was removed on 2026-11-29._
 
 ## State summary
 
 <!-- repo-state:summary — rewritten by `repo-state wrap`; delete this line to keep a hand-written summary -->
 
-- **Updated:** 2026-12-12
-- **Branch:** `main` (`3fcc25d`)
-- **Focus:** Merged Antigravity wrapper parity & 5-tab Settings trim (`#194`), Spinoff/Overnight/Work-Day Start Summary decisions & spec (`#195`, Decision 0010 amended + Decision 0015), and the native provider-agnostic Spinoff Registry (`#196`, `O17b` + `O21` with `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`, background-tab Start now, disk-backed Start later, `handoff_close`, and `14-native-spinoff.spec.ts`). Reconciled `work-graph.json`, `work-graph.md`, `ROADMAP.md`, and `STATUS.md` (57/85 done, 0 doing, 28 todo — 1 agent-ready task: `O24` Work-Day Start Summary viewer; added `O24`, `G-R5`, and `R5` Remote Control PWA v2).
-- **Active handoff:** none (two untracked local spinoff briefs remain in `docs/handoffs/` untouched).
-- **Open PRs:** none (once coordinator sync merges).
-- **Worktrees / cleanup:** `feat/google-parity-and-settings-trim`, `feat/native-spinoff-registry`, and `docs/spinoff-overnight-decisions-and-spec` are merged and deleted; `vantage-wt/daily` remains at `b7c54cc` (owner's daily copy — ready for rebuild once the owner quits it so they can test Antigravity parity + native Spinoff); locked `vantage-wt/o9b` and 4 legacy `.claude/worktrees/` folders remain for housekeeping.
+- **Updated:** 2026-12-15
+- **Branch:** `main` (`00965e3`)
+- **Focus:** `O24` is done — the Daily Brief morning orientation viewer (Work-Day Start Summary) with a Rust aggregator, unit tests and E2E `15-daily-brief.spec.ts` (`#200`). CI's claudekit references now point to `llm-suite` (`#202`); the work graph marks `O24` done and backfills explicit `exec_class` metadata (`#203`). Also merged since the last sync: `#199` (spinoff priority & sorting), `#201` (sleeker UI pass). Work graph: 58/85 done, 0 doing, 27 todo; no agent-ready tasks.
+- **Active handoff:** none.
+- **Open PRs:** not re-checked this session (this sync: `docs/status-sync`).
+- **Worktrees / cleanup:** not re-checked; as of 2026-12-12, `vantage-wt/daily` sat at `b7c54cc` awaiting rebuild, and locked `vantage-wt/o9b` plus 4 legacy `.claude/worktrees/` folders awaited housekeeping.
 - **Next steps:**
-  - Rebuild `vantage-wt/daily` once the owner quits the running copy (`pwsh scripts/vantage-daily.ps1 build -Source .`) for manual testing via Antigravity.
-  - Build `O24` (Work-Day Start Summary viewer in Vantage — now ready in Wave 1) and resolve the 5 open questions in [`docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md`](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md) (including `G-R5` and remaining `O14-q` items).
-  - Remaining owner smoke/decision gates (`O2b`, `R-build`, `O11-trial`, `O19-watch`, `O14-q`, `O23-q`, `G-HB`, `G-history`, `G-R5`).
-  - All PR merges continue to follow the two-stage review gate (`0005`/`0011`): strong cross-provider reviewer + independent specialized reviewer.
+  - Rebuild `vantage-wt/daily` once the owner quits it (`pwsh scripts/vantage-daily.ps1 build -Source .`) so they can try the Daily Brief, Antigravity parity and native Spinoff.
+  - `O24` owner smoke: orient in < 2 minutes and launch a decision-consolidated spinoff.
+  - Owner queue: `O2b`, `O19-watch`, `O11-trial`, `O14-q` (B2/B3/B5 + 5 questions in the [overnight/summary spec](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md)), `O23-q`, `R-build`, `G-HB`, `G-history`; then `G-R5`. Critical path: `O14-q` → `O14b` → `R5`.
+  - Merges keep the two-stage review gate (`0005`/`0011`).
 - **Open questions:** see `node tools/owner-inbox.mjs inbox`.
 
 ## Session log
 
-### 2026-12-12 — Antigravity parity (#194), Overnight/Summary decisions & spec (#195), Native Spinoff Registry (#196), and coordinator sync
+### 2026-12-15 — Status sync: O24 Daily Brief (#200), llm-suite CI rename (#202), work-graph reconciliation (#203)
+- **Branch:** `docs/status-sync`
+- **On `main`:** #200 (`fc9a00b`, `O24` Daily Brief viewer + Rust aggregator), #201 (`8dc95c8`, UI pass), #202 (`8cea20e`, claudekit → `llm-suite` in CI), #203 (`00965e3`, `O24` done + explicit `exec_class`).
+- Rewrote the state summary for `00965e3` (58/85 done); archived the prior file verbatim to [`Status-2026-12-15.md`](Status-2026-12-15.md), dropped the 2026-12-09 entry and condensed the two below.
+
+### 2026-12-12 — Antigravity parity (#194), Overnight/Summary decisions & spec (#195), Native Spinoff Registry (#196)
 - **Branch:** `docs/coordinator-sync-2026-12-12`
-- **Merged:** #194 (`feat/google-parity-and-settings-trim` — Antigravity wrapper parity, 5-tab Settings trim with `PlanUsageSettings` under `Providers` and StatusBar deep-links), #195 (`docs/spinoff-overnight-decisions-and-spec` — amended Decision 0010, added Decision 0015 and `2026-12-11-overnight-broadcast-and-workday-summary-design.md`), #196 (`feat/native-spinoff-registry` — `O17b` + `O21` native provider-agnostic Spinoff Registry, `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`, background-tab Start now, `handoff_create`/`handoff_close`, immediate chat-idle rescan, and `14-native-spinoff.spec.ts`, 35/35 E2E green).
-- Reconciled `work-graph.json`, `work-graph.md`, `ROADMAP.md`, and `STATUS.md`: marked `O17-q`, `O17b`, and `O21` done, updated `O14-q`, and added `O24` (Work-Day Start Summary viewer — ready in Wave 1), `G-R5`, and `R5` (Remote Control PWA v2) — 57/85 done, 0 conflicts.
+- **Merged:** #194 (Antigravity wrapper parity, 5-tab Settings trim), #195 (Decision 0010 amended, Decision 0015, overnight/summary spec), #196 (`O17b` + `O21` native Spinoff Registry: `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`; 35/35 E2E green).
+- Reconciled the work graph, `ROADMAP.md` and `STATUS.md`: `O17-q`, `O17b`, `O21` done; added `O24`, `G-R5`, `R5` (57/85 done).
 
 ### 2026-12-11 — Remaining agent-ready work graph closed (#185–#192) and coordinator sync
 - **Branch:** `docs/coordinator-sync-2026-12-11`
-- **Merged:** #185 (`O15a` fenced untrusted worker lanes & quota pacing), #186 (`O2f` README screenshot), #187 (`C7b` plan-usage panel, off by default), #188 (`O8b` ask-before-spending benchmark runner), #189 (spec status cleanup trimming `owner-inbox` from 77 to 21 genuine items), #190 (`LEDGER-q` worker-lane attribution), #191 (`O5b` external-source carryovers), #192 (`O15a` E2E & `REQUIREMENTS.md` reconciliation).
-- Reconciled `work-graph.json`, `ROADMAP.md`, and `STATUS.md` (54/82 done, 0 doing, 28 todo — zero agent-ready tasks remaining) and closed handoff [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
-
-### 2026-12-09 — Remote Control (#175) merged, two-stage review policy recorded, handoff published
-- **Branch:** `docs/handoff-finish-work-graph`
-- Merged: #175 (Remote Control `R1`–`R4` on owner go-ahead, `4389adb`), #182 (`O15-q` Decision 0014), #183 (Playwright E2E bridge `remote_*` handlers, 29/29 E2E + 2/2 `ipc_contract` green).
-- Amended decisions `0005` and `0011` with the owner's two-stage review merge gate; marked `R1`–`R4` done in `work-graph.json` (49/80 done, 0 conflicts); wrote handoff [`handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
-
-_Older entries are in `git log -- <this file>`._
+- **Merged:** #185 (`O15a` worker lanes & quota pacing), #186 (`O2f` README screenshot), #187 (`C7b` plan-usage panel), #188 (`O8b` benchmark runner), #189 (owner-inbox cleanup, 77 → 21), #190 (`LEDGER-q`), #191 (`O5b`), #192 (`O15a` E2E).
+- Reconciled `work-graph.json`, `ROADMAP.md` and `STATUS.md` (54/82 done, no agent-ready tasks); closed handoff [`0b42397d`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
