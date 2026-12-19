@@ -76,6 +76,8 @@ enum MetaFile {
     Last(Vec<(String, String)>),
 }
 
+type MetaParser = fn(&Value) -> MetaFile;
+
 struct CachedMetaFile {
     mtime_ms: i64,
     size: u64,
@@ -141,7 +143,7 @@ impl AntigravitySource {
 
         for (_, root) in &self.stores {
             let cache_dir = root.join("cache");
-            let files: [(PathBuf, fn(&Value) -> MetaFile); 2] = [
+            let files: [(PathBuf, MetaParser); 2] = [
                 (cache_dir.join("conversation_metadata.json"), |json| {
                     let mut m = HashMap::new();
                     parse_conversation_metadata(json, &mut m);
@@ -177,11 +179,7 @@ impl AntigravitySource {
 
     /// Returns the file's mtime (0 when absent) and its parsed contents, re-parsing only when
     /// `(mtime_ms, size)` changed.
-    fn load_meta_file(
-        &self,
-        path: &Path,
-        parse: fn(&Value) -> MetaFile,
-    ) -> (i64, Option<Arc<MetaFile>>) {
+    fn load_meta_file(&self, path: &Path, parse: MetaParser) -> (i64, Option<Arc<MetaFile>>) {
         let Ok(meta) = std::fs::metadata(path) else {
             return (0, None);
         };
@@ -622,7 +620,13 @@ fn summarise_transcript(
             }
             let start = file_size_bytes.saturating_sub(tail_len).max(head_end);
             let (steps, users) = (st.steps, st.user_steps);
-            apply_tail(&mut st, &mut file, start, file_size_bytes - start, start == head_end);
+            apply_tail(
+                &mut st,
+                &mut file,
+                start,
+                file_size_bytes - start,
+                start == head_end,
+            );
             let tail_ok = st.steps > steps && st.user_steps > users;
             if tail_ok || start == head_end {
                 break;
@@ -1205,7 +1209,11 @@ mod tests {
             "2657b1cd-b9aa-4d3b-a79f-f7fac93b2d6f",
         );
         for id in [a, b] {
-            let logs = root.join("brain").join(id).join(".system_generated").join("logs");
+            let logs = root
+                .join("brain")
+                .join(id)
+                .join(".system_generated")
+                .join("logs");
             std::fs::create_dir_all(&logs).unwrap();
             let line = serde_json::json!({
                 "type": "USER_INPUT", "created_at": "2026-12-07T02:16:18Z", "content": "hi"
@@ -1218,8 +1226,11 @@ mod tests {
                 a: { "summary": { "Title": title_a } },
                 b: { "summary": { "Title": "B" } },
             }});
-            std::fs::write(root.join("cache").join("conversation_metadata.json"), meta.to_string())
-                .unwrap();
+            std::fs::write(
+                root.join("cache").join("conversation_metadata.json"),
+                meta.to_string(),
+            )
+            .unwrap();
         };
         write_meta("A");
 
