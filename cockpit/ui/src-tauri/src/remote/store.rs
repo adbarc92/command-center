@@ -114,7 +114,6 @@ impl Store {
         Ok(Store { dir })
     }
 
-    #[cfg(test)]
     pub fn dir(&self) -> &std::path::Path {
         &self.dir
     }

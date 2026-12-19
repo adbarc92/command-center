@@ -5,6 +5,7 @@
 //! re-check, and passkey test run fast and deterministically without spinning up Tauri.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,13 @@ use crate::agent_host::channels::{AnswerOutcome, ChatEnvelope, ChatStatus, Remot
 use crate::agent_host::protocol::{AdapterKind, Delivery, PermissionMode};
 use crate::agent_host::requests::PendingRequest;
 use crate::sessions::TranscriptEntry;
+use crate::task_brain::adapter::{ApprovalDecision, ApprovalReceipt};
+use crate::task_brain::intake::{IntakeReceipt, IntakeSubmission};
+use crate::task_brain::launcher::AiLaunchResult;
+use crate::task_brain::types::TaskBrainSnapshot;
+
+/// What a host without a Task Brain answers.
+const NO_TASK_BRAIN: &str = "Task Brain is not available";
 
 /// If the desktop webview has not published its sidebar list within this window, the phone
 /// receives the fallback list built directly from Rust's host state ("as Vantage's host sees it").
@@ -200,6 +208,57 @@ pub trait SessionHost: Send + Sync + 'static {
 
     /// Notify the desktop webview of a remote action so the conversation marks it `"from <device>"`.
     fn emit_remote_action(&self, notice: RemoteActionNotice);
+
+    // ── Task Brain (defaults: no Task Brain; every call refused, no token valid) ──
+
+    /// The desk's full Task Brain snapshot. The server sends only its `for_remote()` projection.
+    fn task_brain_snapshot(&self) -> Result<TaskBrainSnapshot, String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
+    /// File one mobile capture (L0 captures are refused with a blocked receipt, never stored).
+    fn task_brain_intake(&self, _sub: IntakeSubmission) -> Result<IntakeReceipt, String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
+    /// Record a human decision on a task. Stages execution only; nothing is sent anywhere.
+    fn task_brain_approve(
+        &self,
+        _task_id: &str,
+        _decision: ApprovalDecision,
+        _device_name: &str,
+    ) -> Result<ApprovalReceipt, String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
+    /// Hand a task to an AI backend.
+    fn task_brain_port(&self, _task_id: &str) -> Result<AiLaunchResult, String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
+    /// Split a task into linked subtasks; returns the children's ids.
+    fn task_brain_split(
+        &self,
+        _task_id: &str,
+        _subtasks: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
+    /// Resume a task's earlier AI conversation.
+    fn task_brain_resume(&self, _task_id: &str) -> Result<AiLaunchResult, String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
+    /// Whether `token` is the current intake bearer token.
+    fn task_brain_verify_intake_token(&self, _token: &str) -> bool {
+        false
+    }
+
+    /// Whether `source` may post one more intake capture now (an allowed one is counted).
+    fn task_brain_intake_rate_allow(&self, _source: IpAddr) -> bool {
+        false
+    }
 }
 
 /// Build Rust's own fallback list ("as Vantage's host sees it") when the webview's published list

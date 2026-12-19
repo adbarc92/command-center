@@ -30,13 +30,39 @@
     TranscriptEntry,
   } from './types';
   import { subscribeBrowserPush, unsubscribeBrowserPush } from './webauthn';
+  import CashRadarCard from './radar/CashRadarCard.svelte';
+  import ApprovalSwipeDeck from './tasks/ApprovalSwipeDeck.svelte';
+  import QuickCaptureSheet from './tasks/QuickCaptureSheet.svelte';
+  import TaskBrainView from './tasks/TaskBrainView.svelte';
+  import { approvalNeedsPasskey } from './tasks/format';
+  import type {
+    AiLaunchResult,
+    ApprovalDecision,
+    ApprovalReceipt,
+    CheckpointState,
+    IntakeReceipt,
+    IntakeSubmission,
+    TaskBrainSnapshot,
+    TaskItem,
+    TaskLaunchNotice,
+  } from './tasks/types';
 
   interface Props {
     client?: RemoteClient;
   }
   let { client: injectedClient }: Props = $props();
 
-  type Screen = 'auth' | 'sessions' | 'chat' | 'devices';
+  type Screen = 'auth' | 'sessions' | 'chat' | 'devices' | 'radar' | 'swipe' | 'brain';
+  type NavTab = 'radar' | 'swipe' | 'brain' | 'sessions' | 'devices';
+  const NAV_TABS: readonly { id: NavTab; label: string }[] = [
+    { id: 'radar', label: 'Radar' },
+    { id: 'swipe', label: 'Swipe' },
+    { id: 'brain', label: 'Brain' },
+    { id: 'sessions', label: 'Sessions' },
+    { id: 'devices', label: 'Devices' },
+  ];
+  const NAV_SCREENS: readonly Screen[] = ['sessions', 'radar', 'swipe', 'brain', 'devices'];
+  const TASK_BRAIN_TIMEOUT_MS = 8000;
   let screen = $state<Screen>('auth');
   let signedIn = $state<SignedInInfo | null>(null);
   let busy = $state(false);
@@ -75,6 +101,16 @@
   let vapidPublicKey = $state<string | null>(null);
   let confirmTurnOff = $state(false);
 
+  // Task Brain cockpit (Radar / Swipe / Brain). Memory only; cleared on sign-out or disconnect.
+  let taskSnapshot = $state<TaskBrainSnapshot | null>(null);
+  let taskLoading = $state(false);
+  let taskError = $state<string | null>(null);
+  let taskLoadSeq = 0;
+  let lastApprovalReceipt = $state<ApprovalReceipt | null>(null);
+  let lastApprovalTitle = $state<string | null>(null);
+  let lastLaunch = $state<TaskLaunchNotice | null>(null);
+  let captureOpen = $state(false);
+
   // Read once on mount: the phone app owns a single RemoteClient for its lifetime.
   // svelte-ignore state_referenced_locally
   const client =
@@ -95,6 +131,7 @@
         activeChat = null;
         entries = [];
         partials = {};
+        clearTaskState();
         screen = 'auth';
       },
     });
@@ -162,6 +199,8 @@
       listSource = list.listSource;
       sessions = list.items;
       screen = 'sessions';
+      // Best effort: an older desk without Task Brain must never break Sessions.
+      void loadTaskBrain();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -618,6 +657,7 @@
     error = null;
     try {
       await client.turnOff();
+      clearTaskState();
       notice = 'Remote Control was turned off. Turn it back on at your desk.';
       screen = 'auth';
     } catch (e) {
@@ -631,7 +671,176 @@
     busy = true;
     await client.signOut();
     busy = false;
+    clearTaskState();
     screen = 'auth';
+  }
+
+  // ── Mobile cockpit navigation ────────────────────────────────────────────────
+
+  function goTab(tab: NavTab) {
+    error = null;
+    captureOpen = false;
+    if (tab === 'devices') {
+      void openDevices();
+      return;
+    }
+    screen = tab;
+    if (tab === 'sessions') {
+      void refreshSessions();
+      return;
+    }
+    if (!taskSnapshot && !taskLoading) void loadTaskBrain();
+  }
+
+  // ── Task Brain (Radar / Swipe / Brain) ───────────────────────────────────────
+
+  function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(message)), ms);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        },
+      );
+    });
+  }
+
+  function clearTaskState() {
+    taskLoadSeq++;
+    taskSnapshot = null;
+    taskLoading = false;
+    taskError = null;
+    lastApprovalReceipt = null;
+    lastApprovalTitle = null;
+    lastLaunch = null;
+    captureOpen = false;
+  }
+
+  async function loadTaskBrain() {
+    const seq = ++taskLoadSeq;
+    taskLoading = true;
+    taskError = null;
+    try {
+      const snap = await withTimeout(
+        client.taskBrainSnapshot(),
+        TASK_BRAIN_TIMEOUT_MS,
+        'Task Brain did not respond. This desk may be running an older Vantage.',
+      );
+      if (seq !== taskLoadSeq) return;
+      taskSnapshot = snap;
+    } catch (e) {
+      if (seq !== taskLoadSeq) return;
+      taskError = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (seq === taskLoadSeq) taskLoading = false;
+    }
+  }
+
+  function patchTask(taskId: string, patch: (item: TaskItem) => TaskItem) {
+    const snap = taskSnapshot;
+    if (!snap) return;
+    taskSnapshot = {
+      ...snap,
+      items: snap.items.map((i) => (i.id === taskId ? patch(i) : i)),
+      approvals: snap.approvals.map((i) => (i.id === taskId ? patch(i) : i)),
+    };
+  }
+
+  async function decideTask(card: TaskItem, decision: ApprovalDecision) {
+    busy = true;
+    try {
+      // External sends / deploys need a fresh passkey re-check bound to this exact task + decision.
+      const recheck =
+        decision.decision === 'approve' && approvalNeedsPasskey(card.approvalKind)
+          ? await client.recheck({ kind: 'approveTaskAction', taskId: card.id, decision: 'approve' })
+          : undefined;
+      const receipt = await client.taskBrainApprove(card.id, decision, recheck);
+      lastApprovalReceipt = receipt;
+      lastApprovalTitle = card.title;
+      const checkpoint: CheckpointState = {
+        ...(card.checkpoint ?? {}),
+        phase: receipt.phase,
+        humanApproved: receipt.humanApproved,
+        decision: receipt.decision,
+        updatedAtMs: receipt.updatedAtMs,
+      };
+      const snap = taskSnapshot;
+      if (snap) {
+        const approvals = snap.approvals.filter((a) => a.id !== card.id);
+        taskSnapshot = {
+          ...snap,
+          approvals,
+          items: snap.items.map((i) => (i.id === card.id ? { ...i, checkpoint } : i)),
+          stats: { ...snap.stats, approvalsPending: approvals.length },
+        };
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  function applyLaunch(item: TaskItem, action: 'port' | 'resume', result: AiLaunchResult) {
+    lastLaunch = { taskId: item.id, title: item.title, action, result };
+    patchTask(item.id, (i) => ({
+      ...i,
+      executor: 'ai-running',
+      checkpoint: {
+        ...(i.checkpoint ?? { humanApproved: false }),
+        phase: 'ai-running',
+        conversationId: result.conversationId ?? i.checkpoint?.conversationId ?? null,
+        workerJobId: result.workerJobId ?? i.checkpoint?.workerJobId ?? null,
+        updatedAtMs: Date.now(),
+      },
+    }));
+  }
+
+  async function portTask(item: TaskItem) {
+    busy = true;
+    try {
+      applyLaunch(item, 'port', await client.taskBrainPort(item.id));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function resumeTask(item: TaskItem) {
+    busy = true;
+    try {
+      applyLaunch(item, 'resume', await client.taskBrainResume(item.id));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function splitTask(item: TaskItem, subtasks: string[]) {
+    busy = true;
+    try {
+      const childIds = await client.taskBrainSplit(item.id, subtasks);
+      patchTask(item.id, (i) => ({
+        ...i,
+        checkpoint: {
+          ...(i.checkpoint ?? { humanApproved: false }),
+          phase: 'split',
+          childIds,
+          updatedAtMs: Date.now(),
+        },
+      }));
+    } finally {
+      busy = false;
+    }
+    // Pick up the linked child tasks from the desk.
+    void loadTaskBrain();
+  }
+
+  async function submitIntake(submission: IntakeSubmission): Promise<IntakeReceipt> {
+    const receipt = await client.taskBrainIntake(submission);
+    if (!receipt.blocked) void loadTaskBrain();
+    return receipt;
   }
 
   const waiting = $derived(sessions.filter((s) => s.section === 'waiting'));
@@ -639,9 +848,15 @@
   const idle = $derived(sessions.filter((s) => s.section === 'idle'));
   const partialList = $derived(Object.values(partials).filter(Boolean));
   const availableLowerModes = $derived(activeChat ? lowerModes(activeChat.mode) : []);
+  const showNav = $derived(signedIn !== null && NAV_SCREENS.includes(screen));
+  const pendingApprovals = $derived(taskSnapshot?.approvals.length ?? 0);
+
+  function withNote(decision: 'approve' | 'defer' | 'reject', note?: string): ApprovalDecision {
+    return note ? { decision, note } : { decision };
+  }
 </script>
 
-<div class="rc-shell" data-testid="remote-app">
+<div class="rc-shell" class:has-nav={showNav} data-testid="remote-app">
   {#if signedIn?.certExpiresSoon}
     <div class="rc-banner warn" role="status" data-testid="phone-cert-banner">
       The desk's HTTPS certificate expires within 14 days. Renew it at your desk.
@@ -1116,5 +1331,178 @@
         </p>
       </section>
     </main>
+  {:else if screen === 'radar'}
+    <header class="rc-topbar">
+      <h1>Radar</h1>
+      <div class="rc-top-actions">
+        <button
+          type="button"
+          class="rc-btn ghost rc-tap"
+          data-testid="radar-refresh"
+          disabled={taskLoading}
+          onclick={() => void loadTaskBrain()}
+        >
+          {taskLoading ? 'Loading…' : 'Refresh'}
+        </button>
+        <button
+          type="button"
+          class="rc-btn primary rc-tap"
+          data-testid="quick-capture-open"
+          onclick={() => (captureOpen = true)}
+        >
+          + Capture
+        </button>
+      </div>
+    </header>
+
+    {#if error}
+      <p class="rc-error pad" role="alert">{error}</p>
+    {/if}
+
+    <main class="rc-list">
+      {#if taskSnapshot}
+        {#if taskError}
+          <p class="rc-error" role="alert">{taskError}</p>
+        {/if}
+        <CashRadarCard radar={taskSnapshot.radar} generatedAtMs={taskSnapshot.generatedAtMs} />
+      {:else}
+        {@render taskBrainPlaceholder()}
+      {/if}
+    </main>
+  {:else if screen === 'swipe'}
+    <header class="rc-topbar">
+      <h1>Approvals</h1>
+      <div class="rc-top-actions">
+        {#if pendingApprovals > 0}
+          <span class="rc-pill ask">{pendingApprovals} waiting</span>
+        {/if}
+        <button
+          type="button"
+          class="rc-btn ghost rc-tap"
+          data-testid="swipe-refresh"
+          disabled={taskLoading}
+          onclick={() => void loadTaskBrain()}
+        >
+          {taskLoading ? 'Loading…' : 'Refresh'}
+        </button>
+      </div>
+    </header>
+
+    {#if error}
+      <p class="rc-error pad" role="alert">{error}</p>
+    {/if}
+
+    <main class="rc-list">
+      {#if taskSnapshot}
+        {#if taskError}
+          <p class="rc-error" role="alert">{taskError}</p>
+        {/if}
+        <ApprovalSwipeDeck
+          cards={taskSnapshot.approvals}
+          {busy}
+          lastReceipt={lastApprovalReceipt}
+          lastReceiptTitle={lastApprovalTitle}
+          onApprove={(card, note) => decideTask(card, withNote('approve', note))}
+          onDefer={(card, note) => decideTask(card, withNote('defer', note))}
+          onReject={(card, note) => decideTask(card, withNote('reject', note))}
+          onRequestEdit={(card, note) => decideTask(card, { decision: 'edit', note })}
+        />
+      {:else}
+        {@render taskBrainPlaceholder()}
+      {/if}
+    </main>
+  {:else if screen === 'brain'}
+    {#if error}
+      <p class="rc-error pad" role="alert">{error}</p>
+    {/if}
+
+    {#if taskSnapshot}
+      <TaskBrainView
+        items={taskSnapshot.items}
+        stats={taskSnapshot.stats}
+        warnings={taskSnapshot.warnings}
+        generatedAtMs={taskSnapshot.generatedAtMs}
+        {busy}
+        loading={taskLoading}
+        loadError={taskError}
+        {lastLaunch}
+        onPort={portTask}
+        onSplit={splitTask}
+        onResume={resumeTask}
+        onOpenCapture={() => (captureOpen = true)}
+        onRefresh={() => void loadTaskBrain()}
+      />
+    {:else}
+      <header class="rc-topbar">
+        <h1>Task Brain</h1>
+      </header>
+      <main class="rc-list">
+        {@render taskBrainPlaceholder()}
+      </main>
+    {/if}
+  {/if}
+
+  {#if showNav}
+    <nav class="rc-bottom-nav" data-testid="mobile-bottom-nav" aria-label="Primary">
+      {#each NAV_TABS as tab (tab.id)}
+        <button
+          type="button"
+          class="rc-tab"
+          class:active={screen === tab.id}
+          aria-current={screen === tab.id ? 'page' : undefined}
+          data-testid="nav-tab-{tab.id}"
+          onclick={() => goTab(tab.id)}
+        >
+          <span class="rc-tab-icon" aria-hidden="true">{@render navIcon(tab.id)}</span>
+          <span class="rc-tab-label">{tab.label}</span>
+          {#if tab.id === 'swipe' && pendingApprovals > 0}
+            <span class="rc-tab-badge" data-testid="nav-swipe-badge">{pendingApprovals}</span>
+          {/if}
+        </button>
+      {/each}
+    </nav>
+  {/if}
+
+  {#if captureOpen && signedIn}
+    <QuickCaptureSheet onSubmit={submitIntake} onClose={() => (captureOpen = false)} />
   {/if}
 </div>
+
+{#snippet taskBrainPlaceholder()}
+  <section class="rc-panel" data-testid="task-brain-unavailable">
+    {#if taskLoading}
+      <p class="rc-muted" role="status">Loading Task Brain from your desk…</p>
+    {:else}
+      <h2>Task Brain unavailable</h2>
+      <p class="rc-muted">
+        {taskError ?? 'Not loaded yet.'} Sessions and devices still work normally.
+      </p>
+      <button type="button" class="rc-btn primary rc-tap" onclick={() => void loadTaskBrain()}>
+        Retry
+      </button>
+    {/if}
+  </section>
+{/snippet}
+
+{#snippet navIcon(id: NavTab)}
+  <svg viewBox="0 0 24 24">
+    {#if id === 'radar'}
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="4.5" />
+      <path d="M12 12l6-6" />
+    {:else if id === 'swipe'}
+      <rect x="5" y="4" width="11" height="16" rx="2" />
+      <path d="M8.5 12l2 2 3.5-4" />
+      <path d="M19 7v10" />
+    {:else if id === 'brain'}
+      <path d="M4 6h16" />
+      <path d="M4 12h16" />
+      <path d="M4 18h10" />
+    {:else if id === 'sessions'}
+      <path d="M4 5h16v11H9l-5 4z" />
+    {:else}
+      <rect x="7" y="3" width="10" height="18" rx="2" />
+      <path d="M11 18h2" />
+    {/if}
+  </svg>
+{/snippet}

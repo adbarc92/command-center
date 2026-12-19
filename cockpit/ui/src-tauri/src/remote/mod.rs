@@ -18,11 +18,11 @@ pub mod store;
 pub mod tls;
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::{broadcast, oneshot, watch};
@@ -43,6 +43,12 @@ use crate::providers::{self, Providers};
 use crate::pty::Terminals;
 use crate::runtime_bus::{RuntimeBus, RuntimeEvent};
 use crate::sessions::{SessionIndex, TranscriptEntry};
+use crate::task_brain::adapter::{
+    ApprovalDecision, ApprovalReceipt, TaskBrainConfig, TaskBrainEngine,
+};
+use crate::task_brain::intake::{IntakeReceipt, IntakeSubmission, IntakeTokenStore, RateLimiter};
+use crate::task_brain::launcher::{AiLaunchResult, ConversationServiceClient};
+use crate::task_brain::types::TaskBrainSnapshot;
 
 /// Sent to the desk webview whenever Remote Control's status, devices, or signed-in phones change.
 pub const CHANGED_EVENT: &str = "remote://changed";
@@ -103,6 +109,119 @@ fn store_of(app: &AppHandle) -> Result<Store, String> {
         .map_err(|e| format!("cannot resolve the data directory: {e}"))?
         .join("remote");
     Store::open(dir)
+}
+
+// ── Task Brain ─────────────────────────────────────────────────────────────────
+
+/// Intake captures accepted per source address in any trailing window.
+const INTAKE_RATE_MAX: usize = 60;
+const INTAKE_RATE_WINDOW: Duration = Duration::from_secs(60);
+/// The Task Brain's optional local settings: `<data>/task_brain/settings.json`.
+const TASK_BRAIN_SETTINGS: &str = "settings.json";
+const TASK_BRAIN_SETTINGS_MAX_BYTES: u64 = 64 * 1024;
+const NO_TASK_BRAIN: &str = "Task Brain is not available";
+
+/// Tauri-managed: the Task Brain engine, built on first use, and the intake rate limiter.
+pub struct TaskBrainState {
+    engine: Mutex<Option<TaskBrainEngine>>,
+    limiter: Mutex<RateLimiter>,
+}
+
+impl Default for TaskBrainState {
+    fn default() -> Self {
+        Self {
+            engine: Mutex::new(None),
+            limiter: Mutex::new(RateLimiter::new(INTAKE_RATE_MAX, INTAKE_RATE_WINDOW)),
+        }
+    }
+}
+
+/// Where the Task Brain reads from. Every folder is optional and must be an absolute path;
+/// `VANTAGE_DOCS_HUB_DIR` and `VANTAGE_PAPER_INTAKE_DIR` override the saved ones.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct TaskBrainSettings {
+    docs_hub_dir: Option<PathBuf>,
+    /// Holds `staging/` and `checkoffs/`.
+    paper_intake_dir: Option<PathBuf>,
+    spinoff_dirs: Vec<PathBuf>,
+}
+
+fn read_task_brain_settings(path: &Path) -> TaskBrainSettings {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return TaskBrainSettings::default();
+    };
+    if !meta.is_file() || meta.len() > TASK_BRAIN_SETTINGS_MAX_BYTES {
+        log::warn!("task brain: ignoring settings.json: not a plain file under 64 KiB");
+        return TaskBrainSettings::default();
+    }
+    let parsed = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()));
+    parsed.unwrap_or_else(|e| {
+        log::warn!("task brain: ignoring unreadable settings.json: {e}");
+        TaskBrainSettings::default()
+    })
+}
+
+/// The environment's folder when it is set and absolute, else the saved one when absolute.
+fn configured_dir(var: &str, saved: Option<PathBuf>) -> Option<PathBuf> {
+    let from_env = std::env::var_os(var).map(PathBuf::from);
+    from_env.into_iter().chain(saved).find(|p| p.is_absolute())
+}
+
+fn task_brain_config(app: &AppHandle) -> Result<TaskBrainConfig, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("cannot resolve the data directory: {e}"))?;
+    let saved = read_task_brain_settings(&data_dir.join("task_brain").join(TASK_BRAIN_SETTINGS));
+    let paper = configured_dir("VANTAGE_PAPER_INTAKE_DIR", saved.paper_intake_dir);
+    Ok(TaskBrainConfig {
+        docs_hub_dir: configured_dir("VANTAGE_DOCS_HUB_DIR", saved.docs_hub_dir),
+        paper_intake_staging_dir: paper.as_ref().map(|p| p.join("staging")),
+        paper_intake_checkoffs_dir: paper.map(|p| p.join("checkoffs")),
+        spinoff_dirs: saved
+            .spinoff_dirs
+            .into_iter()
+            .filter(|p| p.is_absolute())
+            .collect(),
+        data_dir,
+        today_ymd: None,
+    })
+}
+
+/// Run `work` on the Task Brain engine, building it on first use.
+fn with_task_brain<T>(
+    app: &AppHandle,
+    work: impl FnOnce(&mut TaskBrainEngine) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.try_state::<TaskBrainState>().ok_or(NO_TASK_BRAIN)?;
+    let mut slot = state.engine.lock().unwrap();
+    if slot.is_none() {
+        *slot = Some(TaskBrainEngine::new(task_brain_config(app)?));
+    }
+    match slot.as_mut() {
+        Some(engine) => work(engine),
+        None => Err(NO_TASK_BRAIN.into()),
+    }
+}
+
+/// Hand a task to the local ConversationService (whose CSRF token never appears in an error).
+fn launch_task(app: &AppHandle, task_id: &str, resume: bool) -> Result<AiLaunchResult, String> {
+    let launcher = ConversationServiceClient::from_env()?;
+    with_task_brain(app, |engine| {
+        if resume {
+            engine.resume_task(task_id, &launcher)
+        } else {
+            engine.port_to_ai(task_id, &launcher)
+        }
+    })
+}
+
+/// The intake token store, beside Remote Control's own files in `<data>/remote/`.
+fn intake_tokens(store: &Store) -> Result<IntakeTokenStore, String> {
+    IntakeTokenStore::open(store.dir().to_path_buf())
 }
 
 /// Subscribe to `RuntimeBus` and `Channels` so Rust tracks live chat events and waiting turns
@@ -414,6 +533,55 @@ impl SessionHost for TauriSessionHost {
         let _ = self
             .app
             .emit_to(crate::recovery::page(&self.app), ACTION_EVENT, &notice);
+    }
+
+    fn task_brain_snapshot(&self) -> Result<TaskBrainSnapshot, String> {
+        with_task_brain(&self.app, |engine| Ok(engine.snapshot()))
+    }
+
+    fn task_brain_intake(&self, sub: IntakeSubmission) -> Result<IntakeReceipt, String> {
+        with_task_brain(&self.app, |engine| engine.submit_intake(sub))
+    }
+
+    fn task_brain_approve(
+        &self,
+        task_id: &str,
+        decision: ApprovalDecision,
+        device_name: &str,
+    ) -> Result<ApprovalReceipt, String> {
+        with_task_brain(&self.app, |engine| {
+            engine.record_approval(task_id, decision, device_name)
+        })
+    }
+
+    fn task_brain_port(&self, task_id: &str) -> Result<AiLaunchResult, String> {
+        launch_task(&self.app, task_id, false)
+    }
+
+    fn task_brain_split(
+        &self,
+        task_id: &str,
+        subtasks: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        with_task_brain(&self.app, |engine| engine.split_task(task_id, subtasks))
+    }
+
+    fn task_brain_resume(&self, task_id: &str) -> Result<AiLaunchResult, String> {
+        launch_task(&self.app, task_id, true)
+    }
+
+    fn task_brain_verify_intake_token(&self, token: &str) -> bool {
+        store_of(&self.app)
+            .and_then(|store| intake_tokens(&store))
+            .is_ok_and(|tokens| tokens.verify(token))
+    }
+
+    fn task_brain_intake_rate_allow(&self, source: IpAddr) -> bool {
+        let Some(state) = self.app.try_state::<TaskBrainState>() else {
+            return false;
+        };
+        let mut limiter = state.limiter.lock().unwrap();
+        limiter.allow(source, Instant::now())
     }
 }
 
@@ -1040,4 +1208,121 @@ pub async fn remote_publish_sessions(app: AppHandle, mut items: Vec<RemoteSessio
     if changed {
         let _ = control.shared.list_tx.send(());
     }
+}
+
+// ── Task Brain commands (the desk's own view: L0 items included, never sent to a phone) ──
+
+/// Run Task Brain work on the blocking pool: scans read files and AI launches wait on sockets.
+async fn task_brain_blocking<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app))
+        .await
+        .map_err(|e| format!("Task Brain stopped: {e}"))?
+}
+
+/// A new intake token, shown once at the desk and never stored in plain text.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntakeToken {
+    token: String,
+    label: String,
+    created_at_ms: i64,
+}
+
+/// `task_brain_snapshot {} -> TaskBrainSnapshot`
+#[tauri::command]
+pub async fn task_brain_snapshot(app: AppHandle) -> Result<TaskBrainSnapshot, String> {
+    task_brain_blocking(app, |app| {
+        with_task_brain(app, |engine| Ok(engine.snapshot()))
+    })
+    .await
+}
+
+/// `task_brain_intake { submission } -> IntakeReceipt`
+#[tauri::command]
+pub async fn task_brain_intake(
+    app: AppHandle,
+    submission: IntakeSubmission,
+) -> Result<IntakeReceipt, String> {
+    task_brain_blocking(app, move |app| {
+        with_task_brain(app, |engine| engine.submit_intake(submission))
+    })
+    .await
+}
+
+/// `task_brain_approve { taskId, decision } -> ApprovalReceipt`: stages execution only.
+#[tauri::command]
+pub async fn task_brain_approve(
+    app: AppHandle,
+    task_id: String,
+    decision: ApprovalDecision,
+) -> Result<ApprovalReceipt, String> {
+    task_brain_blocking(app, move |app| {
+        with_task_brain(app, |engine| {
+            engine.record_approval(&task_id, decision, "desk")
+        })
+    })
+    .await
+}
+
+/// `task_brain_port { taskId } -> AiLaunchResult`
+#[tauri::command]
+pub async fn task_brain_port(app: AppHandle, task_id: String) -> Result<AiLaunchResult, String> {
+    task_brain_blocking(app, move |app| launch_task(app, &task_id, false)).await
+}
+
+/// `task_brain_split { taskId, subtasks } -> string[]` (the children's ids)
+#[tauri::command]
+pub async fn task_brain_split(
+    app: AppHandle,
+    task_id: String,
+    subtasks: Vec<String>,
+) -> Result<Vec<String>, String> {
+    task_brain_blocking(app, move |app| {
+        with_task_brain(app, |engine| engine.split_task(&task_id, subtasks))
+    })
+    .await
+}
+
+/// `task_brain_resume { taskId } -> AiLaunchResult`
+#[tauri::command]
+pub async fn task_brain_resume(app: AppHandle, task_id: String) -> Result<AiLaunchResult, String> {
+    task_brain_blocking(app, move |app| launch_task(app, &task_id, true)).await
+}
+
+/// `task_brain_create_intake_token { label? } -> IntakeToken`: replaces any earlier token. The
+/// plain token is in this answer only.
+#[tauri::command]
+pub async fn task_brain_create_intake_token(
+    app: AppHandle,
+    label: Option<String>,
+) -> Result<IntakeToken, String> {
+    let label = label
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| "Intake shortcut".to_owned());
+    let store = store_of(&app)?;
+    let created = intake_tokens(&store)?.create_or_rotate(&label)?;
+    store.log("", "intake token created");
+    Ok(IntakeToken {
+        token: created.plaintext,
+        label: created.label,
+        created_at_ms: created.created_at_ms,
+    })
+}
+
+/// `task_brain_revoke_intake_token {}`: captures with the old token are refused from now on.
+#[tauri::command]
+pub async fn task_brain_revoke_intake_token(app: AppHandle) -> Result<(), String> {
+    let store = store_of(&app)?;
+    intake_tokens(&store)?.revoke()?;
+    store.log("", "intake token revoked");
+    Ok(())
+}
+
+/// `task_brain_has_intake_token {} -> boolean`
+#[tauri::command]
+pub async fn task_brain_has_intake_token(app: AppHandle) -> Result<bool, String> {
+    Ok(intake_tokens(&store_of(&app)?)?.has_token())
 }
