@@ -69,6 +69,8 @@ mod recovery;
 mod remote;
 mod runtime_bus;
 mod sessions;
+// Unified Life + AI Task Brain adapter, L0 firewall, Cash Radar, intake store, and AI launcher.
+pub mod task_brain;
 mod tray;
 // Fenced worker lanes (O15a): an untrusted worker run through `claude-worker`, its verdict decided
 // here from the evidence, and the quota probe that paces dispatch.
@@ -185,6 +187,7 @@ pub fn run() {
         .manage(external_sources::ExternalSources::default())
         .manage(tray::TrayState::default())
         .manage(remote::RemoteControl::default())
+        .manage(remote::TaskBrainState::default())
         // PLAN USAGE (C7b): lets one reading run at a time. Nothing runs while the setting is off.
         .manage(Arc::new(agent_host::usage::PlanUsageGate::default()))
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
@@ -264,6 +267,16 @@ pub fn run() {
             remote::remote_device_revoke,
             remote::remote_set_push_project_names,
             remote::remote_publish_sessions,
+            // TASK BRAIN (spec: docs/superpowers/specs/2026-12-19-phone-first-task-brain-design.md).
+            remote::task_brain_snapshot,
+            remote::task_brain_intake,
+            remote::task_brain_approve,
+            remote::task_brain_port,
+            remote::task_brain_split,
+            remote::task_brain_resume,
+            remote::task_brain_create_intake_token,
+            remote::task_brain_revoke_intake_token,
+            remote::task_brain_has_intake_token,
             // FENCED WORKER LANES (O15a).
             workers::worker_quota,
             workers::worker_dispatch,

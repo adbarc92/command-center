@@ -4,8 +4,9 @@
 //! Before anything is read from a connection: its source must be in the private block and not the
 //! desk's own, not blocked for failures, and one of at most 4 connections. Then TLS 1.3. Then, on
 //! every request: `Host` must name the endpoint, `Origin` must be its own page (required on the
-//! API and the WebSocket), and a body or message is at most 64 KiB. No cookies and no CORS: the
-//! API signs in with the WebSocket's first message.
+//! API and the WebSocket, except a `POST /api/intake` carrying a bearer token), and a body or
+//! message is at most 64 KiB. No cookies and no CORS: the API signs in with the WebSocket's first
+//! message.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -13,9 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -39,6 +41,14 @@ use super::push;
 use super::store::{self, Device, PushSubscription, Store};
 use crate::agent_host::channels::AnswerOutcome;
 use crate::agent_host::protocol::{Delivery, PermissionMode};
+use crate::task_brain::adapter::ApprovalDecision;
+use crate::task_brain::intake::IntakeSubmission;
+use crate::task_brain::types::TaskItem;
+
+/// The only path that may be posted without an `Origin`, carrying its own bearer token instead.
+const INTAKE_PATH: &str = "/api/intake";
+/// The decisions a phone may make on a Task Brain card.
+const TASK_DECISIONS: &[&str] = &["approve", "defer", "reject", "edit"];
 
 /// The most an incoming request body or WebSocket message may hold.
 pub const MAX_MESSAGE: usize = 64 * 1024;
@@ -404,6 +414,7 @@ pub fn app(remote: Arc<Remote>, source: IpAddr) -> Router {
         .route("/api/pair/finish", post(pair_finish))
         .route("/api/signin/begin", post(signin_begin))
         .route("/api/signin/finish", post(signin_finish))
+        .route(INTAKE_PATH, post(api_intake))
         .route("/api/ws", get(ws))
         .layer(DefaultBodyLimit::max(MAX_MESSAGE))
         .layer(middleware::from_fn_with_state(Arc::clone(&remote), guard))
@@ -445,9 +456,17 @@ async fn guard(State(remote): State<Arc<Remote>>, req: Request, next: Next) -> R
     }
     let origin = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
     let api = req.uri().path().starts_with("/api/") || req.method() != Method::GET;
+    // A shortcut posting a capture sends no `Origin`; it must then carry a bearer token, which
+    // `api_intake` verifies. A present `Origin` must still be the endpoint's own.
+    let intake_bearer = req.uri().path() == INTAKE_PATH
+        && req.method() == Method::POST
+        && headers
+            .get(header::AUTHORIZATION)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|v| v.starts_with("Bearer "));
     let origin_ok = match origin {
         Some(o) => remote.endpoint.origin_matches(o),
-        None => !api,
+        None => !api || intake_bearer,
     };
     if !origin_ok {
         remote
@@ -839,6 +858,55 @@ async fn signin_finish(
     .into_response()
 }
 
+// ── mobile intake ──────────────────────────────────────────────────────────────
+
+/// `POST /api/intake` with `Authorization: Bearer <intake token>`: file one capture. The token
+/// can only capture: it reads no task, session or device, and approves nothing. The capture's
+/// text is never written to `remote.log`.
+async fn api_intake(
+    State(remote): State<Arc<Remote>>,
+    Extension(Peer(source)): Extension<Peer>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if !token.is_some_and(|t| remote.host.task_brain_verify_intake_token(t)) {
+        remote.fail(source, "invalid intake token");
+        return refuse(StatusCode::UNAUTHORIZED, "invalid intake token");
+    }
+    if !remote.host.task_brain_intake_rate_allow(source) {
+        return refuse(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many captures; try again in a minute",
+        );
+    }
+    let Ok(submission) = serde_json::from_slice::<IntakeSubmission>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid capture");
+    };
+    if submission.target_queue == crate::task_brain::intake::IntakeTargetQueue::Ai {
+        if let Err(msg) = actions::check_plain_text(&submission.text) {
+            return refuse(StatusCode::BAD_REQUEST, msg);
+        }
+        if let Some(title) = submission.title.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Err(msg) = actions::check_plain_text(title) {
+                return refuse(StatusCode::BAD_REQUEST, msg);
+            }
+        }
+    }
+    match remote.host.task_brain_intake(submission) {
+        Ok(receipt) => {
+            remote.store.log("intake", "received intake capture");
+            Json(receipt).into_response()
+        }
+        Err(_) => refuse(StatusCode::BAD_REQUEST, "capture rejected"),
+    }
+}
+
 // ── the WebSocket ──────────────────────────────────────────────────────────────
 
 async fn ws(
@@ -912,6 +980,17 @@ enum RecheckRequestAction {
     RevokeDevice {
         #[serde(rename = "targetDeviceId")]
         target_device_id: String,
+    },
+    ApproveTaskAction {
+        #[serde(rename = "taskId")]
+        task_id: String,
+        decision: String,
+    },
+    PortTask {
+        #[serde(rename = "taskId")]
+        task_id: String,
+        #[serde(default)]
+        resume: bool,
     },
 }
 
@@ -1586,6 +1665,165 @@ fn handle_ws_message(
             attach_id(json!({ "type": "ok" }), req_id)
         }
 
+        // ── Task Brain: only the L0-stripped projection is ever read or acted on ──
+        Some("taskBrainSnapshot") => match remote.host.task_brain_snapshot() {
+            Ok(snapshot) => attach_id(
+                json!({ "type": "taskBrainSnapshot", "snapshot": snapshot.for_remote() }),
+                req_id,
+            ),
+            Err(e) => err_reply(req_id, e),
+        },
+
+        Some("taskBrainIntake") => {
+            let Ok(submission) =
+                serde_json::from_value::<IntakeSubmission>(message["submission"].clone())
+            else {
+                return err_reply(req_id, "missing or invalid submission");
+            };
+            if submission.target_queue == crate::task_brain::intake::IntakeTargetQueue::Ai {
+                if let Err(msg) = actions::check_plain_text(&submission.text) {
+                    return err_reply(req_id, msg);
+                }
+                if let Some(title) = submission.title.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if let Err(msg) = actions::check_plain_text(title) {
+                        return err_reply(req_id, msg);
+                    }
+                }
+            }
+            match remote.host.task_brain_intake(submission) {
+                Ok(receipt) => {
+                    // Log action only — NEVER capture text!
+                    remote.store.log(device_name, "submitted intake capture");
+                    attach_id(
+                        json!({ "type": "taskBrainIntakeReceipt", "receipt": receipt }),
+                        req_id,
+                    )
+                }
+                Err(_) => err_reply(req_id, "capture rejected"),
+            }
+        }
+
+        Some("taskBrainApprove") => {
+            let (task_id, item) = match requested_task(remote, message) {
+                Ok(found) => found,
+                Err(e) => return err_reply(req_id, e),
+            };
+            let Ok(decision) =
+                serde_json::from_value::<ApprovalDecision>(message["decision"].clone())
+            else {
+                return err_reply(req_id, "missing or invalid decision");
+            };
+            let decision_kind = decision.kind();
+            if actions::needs_recheck_for_task_item(
+                item.approval_kind,
+                item.domain,
+                &item.context_bundle.gates,
+                decision_kind,
+            ) {
+                let digest = actions::digest::approve_task_action(task_id, decision_kind);
+                let proof: Option<RecheckProof> = message
+                    .get("recheck")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                    return err_reply(req_id, e);
+                }
+            }
+            match remote
+                .host
+                .task_brain_approve(task_id, decision, device_name)
+            {
+                Ok(receipt) => {
+                    // Log the decision only — NEVER note text!
+                    remote.store.log(
+                        device_name,
+                        &format!("task approval {decision_kind} on {task_id}"),
+                    );
+                    attach_id(
+                        json!({ "type": "taskBrainApproved", "receipt": receipt }),
+                        req_id,
+                    )
+                }
+                Err(e) => err_reply(req_id, e),
+            }
+        }
+
+        Some("taskBrainPort") => {
+            let (task_id, _) = match requested_task(remote, message) {
+                Ok(found) => found,
+                Err(e) => return err_reply(req_id, e),
+            };
+            let digest = actions::digest::port_task(task_id, false);
+            let proof: Option<RecheckProof> = message
+                .get("recheck")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                return err_reply(req_id, e);
+            }
+            match remote.host.task_brain_port(task_id) {
+                Ok(result) => {
+                    remote
+                        .store
+                        .log(device_name, &format!("sent task {task_id} to AI"));
+                    attach_id(
+                        json!({ "type": "taskBrainLaunched", "result": result }),
+                        req_id,
+                    )
+                }
+                Err(e) => err_reply(req_id, e),
+            }
+        }
+
+        Some("taskBrainSplit") => {
+            let (task_id, _) = match requested_task(remote, message) {
+                Ok(found) => found,
+                Err(e) => return err_reply(req_id, e),
+            };
+            let Ok(subtasks) = serde_json::from_value::<Vec<String>>(message["subtasks"].clone())
+            else {
+                return err_reply(req_id, "missing or invalid subtasks");
+            };
+            match remote.host.task_brain_split(task_id, subtasks) {
+                Ok(child_ids) => {
+                    // Log the count only — NEVER subtask text!
+                    remote.store.log(
+                        device_name,
+                        &format!("split task {task_id} into {} subtasks", child_ids.len()),
+                    );
+                    attach_id(
+                        json!({ "type": "taskBrainSplitResult", "childIds": child_ids }),
+                        req_id,
+                    )
+                }
+                Err(e) => err_reply(req_id, e),
+            }
+        }
+
+        Some("taskBrainResume") => {
+            let (task_id, _) = match requested_task(remote, message) {
+                Ok(found) => found,
+                Err(e) => return err_reply(req_id, e),
+            };
+            let digest = actions::digest::port_task(task_id, true);
+            let proof: Option<RecheckProof> = message
+                .get("recheck")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                return err_reply(req_id, e);
+            }
+            match remote.host.task_brain_resume(task_id) {
+                Ok(result) => {
+                    remote
+                        .store
+                        .log(device_name, &format!("resumed AI on task {task_id}"));
+                    attach_id(
+                        json!({ "type": "taskBrainLaunched", "result": result }),
+                        req_id,
+                    )
+                }
+                Err(e) => err_reply(req_id, e),
+            }
+        }
+
         _ => err_reply(req_id, "not offered"),
     }
 }
@@ -1690,7 +1928,37 @@ fn compute_recheck_digest(
             }
             Ok(actions::digest::revoke_device(target_device_id))
         }
+        RecheckRequestAction::ApproveTaskAction { task_id, decision } => {
+            if !TASK_DECISIONS.contains(&decision.as_str()) {
+                return Err("unknown task decision".into());
+            }
+            remote_task(remote, task_id)?;
+            Ok(actions::digest::approve_task_action(task_id, decision))
+        }
+        RecheckRequestAction::PortTask { task_id, resume } => {
+            remote_task(remote, task_id)?;
+            Ok(actions::digest::port_task(task_id, *resume))
+        }
     }
+}
+
+/// A task the phone may see and act on: one in the L0-stripped remote projection. L0 tasks
+/// answer exactly as missing ones do.
+fn remote_task(remote: &Remote, task_id: &str) -> Result<TaskItem, String> {
+    remote
+        .host
+        .task_brain_snapshot()?
+        .for_remote()
+        .items
+        .into_iter()
+        .find(|i| i.id == task_id)
+        .ok_or_else(|| "task not found".to_owned())
+}
+
+/// The `taskId` a phone message names, with its task from the remote projection.
+fn requested_task<'m>(remote: &Remote, message: &'m Value) -> Result<(&'m str, TaskItem), String> {
+    let task_id = message["taskId"].as_str().ok_or("missing taskId")?;
+    Ok((task_id, remote_task(remote, task_id)?))
 }
 
 /// Read up to `max_entries` from the transcript store, trimming individual huge blocks so the
@@ -1734,3 +2002,7 @@ pub fn fallback_assets() -> Arc<dyn StaticAssets> {
 #[cfg(test)]
 #[path = "server_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "task_brain_tests.rs"]
+mod task_brain_tests;

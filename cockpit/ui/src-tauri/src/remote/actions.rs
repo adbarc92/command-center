@@ -17,6 +17,7 @@ use super::auth::sha256_bytes;
 use crate::agent_host::channels::mode_rank;
 use crate::agent_host::protocol::PermissionMode;
 use crate::agent_host::requests::{PendingRequest, RequestKind};
+use crate::task_brain::types::ApprovalKind;
 
 /// Fixed denial text sent on keyed sessions (never carries operator text).
 pub const FIXED_DENY_TEXT: &str = "Denied from a phone";
@@ -130,6 +131,53 @@ pub mod digest {
             "targetDeviceId": target_device_id,
         }))
     }
+
+    /// A Task Brain decision (`approve`, `defer`, `reject` or `edit`) on one task. The note is
+    /// not bound: it never authorizes anything beyond the decision itself.
+    pub fn approve_task_action(task_id: &str, decision: &str) -> [u8; 32] {
+        canonical(json!({
+            "kind": "approveTaskAction",
+            "taskId": task_id,
+            "decision": decision,
+        }))
+    }
+
+    /// Launching or resuming an AI conversation for one Task Brain item.
+    pub fn port_task(task_id: &str, resume: bool) -> [u8; 32] {
+        canonical(json!({
+            "kind": "portTask",
+            "taskId": task_id,
+            "resume": resume,
+        }))
+    }
+}
+
+/// Whether a phone's Task Brain decision needs a fresh passkey re-check: approving an email
+/// draft, a social post, a tier-2 deploy, or any outreach/gated item does.
+pub fn needs_recheck_for_task_approval(
+    approval_kind: Option<ApprovalKind>,
+    decision: &str,
+) -> bool {
+    decision == "approve"
+        && matches!(
+            approval_kind,
+            Some(ApprovalKind::EmailDraft | ApprovalKind::SocialPost | ApprovalKind::Tier2Deploy)
+        )
+}
+
+/// Fail-closed check combining approval kind, domain, and explicit gate tags.
+pub fn needs_recheck_for_task_item(
+    approval_kind: Option<ApprovalKind>,
+    domain: crate::task_brain::types::Domain,
+    gates: &[String],
+    decision: &str,
+) -> bool {
+    if decision != "approve" {
+        return false;
+    }
+    needs_recheck_for_task_approval(approval_kind, decision)
+        || domain == crate::task_brain::types::Domain::Outreach
+        || !gates.is_empty()
 }
 
 /// Whether an action requires a re-check (carrying its exact action digest) or only a signed-in
@@ -840,6 +888,32 @@ mod tests {
             true,
         )
         .is_err());
+    }
+
+    #[test]
+    fn task_approvals_recheck_only_when_approving_outbound_or_deploy_cards() {
+        for kind in [
+            ApprovalKind::EmailDraft,
+            ApprovalKind::SocialPost,
+            ApprovalKind::Tier2Deploy,
+        ] {
+            assert!(needs_recheck_for_task_approval(Some(kind), "approve"));
+            for other in ["defer", "reject", "edit"] {
+                assert!(!needs_recheck_for_task_approval(Some(kind), other));
+            }
+        }
+        for kind in [
+            ApprovalKind::AdminPacket,
+            ApprovalKind::LedgerChoice,
+            ApprovalKind::Checkoff,
+        ] {
+            assert!(!needs_recheck_for_task_approval(Some(kind), "approve"));
+        }
+        assert!(!needs_recheck_for_task_approval(None, "approve"));
+        assert_ne!(
+            digest::approve_task_action("desk:a", "approve"),
+            digest::approve_task_action("desk:a", "reject")
+        );
     }
 
     #[test]

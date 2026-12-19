@@ -16,6 +16,14 @@ import type {
   SignedInInfo,
   TranscriptEntry,
 } from './types';
+import type {
+  AiLaunchResult,
+  ApprovalDecision,
+  ApprovalReceipt,
+  IntakeReceipt,
+  IntakeSubmission,
+  TaskBrainSnapshot,
+} from './tasks/types';
 import { createPasskey, getPasskey } from './webauthn';
 
 export interface RecheckProof {
@@ -319,6 +327,57 @@ export class RemoteClient {
 
   async pushUnsubscribe(): Promise<void> {
     await this.#rpc({ type: 'pushUnsubscribe' });
+  }
+
+  // ── Task Brain (mobile executive cockpit) ────────────────────────────────────
+  // The desk sends only its L0-stripped remote projection. Approvals stage execution only;
+  // external sends and deploys never happen from these calls.
+
+  async taskBrainSnapshot(): Promise<TaskBrainSnapshot> {
+    const res = await this.#rpc<{ snapshot: TaskBrainSnapshot }>({ type: 'taskBrainSnapshot' });
+    return res.snapshot;
+  }
+
+  async taskBrainApprove(
+    taskId: string,
+    decision: ApprovalDecision,
+    recheck?: RecheckProof,
+  ): Promise<ApprovalReceipt> {
+    const res = await this.#rpc<{ receipt: ApprovalReceipt }>({
+      type: 'taskBrainApprove',
+      taskId,
+      decision,
+      recheck,
+    });
+    return res.receipt;
+  }
+
+  async taskBrainIntake(submission: IntakeSubmission): Promise<IntakeReceipt> {
+    const res = await this.#rpc<{ receipt: IntakeReceipt }>({ type: 'taskBrainIntake', submission });
+    return res.receipt;
+  }
+
+  async taskBrainPort(taskId: string, recheck?: RecheckProof): Promise<AiLaunchResult> {
+    const res = await this.#rpc<{ result: AiLaunchResult }>({
+      type: 'taskBrainPort',
+      taskId,
+      recheck,
+    });
+    return res.result;
+  }
+
+  async taskBrainSplit(taskId: string, subtasks: string[]): Promise<string[]> {
+    const res = await this.#rpc<{ childIds: string[] }>({ type: 'taskBrainSplit', taskId, subtasks });
+    return res.childIds;
+  }
+
+  async taskBrainResume(taskId: string, recheck?: RecheckProof): Promise<AiLaunchResult> {
+    const res = await this.#rpc<{ result: AiLaunchResult }>({
+      type: 'taskBrainResume',
+      taskId,
+      recheck,
+    });
+    return res.result;
   }
 
   async turnOff(): Promise<void> {
