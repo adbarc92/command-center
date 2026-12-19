@@ -1,7 +1,7 @@
 ---
 stage: Build
 readiness: "session organizer only; first build and the Workbench design merged to main (#100), reviewed by automated passes; CI passed; a trial by the owner on Windows is next; not released"
-updated: "2026-12-15"
+updated: "2026-12-19"
 name: "Command Center"
 base_branch: "main"
 test_cmd: "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml"
@@ -21,12 +21,12 @@ repository reads the front-matter since the Projects board was removed on 2026-1
 
 <!-- repo-state:summary — rewritten by `repo-state wrap`; delete this line to keep a hand-written summary -->
 
-- **Updated:** 2026-12-15
-- **Branch:** `main` (`00965e3`)
-- **Focus:** `O24` is done — the Daily Brief morning orientation viewer (Work-Day Start Summary) with a Rust aggregator, unit tests and E2E `15-daily-brief.spec.ts` (`#200`). CI's claudekit references now point to `llm-suite` (`#202`); the work graph marks `O24` done and backfills explicit `exec_class` metadata (`#203`). Also merged since the last sync: `#199` (spinoff priority & sorting), `#201` (sleeker UI pass). Work graph: 58/85 done, 0 doing, 27 todo; no agent-ready tasks.
+- **Updated:** 2026-12-19
+- **Branch:** `main` (`156a4a5`)
+- **Focus:** Merged `#205` (`156a4a5`), implementing Finding F1 from the Neon whole-pipeline performance and memory audit in `cockpit/ui/src-tauri/src/antigravity.rs` (per-file metadata cache, per-conversation `meta_entry_hash` cache key eliminating O(N) stampedes, and bounded head/tail typed transcript summaries for files > 192 KiB). Prior milestones on `main`: `O24` Daily Brief (`#200`), sleeker UI pass (`#201`), `llm-suite` CI rename (`#202`), work-graph reconciliation (`#203`), and 2026-12-15 status sync (`#204`). Work graph: 58/85 done, 0 doing, 27 todo; no agent-ready tasks.
 - **Active handoff:** none.
-- **Open PRs:** not re-checked this session (this sync: `docs/status-sync`).
-- **Worktrees / cleanup:** not re-checked; as of 2026-12-12, `vantage-wt/daily` sat at `b7c54cc` awaiting rebuild, and locked `vantage-wt/o9b` plus 4 legacy `.claude/worktrees/` folders awaited housekeeping.
+- **Open PRs:** none (this sync: `docs/status-sync-2026-12-19`).
+- **Worktrees / cleanup:** pruned 8 merged local branches plus `vantage-wt/pr205`; untouched active checkouts are the primary checkout (`feat/spinoff-priority-and-sorting`, uncommitted WIP), `vantage-wt/c7b` (`feat/c7b-plan-usage-panel`, uncommitted WIP), and `vantage-wt/daily` (`b7c54cc`, awaiting owner quit before rebuild).
 - **Next steps:**
   - Rebuild `vantage-wt/daily` once the owner quits it (`pwsh scripts/vantage-daily.ps1 build -Source .`) so they can try the Daily Brief, Antigravity parity and native Spinoff.
   - `O24` owner smoke: orient in < 2 minutes and launch a decision-consolidated spinoff.
@@ -35,6 +35,11 @@ repository reads the front-matter since the Projects board was removed on 2026-1
 - **Open questions:** see `node tools/owner-inbox.mjs inbox`.
 
 ## Session log
+
+### 2026-12-19 — Antigravity perf audit F1 (#205) and branch housekeeping
+- **Branch:** `docs/status-sync-2026-12-19`
+- **On `main`:** #204 (`5cf4d2f`, 2026-12-15 status sync), #205 (`156a4a5`, Antigravity metadata cache + per-conversation hash key + bounded head/tail transcript summary; fixed `rustfmt` and `clippy::type_complexity` before squash-merge).
+- Fast-forwarded local `main` to `156a4a5`, removed `vantage-wt/pr205`, deleted merged `perf/neon-scan-and-clock-audit` (local + remote) and 8 older merged local branches; dropped the 2026-12-11 session-log entry (archived in [`Status-2026-12-15.md`](Status-2026-12-15.md)).
 
 ### 2026-12-15 — Status sync: O24 Daily Brief (#200), llm-suite CI rename (#202), work-graph reconciliation (#203)
 - **Branch:** `docs/status-sync`
@@ -45,8 +50,3 @@ repository reads the front-matter since the Projects board was removed on 2026-1
 - **Branch:** `docs/coordinator-sync-2026-12-12`
 - **Merged:** #194 (Antigravity wrapper parity, 5-tab Settings trim), #195 (Decision 0010 amended, Decision 0015, overnight/summary spec), #196 (`O17b` + `O21` native Spinoff Registry: `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`; 35/35 E2E green).
 - Reconciled the work graph, `ROADMAP.md` and `STATUS.md`: `O17-q`, `O17b`, `O21` done; added `O24`, `G-R5`, `R5` (57/85 done).
-
-### 2026-12-11 — Remaining agent-ready work graph closed (#185–#192) and coordinator sync
-- **Branch:** `docs/coordinator-sync-2026-12-11`
-- **Merged:** #185 (`O15a` worker lanes & quota pacing), #186 (`O2f` README screenshot), #187 (`C7b` plan-usage panel), #188 (`O8b` benchmark runner), #189 (owner-inbox cleanup, 77 → 21), #190 (`LEDGER-q`), #191 (`O5b`), #192 (`O15a` E2E).
-- Reconciled `work-graph.json`, `ROADMAP.md` and `STATUS.md` (54/82 done, no agent-ready tasks); closed handoff [`0b42397d`](handoffs/0b42397d-fb2c-47dc-ae3a-fadbd47e5eea.md).
