@@ -7,12 +7,17 @@
 //! Strictly read-only, zero SQLite/protobuf dependencies, and fail-soft on missing or evolved
 //! fields.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use serde::de::{Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::agents::SessionAgent;
@@ -32,8 +37,13 @@ const TITLE_MAX_CHARS: usize = 120;
 const PREVIEW_MAX_CHARS: usize = 2000;
 const META_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const TRANSCRIPT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Transcripts above this size are summarised from a bounded head + tail window.
+const SUMMARY_FULL_READ_MAX: u64 = 192 * 1024;
+const SUMMARY_HEAD_BYTES: u64 = 64 * 1024;
+const SUMMARY_TAIL_BYTES: u64 = 128 * 1024;
+const SUMMARY_TAIL_WIDE_BYTES: u64 = 1024 * 1024;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Hash)]
 struct MetaEntry {
     title: Option<String>,
     preview: Option<String>,
@@ -42,11 +52,34 @@ struct MetaEntry {
     is_internal: bool,
 }
 
+/// Hash of one conversation's own metadata, so unrelated metadata edits don't invalidate it.
+fn meta_entry_hash(meta: Option<&MetaEntry>) -> u64 {
+    let mut h = DefaultHasher::new();
+    meta.hash(&mut h);
+    h.finish()
+}
+
 struct CachedSummary {
     mtime_ms: i64,
     size: u64,
-    meta_mtime_ms: i64,
+    meta_hash: u64,
+    /// Metadata-file mtime at which this conversation's `MetaEntry` last changed (for
+    /// `modified_since_ms` detection).
+    meta_changed_ms: i64,
     summary: SessionSummary,
+}
+
+/// Parsed contents of one metadata file.
+enum MetaFile {
+    Conversations(HashMap<String, MetaEntry>),
+    /// `(id, project_dir)` pairs in file order.
+    Last(Vec<(String, String)>),
+}
+
+struct CachedMetaFile {
+    mtime_ms: i64,
+    size: u64,
+    parsed: Arc<MetaFile>,
 }
 
 /// Reads Antigravity CLI (and optionally desktop app) conversation logs from disk.
@@ -54,6 +87,7 @@ pub struct AntigravitySource {
     /// Named stores (`"antigravity-cli"`, `"antigravity"`), in preference order.
     stores: Vec<(String, PathBuf)>,
     cache: Mutex<HashMap<PathBuf, CachedSummary>>,
+    meta_cache: Mutex<HashMap<PathBuf, CachedMetaFile>>,
 }
 
 impl AntigravitySource {
@@ -61,6 +95,7 @@ impl AntigravitySource {
         Self {
             stores,
             cache: Mutex::new(HashMap::new()),
+            meta_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -99,35 +134,88 @@ impl AntigravitySource {
     }
 
     /// Loads `conversation_metadata.json` and `last_conversations.json` from the CLI store.
+    /// Unchanged files (same `(mtime_ms, size)`) are served from `meta_cache` without re-reading.
     fn load_metadata(&self) -> (HashMap<String, MetaEntry>, i64) {
         let mut map: HashMap<String, MetaEntry> = HashMap::new();
         let mut newest_meta_ms: i64 = 0;
 
         for (_, root) in &self.stores {
-            let meta_path = root.join("cache").join("conversation_metadata.json");
-            if let Ok(meta) = std::fs::metadata(&meta_path) {
-                newest_meta_ms = newest_meta_ms.max(mtime_ms(&meta));
-                if meta.is_file() && meta.len() <= META_MAX_BYTES {
-                    if let Ok(bytes) = std::fs::read(&meta_path) {
-                        if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
-                            parse_conversation_metadata(&json, &mut map);
+            let cache_dir = root.join("cache");
+            let files: [(PathBuf, fn(&Value) -> MetaFile); 2] = [
+                (cache_dir.join("conversation_metadata.json"), |json| {
+                    let mut m = HashMap::new();
+                    parse_conversation_metadata(json, &mut m);
+                    MetaFile::Conversations(m)
+                }),
+                (cache_dir.join("last_conversations.json"), |json| {
+                    MetaFile::Last(parse_last_conversations(json))
+                }),
+            ];
+            for (path, parse) in files {
+                let (file_ms, parsed) = self.load_meta_file(&path, parse);
+                newest_meta_ms = newest_meta_ms.max(file_ms);
+                match parsed.as_deref() {
+                    Some(MetaFile::Conversations(entries)) => {
+                        for (id, e) in entries {
+                            map.entry(id.clone()).or_insert_with(|| e.clone());
                         }
                     }
-                }
-            }
-            let last_path = root.join("cache").join("last_conversations.json");
-            if let Ok(meta) = std::fs::metadata(&last_path) {
-                newest_meta_ms = newest_meta_ms.max(mtime_ms(&meta));
-                if meta.is_file() && meta.len() <= META_MAX_BYTES {
-                    if let Ok(bytes) = std::fs::read(&last_path) {
-                        if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
-                            parse_last_conversations(&json, &mut map);
+                    Some(MetaFile::Last(pairs)) => {
+                        for (id, dir) in pairs {
+                            let entry = map.entry(id.clone()).or_default();
+                            if entry.project_dir.is_none() {
+                                entry.project_dir = Some(dir.clone());
+                            }
                         }
                     }
+                    None => {}
                 }
             }
         }
         (map, newest_meta_ms)
+    }
+
+    /// Returns the file's mtime (0 when absent) and its parsed contents, re-parsing only when
+    /// `(mtime_ms, size)` changed.
+    fn load_meta_file(
+        &self,
+        path: &Path,
+        parse: fn(&Value) -> MetaFile,
+    ) -> (i64, Option<Arc<MetaFile>>) {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return (0, None);
+        };
+        let file_ms = mtime_ms(&meta);
+        let size = meta.len();
+        if !meta.is_file() || size > META_MAX_BYTES {
+            return (file_ms, None);
+        }
+        let mut cache = self.meta_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(path) {
+            if hit.mtime_ms == file_ms && hit.size == size {
+                return (file_ms, Some(Arc::clone(&hit.parsed)));
+            }
+        }
+        let parsed = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .map(|json| Arc::new(parse(&json)));
+        match &parsed {
+            Some(p) => {
+                cache.insert(
+                    path.to_path_buf(),
+                    CachedMetaFile {
+                        mtime_ms: file_ms,
+                        size,
+                        parsed: Arc::clone(p),
+                    },
+                );
+            }
+            None => {
+                cache.remove(path);
+            }
+        }
+        (file_ms, parsed)
     }
 }
 
@@ -189,10 +277,12 @@ fn parse_conversation_metadata(json: &Value, out: &mut HashMap<String, MetaEntry
     }
 }
 
-fn parse_last_conversations(json: &Value, out: &mut HashMap<String, MetaEntry>) {
+/// Returns `(id, project_dir)` pairs from `last_conversations.json`, in file order.
+fn parse_last_conversations(json: &Value) -> Vec<(String, String)> {
     let Some(obj) = json.as_object() else {
-        return;
+        return Vec::new();
     };
+    let mut out = Vec::new();
     for (cwd, id_val) in obj {
         let Some(id) = id_val.as_str().filter(|id| is_session_id(id)) else {
             continue;
@@ -201,11 +291,9 @@ fn parse_last_conversations(json: &Value, out: &mut HashMap<String, MetaEntry>) 
         if dir.is_empty() {
             continue;
         }
-        let entry = out.entry(id.to_owned()).or_default();
-        if entry.project_dir.is_none() {
-            entry.project_dir = Some(dir);
-        }
+        out.push((id.to_owned(), dir));
     }
+    out
 }
 
 /// Decodes a `file:///` URI (including `%3A` for Windows drive colons and `%20` for spaces) into
@@ -292,6 +380,205 @@ fn parse_tool_args(raw: Option<&Value>) -> Value {
     Value::Object(map)
 }
 
+/// A JSON value reduced to what the summariser needs; any other shape (objects, bools, floats,
+/// null) is skipped without building a DOM, so evolved fields never fail the whole line.
+#[derive(Default)]
+enum Loose {
+    #[default]
+    Other,
+    Str(String),
+    U64(u64),
+    /// An array; `true` when non-empty.
+    Seq(bool),
+}
+
+impl Loose {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Loose::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Loose::U64(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Loose {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Loose;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E: DeError>(self, _: bool) -> Result<Loose, E> {
+                Ok(Loose::Other)
+            }
+            fn visit_i64<E: DeError>(self, v: i64) -> Result<Loose, E> {
+                Ok(u64::try_from(v).map_or(Loose::Other, Loose::U64))
+            }
+            fn visit_u64<E: DeError>(self, v: u64) -> Result<Loose, E> {
+                Ok(Loose::U64(v))
+            }
+            fn visit_f64<E: DeError>(self, _: f64) -> Result<Loose, E> {
+                Ok(Loose::Other)
+            }
+            fn visit_str<E: DeError>(self, v: &str) -> Result<Loose, E> {
+                Ok(Loose::Str(v.to_owned()))
+            }
+            fn visit_string<E: DeError>(self, v: String) -> Result<Loose, E> {
+                Ok(Loose::Str(v))
+            }
+            fn visit_unit<E: DeError>(self) -> Result<Loose, E> {
+                Ok(Loose::Other)
+            }
+            fn visit_none<E: DeError>(self) -> Result<Loose, E> {
+                Ok(Loose::Other)
+            }
+            fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Loose, D2::Error> {
+                Loose::deserialize(d)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Loose, A::Error> {
+                let non_empty = seq.next_element::<IgnoredAny>()?.is_some();
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Loose::Seq(non_empty))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Loose, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Loose::Other)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// The subset of a transcript step the summariser reads; `thinking`, tool args, etc. are skipped.
+#[derive(Deserialize)]
+struct SummaryStep {
+    #[serde(default, rename = "type")]
+    step_type: Loose,
+    #[serde(default)]
+    status: Loose,
+    #[serde(default)]
+    created_at: Loose,
+    #[serde(default)]
+    content: Loose,
+    #[serde(default)]
+    model: Loose,
+    #[serde(default)]
+    input_tokens: Loose,
+    #[serde(default)]
+    cache_read_tokens: Loose,
+    #[serde(default)]
+    tool_calls: Loose,
+}
+
+#[derive(Clone)]
+struct SummaryState {
+    started_at_ms: Option<i64>,
+    last_activity_ms: i64,
+    first_prompt: Option<String>,
+    last_prompt: Option<String>,
+    model: Option<String>,
+    context_tokens: Option<u64>,
+    last_entry: Option<LastEntryKind>,
+    last_stop_reason: Option<String>,
+    /// Steps parsed / `USER_INPUT` steps seen (used to decide whether to widen the tail).
+    steps: usize,
+    user_steps: usize,
+}
+
+impl SummaryState {
+    fn apply_line(&mut self, line: &[u8]) {
+        // serde_json skips surrounding JSON whitespace (incl. `\r`); blank lines fail to parse.
+        let Ok(v) = serde_json::from_slice::<SummaryStep>(line) else {
+            return;
+        };
+        self.steps += 1;
+        if let Some(t) = v.created_at.as_str().and_then(parse_iso8601_ms) {
+            if self.started_at_ms.is_none() {
+                self.started_at_ms = Some(t);
+            }
+            self.last_activity_ms = self.last_activity_ms.max(t);
+        }
+
+        let status = v.status.as_str().unwrap_or_default();
+        match v.step_type.as_str().unwrap_or_default() {
+            "USER_INPUT" => {
+                self.user_steps += 1;
+                if let Some(content) = v.content.as_str() {
+                    let clean = clean_user_prompt(content);
+                    if !clean.is_empty() {
+                        if self.first_prompt.is_none() {
+                            self.first_prompt = Some(truncate_chars(&clean, TITLE_MAX_CHARS));
+                        }
+                        self.last_prompt = Some(truncate_chars(&clean, TITLE_MAX_CHARS));
+                    }
+                }
+                self.last_entry = Some(LastEntryKind::User);
+                self.last_stop_reason = None;
+            }
+            "PLANNER_RESPONSE" => {
+                if let Some(m) = v.model.as_str().filter(|s| !s.is_empty()) {
+                    self.model = Some(truncate_chars(m, LABEL_MAX_CHARS));
+                }
+                let input = v.input_tokens.as_u64();
+                let cache_read = v.cache_read_tokens.as_u64();
+                if input.is_some() || cache_read.is_some() {
+                    self.context_tokens = Some(input.unwrap_or(0) + cache_read.unwrap_or(0));
+                }
+                if matches!(v.tool_calls, Loose::Seq(true)) {
+                    self.last_entry = Some(LastEntryKind::ToolUse);
+                    self.last_stop_reason = Some("tool_use".into());
+                } else {
+                    self.last_entry = Some(LastEntryKind::AssistantText);
+                    self.last_stop_reason = Some(if status == "ERROR" {
+                        "error".into()
+                    } else {
+                        "end_turn".into()
+                    });
+                }
+            }
+            "GENERIC" => {
+                self.last_entry = Some(LastEntryKind::ToolResult);
+                self.last_stop_reason = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads `len` bytes at `offset` (short reads at EOF are fine).
+fn read_range(file: &mut File, offset: u64, len: u64) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::with_capacity(len as usize);
+    file.by_ref().take(len).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Applies the complete lines of the tail window starting at `start` (dropping the leading
+/// partial line unless `start` is already a line boundary).
+fn apply_tail(state: &mut SummaryState, file: &mut File, start: u64, len: u64, aligned: bool) {
+    let Some(buf) = read_range(file, start, len) else {
+        return;
+    };
+    let body = if aligned {
+        &buf[..]
+    } else {
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(nl) => &buf[nl + 1..],
+            None => return,
+        }
+    };
+    for line in body.split(|&b| b == b'\n') {
+        state.apply_line(line);
+    }
+}
+
 fn summarise_transcript(
     path: &Path,
     store_key: &str,
@@ -300,93 +587,52 @@ fn summarise_transcript(
     file_size_bytes: u64,
     meta: Option<&MetaEntry>,
 ) -> Option<SessionSummary> {
-    let file = File::open(path).ok()?;
-    let reader = BufReader::new(file);
+    let mut file = File::open(path).ok()?;
+    let mut st = SummaryState {
+        started_at_ms: None,
+        last_activity_ms: meta.and_then(|m| m.updated_ms).unwrap_or(file_mtime_ms),
+        first_prompt: None,
+        last_prompt: None,
+        model: None,
+        context_tokens: None,
+        last_entry: None,
+        last_stop_reason: None,
+        steps: 0,
+        user_steps: 0,
+    };
 
-    let mut started_at_ms: Option<i64> = None;
-    let mut last_activity_ms: i64 = meta.and_then(|m| m.updated_ms).unwrap_or(file_mtime_ms);
-    let mut first_prompt: Option<String> = None;
-    let mut last_prompt: Option<String> = None;
-    let mut model: Option<String> = None;
-    let mut context_tokens: Option<u64> = None;
-    let mut last_entry: Option<LastEntryKind> = None;
-    let mut last_stop_reason: Option<String> = None;
-
-    for line in reader.lines().take(20_000).flatten() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    if file_size_bytes <= SUMMARY_FULL_READ_MAX {
+        for line in BufReader::new(file).split(b'\n').take(20_000).flatten() {
+            st.apply_line(&line);
         }
-        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let ts = v
-            .get("created_at")
-            .and_then(Value::as_str)
-            .and_then(parse_iso8601_ms);
-        if let Some(t) = ts {
-            if started_at_ms.is_none() {
-                started_at_ms = Some(t);
-            }
-            last_activity_ms = last_activity_ms.max(t);
+    } else {
+        // Head: complete lines only (start time, first prompt).
+        let head = read_range(&mut file, 0, SUMMARY_HEAD_BYTES)?;
+        let head_end = head.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+        for line in head[..head_end].split(|&b| b == b'\n') {
+            st.apply_line(line);
         }
-
-        let step_type = v.get("type").and_then(Value::as_str).unwrap_or_default();
-        let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
-        match step_type {
-            "USER_INPUT" => {
-                if let Some(content) = v.get("content").and_then(Value::as_str) {
-                    let clean = clean_user_prompt(content);
-                    if !clean.is_empty() {
-                        if first_prompt.is_none() {
-                            first_prompt = Some(truncate_chars(&clean, TITLE_MAX_CHARS));
-                        }
-                        last_prompt = Some(truncate_chars(&clean, TITLE_MAX_CHARS));
-                    }
-                }
-                last_entry = Some(LastEntryKind::User);
-                last_stop_reason = None;
+        // Tail: latest state; widen once if it held no complete step or no user prompt.
+        let after_head = st.clone();
+        let head_end = head_end as u64;
+        let tails = [SUMMARY_TAIL_BYTES, SUMMARY_TAIL_WIDE_BYTES];
+        for (i, tail_len) in tails.into_iter().enumerate() {
+            if i > 0 {
+                st = after_head.clone();
             }
-            "PLANNER_RESPONSE" => {
-                if let Some(m) = v
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    model = Some(truncate_chars(m, LABEL_MAX_CHARS));
-                }
-                let input = v.get("input_tokens").and_then(Value::as_u64);
-                let cache_read = v.get("cache_read_tokens").and_then(Value::as_u64);
-                if input.is_some() || cache_read.is_some() {
-                    context_tokens = Some(input.unwrap_or(0) + cache_read.unwrap_or(0));
-                }
-                let has_tools = v
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty());
-                if has_tools {
-                    last_entry = Some(LastEntryKind::ToolUse);
-                    last_stop_reason = Some("tool_use".into());
-                } else {
-                    last_entry = Some(LastEntryKind::AssistantText);
-                    last_stop_reason = Some(if status == "ERROR" {
-                        "error".into()
-                    } else {
-                        "end_turn".into()
-                    });
-                }
+            let start = file_size_bytes.saturating_sub(tail_len).max(head_end);
+            let (steps, users) = (st.steps, st.user_steps);
+            apply_tail(&mut st, &mut file, start, file_size_bytes - start, start == head_end);
+            let tail_ok = st.steps > steps && st.user_steps > users;
+            if tail_ok || start == head_end {
+                break;
             }
-            "GENERIC" => {
-                last_entry = Some(LastEntryKind::ToolResult);
-                last_stop_reason = None;
-            }
-            _ => {}
         }
     }
 
     let title = meta
         .and_then(|m| m.title.clone())
-        .or(first_prompt)
+        .or(st.first_prompt)
         .or_else(|| meta.and_then(|m| m.preview.clone()));
     let project_dir = meta.and_then(|m| m.project_dir.clone()).unwrap_or_default();
 
@@ -396,18 +642,18 @@ fn summarise_transcript(
         store_key: store_key.to_owned(),
         project_dir,
         title,
-        last_prompt,
+        last_prompt: st.last_prompt,
         git_branch: None,
-        model,
+        model: st.model,
         permission_mode: None,
-        started_at_ms,
-        last_activity_ms,
+        started_at_ms: st.started_at_ms,
+        last_activity_ms: st.last_activity_ms,
         file_mtime_ms,
         file_size_bytes,
-        last_entry,
-        last_stop_reason,
+        last_entry: st.last_entry,
+        last_stop_reason: st.last_stop_reason,
         cache: None,
-        context_tokens,
+        context_tokens: st.context_tokens,
         total_cost_usd: None,
     })
 }
@@ -684,24 +930,25 @@ impl SessionSource for AntigravitySource {
                 live_paths.insert(path.clone());
                 seen_ids.insert(id.to_owned());
 
-                if let Some(since) = modified_since_ms {
-                    if f_mtime <= since && meta_mtime_ms <= since {
-                        continue;
-                    }
-                }
-
-                {
+                let meta_hash = meta_entry_hash(meta_entry);
+                let meta_changed_ms = {
                     let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(hit) = cache.get(&path) {
-                        if hit.mtime_ms == f_mtime
-                            && hit.size == f_size
-                            && hit.meta_mtime_ms == meta_mtime_ms
-                        {
-                            out.push(hit.summary.clone());
+                    let same_meta = cache.get(&path).filter(|h| h.meta_hash == meta_hash);
+                    // Unknown or changed entry: attribute the change to the newest metadata write.
+                    let meta_changed_ms = same_meta.map_or(meta_mtime_ms, |h| h.meta_changed_ms);
+                    if let Some(since) = modified_since_ms {
+                        if f_mtime <= since && meta_changed_ms <= since {
                             continue;
                         }
                     }
-                }
+                    if let Some(hit) =
+                        same_meta.filter(|h| h.mtime_ms == f_mtime && h.size == f_size)
+                    {
+                        out.push(hit.summary.clone());
+                        continue;
+                    }
+                    meta_changed_ms
+                };
 
                 if let Some(summary) =
                     summarise_transcript(&path, store_key, id, f_mtime, f_size, meta_entry)
@@ -712,7 +959,8 @@ impl SessionSource for AntigravitySource {
                         CachedSummary {
                             mtime_ms: f_mtime,
                             size: f_size,
-                            meta_mtime_ms,
+                            meta_hash,
+                            meta_changed_ms,
                             summary: summary.clone(),
                         },
                     );
@@ -945,6 +1193,55 @@ mod tests {
         assert_eq!(metrics.models[0].requests, 2);
         assert_eq!(metrics.models[0].input_tokens, 15711);
         assert_eq!(metrics.models[0].cache_read_tokens, 11489);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn metadata_update_only_invalidates_its_own_conversation() {
+        let root = tmp_dir("meta-inval");
+        let (a, b) = (
+            "1546a0bc-a899-4c2a-968f-e6e9b82a1c5e",
+            "2657b1cd-b9aa-4d3b-a79f-f7fac93b2d6f",
+        );
+        for id in [a, b] {
+            let logs = root.join("brain").join(id).join(".system_generated").join("logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let line = serde_json::json!({
+                "type": "USER_INPUT", "created_at": "2026-12-07T02:16:18Z", "content": "hi"
+            });
+            std::fs::write(logs.join("transcript.jsonl"), line.to_string()).unwrap();
+        }
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        let write_meta = |title_a: &str| {
+            let meta = serde_json::json!({ "conversations": {
+                a: { "summary": { "Title": title_a } },
+                b: { "summary": { "Title": "B" } },
+            }});
+            std::fs::write(root.join("cache").join("conversation_metadata.json"), meta.to_string())
+                .unwrap();
+        };
+        write_meta("A");
+
+        let source = AntigravitySource::new(vec![(STORE_CLI.into(), root.clone())]);
+        assert_eq!(source.scan(None).len(), 2);
+
+        // Mark B's cached entry so a re-summarise would be observable.
+        let b_path = root
+            .join("brain")
+            .join(b)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let mut cache = source.cache.lock().unwrap();
+        cache.get_mut(&b_path).unwrap().summary.title = Some("cached".into());
+        drop(cache);
+
+        write_meta("A renamed"); // size changes, so the metadata file cache is invalidated too
+        let found = source.scan(None);
+        let title = |id: &str| found.iter().find(|s| s.id == id).unwrap().title.clone();
+        assert_eq!(title(a).as_deref(), Some("A renamed"));
+        assert_eq!(title(b).as_deref(), Some("cached"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
