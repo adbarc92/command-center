@@ -258,12 +258,19 @@ impl TaskBrainEngine {
             IntakeTargetQueue::Auto => IntakeTargetQueue::Life,
             chosen => chosen,
         };
-        let kind = clip(&submission.kind, 16);
+        let kind_raw = submission.kind.trim().to_ascii_lowercase();
+        let kind = if kind_raw.is_empty() {
+            "note".to_string()
+        } else if matches!(kind_raw.as_str(), "note" | "voice" | "task" | "life") {
+            kind_raw
+        } else {
+            return Err("intake kind must be note, voice, task, or life".into());
+        };
         let record = IntakeRecord {
             id,
             title,
             text: text.to_string(),
-            kind: if kind.is_empty() { "note".into() } else { kind },
+            kind,
             domain,
             target_queue: queue,
             tier: check.tier,
@@ -793,13 +800,15 @@ fn parse_hub(kind: Kind, stem: &str, text: &str) -> Result<Option<TaskItem>, Str
         gates: t.gates,
         est_min: t.est_min,
         graph_node: t.graph_node,
-        summary: t.summary,
-        notes: t.notes,
-        goal: t.goal,
-        done_when: t.done_when,
-        options: t
-            .options
-            .map(|o| o.into_iter().map(|(k, v)| (k, value_text(v))).collect()),
+        summary: t.summary.map(|s| clip(&s, TEXT_MAX)),
+        notes: t.notes.map(|s| clip(&s, TEXT_MAX)),
+        goal: t.goal.map(|s| clip(&s, TEXT_MAX)),
+        done_when: t.done_when.map(|s| clip(&s, TEXT_MAX)),
+        options: t.options.map(|o| {
+            o.into_iter()
+                .map(|(k, v)| (clip(&k, 64), clip(&value_text(v), TEXT_MAX)))
+                .collect()
+        }),
         default_choice: t.default_choice,
         blast_radius: t.blast_radius,
         ..ContextBundle::default()

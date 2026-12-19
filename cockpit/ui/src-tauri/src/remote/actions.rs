@@ -141,11 +141,19 @@ pub mod digest {
             "decision": decision,
         }))
     }
+
+    /// Launching or resuming an AI conversation for one Task Brain item.
+    pub fn port_task(task_id: &str, resume: bool) -> [u8; 32] {
+        canonical(json!({
+            "kind": "portTask",
+            "taskId": task_id,
+            "resume": resume,
+        }))
+    }
 }
 
 /// Whether a phone's Task Brain decision needs a fresh passkey re-check: approving an email
-/// draft, a social post or a tier-2 deploy does; every other decision needs only a signed-in
-/// phone.
+/// draft, a social post, a tier-2 deploy, or any outreach/gated item does.
 pub fn needs_recheck_for_task_approval(
     approval_kind: Option<ApprovalKind>,
     decision: &str,
@@ -155,6 +163,21 @@ pub fn needs_recheck_for_task_approval(
             approval_kind,
             Some(ApprovalKind::EmailDraft | ApprovalKind::SocialPost | ApprovalKind::Tier2Deploy)
         )
+}
+
+/// Fail-closed check combining approval kind, domain, and explicit gate tags.
+pub fn needs_recheck_for_task_item(
+    approval_kind: Option<ApprovalKind>,
+    domain: crate::task_brain::types::Domain,
+    gates: &[String],
+    decision: &str,
+) -> bool {
+    if decision != "approve" {
+        return false;
+    }
+    needs_recheck_for_task_approval(approval_kind, decision)
+        || domain == crate::task_brain::types::Domain::Outreach
+        || !gates.is_empty()
 }
 
 /// Whether an action requires a re-check (carrying its exact action digest) or only a signed-in

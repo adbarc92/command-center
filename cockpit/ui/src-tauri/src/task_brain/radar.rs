@@ -320,10 +320,15 @@ fn load_revenue(path: &Path, today: Option<i64>) -> Option<RevenueTelemetry> {
     let stamps = file.apps.iter().filter_map(|a| a.updated_at_ms);
     let newest = stamps.chain(file.updated_at_ms).max();
     let stale = match (newest.or_else(|| modified_ms(&meta)), today) {
-        (Some(ms), Some(day)) => day * DAY_MS - ms > REVENUE_STALE_DAYS * DAY_MS,
+        (Some(ms), Some(day)) => {
+            day.saturating_mul(DAY_MS).saturating_sub(ms) > REVENUE_STALE_DAYS * DAY_MS
+        }
         _ => false,
     };
-    let app_total: i64 = file.apps.iter().map(|a| a.mrr_cents).sum();
+    let app_total: i64 = file
+        .apps
+        .iter()
+        .fold(0i64, |acc, a| acc.saturating_add(a.mrr_cents));
     let from_apps = (!file.apps.is_empty()).then_some(app_total);
     Some(RevenueTelemetry {
         configured: true,

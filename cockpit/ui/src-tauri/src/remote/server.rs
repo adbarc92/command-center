@@ -888,12 +888,22 @@ async fn api_intake(
     let Ok(submission) = serde_json::from_slice::<IntakeSubmission>(&body) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid capture");
     };
+    if submission.target_queue == crate::task_brain::intake::IntakeTargetQueue::Ai {
+        if let Err(msg) = actions::check_plain_text(&submission.text) {
+            return refuse(StatusCode::BAD_REQUEST, msg);
+        }
+        if let Some(title) = submission.title.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Err(msg) = actions::check_plain_text(title) {
+                return refuse(StatusCode::BAD_REQUEST, msg);
+            }
+        }
+    }
     match remote.host.task_brain_intake(submission) {
         Ok(receipt) => {
             remote.store.log("intake", "received intake capture");
             Json(receipt).into_response()
         }
-        Err(e) => refuse(StatusCode::BAD_REQUEST, &e),
+        Err(_) => refuse(StatusCode::BAD_REQUEST, "capture rejected"),
     }
 }
 
@@ -975,6 +985,12 @@ enum RecheckRequestAction {
         #[serde(rename = "taskId")]
         task_id: String,
         decision: String,
+    },
+    PortTask {
+        #[serde(rename = "taskId")]
+        task_id: String,
+        #[serde(default)]
+        resume: bool,
     },
 }
 
@@ -1664,6 +1680,16 @@ fn handle_ws_message(
             else {
                 return err_reply(req_id, "missing or invalid submission");
             };
+            if submission.target_queue == crate::task_brain::intake::IntakeTargetQueue::Ai {
+                if let Err(msg) = actions::check_plain_text(&submission.text) {
+                    return err_reply(req_id, msg);
+                }
+                if let Some(title) = submission.title.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if let Err(msg) = actions::check_plain_text(title) {
+                        return err_reply(req_id, msg);
+                    }
+                }
+            }
             match remote.host.task_brain_intake(submission) {
                 Ok(receipt) => {
                     // Log action only — NEVER capture text!
@@ -1673,7 +1699,7 @@ fn handle_ws_message(
                         req_id,
                     )
                 }
-                Err(e) => err_reply(req_id, e),
+                Err(_) => err_reply(req_id, "capture rejected"),
             }
         }
 
@@ -1688,7 +1714,12 @@ fn handle_ws_message(
                 return err_reply(req_id, "missing or invalid decision");
             };
             let decision_kind = decision.kind();
-            if actions::needs_recheck_for_task_approval(item.approval_kind, decision_kind) {
+            if actions::needs_recheck_for_task_item(
+                item.approval_kind,
+                item.domain,
+                &item.context_bundle.gates,
+                decision_kind,
+            ) {
                 let digest = actions::digest::approve_task_action(task_id, decision_kind);
                 let proof: Option<RecheckProof> = message
                     .get("recheck")
@@ -1721,6 +1752,13 @@ fn handle_ws_message(
                 Ok(found) => found,
                 Err(e) => return err_reply(req_id, e),
             };
+            let digest = actions::digest::port_task(task_id, false);
+            let proof: Option<RecheckProof> = message
+                .get("recheck")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                return err_reply(req_id, e);
+            }
             match remote.host.task_brain_port(task_id) {
                 Ok(result) => {
                     remote
@@ -1765,6 +1803,13 @@ fn handle_ws_message(
                 Ok(found) => found,
                 Err(e) => return err_reply(req_id, e),
             };
+            let digest = actions::digest::port_task(task_id, true);
+            let proof: Option<RecheckProof> = message
+                .get("recheck")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                return err_reply(req_id, e);
+            }
             match remote.host.task_brain_resume(task_id) {
                 Ok(result) => {
                     remote
@@ -1889,6 +1934,10 @@ fn compute_recheck_digest(
             }
             remote_task(remote, task_id)?;
             Ok(actions::digest::approve_task_action(task_id, decision))
+        }
+        RecheckRequestAction::PortTask { task_id, resume } => {
+            remote_task(remote, task_id)?;
+            Ok(actions::digest::port_task(task_id, *resume))
         }
     }
 }

@@ -145,7 +145,8 @@ export type RecheckAction =
   | { kind: 'sendText'; channelId: string; text: string }
   | { kind: 'cardText'; channelId: string; requestId: string; action: string; text: string }
   | { kind: 'revokeDevice'; targetDeviceId: string }
-  | { kind: 'approveTaskAction'; taskId: string; decision: string };
+  | { kind: 'approveTaskAction'; taskId: string; decision: string }
+  | { kind: 'portTask'; taskId: string; resume: boolean };
 
 export interface SignedInInfo {
   device: PairedDevice;

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::privacy::PrivacyTier;
-use super::radar::CashRadarSnapshot;
+use super::privacy::{classify_privacy, PrivacyTier};
+use super::radar::{CashRadarSnapshot, PipelineCounts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -169,14 +169,100 @@ impl TaskBrainSnapshot {
         let items = shareable(&self.items);
         let approvals = shareable(&self.approvals);
         let stripped = self.items.len() - items.len();
+        let is_l0 = |text: &str| classify_privacy(text).blocked;
+        let opt_clean = |opt: &Option<String>| opt.clone().filter(|s| !is_l0(s));
+        let threads: Vec<_> = self
+            .radar
+            .threads
+            .iter()
+            .filter(|t| {
+                !is_l0(&format!(
+                    "{}\n{}\n{}\n{}",
+                    t.pillar,
+                    t.target,
+                    t.contact.as_deref().unwrap_or(""),
+                    t.stage
+                ))
+            })
+            .cloned()
+            .collect();
+        let kill_gates: Vec<_> = self
+            .radar
+            .kill_gates
+            .iter()
+            .filter(|g| {
+                !is_l0(&format!(
+                    "{}\n{}",
+                    g.label,
+                    g.pillar.as_deref().unwrap_or("")
+                ))
+            })
+            .cloned()
+            .collect();
+        let counts = if threads.len() == self.radar.threads.len() {
+            self.radar.counts
+        } else {
+            let mut c = PipelineCounts {
+                drafts_ready: self.radar.counts.drafts_ready,
+                ..PipelineCounts::default()
+            };
+            for t in &threads {
+                let s = t.stage.to_ascii_lowercase();
+                if t.opted_out {
+                    c.opted_out += 1;
+                } else if s.contains("sent") {
+                    c.active_sent += 1;
+                    if s.contains("awaiting") {
+                        c.awaiting_reply += 1;
+                    }
+                } else if s.contains("queued") {
+                    c.queued_batch += 1;
+                }
+            }
+            c.follow_ups_due_now = kill_gates
+                .iter()
+                .filter(|g| g.days_remaining.is_some_and(|d| d <= 0))
+                .count();
+            c
+        };
+        let apps: Vec<_> = self
+            .radar
+            .revenue
+            .apps
+            .iter()
+            .filter(|a| !is_l0(&a.name))
+            .cloned()
+            .collect();
+        let revenue = super::radar::RevenueTelemetry {
+            configured: self.radar.revenue.configured,
+            mrr_cents: self.radar.revenue.mrr_cents,
+            stripe_last30d_cents: self.radar.revenue.stripe_last30d_cents,
+            source: opt_clean(&self.radar.revenue.source),
+            stale: self.radar.revenue.stale,
+            apps,
+        };
+        let radar = CashRadarSnapshot {
+            target_summary: opt_clean(&self.radar.target_summary),
+            last_updated: opt_clean(&self.radar.last_updated),
+            threads,
+            counts,
+            kill_gates,
+            revenue,
+        };
+        let warnings: Vec<_> = self
+            .warnings
+            .iter()
+            .filter(|w| !is_l0(w))
+            .cloned()
+            .collect();
         let l0 = self.stats.l0_redacted_count.max(stripped);
         Self {
             generated_at_ms: self.generated_at_ms,
             stats: TaskBrainStats::tally(&items, approvals.len(), l0),
             items,
             approvals,
-            radar: self.radar.clone(),
-            warnings: self.warnings.clone(),
+            radar,
+            warnings,
         }
     }
 }

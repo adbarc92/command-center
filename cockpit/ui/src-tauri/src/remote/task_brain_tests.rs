@@ -101,6 +101,11 @@ impl TaskHost {
             r#"{"schema":"workgraph.remote.v1","id":"pick-opt","title":"Pick group B option","status":"open","pillar":"P2","options":{"A":"Yes","B":"No"},"default_choice":"A"}"#,
         )
         .unwrap();
+        fs::write(
+            hub.join("pipeline-ledger.md"),
+            "## 1. Pillar 1\n| Target | Contact | Stage | Follow-Up |\n|---|---|---|---|\n| Safe Co | team@example.test | sent | 2026-12-24 |\n| Secret Co | sk-proj-0123456789abcdefghij | sent | 2026-12-24 |\n",
+        )
+        .unwrap();
 
         let store = Store::open(remote_dir.clone()).unwrap();
         let tokens = IntakeTokenStore::open(remote_dir).unwrap();
@@ -537,12 +542,30 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
         serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
     assert_eq!(hello["type"], "signedIn");
 
-    // 1. Snapshot strips L0 secret-item.
+    // 1. Snapshot strips L0 secret-item AND L0 radar thread row.
     let snap_reply = ws_rpc(&mut ws, 1, json!({"type": "taskBrainSnapshot"})).await;
     assert_eq!(snap_reply["type"], "taskBrainSnapshot");
     let items = snap_reply["snapshot"]["items"].as_array().unwrap();
     assert!(!items.iter().any(|i| i["id"] == "desk:secret-item"));
     assert!(items.iter().all(|i| i["privacyTier"] != "L0"));
+    let threads = snap_reply["snapshot"]["radar"]["threads"]
+        .as_array()
+        .unwrap();
+    assert!(threads.iter().any(|t| t["target"] == "Safe Co"));
+    assert!(!threads.iter().any(|t| t["target"] == "Secret Co"));
+    assert_eq!(snap_reply["snapshot"]["radar"]["counts"]["activeSent"], 1);
+
+    // 1b. AI-queue intake rejects slash commands and @ mentions.
+    let bad_intake = ws_rpc(
+        &mut ws,
+        11,
+        json!({
+            "type": "taskBrainIntake",
+            "submission": {"text": "/exec rm -rf", "kind": "task", "targetQueue": "ai"}
+        }),
+    )
+    .await;
+    assert_eq!(bad_intake["type"], "error");
 
     // 2. Approving emailDraft WITHOUT recheck proof MUST be rejected.
     let bad_approve = ws_rpc(
@@ -570,7 +593,7 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     assert_eq!(rbegin["type"], "recheckOptions", "{rbegin}");
     let rch = rbegin["challenge"].as_str().unwrap().to_owned();
     let rcr2: RequestChallengeResponse = serde_json::from_value(rbegin["options"].clone()).unwrap();
-    let proof_cred = auth.do_authentication(origin_url, rcr2).unwrap();
+    let proof_cred = auth.do_authentication(origin_url.clone(), rcr2).unwrap();
     let ok_approve = ws_rpc(
         &mut ws,
         4,
@@ -600,19 +623,48 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     .await;
     assert_eq!(choice_ok["type"], "taskBrainApproved", "{choice_ok}");
 
-    // 5. Port / Split / Resume round-trip.
+    // 5. Port without recheck is refused; Port / Resume with portTask proof and Split succeed.
+    let bad_port = ws_rpc(
+        &mut ws,
+        60,
+        json!({"type": "taskBrainPort", "taskId": "remote:pick-opt"}),
+    )
+    .await;
+    assert_eq!(bad_port["type"], "error");
+
+    let pr_begin = ws_rpc(
+        &mut ws,
+        61,
+        json!({"type": "recheckBegin", "action": {"kind": "portTask", "taskId": "remote:pick-opt", "resume": false}}),
+    )
+    .await;
+    let pr_ch = pr_begin["challenge"].as_str().unwrap().to_owned();
+    let pr_rcr: RequestChallengeResponse =
+        serde_json::from_value(pr_begin["options"].clone()).unwrap();
+    let pr_cred = auth.do_authentication(origin_url.clone(), pr_rcr).unwrap();
     let ported = ws_rpc(
         &mut ws,
         6,
-        json!({"type": "taskBrainPort", "taskId": "remote:pick-opt"}),
+        json!({"type": "taskBrainPort", "taskId": "remote:pick-opt", "recheck": {"challenge": pr_ch, "credential": pr_cred}}),
     )
     .await;
     assert_eq!(ported["type"], "taskBrainLaunched", "{ported}");
     assert_eq!(ported["result"]["conversationId"], "conv-99");
+
+    let rr_begin = ws_rpc(
+        &mut ws,
+        71,
+        json!({"type": "recheckBegin", "action": {"kind": "portTask", "taskId": "remote:pick-opt", "resume": true}}),
+    )
+    .await;
+    let rr_ch = rr_begin["challenge"].as_str().unwrap().to_owned();
+    let rr_rcr: RequestChallengeResponse =
+        serde_json::from_value(rr_begin["options"].clone()).unwrap();
+    let rr_cred = auth.do_authentication(origin_url, rr_rcr).unwrap();
     let resumed = ws_rpc(
         &mut ws,
         7,
-        json!({"type": "taskBrainResume", "taskId": "remote:pick-opt"}),
+        json!({"type": "taskBrainResume", "taskId": "remote:pick-opt", "recheck": {"challenge": rr_ch, "credential": rr_cred}}),
     )
     .await;
     assert_eq!(resumed["type"], "taskBrainLaunched", "{resumed}");

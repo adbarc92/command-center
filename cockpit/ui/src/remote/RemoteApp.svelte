@@ -802,7 +802,8 @@
   async function portTask(item: TaskItem) {
     busy = true;
     try {
-      applyLaunch(item, 'port', await client.taskBrainPort(item.id));
+      const recheck = await client.recheck({ kind: 'portTask', taskId: item.id, resume: false });
+      applyLaunch(item, 'port', await client.taskBrainPort(item.id, recheck));
     } finally {
       busy = false;
     }
@@ -811,7 +812,8 @@
   async function resumeTask(item: TaskItem) {
     busy = true;
     try {
-      applyLaunch(item, 'resume', await client.taskBrainResume(item.id));
+      const recheck = await client.recheck({ kind: 'portTask', taskId: item.id, resume: true });
+      applyLaunch(item, 'resume', await client.taskBrainResume(item.id, recheck));
     } finally {
       busy = false;
     }

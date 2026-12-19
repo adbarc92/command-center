@@ -357,8 +357,12 @@ export class RemoteClient {
     return res.receipt;
   }
 
-  async taskBrainPort(taskId: string): Promise<AiLaunchResult> {
-    const res = await this.#rpc<{ result: AiLaunchResult }>({ type: 'taskBrainPort', taskId });
+  async taskBrainPort(taskId: string, recheck?: RecheckProof): Promise<AiLaunchResult> {
+    const res = await this.#rpc<{ result: AiLaunchResult }>({
+      type: 'taskBrainPort',
+      taskId,
+      recheck,
+    });
     return res.result;
   }
 
@@ -367,8 +371,12 @@ export class RemoteClient {
     return res.childIds;
   }
 
-  async taskBrainResume(taskId: string): Promise<AiLaunchResult> {
-    const res = await this.#rpc<{ result: AiLaunchResult }>({ type: 'taskBrainResume', taskId });
+  async taskBrainResume(taskId: string, recheck?: RecheckProof): Promise<AiLaunchResult> {
+    const res = await this.#rpc<{ result: AiLaunchResult }>({
+      type: 'taskBrainResume',
+      taskId,
+      recheck,
+    });
     return res.result;
   }
 

@@ -391,7 +391,8 @@ test('mobile cockpit renders radar, swipe deck, quick capture, and task brain at
 
   const sent = await page.evaluate(() => (window as any).__rcSent);
   expect(sent.some((m: any) => m.type === 'recheckBegin' && m.action?.kind === 'approveTaskAction')).toBe(true);
+  expect(sent.some((m: any) => m.type === 'recheckBegin' && m.action?.kind === 'portTask')).toBe(true);
   expect(sent.some((m: any) => m.type === 'taskBrainApprove' && m.recheck?.challenge === 'rch-1')).toBe(true);
-  expect(sent.some((m: any) => m.type === 'taskBrainPort')).toBe(true);
+  expect(sent.some((m: any) => m.type === 'taskBrainPort' && m.recheck?.challenge === 'rch-1')).toBe(true);
   expect(sent.some((m: any) => m.type === 'taskBrainIntake')).toBe(true);
 });
