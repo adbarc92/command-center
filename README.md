@@ -2,7 +2,7 @@
 
 **A lightweight, free desktop app that keeps your coding-agent sessions from every project in one window.** The explorer, a list on the left, shows the sessions that are waiting on you first, then the others that are running, then your project folders with their past sessions. Terminals fill the rest. It is a session board, not an IDE. [Claude Code](https://claude.com/claude-code) is the first and primary agent it supports.
 
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
 [![app: Tauri + Svelte](https://img.shields.io/badge/app-Tauri%20%C2%B7%20Svelte-24C8DB.svg)](cockpit/ui/)
 
 ![The Vantage window in its dark theme. On the left, the explorer lists sessions under Waiting on you, Running and Idle, one of them with 0:45 of its prompt cache left, above three project folders with their past sessions. In the middle, two tabs and an open conversation: a prompt, a folded line of the agent's work, its summary and a message box. On the right, the work graph of the open session's repository.](docs/assets/vantage-workbench.png)
@@ -260,5 +260,5 @@ today. [`docs/ROADMAP.md`](docs/ROADMAP.md) holds the build order and everything
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The app is free; it does not change what you pay your agent
+MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`). See [LICENSE](LICENSE). The app is free; it does not change what you pay your agent
 provider.
