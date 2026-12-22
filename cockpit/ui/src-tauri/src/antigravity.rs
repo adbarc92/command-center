@@ -84,11 +84,18 @@ struct CachedMetaFile {
     parsed: Arc<MetaFile>,
 }
 
+struct CachedBrainDir {
+    // Preserve sub-millisecond changes between polls.
+    modified: std::time::SystemTime,
+    entries: Arc<Vec<(String, PathBuf)>>,
+}
+
 /// Reads Antigravity CLI (and optionally desktop app) conversation logs from disk.
 pub struct AntigravitySource {
     /// Named stores (`"antigravity-cli"`, `"antigravity"`), in preference order.
     stores: Vec<(String, PathBuf)>,
     cache: Mutex<HashMap<PathBuf, CachedSummary>>,
+    brain_dir_cache: Mutex<HashMap<PathBuf, CachedBrainDir>>,
     meta_cache: Mutex<HashMap<PathBuf, CachedMetaFile>>,
 }
 
@@ -97,8 +104,58 @@ impl AntigravitySource {
         Self {
             stores,
             cache: Mutex::new(HashMap::new()),
+            brain_dir_cache: Mutex::new(HashMap::new()),
             meta_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    // Logs can appear under existing IDs without changing the brain directory.
+    fn brain_entries(
+        &self,
+        brain: PathBuf,
+        incremental: bool,
+    ) -> Option<Arc<Vec<(String, PathBuf)>>> {
+        let mut dirs = self
+            .brain_dir_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let modified = std::fs::metadata(&brain).and_then(|m| m.modified()).ok();
+        if incremental {
+            if let Some(hit) = dirs.get(&brain).filter(|d| Some(d.modified) == modified) {
+                return Some(Arc::clone(&hit.entries));
+            }
+        }
+
+        dirs.remove(&brain);
+        let mut complete = true;
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(&brain).ok()? {
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(id) = name.to_str().filter(|id| is_session_id(id)) else {
+                continue;
+            };
+            let path = entry
+                .path()
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            entries.push((id.to_owned(), path));
+        }
+        let entries = Arc::new(entries);
+        if let Some(modified) = modified.filter(|_| complete) {
+            dirs.insert(
+                brain,
+                CachedBrainDir {
+                    modified,
+                    entries: Arc::clone(&entries),
+                },
+            );
+        }
+        Some(entries)
     }
 
     /// Default `~/.gemini/antigravity-cli` and `~/.gemini/antigravity` stores.
@@ -899,31 +956,28 @@ impl SessionSource for AntigravitySource {
 
     fn scan(&self, modified_since_ms: Option<i64>) -> Vec<SessionSummary> {
         let (metadata, meta_mtime_ms) = self.load_metadata();
-        let mut live_paths: HashSet<PathBuf> = HashSet::new();
+        let mut live_paths = modified_since_ms.is_none().then(HashSet::new);
         let mut out = Vec::new();
-        let mut seen_ids: HashSet<String> = HashSet::new();
-
-        for (store_key, root) in &self.stores {
-            let brain = root.join("brain");
-            let Ok(entries) = std::fs::read_dir(&brain) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(id) = name.to_str() else { continue };
-                if !is_session_id(id) || seen_ids.contains(id) {
+        let mut seen_ids = HashSet::new();
+        let stores: Vec<_> = self
+            .stores
+            .iter()
+            .filter_map(|(key, root)| {
+                self.brain_entries(root.join("brain"), modified_since_ms.is_some())
+                    .map(|entries| (key, entries))
+            })
+            .collect();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        for (store_key, entries) in &stores {
+            for (id, path) in entries.iter() {
+                if seen_ids.contains(id) {
                     continue;
                 }
                 let meta_entry = metadata.get(id);
                 if meta_entry.is_some_and(|m| m.is_internal) {
                     continue;
                 }
-                let path = entry
-                    .path()
-                    .join(".system_generated")
-                    .join("logs")
-                    .join("transcript.jsonl");
-                let Ok(file_meta) = std::fs::metadata(&path) else {
+                let Ok(file_meta) = std::fs::metadata(path) else {
                     continue;
                 };
                 if !file_meta.is_file() {
@@ -931,13 +985,14 @@ impl SessionSource for AntigravitySource {
                 }
                 let f_mtime = mtime_ms(&file_meta);
                 let f_size = file_meta.len();
-                live_paths.insert(path.clone());
-                seen_ids.insert(id.to_owned());
+                if let Some(live) = &mut live_paths {
+                    live.insert(path);
+                }
+                seen_ids.insert(id);
 
                 let meta_hash = meta_entry_hash(meta_entry);
                 let meta_changed_ms = {
-                    let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    let same_meta = cache.get(&path).filter(|h| h.meta_hash == meta_hash);
+                    let same_meta = cache.get(path).filter(|h| h.meta_hash == meta_hash);
                     // Unknown or changed entry: attribute the change to the newest metadata write.
                     let meta_changed_ms = same_meta.map_or(meta_mtime_ms, |h| h.meta_changed_ms);
                     if let Some(since) = modified_since_ms {
@@ -955,28 +1010,29 @@ impl SessionSource for AntigravitySource {
                 };
 
                 if let Some(summary) =
-                    summarise_transcript(&path, store_key, id, f_mtime, f_size, meta_entry)
+                    summarise_transcript(path, store_key, id, f_mtime, f_size, meta_entry)
                 {
-                    let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    cache.insert(
-                        path,
-                        CachedSummary {
-                            mtime_ms: f_mtime,
-                            size: f_size,
-                            meta_hash,
-                            meta_changed_ms,
-                            summary: summary.clone(),
-                        },
-                    );
+                    let fresh = CachedSummary {
+                        mtime_ms: f_mtime,
+                        size: f_size,
+                        meta_hash,
+                        meta_changed_ms,
+                        summary: summary.clone(),
+                    };
+                    if let Some(previous) = cache.get_mut(path) {
+                        *previous = fresh;
+                    } else {
+                        cache.insert(path.clone(), fresh);
+                    }
                     out.push(summary);
                 }
             }
         }
 
-        if modified_since_ms.is_none() {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.retain(|path, _| live_paths.contains(path));
+        if let Some(live) = live_paths {
+            cache.retain(|path, _| live.contains(path));
         }
+        drop(cache);
 
         out.sort_by(|a, b| {
             b.last_activity_ms

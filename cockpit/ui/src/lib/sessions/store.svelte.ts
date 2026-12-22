@@ -1,7 +1,7 @@
 // The Sessions view's state: every session summary, the terminals this app hosts, the open
 // tabs and the persisted layout. One instance per mounted view.
 //
-// Sessions    A full `sessions_scan` at start, then a poll every 3 s asking only for what
+// Sessions    A full `sessions_scan` at start, then polls every 3 s (30 s hidden) asking for what
 //             changed since the newest file time seen (minus 2 s of slack), merged by id. A
 //             poll never overlaps itself, and a failed one leaves the data as it was. A file that
 //             could not be read is asked for again, less and less often.
@@ -151,6 +151,7 @@ interface StartOptions {
 }
 
 export const POLL_MS = 3000;
+export const HIDDEN_POLL_MS = 7_500;
 export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
 /** Handoff briefs are looked for again at most this often while only the sessions change. */
@@ -449,6 +450,56 @@ function hasEndedTurn(s: SessionSummary, live: LiveSession | null): boolean {
   return asked && live?.status === 'idle' && (live.statusSinceMs ?? -Infinity) >= s.lastActivityMs;
 }
 
+function sameSessionSummary(a: SessionSummary, b: SessionSummary): boolean {
+  return (
+    a.fileMtimeMs === b.fileMtimeMs &&
+    a.fileSizeBytes === b.fileSizeBytes &&
+    a.id === b.id &&
+    a.source === b.source &&
+    a.storeKey === b.storeKey &&
+    a.projectDir === b.projectDir &&
+    a.title === b.title &&
+    a.lastPrompt === b.lastPrompt &&
+    a.gitBranch === b.gitBranch &&
+    a.model === b.model &&
+    a.permissionMode === b.permissionMode &&
+    a.startedAtMs === b.startedAtMs &&
+    a.lastActivityMs === b.lastActivityMs &&
+    a.lastEntry === b.lastEntry &&
+    a.lastStopReason === b.lastStopReason &&
+    a.contextTokens === b.contextTokens &&
+    a.totalCostUsd === b.totalCostUsd &&
+    (a.cache === b.cache ||
+      (a.cache !== null && b.cache !== null &&
+        a.cache.lastTouchMs === b.cache.lastTouchMs &&
+        a.cache.ttlSeconds === b.cache.ttlSeconds &&
+        a.cache.cachedTokens === b.cache.cachedTokens))
+  );
+}
+
+// Managed channels can also report these fields in sessions_live.
+type LiveRow = LiveSession & { channelId?: string; source?: string };
+
+function sameLiveMap(a: ReadonlyMap<string, LiveRow>, b: ReadonlyMap<string, LiveRow>): boolean {
+  if (a.size !== b.size) return false;
+  for (const row of a.values()) {
+    const prev = b.get(row.sessionId);
+    if (
+      !prev ||
+      row.sessionId !== prev.sessionId ||
+      row.status !== prev.status ||
+      row.statusSinceMs !== prev.statusSinceMs ||
+      row.cwd !== prev.cwd ||
+      row.entrypoint !== prev.entrypoint ||
+      row.ptyId !== prev.ptyId ||
+      row.hostKind !== prev.hostKind ||
+      row.channelId !== prev.channelId ||
+      row.source !== prev.source
+    ) return false;
+  }
+  return true;
+}
+
 /** Which of two transcripts of one session to show. Total, so the scan order does not matter. */
 function newerCopy(a: SessionSummary, b: SessionSummary): boolean {
   if (unread(a) !== unread(b)) return unread(b);
@@ -595,6 +646,7 @@ export class SessionsStore {
   /** From before a reload of the window. Its `hosts` go once the terminals have been listed. */
   #remembered = readRemembered();
   #pollHandle: unknown = null;
+  #pollIntervalMs: number | null = null;
   #tickHandle: unknown = null;
   #active = $state(true);
   /** What the backend last said of the window (`onWindowShown`). See `windowShown`. */
@@ -1270,6 +1322,7 @@ export class SessionsStore {
     );
     const onVisibility = () => {
       this.#syncTick();
+      this.#syncPoll();
       if (this.windowShown) this.#lookForHandoffs(true);
     };
     if (typeof document !== 'undefined') {
@@ -1301,7 +1354,7 @@ export class SessionsStore {
     await this.#adoptChats();
     if (this.#stopped) return;
 
-    this.#pollHandle = this.#clock.setInterval(() => void this.poll(), POLL_MS);
+    this.#syncPoll(true);
     this.#syncTick();
     await this.poll();
     this.#pruneTabs();
@@ -1321,6 +1374,7 @@ export class SessionsStore {
     if (this.#pollHandle !== null) this.#clock.clearInterval(this.#pollHandle);
     if (this.#tickHandle !== null) this.#clock.clearInterval(this.#tickHandle);
     this.#pollHandle = this.#tickHandle = null;
+    this.#pollIntervalMs = null;
     for (const off of this.#unsubs) off();
     this.#unsubs = [];
     for (const chat of this.#chatHosts.values()) chat.channel?.detach();
@@ -1335,9 +1389,22 @@ export class SessionsStore {
     const back = active && !this.#active;
     this.#active = active;
     this.#syncTick();
+    this.#syncPoll();
     if (!back) return;
     this.focusWithheld = null;
     this.#guardArrival(null, opts.pointer ?? false);
+  }
+
+  #syncPoll(starting = false): void {
+    // Visibility events can arrive while start() is still restoring the session.
+    if (this.#stopped || (!starting && this.#pollIntervalMs === null)) return;
+    const ms = this.windowShown ? POLL_MS : HIDDEN_POLL_MS;
+    if (ms === this.#pollIntervalMs) return;
+    const catchUp = this.#pollIntervalMs === HIDDEN_POLL_MS;
+    if (this.#pollHandle !== null) this.#clock.clearInterval(this.#pollHandle);
+    this.#pollIntervalMs = ms;
+    this.#pollHandle = this.#clock.setInterval(() => void this.poll(), ms);
+    if (catchUp) void this.poll();
   }
 
   #syncTick(): void {
@@ -1406,7 +1473,7 @@ export class SessionsStore {
         if (prev && !unread(prev)) continue;
       } else this.#unread.delete(unreadKey);
       // The slack window returns the same rows again; only a real difference is a change.
-      if (prev && JSON.stringify(prev) === JSON.stringify(s)) continue;
+      if (prev && sameSessionSummary(prev, s)) continue;
       copies.set(copyKey, s);
       const newest = [...copies.values()].reduce((a, b) => (newerCopy(a, b) ? a : b));
       if (this.#index.get(s.id) === newest) continue;
@@ -1441,8 +1508,9 @@ export class SessionsStore {
     }
     if (this.#stopped) return;
     if (this.#clock.now() - askedAt >= LIVE_TIMEOUT_MS) list = null;
-    const live = new Map((list ?? []).map((r) => [r.sessionId, r]));
-    if (JSON.stringify([...live]) !== JSON.stringify([...this.live])) this.live = live;
+    const live = new Map<string, LiveSession>();
+    if (list) for (const row of list) live.set(row.sessionId, row);
+    if (!sameLiveMap(live, this.live)) this.live = live;
     if (list) this.#followLive(list);
     for (const [ptyId, unsent] of this.#unsent) this.#setUnsent(ptyId, promptSeen(unsent, this.#statusIn(ptyId)));
     this.#settleTurns();

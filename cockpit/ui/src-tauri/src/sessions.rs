@@ -460,7 +460,11 @@ impl ClaudeCodeSource {
     /// Every `<root>/<storeKey>/<id>.jsonl`. Subdirectories of a store (`<uuid>/`, `memory/`)
     /// and anything that is not a top-level `.jsonl` file are ignored. So is `agent-<id>.jsonl`,
     /// which is where older versions of Claude Code kept a subagent's transcript.
-    fn list_files(&self) -> Vec<TranscriptFile> {
+    fn list_files_filtered(
+        &self,
+        modified_since_ms: Option<i64>,
+        unread: Option<&HashSet<PathBuf>>,
+    ) -> Vec<TranscriptFile> {
         let mut out = Vec::new();
         let Ok(stores) = std::fs::read_dir(&self.root) else {
             return out;
@@ -495,11 +499,22 @@ impl ClaudeCodeSource {
                 if !meta.is_file() {
                     continue;
                 }
+                let f_mtime = mtime_ms(&meta);
+                let path = if modified_since_ms.is_some_and(|since| f_mtime <= since) {
+                    let Some(unread) = unread else { continue };
+                    let path = entry.path();
+                    if !unread.contains(&path) {
+                        continue;
+                    }
+                    path
+                } else {
+                    entry.path()
+                };
                 out.push(TranscriptFile {
-                    path: entry.path(),
+                    path,
                     store_key: store_key.clone(),
                     id: id.to_owned(),
-                    mtime_ms: mtime_ms(&meta),
+                    mtime_ms: f_mtime,
                     size: meta.len(),
                 });
             }
@@ -523,7 +538,12 @@ impl SessionSource for ClaudeCodeSource {
     }
 
     fn scan(&self, modified_since_ms: Option<i64>) -> Vec<SessionSummary> {
-        let files = self.list_files();
+        // Snapshot retries without holding the mutex across filesystem I/O.
+        let retries = modified_since_ms.and_then(|_| {
+            let unread = self.unread.lock().unwrap();
+            (!unread.is_empty()).then(|| unread.clone())
+        });
+        let files = self.list_files_filtered(modified_since_ms, retries.as_ref());
 
         // A full scan is also when sessions deleted from disk leave the cache.
         if modified_since_ms.is_none() {
@@ -534,22 +554,15 @@ impl SessionSource for ClaudeCodeSource {
             unread.retain(|path| live.contains(path.as_path()));
         }
 
-        let wanted: Vec<&TranscriptFile> = {
-            let unread = self.unread.lock().unwrap();
-            let newer =
-                |f: &TranscriptFile| modified_since_ms.map_or(true, |since| f.mtime_ms > since);
-            files
-                .iter()
-                .filter(|f| newer(f) || unread.contains(&f.path))
-                .collect()
-        };
-
-        let mut out = Vec::with_capacity(wanted.len());
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(files.len());
         let mut misses: Vec<&TranscriptFile> = Vec::new();
         {
             let cache = self.cache.lock().unwrap();
             let mut unread = self.unread.lock().unwrap();
-            for f in &wanted {
+            for f in &files {
                 match cache.get(&f.path) {
                     Some(hit) if hit.mtime_ms == f.mtime_ms && hit.size == f.size => {
                         unread.remove(&f.path);

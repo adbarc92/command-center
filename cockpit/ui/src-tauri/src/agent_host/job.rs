@@ -7,15 +7,24 @@
 //! stays in this one.
 
 use std::io;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::process::Child;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectCpuRateControlInformation,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
 };
+use windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+
+#[derive(Default)]
+pub struct JobPolicy {
+    pub below_normal_priority: bool,
+    pub cpu_rate_cap_pct: Option<u32>,
+}
 
 pub struct Job(HANDLE);
 
@@ -24,8 +33,25 @@ unsafe impl Send for Job {}
 // SAFETY: as above; nothing in `Job` is mutated through `&self`.
 unsafe impl Sync for Job {}
 
+impl AsRawHandle for Job {
+    fn as_raw_handle(&self) -> RawHandle {
+        self.0
+    }
+}
+
 impl Job {
     pub fn new() -> io::Result<Job> {
+        Self::with_policy(JobPolicy::default())
+    }
+
+    pub fn worker_isolated(cpu_cap_pct: Option<u32>) -> io::Result<Job> {
+        Self::with_policy(JobPolicy {
+            below_normal_priority: true,
+            cpu_rate_cap_pct: cpu_cap_pct,
+        })
+    }
+
+    pub fn with_policy(policy: JobPolicy) -> io::Result<Job> {
         // SAFETY: no security attributes and no name: an anonymous job with a default ACL.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
@@ -33,10 +59,12 @@ impl Job {
         }
         // Owned from here: an early return closes it.
         let job = Job(handle);
-        // SAFETY: plain old data; all-zero is "no limits".
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        // Only this: no BREAKAWAY_OK, no SILENT_BREAKAWAY_OK.
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if policy.below_normal_priority {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            info.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+        }
         // SAFETY: the buffer is the size the call is told, and the handle is open.
         let ok = unsafe {
             SetInformationJobObject(
@@ -48,6 +76,26 @@ impl Job {
         };
         if ok == 0 {
             return Err(io::Error::last_os_error());
+        }
+        if let Some(pct) = policy.cpu_rate_cap_pct {
+            let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+                ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                    | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                ..Default::default()
+            };
+            cpu.Anonymous.CpuRate = pct.clamp(1, 100) * 100;
+            // SAFETY: the job is live and the buffer matches the CPU rate information class.
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectCpuRateControlInformation,
+                    std::ptr::addr_of!(cpu).cast(),
+                    std::mem::size_of_val(&cpu) as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         Ok(job)
     }
