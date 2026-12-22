@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::reach;
@@ -916,6 +916,133 @@ fn replace_ascii_ci(hay: &str, needle: &str, with: &str) -> String {
 // Running a process to the end, or to its deadline.
 // ---------------------------------------------------------------------------------------------
 
+pub const DEFAULT_WORKER_CPU_CAP_PCT: u32 = 75;
+pub const HIGH_CPU_THRESHOLD_PCT: u8 = 85;
+
+pub struct WorkerLimiter {
+    max_concurrent: usize,
+    high_cpu_threshold_pct: u8,
+    sampler: Arc<dyn Fn() -> Option<u8> + Send + Sync>,
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+#[must_use = "dropping the permit releases the worker slot"]
+pub struct WorkerPermit<'a>(&'a WorkerLimiter);
+
+impl Drop for WorkerPermit<'_> {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.available.notify_one();
+    }
+}
+
+impl WorkerLimiter {
+    pub fn new(
+        max_concurrent: usize,
+        high_cpu_threshold_pct: u8,
+        sampler: Arc<dyn Fn() -> Option<u8> + Send + Sync>,
+    ) -> Self {
+        Self {
+            max_concurrent: max_concurrent.max(1),
+            high_cpu_threshold_pct,
+            sampler,
+            active: Mutex::new(0),
+            available: Condvar::new(),
+        }
+    }
+
+    pub fn default_host() -> Self {
+        let max = std::env::var("VANTAGE_MAX_WORKERS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=16).contains(n))
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|n| (n.get() / 2).clamp(1, 4))
+                    .unwrap_or(2)
+            });
+        Self::new(max, HIGH_CPU_THRESHOLD_PCT, Arc::new(host_cpu_sampler()))
+    }
+
+    pub fn global() -> &'static WorkerLimiter {
+        static LIMITER: OnceLock<WorkerLimiter> = OnceLock::new();
+        LIMITER.get_or_init(Self::default_host)
+    }
+
+    pub fn effective_limit(&self, host_cpu_pct: Option<u8>) -> usize {
+        if host_cpu_pct.is_some_and(|pct| pct >= self.high_cpu_threshold_pct) {
+            1
+        } else {
+            self.max_concurrent
+        }
+    }
+
+    pub fn acquire(&self) -> WorkerPermit<'_> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let limit = self.effective_limit((self.sampler)());
+            if *active < limit {
+                *active += 1;
+                return WorkerPermit(self);
+            }
+            active = if limit < self.max_concurrent {
+                // Load can fall without a worker finishing.
+                self.available
+                    .wait_timeout(active, Duration::from_millis(250))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            } else {
+                self.available
+                    .wait(active)
+                    .unwrap_or_else(|e| e.into_inner())
+            };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn host_cpu_sampler() -> impl Fn() -> Option<u8> {
+    || None
+}
+
+#[cfg(windows)]
+fn host_cpu_sampler() -> impl Fn() -> Option<u8> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+
+    fn ticks(t: FILETIME) -> u64 {
+        (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+    }
+
+    let previous = Mutex::new(None::<(u64, u64, Option<u8>)>);
+    move || {
+        let mut previous = previous.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut idle, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: all three output pointers are valid, distinct FILETIME buffers.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        // Kernel time includes idle. Concurrent acquisitions can share a clock tick.
+        let idle = ticks(idle);
+        let total = ticks(kernel) + ticks(user);
+        let pct = previous.and_then(|(last_idle, last_total, last_pct)| {
+            let elapsed = total.checked_sub(last_total)?;
+            if elapsed == 0 {
+                return last_pct;
+            }
+            let busy = elapsed.saturating_sub(idle.checked_sub(last_idle)?);
+            Some((busy * 100 / elapsed) as u8)
+        });
+        *previous = Some((idle, total, pct));
+        pct
+    }
+}
+
 struct Captured {
     /// The exit code; 124 when killed at the deadline, -1 when there was none.
     code: i32,
@@ -928,16 +1055,48 @@ struct Captured {
     elapsed: Duration,
 }
 
-fn no_window(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        /// Do not flash a console window for the worker.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+#[cfg(windows)]
+fn wait_for_worker(
+    child: &std::process::Child,
+    started: Instant,
+    deadline: Duration,
+) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    loop {
+        let remaining = deadline.saturating_sub(started.elapsed());
+        // Round up fractional milliseconds. DWORD::MAX means an infinite wait.
+        let wait_ms = remaining
+            .as_nanos()
+            .div_ceil(1_000_000)
+            .min(u128::from(u32::MAX - 1)) as u32;
+        // SAFETY: child owns the live process handle for the entire wait.
+        match unsafe { WaitForSingleObject(child.as_raw_handle() as HANDLE, wait_ms) } {
+            WAIT_OBJECT_0 => return Ok(true),
+            WAIT_TIMEOUT if started.elapsed() >= deadline => return Ok(false),
+            WAIT_TIMEOUT => continue,
+            _ => return Err(io::Error::last_os_error()),
+        }
     }
-    #[cfg(not(windows))]
-    let _ = command;
+}
+
+#[cfg(not(windows))]
+fn wait_for_worker(
+    child: &mut std::process::Child,
+    started: Instant,
+    deadline: Duration,
+) -> io::Result<bool> {
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(true);
+        }
+        if started.elapsed() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn run_captured(mut command: Command, deadline: Duration) -> Result<Captured, String> {
@@ -945,11 +1104,29 @@ fn run_captured(mut command: Command, deadline: Duration) -> Result<Captured, St
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    no_window(&mut command);
+    let permit = WorkerLimiter::global().acquire();
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+        };
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        crate::agent_host::job::Job::worker_isolated(Some(DEFAULT_WORKER_CPU_CAP_PCT))
+    };
     let started = Instant::now();
     let mut child = command
         .spawn()
         .map_err(|e| format!("{WORKER_NAME} could not be started: {e}"))?;
+
+    #[cfg(windows)]
+    let job = match job.and_then(|job| job.assign(&child).map(|()| job)) {
+        Ok(job) => Some(job),
+        Err(error) => {
+            log::warn!("Could not isolate {WORKER_NAME} in a job: {error}");
+            None
+        }
+    };
 
     let (out_tx, out_rx) = mpsc::channel();
     let stdout = child.stdout.take();
@@ -968,24 +1145,22 @@ fn run_captured(mut command: Command, deadline: Duration) -> Result<Captured, St
         let _ = err_tx.send(read);
     });
 
-    let mut killed = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                killed = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            Err(_) => {
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-        }
-    };
+    #[cfg(windows)]
+    let result = wait_for_worker(&child, started, deadline);
+    #[cfg(not(windows))]
+    let result = wait_for_worker(&mut child, started, deadline);
+    let killed = matches!(result, Ok(false));
+    if let Err(error) = &result {
+        log::warn!("Failed waiting for {WORKER_NAME}: {error}");
+    }
+    // Close the job before draining pipes that descendants may have inherited.
+    #[cfg(windows)]
+    drop(job);
+    if !matches!(result, Ok(true)) {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok();
+    drop(permit);
     let elapsed = started.elapsed();
     let code = if killed {
         EXIT_TIMEOUT

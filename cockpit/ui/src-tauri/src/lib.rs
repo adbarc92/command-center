@@ -33,6 +33,9 @@ static SHUTDOWN_GUARD: ShutdownGuard = ShutdownGuard(AtomicBool::new(false));
 //  - `changes`: what git says has changed in a session's folder since the last commit.
 //  - `recovery`: bringing the main window's page back after the web view's processes have died.
 mod agent_host;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use agent_host::job::{Job, JobPolicy};
 mod agents;
 mod antigravity;
 // The benchmark runner (O8b): a fixed prompt set run against one profile, only after the operator
@@ -80,6 +83,12 @@ pub mod workers;
 /// check that a hard kill ends everything under it.
 #[doc(hidden)]
 pub use agent_host::{find_node, helper_dir, protocol, AgentHost, HelperEvent, HelperProcess};
+
+/// PERF BENCHMARK: session sources exposed for frozen scale/idle-poller benchmark oracles.
+#[doc(hidden)]
+pub use antigravity::AntigravitySource;
+#[doc(hidden)]
+pub use sessions::{ClaudeCodeSource, SessionSource};
 
 /// `Exit` is the last event there is, and not every way out passes through `ExitRequested` (macOS
 /// ending the app does not): end whatever is still running in this process. After the teardown
