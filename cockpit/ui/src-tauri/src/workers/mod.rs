@@ -1112,7 +1112,14 @@ fn run_captured(mut command: Command, deadline: Duration) -> Result<Captured, St
             BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
         };
         command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
-        crate::agent_host::job::Job::worker_isolated(Some(DEFAULT_WORKER_CPU_CAP_PCT))
+        crate::agent_host::job::Job::worker_isolated(Some(DEFAULT_WORKER_CPU_CAP_PCT)).or_else(
+            |error| {
+                log::warn!(
+                    "Could not apply CPU rate cap to {WORKER_NAME} job; falling back to kill-on-close + below-normal priority: {error}"
+                );
+                crate::agent_host::job::Job::worker_isolated(None)
+            },
+        )
     };
     let started = Instant::now();
     let mut child = command
