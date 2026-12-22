@@ -151,7 +151,7 @@ interface StartOptions {
 }
 
 export const POLL_MS = 3000;
-export const HIDDEN_POLL_MS = 30_000;
+export const HIDDEN_POLL_MS = 7_500;
 export const TICK_MS = 1000;
 export const SCAN_SLACK_MS = 2000;
 /** Handoff briefs are looked for again at most this often while only the sessions change. */

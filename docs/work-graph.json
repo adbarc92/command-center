@@ -2820,7 +2820,7 @@
         "cockpit/ui/src/lib/sessions/store.polling.test.ts",
         "cockpit/ui/src/lib/external/store.svelte.ts"
       ],
-      "done_when": "Frozen 800-transcript idle-poller benchmark runs under 3% foreground idle CPU equivalent (0.80% verified) with visibility-aware 30s hidden-window backoff and zero-allocation live/summary diffing; spawned workers run at BELOW_NORMAL priority inside a Windows Job Object with 75% hard CPU cap and kill-on-close tree teardown, zero-poll WaitForSingleObject wait, and CPU-load-aware WorkerLimiter concurrency cap",
+      "done_when": "Frozen 800-transcript idle-poller benchmark runs under 3% foreground idle CPU equivalent (0.80% verified) with visibility-aware 7.5s hidden-window backoff and zero-allocation live/summary diffing; spawned workers run at BELOW_NORMAL priority inside a Windows Job Object with 75% hard CPU cap and kill-on-close tree teardown, zero-poll WaitForSingleObject wait, and CPU-load-aware WorkerLimiter concurrency cap",
       "verify": "cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test (including worker_cpu_isolation), release perf_cpu_isolation_bench, npm run check, npm test (including K9 graph tests and store.polling.test.ts), and Stage 1 cross-family review",
       "undo": "cheap",
       "size": "L",

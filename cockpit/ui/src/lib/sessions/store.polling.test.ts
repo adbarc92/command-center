@@ -43,13 +43,13 @@ describe('session polling', () => {
     expectPolls(3);
   });
 
-  it('backs off to thirty seconds in the tray and catches up once on return', async () => {
+  it('backs off while hidden in the tray and catches up once on return', async () => {
     const { api, advance, expectPolls } = await start();
     api.showWindow(false);
-    await advance(9000);
+    await advance(POLL_MS * 2);
     expectPolls(1);
-    expect(HIDDEN_POLL_MS).toBe(30_000);
-    await advance(HIDDEN_POLL_MS - 9000);
+    expect(HIDDEN_POLL_MS).toBe(7_500);
+    await advance(HIDDEN_POLL_MS - POLL_MS * 2);
     expectPolls(2);
     api.showWindow(true);
     expectPolls(3);
