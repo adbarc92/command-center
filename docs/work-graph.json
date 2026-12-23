@@ -356,6 +356,11 @@
           "why": "the defects to fix are the run's findings"
         },
         {
+          "on": "A2",
+          "hard": false,
+          "why": "one order for shared app files; V1-V3 visual overhaul and A1-A2 approval queue stay ordered with O2c/O14b/O2e/R5"
+        },
+        {
           "on": "P-rename",
           "hard": false,
           "why": "shares app files with the unmerged rename"
@@ -2898,9 +2903,9 @@
           "why": "approval cards arrive through the external-source contract"
         },
         {
-          "on": "V2",
+          "on": "V3",
           "hard": true,
-          "why": "cards, modals and buttons come from the shared component library"
+          "why": "approval cards and lightbox build on the finished V1-V3 shared components and polish"
         }
       ],
       "writes": [
