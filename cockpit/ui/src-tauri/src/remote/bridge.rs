@@ -211,6 +211,16 @@ pub trait SessionHost: Send + Sync + 'static {
 
     // ── Task Brain (defaults: no Task Brain; every call refused, no token valid) ──
 
+    fn constellation(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::constellation_sidecar::ConstellationClient>> {
+        None
+    }
+
+    fn task_brain_checkoff(&self, _task_id: &str) -> Result<(), String> {
+        Err(NO_TASK_BRAIN.into())
+    }
+
     /// The desk's full Task Brain snapshot. The server sends only its `for_remote()` projection.
     fn task_brain_snapshot(&self) -> Result<TaskBrainSnapshot, String> {
         Err(NO_TASK_BRAIN.into())

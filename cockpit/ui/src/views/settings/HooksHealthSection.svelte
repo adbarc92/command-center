@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { Button } from '../../lib/ui';
   export interface HookIssue {
     event: string;
     command: string;
@@ -116,15 +117,13 @@
   {/if}
 
   <div>
-    <button
-      type="button"
-      class="ui-btn"
+    <Button
       data-testid="hooks-health-recheck"
       disabled={checking}
       onclick={() => void recheck()}
     >
       {checking ? 'Checking…' : 'Re-check'}
-    </button>
+    </Button>
   </div>
 </section>
 

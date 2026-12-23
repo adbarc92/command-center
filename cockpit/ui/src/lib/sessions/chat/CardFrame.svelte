@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Card } from '../../ui';
   // What every card shares: the box, and its keys. They act only while the focus is in the card.
   // Coming in by keyboard holds them (guard.ts), so a key meant for somewhere else answers nothing.
   import type { Snippet } from 'svelte';
@@ -58,12 +59,11 @@
 
 <svelte:window onpointerup={() => (pointer = false)} />
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<div
-  class="card"
+<Card
+  class="chat-frame"
   role="group"
   aria-label={label}
-  tabindex="0"
+  tabindex={0}
   data-testid="chat-card"
   onfocusin={arrive}
   onpointerdown={press}
@@ -75,33 +75,18 @@
   {:else if guard}
     <p class="note" role="status">Keys are held. Pause, then press <kbd class="ui-kbd">Enter</kbd>, or click the card.</p>
   {/if}
-</div>
+</Card>
 
 <style>
-  .card {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75em;
-    min-width: 0;
-    padding: var(--card-pad);
-    border: 1px solid var(--ask-border);
-    border-radius: var(--card-radius);
-    background: var(--card-bg);
-    box-shadow: var(--card-shadow);
-    font-size: var(--fs-summary);
-    line-height: var(--lh-summary);
-    color: var(--fg);
-    overflow-wrap: anywhere;
-  }
-  .card :global(:is(h3, p)) {
+  :global(.chat-frame) :global(:is(h3, p)) {
     margin: 0;
   }
-  .card :global(h3) {
+  :global(.chat-frame) :global(h3) {
     font-size: var(--fs-summary-title);
     font-weight: 600;
     line-height: 1.35;
   }
-  .card :global(.actions) {
+  :global(.chat-frame) :global(.actions) {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-2);

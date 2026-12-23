@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../lib/ui';
   // Daily Brief (O24 — Work-Day Start Summary viewer).
   // Primary purpose: morning acceleration (< 2 minutes to orient across all pinned projects,
   // answer consolidated decisions up front, and loose agents immediately).
@@ -199,20 +200,18 @@
           </select>
         </label>
 
-        <button
-          type="button"
-          class="ui-btn ghost small"
+        <Button
+          variant="ghost" small
           data-testid="brief-mark-caught-up"
           disabled={!brief.local || brief.loadingLocal}
           onclick={() => void oncaughtUp()}
         >
           <CheckCheck size={13} aria-hidden="true" />
           <span>{markedCaughtUp ? 'Caught up' : 'Mark caught up'}</span>
-        </button>
+        </Button>
 
-        <button
-          type="button"
-          class="ui-btn small"
+        <Button
+          small
           data-testid="brief-refresh"
           disabled={brief.loadingLocal}
           onclick={() => {
@@ -222,7 +221,7 @@
         >
           <RefreshCw size={13} class={brief.loadingLocal ? 'spin' : ''} aria-hidden="true" />
           <span>{brief.loadingLocal ? 'Refreshing…' : 'Refresh'}</span>
-        </button>
+        </Button>
       </div>
     </header>
 
@@ -235,7 +234,7 @@
     {#if brief.error}
       <div class="banner error" role="alert" data-testid="brief-error">
         <span>Could not load Daily Brief: {brief.error}</span>
-        <button type="button" class="ui-btn small" onclick={() => void brief.refresh(host)}>Retry</button>
+        <Button small onclick={() => void brief.refresh(host)}>Retry</Button>
       </div>
     {/if}
 
@@ -271,9 +270,8 @@
             </span>
           </div>
 
-          <button
-            type="button"
-            class="ui-btn primary small"
+          <Button
+            variant="primary" small
             data-testid="launch-all-ready"
             disabled={launchAllCount === 0 || brief.launchingAll || profiles.length === 0}
             title={readyCount > LAUNCH_ALL_CAP ? `Launches up to ${LAUNCH_ALL_CAP} disk-ready briefs at once` : 'Launch all disk-ready briefs without unanswered questions'}
@@ -289,7 +287,7 @@
                 Launch all ready
               {/if}
             </span>
-          </button>
+          </Button>
         </header>
 
         {#if batchMessage}

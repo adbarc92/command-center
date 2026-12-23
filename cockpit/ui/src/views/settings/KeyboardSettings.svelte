@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../lib/ui';
   // Every key the app takes, each with a switch that gives it back to the terminal.
   import type { Preferences } from '../../lib/preferences.svelte';
   import { platformShell } from '../../lib/sessions/args';
@@ -61,15 +62,14 @@
               {#if b.label}<kbd class="ui-kbd">{b.label}</kbd>{:else}<span class="ui-subtle">None</span>{/if}
               {#if b.chord !== defaultOf(b)}
                 {@const usual = chordLabel(defaultOf(b), prefs.platform) || 'no key'}
-                <button
-                  type="button"
-                  class="ui-btn ghost small"
+                <Button
+                  variant="ghost" small
                   data-testid="key-default"
                   aria-label="Use {usual} again: {b.command.label}"
                   onclick={() => prefs.setKey(b.command.id, { chord: undefined })}
                 >
                   Use {usual} again
-                </button>
+                </Button>
               {/if}
             </td>
             <td>

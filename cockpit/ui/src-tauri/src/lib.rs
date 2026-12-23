@@ -69,6 +69,8 @@ mod pty;
 mod reach;
 mod recovery;
 // Remote Control: reach Vantage sessions from a paired phone over the operator's private network.
+pub mod constellation_adapters;
+pub mod constellation_sidecar;
 mod remote;
 mod runtime_bus;
 mod sessions;
@@ -269,6 +271,10 @@ pub fn run() {
             agent_host::commands::chats_list,
             // REMOTE CONTROL (off by default; spec: docs/superpowers/specs/remote-control-design.md).
             remote::remote_status,
+            remote::remote_create_intake_token,
+            remote::remote_revoke_intake_token,
+            remote::remote_intake_token_status,
+            remote::constellation_status,
             remote::remote_turn_on,
             remote::remote_turn_off,
             remote::remote_pair_start,
@@ -349,6 +355,7 @@ pub fn run() {
 
             // REMOTE CONTROL: subscribe to live chat events and RuntimeBus, then start the
             // listener if the operator has turned it on.
+            app.manage(constellation_sidecar::SidecarProcess::start());
             remote::attach_runtime(app.handle());
             remote::start_if_on(app.handle());
 

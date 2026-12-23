@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Modal } from '../ui';
   // What has changed since the last commit in the repository a session's folder is in: the files on
   // the left, the chosen one's diff on the right. Read-only. It is read when it opens and when Refresh
   // is pressed, never by itself: git in a big repository takes a moment, and the list must not move
@@ -9,7 +10,6 @@
   import { nothingToShow, parseDiff, splitPath, statusLetter, statusWords, totals } from './changes';
   import { displayText, errorText, projectKey } from './format';
   import { sessionTab } from './store.svelte';
-  import Modal from './Modal.svelte';
   import type { ChangesTarget, SessionsStore } from './store.svelte';
   import type { ChangedFile, FileDiff, GitChanges } from './types';
 
@@ -173,27 +173,27 @@
       {/if}
     </span>
     {#if waiter && !docked}
-      <button type="button" class="ui-btn small waiting" data-testid="changes-waiting" onclick={() => goToWaiter(waiter.id)}>
+      <Button small class="waiting" data-testid="changes-waiting" onclick={() => goToWaiter(waiter.id)}>
         {displayText(store.titleOf(waiter.id))} is waiting for you{alsoWaiting > 0 ? `, and ${alsoWaiting} more` : ''}
-      </button>
+      </Button>
     {/if}
-    <button type="button" class="ui-btn small ghost" disabled={reading} onclick={() => void read()}>
+    <Button variant="ghost" small disabled={reading} onclick={() => void read()}>
       <RefreshCw size={14} aria-hidden="true" />
       {reading && changes ? 'Refreshing…' : 'Refresh'}
-    </button>
+    </Button>
     {#if ondock}
-      <button type="button" class="ui-btn small ghost" data-testid="changes-dock" onclick={() => ondock(!docked)}>
+      <Button variant="ghost" small data-testid="changes-dock" onclick={() => ondock(!docked)}>
         {docked ? 'Expand' : 'Dock beside chat'}
-      </button>
+      </Button>
     {/if}
-    <button type="button" class="ui-btn small" data-autofocus onclick={onclose}>Close</button>
+    <Button small data-autofocus onclick={onclose}>Close</Button>
   </div>
 
   <div class="body" aria-busy={reading}>
     {#if error}
       <div class="ui-empty">
         <p class="ui-notice" data-tone="error" role="alert">{error}</p>
-        <button type="button" class="ui-btn" onclick={() => void read()}>Try again</button>
+        <Button onclick={() => void read()}>Try again</Button>
       </div>
     {:else if !changes}
       <p class="quiet" role="status">Looking for changes…</p>
@@ -253,26 +253,24 @@
               <span class="status" data-status={f.status}>{statusWords(f.status)}</span>
               <span class="head-actions">
                 {#if onquote && shown?.diff && !shown.diff.binary && !shown.error}
-                  <button
-                    type="button"
-                    class="ui-btn small ghost"
+                  <Button
+                    variant="ghost" small
                     data-testid="changes-quote"
                     title="Quote this file's diff into the chat composer"
                     onclick={() => onquote(quoteDiff(f, shown.diff!))}
                   >
                     Quote to composer
-                  </button>
+                  </Button>
                 {/if}
                 {#if f.status !== 'deleted'}
-                  <button
-                    type="button"
-                    class="ui-btn small ghost"
+                  <Button
+                    variant="ghost" small
                     aria-label={`Open ${displayText(f.path)} in your editor`}
                     title="Open this file in your editor"
                     onclick={() => void openInEditor(f)}
                   >
                     Open
-                  </button>
+                  </Button>
                 {/if}
               </span>
             </header>
@@ -400,7 +398,7 @@
   .plus {
     color: var(--st-ok);
   }
-  .waiting {
+  :global(.ui-btn.waiting) {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

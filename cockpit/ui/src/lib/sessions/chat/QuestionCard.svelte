@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // AskUserQuestion: each question takes one of its options, or several, or the operator's own words.
   import type { PendingRequest, PermissionResult } from '../chat-types';
   import { displayText } from '../display';
@@ -74,7 +75,7 @@
     </fieldset>
   {/each}
   <div class="actions">
-    <button class="ui-btn primary" disabled={stale || !complete} onclick={submit}>Answer</button>
+    <Button variant="primary" disabled={stale || !complete} onclick={submit}>Answer</Button>
   </div>
 </CardFrame>
 

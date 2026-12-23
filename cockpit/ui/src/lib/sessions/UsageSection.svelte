@@ -11,6 +11,7 @@
 </script>
 
 <script lang="ts">
+  import { Badge, Button } from '../ui';
   // What a session used, per model and in all, from its saved transcripts: tokens in and out,
   // the cache's reads and writes, and a cost estimated from the list prices in `metrics.ts`.
   // Reading means reading whole files, so it is done once when Details first shows the session,
@@ -83,9 +84,9 @@
 <div class="ui-section-title">
   {benchmark === undefined ? 'Usage' : 'Benchmark result'}
   {#if benchmark !== undefined}
-    <span class="ui-badge" title="What a benchmark run used. It is not one of your own sessions.">benchmark</span>
+    <Badge title="What a benchmark run used. It is not one of your own sessions.">benchmark</Badge>
   {/if}
-  <span class="ui-badge" title={`Added up from the saved transcripts. Costs at list prices as of ${PRICES_AS_OF}; not a bill.`}>estimate</span>
+  <Badge title={`Added up from the saved transcripts. Costs at list prices as of ${PRICES_AS_OF}; not a bill.`}>estimate</Badge>
 </div>
 <div data-testid={benchmark === undefined ? 'usage' : 'benchmark-usage'}>
   {#if benchmark}
@@ -146,9 +147,9 @@
     <span class="ui-subtle">
       List prices as of {PRICES_AS_OF}{#if current}; read <span title={absoluteTime(current.atMs)}>{relativeTime(current.atMs, store.now)}</span>{/if}
     </span>
-    <button type="button" class="ui-btn small" disabled={reading === key} onclick={() => read(key, storeKey, sessionId, src)}>
+    <Button small disabled={reading === key} onclick={() => read(key, storeKey, sessionId, src)}>
       {failed && failed.key === key ? 'Try again' : 'Refresh'}
-    </button>
+    </Button>
   </div>
 </div>
 

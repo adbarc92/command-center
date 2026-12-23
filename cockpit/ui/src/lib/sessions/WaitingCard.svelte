@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Card } from '../ui';
   // The agent itself says that it waits for an answer. What it asks is shown when the transcript has
   // it whole; it is answered in its terminal, and nowhere else. The way there is in the reply box's
   // place, which is always in sight.
@@ -19,7 +20,7 @@
   const call = $derived(questions.length === 0 && pending.length === 1 ? pending[0] : null);
 </script>
 
-<section class="card" aria-label="Waiting for your answer" data-testid="waiting-card" data-anchor="waiting" data-landing>
+<Card as="section" aria-label="Waiting for your answer" data-testid="waiting-card" data-anchor="waiting" data-landing>
   <h3><StateGlyph glyph="approval" /> The agent waits for your answer{elsewhere ? ' in another window' : ''}</h3>
   {#each questions as question, i (i)}
     <p class="question">{displayText(question.text)}</p>
@@ -33,24 +34,9 @@
     <p class="call">Its last step has no result yet:</p>
     <pre>{displayText(call.target ?? call.name)}</pre>
   {/if}
-</section>
+</Card>
 
 <style>
-  .card {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75em;
-    min-width: 0;
-    padding: var(--card-pad);
-    border: 1px solid var(--ask-border);
-    border-radius: var(--card-radius);
-    background: var(--card-bg);
-    box-shadow: var(--card-shadow);
-    font-size: var(--fs-summary);
-    line-height: var(--lh-summary);
-    color: var(--fg);
-    overflow-wrap: anywhere;
-  }
   h3 {
     display: flex;
     align-items: center;

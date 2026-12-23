@@ -91,6 +91,9 @@ pub struct FeedItem {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Untrusted, size-bounded feed metadata. The queue validates each field before staging.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Value>,
     pub updated_at: String,
     pub updated_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,6 +234,10 @@ fn item_of(value: &Value) -> Option<FeedItem> {
         title: plain(o.get("title"), TITLE_MAX)?,
         status: plain(o.get("status"), STATUS_MAX)?,
         detail: plain(o.get("detail"), DETAIL_MAX),
+        approval: o
+            .get("approval")
+            .filter(|value| value.is_object() && o["kind"] == "work" && o["status"] == "waiting")
+            .cloned(),
         updated_at,
         updated_ms,
         project: local_folder(o.get("project")),
@@ -957,6 +964,21 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(i.project.as_deref(), Some("E:/work/vantage"));
         }
+    }
+
+    #[test]
+    fn approval_metadata_is_only_for_waiting_work() {
+        let mut value = item();
+        value["approval"] = json!({"childIds":["a","b"]});
+        assert_eq!(
+            item_of(&value).unwrap().approval.as_ref(),
+            Some(&value["approval"])
+        );
+        value["kind"] = json!("session");
+        assert!(item_of(&value).unwrap().approval.is_none());
+        value["kind"] = json!("work");
+        value["status"] = json!("done");
+        assert!(item_of(&value).unwrap().approval.is_none());
     }
 
     #[test]

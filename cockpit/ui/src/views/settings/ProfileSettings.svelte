@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Badge } from '../../lib/ui';
   // Providers & launch profiles: connect foundation subscriptions (Claude Code, Google Antigravity),
   // API keys, local model servers (Ollama, LM Studio), or custom CLIs. Low-level CLI flags and badges
   // live under a collapsible Advanced section so everyday setup stays concise.
@@ -22,7 +23,7 @@
     type DiscoveredProvider,
     type ModelOption,
   } from '../../lib/model-catalog';
-  import { BADGE_SHAPES, badgeFor, badgeText, initials, type Badge } from '../../lib/sessions/badges';
+  import { BADGE_SHAPES, badgeFor, badgeText, initials, type Badge as BadgeData } from '../../lib/sessions/badges';
   import ProfileBadge from '../../lib/sessions/ProfileBadge.svelte';
   import type { LaunchProfile } from '../../lib/sessions/types';
   import {
@@ -314,7 +315,7 @@
 
   // ── the badge of the open form ───────────────────────────────────────────
   const formId = $derived(adding ? null : editingId);
-  const drafted: Badge | null = $derived.by(() => {
+  const drafted: BadgeData | null = $derived.by(() => {
     const text = badgeText(draft.badgeText);
     if (text) return { text, shape: draft.badgeShape };
     if (formId === config.defaultProfileId || !draft.label.trim()) return null;
@@ -593,7 +594,7 @@
           />
           <span class="mark">{#if badge}<ProfileBadge {badge} name={p.label} />{/if}</span>
           <span class="pname ui-truncate">{p.label}</span>
-          {#if isDefault}<span class="ui-badge" data-testid="profile-default-badge">Default</span>{/if}
+          {#if isDefault}<Badge data-testid="profile-default-badge">Default</Badge>{/if}
           <span class="pcmd ui-truncate" title="{p.program || 'default shell'} {joinArgs(p.newArgs)}">
             {summaryOf(p)}
           </span>
@@ -638,10 +639,10 @@
           >
             <span>Delete the profile “{p.label}”? Sessions started with it keep running.</span>
             <span class="ui-spacer"></span>
-            <button type="button" class="ui-btn" data-testid="profile-delete-no" onclick={() => keepProfile(p.id)}>Keep it</button>
-            <button type="button" class="ui-btn danger" data-testid="profile-delete-yes" onclick={() => deleteProfile(p.id)}>
+            <Button data-testid="profile-delete-no" onclick={() => keepProfile(p.id)}>Keep it</Button>
+            <Button variant="danger" data-testid="profile-delete-yes" onclick={() => deleteProfile(p.id)}>
               Delete profile
-            </button>
+            </Button>
           </div>
         {/if}
 
@@ -649,7 +650,7 @@
           <div class="form" role="group" aria-label="Edit {p.label}" data-testid="profile-form">
             {@render profileFields(`profile-${p.id}`, commitEdit)}
             <div class="form-actions">
-              <button type="button" class="ui-btn" data-testid="profile-done" onclick={() => finishEdit(p.id)}>Done</button>
+              <Button data-testid="profile-done" onclick={() => finishEdit(p.id)}>Done</Button>
             </div>
           </div>
         {/if}
@@ -670,8 +671,8 @@
     >
       {@render profileFields('profile-new', undefined)}
       <div class="form-actions">
-        <button type="button" class="ui-btn" onclick={cancelAdd}>Cancel</button>
-        <button type="submit" class="ui-btn primary" data-testid="profile-add-save" disabled={!draft.label.trim()}>Add profile</button>
+        <Button onclick={cancelAdd}>Cancel</Button>
+        <Button type="submit" variant="primary" data-testid="profile-add-save" disabled={!draft.label.trim()}>Add profile</Button>
       </div>
     </form>
   {:else}
@@ -679,67 +680,57 @@
       <span class="ui-label">Add a provider</span>
       <div class="start-actions">
         {#if !hasAntigravity}
-          <button
-            type="button"
-            class="ui-btn start"
+          <Button class="start"
             data-testid="profile-add-antigravity"
             onclick={() => addTemplate(antigravityProfileTemplate())}
           >
             <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
             Antigravity (Google)
-            {#if isInstalled('antigravity')}<span class="ui-badge">Installed</span>{/if}
-          </button>
+            {#if isInstalled('antigravity')}<Badge>Installed</Badge>{/if}
+          </Button>
         {/if}
         {#if !hasOllama}
-          <button
-            type="button"
-            class="ui-btn start"
+          <Button class="start"
             data-testid="profile-add-ollama"
             onclick={() => addTemplate(ollamaProfileTemplate(), true)}
           >
             <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
             Ollama (Local)
-          </button>
+          </Button>
         {/if}
         {#if !hasLmStudio}
-          <button
-            type="button"
-            class="ui-btn start"
+          <Button class="start"
             data-testid="profile-add-lmstudio"
             onclick={() => addTemplate(lmStudioProfileTemplate(), true)}
           >
             <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
             LM Studio (Local)
-          </button>
+          </Button>
         {/if}
         {#if isInstalled('codex') && !hasCodex}
-          <button
-            type="button"
-            class="ui-btn start"
+          <Button class="start"
             data-testid="profile-add-codex"
             onclick={() => addTemplate(codexProfileTemplate())}
           >
             <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
             Codex
-            <span class="ui-badge">Installed</span>
-          </button>
+            <Badge>Installed</Badge>
+          </Button>
         {/if}
         {#if isInstalled('gemini') && !hasGeminiCli}
-          <button
-            type="button"
-            class="ui-btn start"
+          <Button class="start"
             data-testid="profile-add-gemini"
             onclick={() => addTemplate(geminiCliProfileTemplate())}
           >
             <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
             Gemini CLI
-            <span class="ui-badge">Installed</span>
-          </button>
+            <Badge>Installed</Badge>
+          </Button>
         {/if}
-        <button type="button" class="ui-btn start" data-testid="profile-add" onclick={startAdd}>
+        <Button class="start" data-testid="profile-add" onclick={startAdd}>
           <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
           Custom profile
-        </button>
+        </Button>
       </div>
     </div>
   {/if}
@@ -804,7 +795,7 @@
     flex-wrap: wrap;
     gap: var(--sp-2);
   }
-  .start {
+  :global(.ui-btn.start) {
     align-self: flex-start;
   }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from './lib/ui';
   // The shell: the top bar, the view in front, a status bar underneath.
   //
   // It owns which view is in front. The views own their own layout and state:
@@ -183,9 +184,9 @@
         {appConfig.error.replace(/[.\s]*$/, '.')}
         {#if appConfig.readFailed}Until they can be read, the built-in launch profiles are used.{/if}
       </span>
-      <button type="button" class="ui-btn small" data-testid="config-retry" disabled={retrying} onclick={retryConfig}>
+      <Button small data-testid="config-retry" disabled={retrying} onclick={retryConfig}>
         {retrying ? 'Retrying…' : 'Retry'}
-      </button>
+      </Button>
     </div>
   {/if}
 
@@ -205,7 +206,7 @@
               <h2>Daily Brief could not be shown</h2>
               <p>{errorText(error)}</p>
               <p>Your sessions keep running.</p>
-              <button type="button" class="ui-btn" onclick={reset}>Try again</button>
+              <Button onclick={reset}>Try again</Button>
             </div>
           {/snippet}
         </svelte:boundary>
@@ -222,7 +223,7 @@
               <h2>Settings could not be shown</h2>
               <p>{errorText(error)}</p>
               <p>Your sessions keep running.</p>
-              <button type="button" class="ui-btn" onclick={reset}>Try again</button>
+              <Button onclick={reset}>Try again</Button>
             </div>
           {/snippet}
         </svelte:boundary>

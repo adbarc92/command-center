@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge } from '../ui';
   // The bottom bar: Settings at its left, at the foot of the explorer whether that is there or not, or
   // the way back from it in the same place; and Next and Return, over the sheet. Its space is always
   // there, whatever it has to say. At its right, plan usage (C7b): the most used window while the
@@ -103,9 +104,9 @@
     {#if top}
       <span class="figure">{top.percentText}</span>
       {#if top.level === 'warning'}
-        <span class="ui-badge" data-tone="waiting">{WARN_AT_PERCENT}%+</span>
+        <Badge data-tone="waiting">{WARN_AT_PERCENT}%+</Badge>
       {:else if top.level === 'limit'}
-        <span class="ui-badge" data-tone="error">limit</span>
+        <Badge data-tone="error">limit</Badge>
       {/if}
     {/if}
   </button>

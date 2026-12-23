@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // ExitPlanMode: the plan, and whether to carry it out, in which mode.
   import type { PendingRequest, PermissionResult } from '../chat-types';
-  import MarkdownBlock from '../MarkdownBlock.svelte';
+  import InlineArtifactCard from '../../ui/InlineArtifactCard.svelte';
   import { approvePlan, deny, keepPlanning } from './answers';
   import CardFrame from './CardFrame.svelte';
 
@@ -33,12 +34,12 @@
 
 <CardFrame label="Plan approval" {stale} ondeny={() => onanswer(deny(request))} {oninterrupt}>
   <h3>Carry out this plan?</h3>
-  <div class="plan md"><MarkdownBlock text={plan} whenNear={now} keepPlace={change} /></div>
+  <div class="plan md"><InlineArtifactCard text={plan} whenNear={now} keepPlace={change} /></div>
   <input class="ui-input" type="text" aria-label="Note for keeping on planning" placeholder="Note, if you keep planning (optional)" bind:value={note} disabled={stale} />
   <div class="actions">
-    <button class="ui-btn primary" disabled={stale} onclick={() => approve('auto')}>Yes, and use auto mode</button>
-    <button class="ui-btn" disabled={stale} onclick={() => approve('default')}>Yes, and approve edits myself</button>
-    <button class="ui-btn" disabled={stale} onclick={() => onanswer(keepPlanning(request, note.trim()))}>Keep planning</button>
+    <Button variant="primary" disabled={stale} onclick={() => approve('auto')}>Yes, and use auto mode</Button>
+    <Button disabled={stale} onclick={() => approve('default')}>Yes, and approve edits myself</Button>
+    <Button disabled={stale} onclick={() => onanswer(keepPlanning(request, note.trim()))}>Keep planning</Button>
   </div>
 </CardFrame>
 

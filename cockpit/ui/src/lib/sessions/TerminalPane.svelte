@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // One terminal for one pty. The view mounts a pane for every pty in the store and keeps it
   // mounted while its tab is hidden or the whole view is in the background, so the terminal
   // and its scrollback survive. A hidden pane has no size, so it is never fitted: fitting
@@ -418,9 +419,9 @@
             {/if}
           </span>
           {#if onresume}
-            <button type="button" class="ui-btn small" onclick={onresume}>Resume</button>
+            <Button small onclick={onresume}>Resume</Button>
           {/if}
-          <button type="button" class="ui-btn small" onclick={(e) => onclose({ pointer: byPointer(e) })}>Close</button>
+          <Button small onclick={(e) => onclose({ pointer: byPointer(e) })}>Close</Button>
         </div>
       {/if}
       {#if fileNote}

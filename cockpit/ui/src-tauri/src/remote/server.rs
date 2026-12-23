@@ -1120,6 +1120,19 @@ async fn socket_loop(remote: Arc<Remote>, source: IpAddr, mut socket: WebSocket)
                     .unwrap_or_else(|| "phone".into());
 
                 match message["type"].as_str() {
+                    Some("constellationSnapshot") => {
+                        let snapshot = match remote.host.constellation() {
+                            Some(client) => tokio::task::spawn_blocking(move || client.constellation_snapshot()).await.ok(),
+                            None => None,
+                        };
+                        let reply = match snapshot {
+                            Some(snapshot) => attach_id(json!({"type":"constellationSnapshot","snapshot":snapshot}), req_id),
+                            None => err_reply(req_id, "Constellation unavailable"),
+                        };
+                        if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Some("signOut") => {
                         remote.core.lock().unwrap().sign_out(&token);
                         remote.store.log(&device_name, "signed out");
@@ -1665,7 +1678,17 @@ fn handle_ws_message(
             attach_id(json!({ "type": "ok" }), req_id)
         }
 
-        // ── Task Brain: only the L0-stripped projection is ever read or acted on ──
+        // Authenticated phones see personal checklist tasks, never secrets.
+        Some("taskBrainCheckoff") => {
+            let (task_id, _) = match requested_task(remote, message) {
+                Ok(found) => found,
+                Err(e) => return err_reply(req_id, e),
+            };
+            match remote.host.task_brain_checkoff(task_id) {
+                Ok(()) => attach_id(json!({"type":"taskBrainChecked"}), req_id),
+                Err(_) => err_reply(req_id, "cannot check off this task"),
+            }
+        }
         Some("taskBrainSnapshot") => match remote.host.task_brain_snapshot() {
             Ok(snapshot) => attach_id(
                 json!({ "type": "taskBrainSnapshot", "snapshot": snapshot.for_remote() }),
@@ -1942,7 +1965,7 @@ fn compute_recheck_digest(
     }
 }
 
-/// A task the phone may see and act on: one in the L0-stripped remote projection. L0 tasks
+/// A task the phone may see and act on in the authenticated projection. Secret tasks
 /// answer exactly as missing ones do.
 fn remote_task(remote: &Remote, task_id: &str) -> Result<TaskItem, String> {
     remote

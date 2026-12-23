@@ -74,7 +74,21 @@ export interface RemoteActionNotice {
   requestId?: string;
 }
 
+export interface ShortcutSetup {
+  token: string;
+  url: string;
+  snippet: string;
+}
+
+export interface ShortcutApi {
+  status(): Promise<boolean>;
+  create(label: string): Promise<ShortcutSetup>;
+  revoke(): Promise<void>;
+}
+
 export interface RemoteApi {
+  shortcut?: ShortcutApi;
+  constellationStatus?(): Promise<{ online: boolean; detail: string }>;
   status(): Promise<RemoteStatus>;
   /** Rust asks for the certificate and key files, then confirms natively. */
   turnOn(name: string, address: string, port: number): Promise<RemoteStatus>;
@@ -93,6 +107,12 @@ export interface RemoteApi {
 export function createTauriRemoteApi(): RemoteApi {
   return {
     status: () => invoke<RemoteStatus>('remote_status'),
+    shortcut: {
+      status: () => invoke<boolean>('remote_intake_token_status'),
+      create: (label) => invoke<ShortcutSetup>('remote_create_intake_token', { label }),
+      revoke: () => invoke<void>('remote_revoke_intake_token'),
+    },
+    constellationStatus: () => invoke('constellation_status'),
     turnOn: (name, address, port) => invoke<RemoteStatus>('remote_turn_on', { name, address, port }),
     turnOff: () => invoke<RemoteStatus>('remote_turn_off'),
     pairStart: () => invoke<RemoteStatus>('remote_pair_start'),

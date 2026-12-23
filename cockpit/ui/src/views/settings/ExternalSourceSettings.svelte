@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../lib/ui';
   // External sources (O5): feed files that programs outside Vantage write about their own sessions
   // and work. Only the operator adds one, through the file picker; each has its own switches. The
   // whole feature is one setting, on by default. The list itself lives in `external-sources.json`,
@@ -104,7 +105,7 @@
             />
             Ask for my attention
           </label>
-          <button type="button" class="ui-btn small" data-testid="external-remove" onclick={() => void external.remove(entry.key)}>Remove</button>
+          <Button small data-testid="external-remove" onclick={() => void external.remove(entry.key)}>Remove</Button>
         </div>
         <p class="note ui-truncate" title={displayText(entry.path)}>{displayText(entry.path)}</p>
         <p class="note" data-testid="external-state">{stateOf(entry)}</p>
@@ -114,9 +115,9 @@
     {/each}
   </ul>
   <div>
-    <button type="button" class="ui-btn" data-testid="external-add" disabled={!prefs.externalSources || adding} onclick={add}>
+    <Button data-testid="external-add" disabled={!prefs.externalSources || adding} onclick={add}>
       Add source…
-    </button>
+    </Button>
   </div>
   {#if external.error || external.readError}
     <p class="error" role="alert" data-testid="external-error">{displayText((external.error ?? external.readError)!)}</p>

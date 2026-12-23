@@ -1,13 +1,16 @@
 <script lang="ts">
+  import ApprovalQueueView from '../approvals/ApprovalQueueView.svelte';
+  import type { ApprovalQueue } from '../approvals/store.svelte';
+  import { Button, Modal } from '../ui';
   // An external item's details: every field, the operator's label for its source, the feed's own
   // name for itself, and where the feed is. Its buttons are the app's own paths: open a session the
   // scan found, start a session in a folder the operator added (the dialog asks first), open a web link.
-  import Modal from '../sessions/Modal.svelte';
   import { displayLink, displayText, relativeTime } from '../sessions/format';
   import { statusWords } from './ItemMark.svelte';
   import type { ItemRow, ShownFeed } from './logic';
 
   interface Props {
+    queue?: ApprovalQueue;
     row: ItemRow;
     feed: ShownFeed | undefined;
     nowMs: number;
@@ -19,7 +22,7 @@
     onlink: () => void;
     onclose: () => void;
   }
-  let { row, feed, nowMs, sessionStatus, canStartHere, onsession, onnew, onlink, onclose }: Props = $props();
+  let { queue, row, feed, nowMs, sessionStatus, canStartHere, onsession, onnew, onlink, onclose }: Props = $props();
   const item = $derived(row.item);
   const fields = $derived(
     [
@@ -40,6 +43,9 @@
 </script>
 
 <Modal title={displayText(item.title)} {onclose} wide>
+  {#if queue?.cards.some(card => card.id === item.id)}
+    {#key queue}<ApprovalQueueView {queue} first={item.id} source={row.label} />{/key}
+  {/if}
   <dl class="fields" data-testid="external-details">
     {#each fields as [name, value] (name)}
       <dt>{name}</dt>
@@ -48,16 +54,16 @@
   </dl>
   <div class="actions">
     {#if sessionStatus !== null}
-      <button type="button" class="ui-btn" data-testid="external-open-session" onclick={onsession}>Open session</button>
+      <Button data-testid="external-open-session" onclick={onsession}>Open session</Button>
     {/if}
     {#if canStartHere}
-      <button type="button" class="ui-btn" data-testid="external-new-here" onclick={onnew}>New session here…</button>
+      <Button data-testid="external-new-here" onclick={onnew}>New session here…</Button>
     {/if}
     {#if item.link}
-      <button type="button" class="ui-btn" data-testid="external-open-link" onclick={onlink}>Open link</button>
+      <Button data-testid="external-open-link" onclick={onlink}>Open link</Button>
     {/if}
     <span class="ui-spacer"></span>
-    <button type="button" class="ui-btn" data-autofocus onclick={onclose}>Close</button>
+    <Button data-autofocus onclick={onclose}>Close</Button>
   </div>
 </Modal>
 

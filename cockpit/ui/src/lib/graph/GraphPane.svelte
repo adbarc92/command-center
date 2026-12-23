@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge } from '../ui';
   // The graph pane, right of the conversation (decision 0001): the work graph of the repository the
   // session in front runs in, read-only, from docs/work-graph.json as it was last read. Open, it lists
   // the nodes by layer (a node sits below everything it needs) with their states; folded, it is a thin
@@ -178,7 +179,7 @@
       <div class="quota" data-testid="worker-quota-strip" data-pacing={quota?.pacing ?? 'unknown'} title={quotaTip}>
         <span class="ui-subtle">Quota</span>
         <span class="pct">{percent(quota?.maxUtilization)}</span>
-        <span class="ui-badge" data-tone={pacing.tone}>{pacing.text}</span>
+        <Badge data-tone={pacing.tone}>{pacing.text}</Badge>
         {#if workers.quotaError}
           <span class="quota-error" role="alert">Could not read</span>
         {/if}
@@ -230,9 +231,9 @@
                   {#if workers && n.kind === 'task'}
                     {@const lane = workers.laneOf(n.id)}
                     {#if lane && lane.status !== 'idle'}
-                      <span class="ui-badge lane" data-tone={LANE_BADGE[lane.status].tone} data-testid={`worker-lane-${n.id}`} title={`Worker: ${LANE_BADGE[lane.status].text}`}>
+                      <Badge class="lane" data-tone={LANE_BADGE[lane.status].tone} data-testid={`worker-lane-${n.id}`} title={`Worker: ${LANE_BADGE[lane.status].text}`}>
                         {LANE_BADGE[lane.status].text}
-                      </span>
+                      </Badge>
                     {/if}
                     <button
                       type="button"
@@ -426,7 +427,7 @@
     width: auto;
     min-width: 0;
   }
-  .lane {
+  :global(.ui-badge.lane) {
     flex: none;
     height: 16px;
     font-size: var(--fs-xs);

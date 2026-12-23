@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Card, Pill } from '../ui';
   // Decision-consolidated Spinoff card ("Ready to Loose"): inline open questions with explicit
   // "Use rec" chips (never auto-committed), Save decisions (partial allowed), and Apply & Launch.
   import Check from '@lucide/svelte/icons/check';
@@ -41,9 +42,7 @@
   const canLaunch = $derived(!busy && profiles.length > 0 && (!hasQuestions || allAnswered));
 </script>
 
-<article
-  class="card"
-  class:active={isActive}
+<Card as="article" class={["spinoff-card", { active: isActive }]}
   data-testid="spinoff-decision-card"
   data-handoff-id={card.handoffId}
   data-unanswered={card.unansweredCount}
@@ -62,16 +61,16 @@
 
     <div class="status-pill">
       {#if isActive}
-        <span class="pill muted">Picked up</span>
+        <Pill class="muted">Picked up</Pill>
       {:else if card.unansweredCount > 0}
-        <span class="pill needs ui-num">
+        <Pill class="needs ui-num">
           {card.unansweredCount} {card.unansweredCount === 1 ? 'decision' : 'decisions'} needed
-        </span>
+        </Pill>
       {:else}
-        <span class="pill ready">
+        <Pill class="ready">
           <Check size={12} aria-hidden="true" />
           Ready to launch
-        </span>
+        </Pill>
       {/if}
     </div>
   </header>
@@ -81,16 +80,15 @@
       {#if hasAnyRec && !isActive}
         <div class="q-toolbar">
           <span class="q-hint">Record decisions before launching (nothing is committed until you save or launch).</span>
-          <button
-            type="button"
-            class="ui-btn ghost small"
+          <Button
+            variant="ghost" small
             data-testid="fill-recommended"
             disabled={busy}
             onclick={() => brief.fillRecommended(card)}
           >
             <Sparkles size={12} aria-hidden="true" />
             <span>Fill recommended</span>
-          </button>
+          </Button>
         </div>
       {/if}
 
@@ -157,20 +155,18 @@
 
     <div class="btns">
       {#if hasQuestions}
-        <button
-          type="button"
-          class="ui-btn ghost small"
+        <Button
+          variant="ghost" small
           data-testid="card-save-decisions"
           disabled={busy || !hasAnyAnswer}
           onclick={() => onsave(card)}
         >
           <Save size={13} aria-hidden="true" />
           <span>{saving ? 'Saving…' : 'Save decisions'}</span>
-        </button>
+        </Button>
       {/if}
-      <button
-        type="button"
-        class="ui-btn primary small"
+      <Button
+        variant="primary" small
         data-testid="card-launch"
         disabled={!canLaunch}
         onclick={() => onlaunch(card, profileId || undefined)}
@@ -187,13 +183,16 @@
             Launch
           {/if}
         </span>
-      </button>
+      </Button>
     </div>
   </footer>
-</article>
+</Card>
 
 <style>
-  .card {
+  :global(.ui-card.spinoff-card) {
+    font-size: inherit;
+    line-height: inherit;
+    box-shadow: none;
     padding: var(--sp-3);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -202,7 +201,7 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
-  .card.active {
+  :global(.spinoff-card.active) {
     opacity: 0.78;
   }
   .head {
@@ -248,7 +247,9 @@
   .status-pill {
     flex: none;
   }
-  .pill {
+  .status-pill :global(.ui-pill) {
+    background: transparent;
+    font-weight: inherit;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -257,16 +258,16 @@
     font-size: var(--fs-xs);
     border: 1px solid var(--border);
   }
-  .pill.needs {
+  .status-pill :global(.ui-pill.needs) {
     border-color: var(--accent);
     color: var(--accent);
     background: var(--accent-wash);
   }
-  .pill.ready {
+  .status-pill :global(.ui-pill.ready) {
     color: var(--fg);
     background: var(--surface-3);
   }
-  .pill.muted {
+  .status-pill :global(.ui-pill.muted) {
     color: var(--fg-muted);
   }
   .questions {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Modal } from '../lib/ui';
   // The Sessions view: the explorer on the left, and the groups with their tabs, terminals and
   // transcripts beside it.
   //
@@ -31,7 +32,6 @@
   import HandoffDialog from '../lib/sessions/HandoffDialog.svelte';
   import SpinoffDialog from '../lib/sessions/SpinoffDialog.svelte';
   import History from '../lib/sessions/History.svelte';
-  import Modal from '../lib/sessions/Modal.svelte';
   import NewSessionDialog from '../lib/sessions/NewSessionDialog.svelte';
   import Sidebar from '../lib/sessions/Sidebar.svelte';
   import {
@@ -753,7 +753,7 @@
           <!-- Over the terminals, whose size it does not change. -->
           <p class="problem" role="alert">
             <span class="grow">{actionError}</span>
-            <button type="button" class="ui-btn ghost small" onclick={() => (actionError = null)}>Dismiss</button>
+            <Button variant="ghost" small onclick={() => (actionError = null)}>Dismiss</Button>
           </p>
         {/if}
         {#each groups as group (group.id)}
@@ -853,11 +853,11 @@
                   to read it or resume it here, or start a new one. Closing a tab never ends a session.
                 </p>
                 <div class="row">
-                  <button type="button" class="ui-btn primary" onclick={() => (workbench.newSession = {})}>New session</button>
-                  <button type="button" class="ui-btn" title={store.prefs.chord('switcher')} onclick={() => openSwitcher('')}>
+                  <Button variant="primary" onclick={() => (workbench.newSession = {})}>New session</Button>
+                  <Button title={store.prefs.chord('switcher')} onclick={() => openSwitcher('')}>
                     Go to a session
-                  </button>
-                  <button type="button" class="ui-btn" onclick={addFolder}>Add folder</button>
+                  </Button>
+                  <Button onclick={addFolder}>Add folder</Button>
                 </div>
                 {#if waiting.length > 0}
                   <h3>Waiting on you <span class="ui-num">{all.toLocaleString()}</span></h3>
@@ -871,9 +871,9 @@
                     {/each}
                   </ul>
                   {#if all > waiting.length}
-                    <button type="button" class="ui-btn ghost small more" onclick={() => openSwitcher('')}>
+                    <Button variant="ghost" small class="more" onclick={() => openSwitcher('')}>
                       Show all {all.toLocaleString()}
-                    </button>
+                    </Button>
                   {/if}
                 {/if}
                 {#if lately.length > 0}
@@ -993,11 +993,11 @@
           {/if}
         </p>
         <div class="row end">
-          <button type="button" class="ui-btn ghost" data-autofocus bind:this={keepButton} onclick={() => (confirmEnd = null)}>
+          <Button variant="ghost" data-autofocus bind:element={keepButton} onclick={() => (confirmEnd = null)}>
             {stillRuns ? 'Keep running' : 'Close'}
-          </button>
+          </Button>
           {#if stillRuns}
-            <button type="button" class="ui-btn danger" onclick={endConfirmed}>End {what}</button>
+            <Button variant="danger" onclick={endConfirmed}>End {what}</Button>
           {/if}
         </div>
       </Modal>
@@ -1009,8 +1009,8 @@
         <Modal title="Stop the turn to switch?" onclose={() => prompt.answer(false)}>
           <p class="confirm">“<bdi>{prompt.title}</bdi>” is working. Switching stops the current turn.</p>
           <div class="row end">
-            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
-            <button type="button" class="ui-btn danger" onclick={() => prompt.answer(true)}>Switch</button>
+            <Button variant="ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</Button>
+            <Button variant="danger" onclick={() => prompt.answer(true)}>Switch</Button>
           </div>
         </Modal>
       {/key}
@@ -1023,8 +1023,8 @@
             agent on the same session, and both would write its transcript. Close it there first if you can.
           </p>
           <div class="row end">
-            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
-            <button type="button" class="ui-btn danger" onclick={() => prompt.answer(true)}>Resume anyway</button>
+            <Button variant="ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</Button>
+            <Button variant="danger" onclick={() => prompt.answer(true)}>Resume anyway</Button>
           </div>
         </Modal>
       {/key}
@@ -1039,8 +1039,8 @@
           </p>
           <p class="confirm untrusted mono">{displayText(prompt.folder)}</p>
           <div class="row end">
-            <button type="button" class="ui-btn ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</button>
-            <button type="button" class="ui-btn primary" onclick={() => prompt.answer(true)}>Connect</button>
+            <Button variant="ghost" data-autofocus onclick={() => prompt.answer(false)}>Cancel</Button>
+            <Button variant="primary" onclick={() => prompt.answer(true)}>Connect</Button>
           </div>
         </Modal>
       {/key}
@@ -1050,7 +1050,7 @@
       <h2>The Sessions view could not start</h2>
       <p>{startError}</p>
       <p>What runs in this window keeps running.</p>
-      <button type="button" class="ui-btn" onclick={() => location.reload()}>Reload the window</button>
+      <Button onclick={() => location.reload()}>Reload the window</Button>
     </div>
   {/if}
 </div>
@@ -1172,7 +1172,7 @@
   .empty h3 .ui-num {
     font-weight: 400;
   }
-  .empty .more {
+  .empty :global(.ui-btn.more) {
     align-self: flex-start;
     margin-top: calc(-1 * var(--sp-2));
   }

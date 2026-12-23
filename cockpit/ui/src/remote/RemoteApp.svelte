@@ -32,6 +32,10 @@
   import { subscribeBrowserPush, unsubscribeBrowserPush } from './webauthn';
   import CashRadarCard from './radar/CashRadarCard.svelte';
   import ApprovalSwipeDeck from './tasks/ApprovalSwipeDeck.svelte';
+  import ConstellationRemoteView from './constellation/ConstellationRemoteView.svelte';
+  import ChecklistRemoteView from './constellation/ChecklistRemoteView.svelte';
+  import MirrorRemoteView from './constellation/MirrorRemoteView.svelte';
+  import { createCaptureOutbox, createIndexedDbBackingStore } from './captureOutbox';
   import QuickCaptureSheet from './tasks/QuickCaptureSheet.svelte';
   import TaskBrainView from './tasks/TaskBrainView.svelte';
   import { approvalNeedsPasskey } from './tasks/format';
@@ -41,7 +45,7 @@
     ApprovalReceipt,
     CheckpointState,
     IntakeReceipt,
-    IntakeSubmission,
+    ConstellationSnapshot,
     TaskBrainSnapshot,
     TaskItem,
     TaskLaunchNotice,
@@ -110,6 +114,16 @@
   let lastApprovalTitle = $state<string | null>(null);
   let lastLaunch = $state<TaskLaunchNotice | null>(null);
   let captureOpen = $state(false);
+  let canDraftOffline = $state(false);
+  const outbox = createCaptureOutbox(createIndexedDbBackingStore());
+  const exploreViews = {
+    radar: 'Radar', constellation: 'Map', checklist: 'Checklist', mirror: 'Mirror',
+  } as const;
+  type ExploreView = keyof typeof exploreViews;
+  let explore = $state<ExploreView>('radar');
+  let constellation = $state<ConstellationSnapshot | null>(null);
+  let mapLoading = $state(false);
+  let mapSeq = 0;
 
   // Read once on mount: the phone app owns a single RemoteClient for its lifetime.
   // svelte-ignore state_referenced_locally
@@ -125,13 +139,16 @@
         lastSeenAt = Date.now();
         applyChatEnvelope(envelope);
       },
-      onDisconnected(reason) {
+      onDisconnected(reason, networkLoss) {
+        canDraftOffline = !!signedIn && networkLoss;
+        const keepDraft = canDraftOffline && captureOpen;
         disconnectedReason = reason;
         signedIn = null;
         activeChat = null;
         entries = [];
         partials = {};
         clearTaskState();
+        captureOpen = keepDraft;
         screen = 'auth';
       },
     });
@@ -193,12 +210,14 @@
     try {
       const info = await client.signIn();
       signedIn = info;
+      canDraftOffline = false;
       vapidPublicKey = info.vapidPublicKey;
       lastSeenAt = Date.now();
       const list = await client.sessionsList();
       listSource = list.listSource;
       sessions = list.items;
       screen = 'sessions';
+      void deliverCaptures().catch(() => undefined);
       // Best effort: an older desk without Task Brain must never break Sessions.
       void loadTaskBrain();
     } catch (e) {
@@ -684,6 +703,7 @@
       void openDevices();
       return;
     }
+    if (tab === 'radar') explore = 'radar';
     screen = tab;
     if (tab === 'sessions') {
       void refreshSessions();
@@ -711,6 +731,10 @@
   }
 
   function clearTaskState() {
+    mapSeq++;
+    constellation = null;
+    mapLoading = false;
+    explore = 'radar';
     taskLoadSeq++;
     taskSnapshot = null;
     taskLoading = false;
@@ -839,10 +863,53 @@
     void loadTaskBrain();
   }
 
-  async function submitIntake(submission: IntakeSubmission): Promise<IntakeReceipt> {
-    const receipt = await client.taskBrainIntake(submission);
-    if (!receipt.blocked) void loadTaskBrain();
-    return receipt;
+  function openExplore(view: ExploreView) {
+    screen = 'radar';
+    explore = view;
+    if (view === 'constellation' || view === 'mirror') void loadConstellation();
+  }
+
+  async function loadConstellation() {
+    const seq = ++mapSeq;
+    mapLoading = true;
+    try {
+      const snapshot = await withTimeout(
+        client.constellationSnapshot(), TASK_BRAIN_TIMEOUT_MS, 'Constellation unavailable',
+      );
+      if (seq === mapSeq) constellation = snapshot;
+    } catch {
+      if (seq === mapSeq) constellation = null;
+    } finally {
+      if (seq === mapSeq) mapLoading = false;
+    }
+  }
+
+  async function checkoff(taskId: string) {
+    await withTimeout(client.taskBrainCheckoff(taskId), TASK_BRAIN_TIMEOUT_MS, 'Check-off timed out');
+    if (!signedIn) return;
+    patchTask(taskId, (item) => ({ ...item, status: 'done' }));
+    await loadTaskBrain();
+  }
+
+  async function deliverCaptures(currentId?: number): Promise<IntakeReceipt | null> {
+    let current: IntakeReceipt | null = null;
+    const { flushed } = await outbox.flush(async ({ id, text }) => {
+      if (!signedIn) throw new Error('Sign in to submit');
+      const receipt = await withTimeout(
+        client.taskBrainIntake({ text, kind: 'note', targetQueue: 'auto' }),
+        TASK_BRAIN_TIMEOUT_MS, 'Capture timed out',
+      );
+      if (!receipt) throw new Error('Missing capture receipt');
+      // A refusal is final too. Never leave refused text queued for retry.
+      if (id === currentId) current = receipt;
+    });
+    if (flushed && signedIn) void loadTaskBrain();
+    return current;
+  }
+
+  async function submitIntake(text: string) {
+    const id = await outbox.enqueue({ text, createdAtMs: Date.now() });
+    return deliverCaptures(id);
   }
 
   const waiting = $derived(sessions.filter((s) => s.section === 'waiting'));
@@ -879,6 +946,9 @@
             <span> · last seen {formatRelative(lastSeenAt)}</span>
           {/if}
         </div>
+        {#if canDraftOffline}
+          <button class="rc-btn rc-tap" onclick={() => captureOpen = true}>Capture offline</button>
+        {/if}
       {/if}
 
       {#if notice}
@@ -1335,14 +1405,17 @@
     </main>
   {:else if screen === 'radar'}
     <header class="rc-topbar">
-      <h1>Radar</h1>
+      <h1>{explore === 'constellation' ? 'Constellation' : exploreViews[explore]}</h1>
       <div class="rc-top-actions">
         <button
           type="button"
           class="rc-btn ghost rc-tap"
           data-testid="radar-refresh"
-          disabled={taskLoading}
-          onclick={() => void loadTaskBrain()}
+          disabled={taskLoading || mapLoading}
+          onclick={() => {
+            void loadTaskBrain();
+            if (explore === 'constellation' || explore === 'mirror') void loadConstellation();
+          }}
         >
           {taskLoading ? 'Loading…' : 'Refresh'}
         </button>
@@ -1361,12 +1434,32 @@
       <p class="rc-error pad" role="alert">{error}</p>
     {/if}
 
+    <nav class="explore-nav" aria-label="Explore">
+      {#each Object.keys(exploreViews) as view (view)}
+        <button
+          class="rc-btn rc-tap"
+          class:ghost={explore !== view}
+          class:primary={explore === view}
+          aria-pressed={explore === view}
+          data-testid={view === 'radar' ? 'explore-radar' : 'nav-tab-' + view}
+          onclick={() => openExplore(view as ExploreView)}
+        >{exploreViews[view as ExploreView]}</button>
+      {/each}
+    </nav>
     <main class="rc-list">
-      {#if taskSnapshot}
+      {#if explore === 'constellation'}
+        <ConstellationRemoteView snapshot={constellation} loading={mapLoading} />
+      {:else if taskSnapshot}
         {#if taskError}
           <p class="rc-error" role="alert">{taskError}</p>
         {/if}
-        <CashRadarCard radar={taskSnapshot.radar} generatedAtMs={taskSnapshot.generatedAtMs} />
+        {#if explore === 'checklist'}
+          <ChecklistRemoteView items={taskSnapshot.items} onCheckoff={checkoff} />
+        {:else if explore === 'mirror'}
+          <MirrorRemoteView items={taskSnapshot.items} snapshot={constellation} loading={mapLoading} />
+        {:else}
+          <CashRadarCard radar={taskSnapshot.radar} generatedAtMs={taskSnapshot.generatedAtMs} />
+        {/if}
       {:else}
         {@render taskBrainPlaceholder()}
       {/if}
@@ -1431,6 +1524,7 @@
         onPort={portTask}
         onSplit={splitTask}
         onResume={resumeTask}
+        onExplore={openExplore}
         onOpenCapture={() => (captureOpen = true)}
         onRefresh={() => void loadTaskBrain()}
       />
@@ -1465,7 +1559,7 @@
     </nav>
   {/if}
 
-  {#if captureOpen && signedIn}
+  {#if captureOpen && (signedIn || canDraftOffline)}
     <QuickCaptureSheet onSubmit={submitIntake} onClose={() => (captureOpen = false)} />
   {/if}
 </div>

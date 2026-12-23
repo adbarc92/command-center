@@ -50,6 +50,9 @@ describe('remote PWA isolation', () => {
       for (const pattern of forbidden) {
         expect(text, `${path.basename(file)} must not match ${pattern}`).not.toMatch(pattern);
       }
+      if (path.basename(file) !== 'captureOutbox.ts') {
+        expect(text, `${path.basename(file)} must not access indexedDB`).not.toMatch(/\bindexedDB\b/);
+      }
     }
     // Also verify the built Vite phone bundle if present.
     const distAssets = path.resolve(__dirname, '../../dist/assets');

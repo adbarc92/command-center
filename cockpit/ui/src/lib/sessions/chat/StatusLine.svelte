@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // The chat's model, which leads to the panel that changes it, and how full its context is.
   import type { ChatUsage } from '../chat-types';
   import { displayText } from '../display';
@@ -18,9 +19,9 @@
 </script>
 
 <div class="status" data-testid="status-line">
-  <button type="button" class="ui-btn ghost small" title="Change the model" onclick={onmodel}>
+  <Button variant="ghost" small title="Change the model" onclick={onmodel}>
     {displayText(usage?.model ?? '') || 'Model'}
-  </button>
+  </Button>
   {#if context}<span class="ui-num">{context}</span>{/if}
 </div>
 

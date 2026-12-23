@@ -1,11 +1,11 @@
 // Narrow Task Brain types for the Remote Control phone PWA (Slice 3: mobile executive cockpit).
 // Field names mirror the host's camelCase serde wire format. The phone only ever receives the
-// host's `for_remote()` projection: L0 items are stripped on the desk and never reach this bundle.
+// host's `for_remote()` projection: secrets stay off the phone.
 // Security invariant: this module imports nothing from desk-only packages.
 
 export type Domain = 'life' | 'ops' | 'code' | 'outreach';
 export type Executor = 'human' | 'ai-ready' | 'ai-running' | 'blocked-human';
-export type PrivacyTier = 'L0' | 'L1' | 'L2';
+export type PrivacyTier = 'L0' | 'L0Secret' | 'L0Personal' | 'L1' | 'L2';
 export type ApprovalKind =
   | 'emailDraft'
   | 'socialPost'
@@ -54,7 +54,16 @@ export interface CheckpointState {
   updatedAtMs?: number | null;
 }
 
+export interface ConstellationSnapshot {
+  online: boolean;
+  efforts: { id: string; title: string; status: string; starving: boolean; active_ai: boolean }[];
+  starving_count: number;
+  active_ai_count: number;
+}
+
 export interface TaskItem {
+  mention_count?: number;
+  ai_prep?: string | null;
   id: string;
   title: string;
   domain: Domain;
@@ -78,7 +87,7 @@ export interface TaskBrainStats {
   blockedHuman: number;
   aiRunning?: number;
   approvalsPending: number;
-  /** Count of L0 items kept on the desk (titles are never sent to the phone). */
+  /** Count of secret items kept on the desk (titles are never sent to the phone). */
   l0RedactedCount: number;
 }
 

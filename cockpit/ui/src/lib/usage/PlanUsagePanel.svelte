@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge, Button } from '../ui';
   // Plan usage (C7b): one row per plan window in use, with how much is used, when it resets and how
   // fast it is going. Opened from the status bar. While the setting is off it says how to turn it on,
   // and nothing has been asked.
@@ -66,7 +67,7 @@
         Turn on “Show plan usage” in Settings to see how much of your Claude plan's 5-hour and weekly limits is used.
         While it is on, the claude program asks claude.ai on your account every few minutes.
       </p>
-      <button type="button" class="ui-btn small" data-testid="plan-usage-open-settings" onclick={onsettings}>Open Settings</button>
+      <Button small data-testid="plan-usage-open-settings" onclick={onsettings}>Open Settings</Button>
     </div>
   {:else if usage.reading === null}
     <p class="state" role="status" data-testid="plan-usage-reading">Reading plan usage…</p>
@@ -86,7 +87,7 @@
           <div class="line">
             <span class="name">{row.label}</span>
             {#if row.level === 'warning'}
-              <span class="ui-badge" data-tone="waiting" data-testid="plan-usage-warning">{WARN_AT_PERCENT}%+</span>
+              <Badge data-tone="waiting" data-testid="plan-usage-warning">{WARN_AT_PERCENT}%+</Badge>
             {/if}
             <span class="pct ui-num">{row.percentText}</span>
           </div>

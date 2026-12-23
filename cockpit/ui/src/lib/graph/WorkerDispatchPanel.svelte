@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { Badge, Button } from '../ui';
   import type { LaneStatus } from '../workers/types';
 
   /** The words and tone of a lane's badge. */
@@ -109,7 +110,7 @@
     <span class="id">{node.id}</span>
     <span class="title ui-truncate" title={node.title}>{node.title}</span>
     {#if lane && lane.status !== 'idle'}
-      <span class="ui-badge" data-tone={LANE_BADGE[lane.status].tone} data-testid="worker-verdict">{LANE_BADGE[lane.status].text}</span>
+      <Badge data-tone={LANE_BADGE[lane.status].tone} data-testid="worker-verdict">{LANE_BADGE[lane.status].text}</Badge>
     {/if}
     <button type="button" class="ui-icon-btn" aria-label="Close the worker panel" title="Close" data-testid="worker-dispatch-close" onclick={onclose}>
       <X size={14} aria-hidden="true" />
@@ -152,35 +153,32 @@
   </label>
 
   <div class="actions">
-    <button
-      type="button"
-      class="ui-btn small primary"
+    <Button
+      variant="primary" small
       data-testid="worker-dispatch-submit"
       disabled={running || quarantined || !cwd || !prompt.trim()}
       onclick={() => act(() => workers.dispatch(request(prompt)))}
     >
       <Play size={12} aria-hidden="true" />Dispatch
-    </button>
-    <button
-      type="button"
-      class="ui-btn small"
+    </Button>
+    <Button
+      small
       data-testid="worker-dispatch-repair"
       title={capped ? `Repair cap reached (${workers.maxRepairTurns} turns)` : 'Send the failure back to a new worker turn'}
       disabled={running || quarantined || capped || !repairable || !cwd}
       onclick={() => act(() => workers.dispatchRepair(request(repairPrompt())))}
     >
       Repair {lane?.repairTurn ?? 0}/{workers.maxRepairTurns}
-    </button>
+    </Button>
     {#if quarantined}
-      <button
-        type="button"
-        class="ui-btn small danger"
+      <Button
+        variant="danger" small
         data-testid="worker-dispatch-ack-reset"
         title="Only once the worktree has been reset to a known state"
         onclick={() => workers.acknowledgeReset(node.id)}
       >
         Acknowledge reset
-      </button>
+      </Button>
     {/if}
   </div>
 

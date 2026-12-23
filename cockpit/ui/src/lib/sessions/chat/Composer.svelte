@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // Where a chat is written to. It always takes input, and starts nothing by itself: `onsend` opens
   // the channel where there is none. What is written here stays until it has been sent.
   import Square from '@lucide/svelte/icons/square';
@@ -290,30 +291,25 @@
       {/if}
       <ModeChip mode={channel?.mode ?? startMode} disabled={!channel} onchange={setMode} />
       {#if busy}
-        <button
-          type="button"
-          class="ui-btn danger stop"
+        <Button variant="danger" class="stop"
           data-testid="stop"
           aria-label="Stop"
           title="Stop this turn (Esc)"
           onclick={() => (interrupt(), field?.focus())}
         >
           <Square size={12} aria-hidden="true" />Stop
-        </button>
+        </Button>
       {/if}
       {#if queues}
-        <button
-          type="button"
-          class="ui-btn"
+        <Button
           data-testid="queue"
           title="Run it after this turn ({queueKey})"
           disabled={!text.trim() || sending}
-          onclick={() => (submit('queue'), field?.focus())}>Queue</button
-        >
+          onclick={() => (submit('queue'), field?.focus())}>Queue</Button>
       {/if}
-      <button type="button" class="ui-btn primary" disabled={!text.trim() || sending} onclick={() => (submit(), field?.focus())}>
+      <Button variant="primary" disabled={!text.trim() || sending} onclick={() => (submit(), field?.focus())}>
         {sending ? 'Sending…' : 'Send'}
-      </button>
+      </Button>
     </div>
   </div>
   <p class="hint" role="status">
@@ -449,10 +445,10 @@
   .hint:empty {
     padding: 0;
   }
-  .stop {
+  :global(.ui-btn.stop) {
     flex: none;
   }
-  .stop :global(svg) {
+  :global(.ui-btn.stop) :global(svg) {
     fill: currentColor;
   }
 </style>

@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { Button, Modal } from '../ui';
   // Provider-agnostic Spinoff dialog (O17b / O21, Decision 0010): split a separate task off into its
   // own disk-backed brief (`docs/handoffs/spinoff-<slug>.md`) — queued for later (default, with an
   // optional Overnight tag) or started immediately in a background tab beside the current one.
   import { untrack } from 'svelte';
   import { displayText, errorText } from './format';
   import { supportsPromptPickup } from './handoffs';
-  import Modal from './Modal.svelte';
   import type { SessionsStore } from './store.svelte';
   import type { HandoffPriority } from './types';
 
@@ -210,10 +210,10 @@
     {#if error}<p class="error" role="alert" data-testid="spinoff-error">{error}</p>{/if}
 
     <div class="row end">
-      <button type="button" class="ui-btn ghost" onclick={onclose} disabled={busy}>Cancel</button>
-      <button type="submit" class="ui-btn primary" data-testid="spinoff-submit" disabled={!canSubmit}>
+      <Button variant="ghost" onclick={onclose} disabled={busy}>Cancel</Button>
+      <Button type="submit" variant="primary" data-testid="spinoff-submit" disabled={!canSubmit}>
         {mode === 'now' ? 'Start in background' : 'Queue spinoff'}
-      </button>
+      </Button>
     </div>
   </form>
 </Modal>

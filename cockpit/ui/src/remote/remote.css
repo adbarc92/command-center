@@ -1816,3 +1816,16 @@ body,
     transition: none;
   }
 }
+
+.explore-nav {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.explore-nav .rc-btn {
+  flex: 1;
+  font-size: 13px;
+  padding: 4px;
+}

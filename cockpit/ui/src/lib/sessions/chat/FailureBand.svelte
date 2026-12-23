@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // Why the last turn did not go through, in the SDK's own words, and a way to send it again.
   import { shownError } from '../talk';
 
@@ -11,7 +12,7 @@
 
 <div class="failure" role="alert" data-testid="failure">
   <span>{shownError(text)}</span>
-  <button type="button" class="ui-btn small" onclick={onretry}>Retry</button>
+  <Button small onclick={onretry}>Retry</Button>
 </div>
 
 <style>

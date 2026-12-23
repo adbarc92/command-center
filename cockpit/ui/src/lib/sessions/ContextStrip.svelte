@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Pill } from '../ui';
   // Over a terminal or transcript: where it is and what can be done with it; what it wants, the time
   // its cache has left, and what it has used. Under tabs it starts with the title. It is two lines, or
   // one where things are compact, and its height never changes. What does not change while one works,
@@ -94,11 +95,8 @@
       <span class="actions">
         {#if switches}
           {@const label = view === 'terminal' ? 'Show conversation' : 'Show terminal'}
-          <button
-            type="button"
-            class="ui-btn small"
-            class:ghost={!offered}
-            class:primary={offered}
+          <Button
+            small variant={offered ? 'primary' : 'ghost'}
             title={`${label} (${store.prefs.chord('toggleView') || store.prefs.chord('toggleHost')})`}
             onclick={switchView}
           >
@@ -106,23 +104,21 @@
               {#if view === 'terminal'}<MessagesSquare size={15} aria-hidden="true" />{:else}<SquareTerminal size={15} aria-hidden="true" />{/if}
             </span>
             <span class="text">{label}</span>
-          </button>
+          </Button>
         {/if}
         {#if standing && (standing.section === 'waiting' || standing.archived)}
           {@const label = standing.archived ? 'Unarchive' : 'Archive'}
-          <button
-            type="button"
-            class="ui-btn small ghost sign"
+          <Button
+            variant="ghost" small class="sign"
             title={`${label} (${store.prefs.chord('setAside')})`}
             onclick={() => store.setArchived(standing.id, !standing.archived)}
           >
             <span class="icon">{#if standing.archived}<ArchiveRestore size={15} aria-hidden="true" />{:else}<Archive size={15} aria-hidden="true" />{/if}</span>
             <span class="text">{label}</span>
-          </button>
+          </Button>
         {/if}
-        <button
-          type="button"
-          class="ui-btn small ghost sign"
+        <Button
+          variant="ghost" small class="sign"
           aria-expanded={detailsOpen}
           data-details-button
           title={`Details (${store.prefs.chord('details')})`}
@@ -130,50 +126,47 @@
         >
           <span class="icon"><Info size={15} aria-hidden="true" /></span>
           <span class="text">Details</span>
-        </button>
+        </Button>
         {#if folder}
-          <button
-            type="button"
-            class="ui-btn small ghost sign"
+          <Button
+            variant="ghost" small class="sign"
             title={`See what changed since the last commit (${store.prefs.chord('changes')})`}
             onclick={() => void store.openChanges(tab.key)}
           >
             <span class="icon"><GitCompare size={15} aria-hidden="true" /></span>
             <span class="text">Changes</span>
-          </button>
+          </Button>
         {/if}
         {#if tab.pty?.alive}
           {@const what = tab.kind === 'session' ? 'session' : 'terminal'}
-          <button type="button" class="ui-btn small ghost sign" title={`End ${what}. You are asked first.`} onclick={() => onend(tab)}>
+          <Button variant="ghost" small class="sign" title={`End ${what}. You are asked first.`} onclick={() => onend(tab)}>
             <span class="icon"><CircleStop size={15} aria-hidden="true" /></span>
             <span class="text">End<span class="ui-sr">{` ${what}`}</span></span>
-          </button>
+          </Button>
         {:else if tab.kind === 'session' && canResume}
           <!-- Not the first thing to do with one that runs in another window. -->
-          <button
-            type="button"
-            class="ui-btn small"
-            class:primary={!standing?.elsewhere}
+          <Button
+            small variant={!standing?.elsewhere ? 'primary' : undefined}
             title={`Resume in ${displayText(folder) || 'its folder'} (${store.prefs.chord('resume')})`}
             onclick={() => onresume(tab.sessionId)}
           >
             <span class="icon"><Play size={15} aria-hidden="true" /></span>
             <span class="text">Resume</span>
-          </button>
+          </Button>
         {/if}
         {#if endedUnseen}
-          <button type="button" class="ui-btn small ghost" title="Close. The process has ended, and its output goes." onclick={close}>
+          <Button variant="ghost" small title="Close. The process has ended, and its output goes." onclick={close}>
             <span class="icon"><X size={15} aria-hidden="true" /></span>
             <span class="text">Close</span>
-          </button>
+          </Button>
         {/if}
       </span>
     </div>
     <div class="about">
-      <span class="say" class:ui-pill={standing?.section === 'waiting'} title={standing ? `${words}. ${standing.reason}` : words}>
+      <Pill class="status-word" active={standing?.section === 'waiting'} title={standing ? `${words}. ${standing.reason}` : words}>
         <StateGlyph glyph={standing ? glyphOf(standing) : 'terminal'} {urgent} />
         <span class="ui-truncate words" class:stopped={standing?.section === 'waiting'} data-testid="strip-state">{words}</span>
-      </span>
+      </Pill>
 
       {#if standing && standing.phase !== 'none'}
         <span
@@ -239,7 +232,7 @@
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  .say,
+  :global(.status-word),
   .cache,
   .crumb,
   .branch {
@@ -278,14 +271,14 @@
     color: var(--fg-muted);
   }
 
-  .say,
+  :global(.status-word),
   .cache {
     flex: none;
   }
   .words.stopped {
     font-weight: 500;
   }
-  .say.ui-pill :global(.ui-state) {
+  :global(.status-word.ui-pill) :global(.ui-state) {
     color: inherit;
   }
   .ui-count.ui-solid {
@@ -324,22 +317,22 @@
     margin-left: auto;
   }
   /* A fill ends there too; words without one do by their own padding. */
-  .actions .primary {
+  .actions :global(.primary) {
     margin: 0 calc(var(--gutter) - var(--sp-2)) 0 var(--sp-1);
   }
   .icon {
     display: none;
   }
   /* A sign says it: its name is for screen readers and in its tooltip. */
-  .sign .icon {
+  :global(.ui-btn.sign) .icon {
     display: inline-flex;
   }
-  .actions .sign {
+  .actions :global(.ui-btn.sign) {
     position: relative;
     width: var(--control-sm-h);
     padding: 0;
   }
-  .sign .text {
+  :global(.ui-btn.sign) .text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -361,7 +354,7 @@
   :global([data-density='compact']) .title {
     display: none;
   }
-  :global([data-density='compact']) .say {
+  :global([data-density='compact']) :global(.status-word) {
     order: 1;
   }
   :global([data-density='compact']) .cache {
@@ -405,7 +398,7 @@
     .icon {
       display: inline-flex;
     }
-    .actions .ui-btn {
+    .actions :global(.ui-btn) {
       position: relative;
       width: var(--control-sm-h);
       padding: 0;

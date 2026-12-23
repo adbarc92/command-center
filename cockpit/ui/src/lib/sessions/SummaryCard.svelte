@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { Card } from '../ui';
   // What the agent ended its turn with: the one raised card, and the largest text.
   import CopyButton from './CopyButton.svelte';
-  import MarkdownBlock from './MarkdownBlock.svelte';
+  import InlineArtifactCard from '../ui/InlineArtifactCard.svelte';
   import StateGlyph from './StateGlyph.svelte';
   import { splitSummary, type TalkView } from './talk';
 
@@ -23,37 +24,29 @@
   const { whenNear, keepPlace } = $derived(view);
 </script>
 
-<section class="card" class:last aria-label="Summary" data-testid="summary" data-anchor={summary.key} data-landing={last ? '' : undefined}>
+<Card as="section" class={["summary-card", { last }]} flat={!last} aria-label="Summary" data-testid="summary" data-anchor={summary.key} data-landing={last ? '' : undefined}>
   <div class="copy-wrap">
     <CopyButton value={summary.text} what="summary" multiline />
   </div>
   {#if parts.lead !== null}
-    <div class="lead md"><MarkdownBlock text={parts.lead} {whenNear} {keepPlace} /></div>
+    <div class="lead md"><InlineArtifactCard text={parts.lead} {whenNear} {keepPlace} /></div>
   {/if}
   {#if parts.body}
-    <div class="rest md"><MarkdownBlock text={parts.body} {whenNear} {keepPlace} /></div>
+    <div class="rest md"><InlineArtifactCard text={parts.body} {whenNear} {keepPlace} /></div>
   {/if}
   {#if working > 0}
     <p class="working"><StateGlyph glyph="working" /> {#if silent === working}{agents} not finished, with no word for a while{:else}{agents} still working{#if silent > 0}, {silent} of them with no word for a while{/if}{/if}</p>
   {/if}
   {#if parts.ask !== null}
     <div class="ask" data-yours={yours}>
-      {#if yours}<StateGlyph glyph="turn" />{/if}<div class="md"><MarkdownBlock text={parts.ask} {whenNear} {keepPlace} /></div>
+      {#if yours}<StateGlyph glyph="turn" />{/if}<div class="md"><InlineArtifactCard text={parts.ask} {whenNear} {keepPlace} /></div>
     </div>
   {/if}
-</section>
+</Card>
 
 <style>
-  .card {
+  :global(.summary-card) {
     position: relative;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75em;
-    min-width: 0;
-    padding: var(--card-pad);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--card-radius);
-    overflow-wrap: anywhere;
   }
   .copy-wrap {
     position: absolute;
@@ -64,14 +57,14 @@
     border-radius: var(--radius-sm);
     background: var(--read-bg);
   }
-  .card.last .copy-wrap {
+  :global(.summary-card.last) .copy-wrap {
     background: var(--card-bg);
   }
-  .card:hover .copy-wrap,
-  .card:focus-within .copy-wrap {
+  :global(.summary-card):hover .copy-wrap,
+  :global(.summary-card):focus-within .copy-wrap {
     opacity: 1;
   }
-  .card.last {
+  :global(.summary-card.last) {
     border-color: var(--card-border);
     background: var(--card-bg);
     box-shadow: inset 0 1px 0 var(--surface-sheen), var(--card-shadow);
@@ -83,8 +76,8 @@
     letter-spacing: -0.015em;
     text-wrap: balance;
   }
-  .last .lead,
-  .last .rest > :global(div > :is(h1, h2, h3):first-child) {
+  :global(.summary-card.last) .lead,
+  :global(.summary-card.last) .rest > :global(div > :is(h1, h2, h3):first-child) {
     font-size: var(--fs-summary-title);
     line-height: 1.35;
     letter-spacing: -0.018em;
