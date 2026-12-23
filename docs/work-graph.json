@@ -356,6 +356,11 @@
           "why": "the defects to fix are the run's findings"
         },
         {
+          "on": "A2",
+          "hard": false,
+          "why": "one order for shared app files; V1-V3 visual overhaul and A1-A2 approval queue stay ordered with O2c/O14b/O2e/R5"
+        },
+        {
           "on": "P-rename",
           "hard": false,
           "why": "shares app files with the unmerged rename"
@@ -2790,6 +2795,196 @@
       ],
       "done_when": "Over the existing authenticated /api/ws channel (bounded under 64 KiB per frame, no new HTTP routes), a paired phone views the two-category Work-Day Start Summary and Spinoff queue, can Pause Overnight with normal Passkey sign-in, and requires action-bound WebAuthn re-check for every remote mutation (creating origin: remote briefs with server-generated slugs, toggling queue: overnight, provisional actions, launching sessions, and broadcasting overnight); unauthorized, un-rechecked, or keyed-profile mutations are refused in tests",
       "verify": "CI green including \"cargo test (workspace)\" (Rust refusal and re-check tests), vitest (remote bundle isolation & plain-text rendering), and two-stage review; owner smoke from a phone",
+      "undo": "wide",
+      "size": "M",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "V1",
+      "title": "Design system and bundled typography",
+      "kind": "task",
+      "source": "ROADMAP.md#V",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O1",
+          "hard": true,
+          "why": "builds on the Workbench design (item D), which shipped with O1 in #100"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/app.css",
+        "cockpit/ui/src/assets/fonts/",
+        "cockpit/ui/index.html",
+        "cockpit/ui/package*.json"
+      ],
+      "done_when": "CDN Google Fonts are gone; a modern sans and a mono face are bundled locally and load offline; semantic elevation, color and spacing tokens are consolidated in cockpit/ui/src/app.css for both themes",
+      "verify": "CI green including \"cargo test (workspace)\", vitest and Playwright E2E; no network font request in the packaged build; two-stage review",
+      "undo": "cheap",
+      "size": "S",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "V2",
+      "title": "Shared component library",
+      "kind": "task",
+      "source": "ROADMAP.md#V",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "V1",
+          "hard": true,
+          "why": "components consume the consolidated tokens"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/ui/",
+        "cockpit/ui/src/lib/",
+        "cockpit/ui/src/App.svelte"
+      ],
+      "done_when": "Duplicated badges, pills, cards, modals, buttons and segmented controls are extracted into cockpit/ui/src/lib/ui/ and every existing call site uses them, with no visual or behavioural regression",
+      "verify": "CI green including \"cargo test (workspace)\", vitest (component tests) and Playwright E2E; two-stage review",
+      "undo": "wide",
+      "size": "M",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "V3",
+      "title": "Motion, surface polish and rich inline artifacts",
+      "kind": "task",
+      "source": "ROADMAP.md#V",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "V2",
+          "hard": true,
+          "why": "polish lands once on the shared components"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/ui/",
+        "cockpit/ui/src/lib/",
+        "cockpit/ui/src/app.css"
+      ],
+      "done_when": "Smooth transitions and micro-interactions (respecting prefers-reduced-motion), refined Workbench pane chrome, and inline diff, markdown and screenshot cards render in the chat and turn views",
+      "verify": "CI green including \"cargo test (workspace)\", vitest and Playwright E2E with screenshot cases; two-stage review",
+      "undo": "wide",
+      "size": "M",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "V4",
+      "title": "Owner's visual craft sign-off",
+      "kind": "gate",
+      "source": "ROADMAP.md#V",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "V3",
+          "hard": true,
+          "why": "signs off the finished V1-V3 surface"
+        }
+      ],
+      "done_when": "The owner confirms daily-driver aesthetic polish from a side-by-side visual feel benchmark of before and after V1-V3",
+      "open": [
+        "Does the side-by-side benchmark meet the daily-driver bar, or which surfaces need another pass?"
+      ]
+    },
+    {
+      "id": "A1",
+      "title": "Desktop external approval queue",
+      "kind": "task",
+      "source": "ROADMAP.md#A",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "O5b",
+          "hard": true,
+          "why": "approval cards arrive through the external-source contract"
+        },
+        {
+          "on": "V3",
+          "hard": true,
+          "why": "approval cards and lightbox build on the finished V1-V3 shared components and polish"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/lib/approvals/",
+        "cockpit/ui/src/lib/external/",
+        "cockpit/ui/e2e/"
+      ],
+      "done_when": "External approval items supplied through the O5 contract render as batch cards with a screenshot lightbox, dry-run preview, single and batch decision actions, and a kill-switch status indicator; decisions stay local until A2",
+      "verify": "CI green including \"cargo test (workspace)\", vitest and Playwright E2E on a fixture approval feed; two-stage review",
+      "undo": "cheap",
+      "size": "M",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "G-A2",
+      "title": "Owner's go-ahead for approval write-back security boundary",
+      "kind": "gate",
+      "source": "ROADMAP.md#A",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "A1",
+          "hard": true,
+          "why": "security review happens after the desktop queue contract settles"
+        }
+      ],
+      "done_when": "The owner approves the authentication, local sealing, and refusal design for approval write-back (decision 0008)",
+      "open": [
+        "Does the local seal and refusal boundary satisfy decision 0008 before A2 writes outside Vantage?"
+      ]
+    },
+    {
+      "id": "A2",
+      "title": "Authenticated approval write-back and local seal bridge",
+      "kind": "task",
+      "source": "ROADMAP.md#A",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "G-A2",
+          "hard": true,
+          "why": "security-boundary implementation waits for owner sign-off per decision 0008"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src-tauri/src/lib.rs",
+        "cockpit/ui/src-tauri/src/approvals.rs",
+        "cockpit/ui/src/lib/approvals/"
+      ],
+      "done_when": "A Tauri command writes owner-authenticated, sealed decision receipts to the external approval store; unauthenticated, unsealed or tampered receipts are refused in tests",
+      "verify": "CI green including \"cargo test (workspace)\" (Rust seal and refusal tests), vitest, and two-stage review",
+      "undo": "wide",
+      "size": "M",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "A3",
+      "title": "Remote Control PWA approval triage",
+      "kind": "task",
+      "source": "ROADMAP.md#A",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "A2",
+          "hard": true,
+          "why": "remote decisions go through the same sealed write-back"
+        },
+        {
+          "on": "R5",
+          "hard": true,
+          "why": "extends Remote Control PWA v2 and its action-bound WebAuthn re-check"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src/remote/",
+        "cockpit/ui/src-tauri/src/remote/"
+      ],
+      "done_when": "A paired phone triages approvals in the Remote Control PWA v2 with mobile-first one-tap cards, screenshot zoom and batch sign-off over the existing /api/ws channel, each decision behind action-bound WebAuthn re-check",
+      "verify": "CI green including \"cargo test (workspace)\" (remote refusal tests), vitest, and two-stage review; owner smoke from a phone",
       "undo": "wide",
       "size": "M",
       "exec_class": "autonomous"
