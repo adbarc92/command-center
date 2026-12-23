@@ -34,7 +34,8 @@ roadmap items in the `product` lane.
 | **Cheap** (cache and plan awareness) | 1 Cache timer (now also in the app) · C7 Plan-usage panel |
 | **Attention** (know which session needs you) | session status in O1 · C8 Notifications |
 | **Open to other sources** | O5 External-source contract · O6 More session sources and launch profiles |
-| **Interface quality** | **D UI design pass** (done 2026-11-30, merged #100) |
+| **Interface quality** | **D UI design pass** (done 2026-11-30, merged #100) · **V Visual craft overhaul** |
+| **Approvals** (decide on external work from one window) | **A External approval queue** |
 | **Remote reach** (last) | **R Remote Control** |
 | **Workflow lane** (how the agent operates; unchanged by the direction change) | 2 Swarm Handoff · 3 Context offload · 5 Rate-limit retry · 6 Budget discipline |
 
@@ -567,6 +568,36 @@ PWA v2 expansion (`R5`: `/api/ws`-only bounded Work-Day Start Summary & Spinoff 
 - **Membership:** passes the test only if it stays an extension of the one window (see and resume
   sessions), not a new product surface.
 - **Depends on:** O4 (expected); benefits from C8.
+
+## V. Visual craft overhaul  ·  💡 planned  ·  lane: product
+
+Raise the Workbench UI (item D) from functional to daily-driver polish. Each step builds on the one before.
+
+- **V1. Design system and bundled typography.** Replace the CDN Google Fonts with a locally bundled modern
+  sans and mono, so the app loads them offline; consolidate semantic elevation, color and spacing tokens in
+  `cockpit/ui/src/app.css` for both themes. *Depends on:* D (shipped with O1, #100).
+- **V2. Shared component library.** Extract the duplicated badges, pills, cards, modals, buttons and
+  segmented controls into `cockpit/ui/src/lib/ui/` and move every call site onto them. *Depends on:* V1.
+- **V3. Motion, surface polish and rich inline artifacts.** Smooth transitions and micro-interactions
+  (respecting reduced motion), refined Workbench pane chrome, and inline diff, markdown and screenshot cards
+  in the chat and turn views. *Depends on:* V2.
+- **V4. Owner's visual craft sign-off** (gate). A side-by-side visual feel benchmark, before and after,
+  confirms daily-driver polish. *Depends on:* V3.
+
+## A. External approval queue  ·  💡 planned  ·  lane: product
+
+Let an external source put work that needs the owner's approval in front of them, and take the decision
+back, through the external-source contract (O5). The adapter stays on the other side, as O5 requires.
+
+- **A1. Desktop external approval queue.** Render external approval cards supplied through the O5
+  contract: batch cards, a screenshot lightbox, a dry-run preview, single and batch decision actions, and
+  a kill-switch status indicator. *Depends on:* O5, V2.
+- **A2. Authenticated approval write-back and local seal bridge.** A Tauri command (in
+  `cockpit/ui/src-tauri/src/lib.rs`) writes owner-authenticated, sealed decision receipts to the external
+  approval store. *Depends on:* A1.
+- **A3. Remote Control PWA approval triage.** Mobile-first one-tap approval cards, screenshot zoom and
+  batch sign-off inside Remote Control PWA v2, each decision behind R5's action-bound WebAuthn re-check.
+  *Depends on:* A2, R5.
 
 ## C. Competitive gap — Herdr, Omarchy, Orca  ·  researched 2026-09-27 · re-filed 2026-11-29  ·  lanes: mixed
 
