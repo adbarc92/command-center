@@ -4,7 +4,9 @@
 
 ## Ready now
 
-_No agent-ready tasks._
+| Node | Title | Done when | Undo | Writes |
+|---|---|---|---|---|
+| **V1** | Design system and bundled typography | CDN Google Fonts are gone; a modern sans and a mono face are bundled locally and load offline; semantic elevation, color and spacing tokens are consolidated in cockpit/ui/src/app.css for both themes | cheap | cockpit/ui/src/app.css, cockpit/ui/src/assets/fonts/, cockpit/ui/index.html, cockpit/ui/package*.json |
 
 ## Owner queue
 
@@ -25,14 +27,17 @@ _No agent-ready tasks._
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O11-trial, O14-q, R-build, S3-conn, S6B-ext, G-HB, G-history, O23-q
-- Wave 2: O2c, O2e, O14b, O22, S3, S6B, HB-pub, Certs, History, O23, G-R5
-- Wave 3: HB-inst, G-release, P-gc, R5
-- Wave 4: P-release
+- Wave 1: O19-watch, O2b, O2d, O11-trial, O14-q, R-build, S3-conn, S6B-ext, G-HB, G-history, O23-q, V1
+- Wave 2: O2c, O2e, O14b, O22, S3, S6B, HB-pub, Certs, History, O23, G-R5, V2
+- Wave 3: HB-inst, G-release, P-gc, R5, V3
+- Wave 4: P-release, V4, A1
+- Wave 5: G-A2
+- Wave 6: A2
+- Wave 7: A3
 
 ## Critical path
 
-O14-q → O14b → R5 (weight 5; S=1, M=2, L=3)
+V1 → V2 → V3 → A1 → G-A2 → A2 → A3 (weight 11; S=1, M=2, L=3)
 
 ## Parallel conflicts
 
@@ -69,6 +74,14 @@ flowchart LR
   O23["O23: Regenerate app icon assets from the chosen design"]:::blocked
   G_R5{{"G-R5: Owner's go-ahead for Remote Control PWA v2 (R5) security boundary"}}:::blocked
   R5["R5: Remote Control PWA v2: Work-Day Start Summary, Spinoff queue, and Overnight control"]:::blocked
+  V1["V1: Design system and bundled typography"]:::ready
+  V2["V2: Shared component library"]:::blocked
+  V3["V3: Motion, surface polish and rich inline artifacts"]:::blocked
+  V4{{"V4: Owner's visual craft sign-off"}}:::blocked
+  A1["A1: Desktop external approval queue"]:::blocked
+  G_A2{{"G-A2: Owner's go-ahead for approval write-back security boundary"}}:::blocked
+  A2["A2: Authenticated approval write-back and local seal bridge"]:::blocked
+  A3["A3: Remote Control PWA approval triage"]:::blocked
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
@@ -87,9 +100,12 @@ flowchart LR
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
   O17b["O17b: Spinoff, Start now: spawn a session into a new tab (build)"]:::done
+  O1["O1: First build of the session organizer"]:::done
+  O5b["O5b: External-source contract: implement and document"]:::done
   O19 --> O19_watch
   O2a --> O2b
   O2b --> O2c
+  A2 -.-> O2c
   P_rename -.-> O2c
   C8 -.-> O2c
   O11a -.-> O2c
@@ -155,8 +171,20 @@ flowchart LR
   O14b --> R5
   O2e -.-> R5
   O2c -.-> R5
+  O1 --> V1
+  V1 --> V2
+  V2 --> V3
+  V3 --> V4
+  O5b --> A1
+  V3 --> A1
+  A1 --> G_A2
+  G_A2 --> A2
+  A2 --> A3
+  R5 --> A3
+  O1 --> O2a
   O7 -.-> P_rename
   C8 -.-> P_rename
+  O1 --> C8
   O7 -.-> C8
   O17b --> O24
   O21 --> O24
@@ -175,6 +203,7 @@ flowchart LR
   R4 -.-> O21
   C7b -.-> O21
   O2b -.-> O6b
+  O5b -.-> O6b
   R4 -.-> O6b
   N1 -.-> O6b
   O11c -.-> O17b
@@ -183,6 +212,7 @@ flowchart LR
   O6b -.-> O17b
   O2b -.-> O17b
   C7b -.-> O17b
+  O2b -.-> O5b
   classDef done fill:#d9f2d9,stroke:#3a7d3a
   classDef ready fill:#dbe9ff,stroke:#2f5fb3
   classDef doing fill:#fff1c2,stroke:#a07800
@@ -304,6 +334,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Source:** ROADMAP.md#O2
 - **Depends on:**
   - O2b (hard): the defects to fix are the run's findings
+  - A2 (soft): one order for shared app files; V1-V3 visual overhaul and A1-A2 approval queue stay ordered with O2c/O14b/O2e/R5
   - P-rename (soft): shares app files with the unmerged rename
   - C8 (soft): shares app files with the notifications branch
   - O11a (soft): fixes may touch any app file; the new graph module lands first
@@ -1180,6 +1211,90 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 - **Verify:** `CI green including "cargo test (workspace)" (Rust refusal and re-check tests), vitest (remote bundle isolation & plain-text rendering), and two-stage review; owner smoke from a phone`
 - **Undo:** wide
 
+### V1 — Design system and bundled typography
+
+- **Kind / status:** task · ready · size S
+- **Source:** ROADMAP.md#V
+- **Depends on:**
+  - O1 (hard): builds on the Workbench design (item D), which shipped with O1 in #100
+- **Writes:** cockpit/ui/src/app.css, cockpit/ui/src/assets/fonts/, cockpit/ui/index.html, cockpit/ui/package*.json
+- **Done when:** CDN Google Fonts are gone; a modern sans and a mono face are bundled locally and load offline; semantic elevation, color and spacing tokens are consolidated in cockpit/ui/src/app.css for both themes
+- **Verify:** `CI green including "cargo test (workspace)", vitest and Playwright E2E; no network font request in the packaged build; two-stage review`
+- **Undo:** cheap
+
+### V2 — Shared component library
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#V
+- **Depends on:**
+  - V1 (hard): components consume the consolidated tokens
+- **Writes:** cockpit/ui/src/lib/ui/, cockpit/ui/src/lib/, cockpit/ui/src/App.svelte
+- **Done when:** Duplicated badges, pills, cards, modals, buttons and segmented controls are extracted into cockpit/ui/src/lib/ui/ and every existing call site uses them, with no visual or behavioural regression
+- **Verify:** `CI green including "cargo test (workspace)", vitest (component tests) and Playwright E2E; two-stage review`
+- **Undo:** wide
+
+### V3 — Motion, surface polish and rich inline artifacts
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#V
+- **Depends on:**
+  - V2 (hard): polish lands once on the shared components
+- **Writes:** cockpit/ui/src/lib/ui/, cockpit/ui/src/lib/, cockpit/ui/src/app.css
+- **Done when:** Smooth transitions and micro-interactions (respecting prefers-reduced-motion), refined Workbench pane chrome, and inline diff, markdown and screenshot cards render in the chat and turn views
+- **Verify:** `CI green including "cargo test (workspace)", vitest and Playwright E2E with screenshot cases; two-stage review`
+- **Undo:** wide
+
+### V4 — Owner's visual craft sign-off
+
+- **Kind / status:** gate · blocked
+- **Source:** ROADMAP.md#V
+- **Depends on:**
+  - V3 (hard): signs off the finished V1-V3 surface
+- **Open:** Does the side-by-side benchmark meet the daily-driver bar, or which surfaces need another pass?
+
+### A1 — Desktop external approval queue
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#A
+- **Depends on:**
+  - O5b (hard): approval cards arrive through the external-source contract
+  - V3 (hard): approval cards and lightbox build on the finished V1-V3 shared components and polish
+- **Writes:** cockpit/ui/src/lib/approvals/, cockpit/ui/src/lib/external/, cockpit/ui/e2e/
+- **Done when:** External approval items supplied through the O5 contract render as batch cards with a screenshot lightbox, dry-run preview, single and batch decision actions, and a kill-switch status indicator; decisions stay local until A2
+- **Verify:** `CI green including "cargo test (workspace)", vitest and Playwright E2E on a fixture approval feed; two-stage review`
+- **Undo:** cheap
+
+### G-A2 — Owner's go-ahead for approval write-back security boundary
+
+- **Kind / status:** gate · blocked
+- **Source:** ROADMAP.md#A
+- **Depends on:**
+  - A1 (hard): security review happens after the desktop queue contract settles
+- **Open:** Does the local seal and refusal boundary satisfy decision 0008 before A2 writes outside Vantage?
+
+### A2 — Authenticated approval write-back and local seal bridge
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#A
+- **Depends on:**
+  - G-A2 (hard): security-boundary implementation waits for owner sign-off per decision 0008
+- **Writes:** cockpit/ui/src-tauri/src/lib.rs, cockpit/ui/src-tauri/src/approvals.rs, cockpit/ui/src/lib/approvals/
+- **Done when:** A Tauri command writes owner-authenticated, sealed decision receipts to the external approval store; unauthenticated, unsealed or tampered receipts are refused in tests
+- **Verify:** `CI green including "cargo test (workspace)" (Rust seal and refusal tests), vitest, and two-stage review`
+- **Undo:** wide
+
+### A3 — Remote Control PWA approval triage
+
+- **Kind / status:** task · blocked · size M
+- **Source:** ROADMAP.md#A
+- **Depends on:**
+  - A2 (hard): remote decisions go through the same sealed write-back
+  - R5 (hard): extends Remote Control PWA v2 and its action-bound WebAuthn re-check
+- **Writes:** cockpit/ui/src/remote/, cockpit/ui/src-tauri/src/remote/
+- **Done when:** A paired phone triages approvals in the Remote Control PWA v2 with mobile-first one-tap cards, screenshot zoom and batch sign-off over the existing /api/ws channel, each decision behind action-bound WebAuthn re-check
+- **Verify:** `CI green including "cargo test (workspace)" (remote refusal tests), vitest, and two-stage review; owner smoke from a phone`
+- **Undo:** wide
+
 ### vantage-perf-cpu-isolation — Perf-audit Vantage for minimal host CPU/RAM overhead and worker CPU-priority throttling
 
 - **Kind / status:** task · done · size L
@@ -1219,3 +1334,4 @@ Fed back from finished work; the next split must respect these.
 - warn split-candidate O14b: size L: split unless its parts share one done_when
 - warn proposed P-release: not on the roadmap yet: propose adding it to the owner
 - warn proposed P-gc: not on the roadmap yet: propose adding it to the owner
+- warn no-exec-class : 2 open node(s) use inferred exec_class
