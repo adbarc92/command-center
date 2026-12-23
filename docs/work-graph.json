@@ -2915,6 +2915,24 @@
       "exec_class": "autonomous"
     },
     {
+      "id": "G-A2",
+      "title": "Owner's go-ahead for approval write-back security boundary",
+      "kind": "gate",
+      "source": "ROADMAP.md#A",
+      "status": "todo",
+      "deps": [
+        {
+          "on": "A1",
+          "hard": true,
+          "why": "security review happens after the desktop queue contract settles"
+        }
+      ],
+      "done_when": "The owner approves the authentication, local sealing, and refusal design for approval write-back (decision 0008)",
+      "open": [
+        "Does the local seal and refusal boundary satisfy decision 0008 before A2 writes outside Vantage?"
+      ]
+    },
+    {
       "id": "A2",
       "title": "Authenticated approval write-back and local seal bridge",
       "kind": "task",
@@ -2922,9 +2940,9 @@
       "status": "todo",
       "deps": [
         {
-          "on": "A1",
+          "on": "G-A2",
           "hard": true,
-          "why": "writes back the decisions the queue collects"
+          "why": "security-boundary implementation waits for owner sign-off per decision 0008"
         }
       ],
       "writes": [

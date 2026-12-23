@@ -589,12 +589,14 @@ Raise the Workbench UI (item D) from functional to daily-driver polish. Each ste
 Let an external source put work that needs the owner's approval in front of them, and take the decision
 back, through the external-source contract (O5). The adapter stays on the other side, as O5 requires.
 
-- **A1. Desktop external approval queue.** Render external approval cards supplied through the O5
+- **A1. Desktop external approval queue.** Render external approval cards supplied through the O5b
   contract: batch cards, a screenshot lightbox, a dry-run preview, single and batch decision actions, and
-  a kill-switch status indicator. *Depends on:* O5, V2.
+  a kill-switch status indicator. *Depends on:* O5b, V2.
+- **G-A2. Owner's go-ahead for approval write-back security boundary** (gate). Owner approves the
+  local seal and authentication design for A2 before implementation, matching decision 0008. *Depends on:* A1.
 - **A2. Authenticated approval write-back and local seal bridge.** A Tauri command (in
   `cockpit/ui/src-tauri/src/lib.rs`) writes owner-authenticated, sealed decision receipts to the external
-  approval store. *Depends on:* A1.
+  approval store. *Depends on:* G-A2.
 - **A3. Remote Control PWA approval triage.** Mobile-first one-tap approval cards, screenshot zoom and
   batch sign-off inside Remote Control PWA v2, each decision behind R5's action-bound WebAuthn re-check.
   *Depends on:* A2, R5.
