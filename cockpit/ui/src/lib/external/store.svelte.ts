@@ -48,18 +48,25 @@ export class ExternalSources {
     return (this.#api ??= this.#makeApi());
   }
 
+  #refreshIfVisible = () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    void this.refresh();
+  };
+
   /** Starts reading; again does nothing. */
   start(): void {
     if (this.running) return;
     this.running = true;
     void this.loadEntries().then(() => this.refresh());
-    this.#timer = setInterval(() => void this.refresh(), this.#readMs);
+    this.#timer = setInterval(this.#refreshIfVisible, this.#readMs);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.#refreshIfVisible);
   }
 
   /** Stops reading and forgets every item: the feature is off. */
   stop(): void {
     if (this.#timer !== null) clearInterval(this.#timer);
     this.#timer = null;
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#refreshIfVisible);
     this.running = false;
     this.#generation++;
     this.#good.clear();

@@ -18,7 +18,7 @@ pub mod convert;
 #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
 pub mod framing;
 #[cfg(windows)]
-mod job;
+pub(crate) mod job;
 pub mod protocol;
 pub mod requests;
 pub mod usage;

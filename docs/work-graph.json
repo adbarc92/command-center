@@ -2,7 +2,7 @@
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
   "built_from": "8cea20e",
-  "updated": "2026-12-15",
+  "updated": "2026-12-22",
   "constraints": [
     {
       "id": "K1",
@@ -2982,6 +2982,38 @@
       "verify": "CI green including \"cargo test (workspace)\" (remote refusal tests), vitest, and two-stage review; owner smoke from a phone",
       "undo": "wide",
       "size": "M",
+      "exec_class": "autonomous"
+    },
+    {
+      "id": "vantage-perf-cpu-isolation",
+      "title": "Perf-audit Vantage for minimal host CPU/RAM overhead and worker CPU-priority throttling",
+      "kind": "task",
+      "source": "ROADMAP.md#O15a",
+      "status": "done",
+      "deps": [
+        {
+          "on": "O15a",
+          "hard": true,
+          "why": "extends fenced worker execution with Windows BelowNormal priority, Job Object CPU hard cap, and CPU-load-aware concurrency limiting"
+        }
+      ],
+      "writes": [
+        "cockpit/ui/src-tauri/src/agent_host/job.rs",
+        "cockpit/ui/src-tauri/src/agent_host/mod.rs",
+        "cockpit/ui/src-tauri/src/workers/mod.rs",
+        "cockpit/ui/src-tauri/src/sessions.rs",
+        "cockpit/ui/src-tauri/src/antigravity.rs",
+        "cockpit/ui/src-tauri/src/lib.rs",
+        "cockpit/ui/src-tauri/tests/perf_cpu_isolation_bench.rs",
+        "cockpit/ui/src-tauri/tests/worker_cpu_isolation.rs",
+        "cockpit/ui/src/lib/sessions/store.svelte.ts",
+        "cockpit/ui/src/lib/sessions/store.polling.test.ts",
+        "cockpit/ui/src/lib/external/store.svelte.ts"
+      ],
+      "done_when": "Frozen 800-transcript idle-poller benchmark runs under 3% foreground idle CPU equivalent (0.80% verified) with visibility-aware 7.5s hidden-window backoff and zero-allocation live/summary diffing; spawned workers run at BELOW_NORMAL priority inside a Windows Job Object with 75% hard CPU cap and kill-on-close tree teardown, zero-poll WaitForSingleObject wait, and CPU-load-aware WorkerLimiter concurrency cap",
+      "verify": "cargo fmt --check, cargo clippy --all-targets -- -D warnings, cargo test (including worker_cpu_isolation), release perf_cpu_isolation_bench, npm run check, npm test (including K9 graph tests and store.polling.test.ts), and Stage 1 cross-family review",
+      "undo": "cheap",
+      "size": "L",
       "exec_class": "autonomous"
     }
   ]
