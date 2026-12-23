@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // The reply box at the foot of a conversation. How a reply is sent, and when Enter is not, is in
   // reply.ts. It never takes the keyboard by itself. What has been written outlives it, and is only
   // gone once Enter was written. Whatever goes wrong after the text went to the prompt brings up the
@@ -247,12 +248,12 @@
       <div class="line">
         <p data-testid="reply-note">{note.text}</p>
         {#if !asks && (unsent || place === 'held')}
-          <button type="button" class="ui-btn small" onkeydown={onbuttonkey} onclick={(e) => onterminal({ pointer: byPointer(e) })}>
+          <Button small onkeydown={onbuttonkey} onclick={(e) => onterminal({ pointer: byPointer(e) })}>
             Show terminal
-          </button>
+          </Button>
         {/if}
         {#if note.keeps && !asks}
-          <button type="button" class="ui-btn ghost small" disabled={sending} onclick={clear}>Clear the draft</button>
+          <Button variant="ghost" small disabled={sending} onclick={clear}>Clear the draft</Button>
         {/if}
       </div>
     {/if}
@@ -264,9 +265,9 @@
             <p class="draft" data-testid="reply-kept"><span class="ui-sr">Your draft is kept:</span> {truncate(text.trim(), KEPT_CHARS)}</p>
           {/if}
         </div>
-        <button type="button" class="ui-btn primary" onkeydown={onbuttonkey} onclick={(e) => onterminal({ pointer: byPointer(e) })}>
+        <Button variant="primary" onkeydown={onbuttonkey} onclick={(e) => onterminal({ pointer: byPointer(e) })}>
           Answer in terminal
-        </button>
+        </Button>
       </div>
     {:else}
       <div class="box">
@@ -283,9 +284,9 @@
           oninput={(e) => write(e.currentTarget.value)}
           {onkeydown}
         ></textarea>
-        <button type="button" class="ui-btn primary" disabled={!canSend} onkeydown={onbuttonkey} onclick={sendFromButton}>
+        <Button variant="primary" disabled={!canSend} onkeydown={onbuttonkey} onclick={sendFromButton}>
           {sending ? 'Sending…' : 'Send'}
-        </button>
+        </Button>
       </div>
       <p class="hint" id="{uid}-hint" data-testid="reply-hint">{hint ?? ''}</p>
     {/if}

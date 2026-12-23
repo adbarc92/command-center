@@ -23,6 +23,7 @@ import type {
   IntakeReceipt,
   IntakeSubmission,
   TaskBrainSnapshot,
+  ConstellationSnapshot,
 } from './tasks/types';
 import { createPasskey, getPasskey } from './webauthn';
 
@@ -39,7 +40,7 @@ interface PendingRpc {
 export interface RemoteClientCallbacks {
   onSessions?: (payload: SessionsPayload) => void;
   onChatEvent?: (envelope: RemoteChatEnvelope) => void;
-  onDisconnected?: (reason: string) => void;
+  onDisconnected?: (reason: string, networkLoss: boolean) => void;
 }
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
@@ -173,7 +174,7 @@ export class RemoteClient {
         if (ev.code === 4001 || ev.code === 4002 || ev.code === 1000) {
           this.#token = null;
         }
-        this.#callbacks.onDisconnected?.(reason);
+        this.#callbacks.onDisconnected?.(reason, ev.code === 1006);
       };
     });
   }
@@ -332,6 +333,16 @@ export class RemoteClient {
   // ── Task Brain (mobile executive cockpit) ────────────────────────────────────
   // The desk sends only its L0-stripped remote projection. Approvals stage execution only;
   // external sends and deploys never happen from these calls.
+
+  async constellationSnapshot(): Promise<ConstellationSnapshot> {
+    const res = await this.#rpc<{ snapshot: ConstellationSnapshot }>({ type: 'constellationSnapshot' });
+    return res.snapshot;
+  }
+
+  async taskBrainCheckoff(taskId: string): Promise<void> {
+    const res = await this.#rpc<{ type: string }>({ type: 'taskBrainCheckoff', taskId });
+    if (res.type !== 'taskBrainChecked') throw new Error('Check-off was not confirmed');
+  }
 
   async taskBrainSnapshot(): Promise<TaskBrainSnapshot> {
     const res = await this.#rpc<{ snapshot: TaskBrainSnapshot }>({ type: 'taskBrainSnapshot' });

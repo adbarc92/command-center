@@ -203,6 +203,9 @@ impl SessionHost for TaskHost {
     fn task_brain_snapshot(&self) -> Result<TaskBrainSnapshot, String> {
         Ok(self.engine.lock().unwrap().snapshot())
     }
+    fn task_brain_checkoff(&self, task_id: &str) -> Result<(), String> {
+        self.engine.lock().unwrap().check_off(task_id)
+    }
     fn task_brain_intake(&self, submission: IntakeSubmission) -> Result<IntakeReceipt, String> {
         self.engine.lock().unwrap().submit_intake(submission)
     }
@@ -677,6 +680,44 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     .await;
     assert_eq!(split["type"], "taskBrainSplitResult", "{split}");
     assert_eq!(split["childIds"].as_array().unwrap().len(), 2);
+
+    // An authenticated phone may complete a personal task, but cannot route it to AI.
+    let intake = ws_rpc(&mut ws, 21, json!({
+        "type":"taskBrainIntake", "submission":{"text":"Call dentist Tuesday","targetQueue":"ai"}
+    })).await;
+    assert_eq!(intake["receipt"]["tier"], "L0Personal");
+    assert_eq!(intake["receipt"]["queue"], "life");
+    let id = format!("intake:{}", intake["receipt"]["id"].as_str().unwrap());
+    let before = ws_rpc(&mut ws, 22, json!({"type":"taskBrainSnapshot"})).await;
+    assert!(before["snapshot"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id && t["executor"] == "human" && t["privacyTier"] == "L0Personal"));
+    let split = ws_rpc(
+        &mut ws,
+        23,
+        json!({"type":"taskBrainSplit","taskId":id,"subtasks":["Call"]}),
+    )
+    .await;
+    assert_eq!(split["type"], "error");
+    let checked = ws_rpc(&mut ws, 24, json!({"type":"taskBrainCheckoff","taskId":id})).await;
+    assert_eq!(checked["type"], "taskBrainChecked");
+    let after = ws_rpc(&mut ws, 25, json!({"type":"taskBrainSnapshot"})).await;
+    assert!(after["snapshot"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id && t["status"] == "done"));
+    for protected in ["desk:secret-item", "remote:pick-opt"] {
+        let reply = ws_rpc(
+            &mut ws,
+            26,
+            json!({"type":"taskBrainCheckoff","taskId":protected}),
+        )
+        .await;
+        assert_eq!(reply["type"], "error");
+    }
 
     // 6. Remote log must never carry operator note text.
     let log_text = fs::read_to_string(store.dir().join(store::LOG)).unwrap_or_default();

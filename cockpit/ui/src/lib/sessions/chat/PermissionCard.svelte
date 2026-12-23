@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // A tool asks to run. Keys 1 to 4 are the four buttons, in their order, shown or not.
   import type { PendingRequest, PermissionResult } from '../chat-types';
   import { displayText } from '../display';
@@ -89,10 +90,10 @@
   {/if}
   <input class="ui-input" type="text" aria-label="Note for denying" placeholder="Note, if you deny (optional)" bind:value={note} disabled={stale} />
   <div class="actions">
-    <button class="ui-btn" class:primary={!defaultToNo} disabled={stale} onclick={once}>{#if !defaultToNo}<kbd class="ui-kbd">1</kbd> {/if}Allow once</button>
-    {#if canSession}<button class="ui-btn" disabled={stale} onclick={session}>{#if !defaultToNo}<kbd class="ui-kbd">2</kbd> {/if}Allow for this session</button>{/if}
-    {#if canAlways}<button class="ui-btn" disabled={stale} onclick={always}>{#if !defaultToNo}<kbd class="ui-kbd">3</kbd> {/if}Always allow</button>{/if}
-    <button class="ui-btn" class:primary={defaultToNo} disabled={stale} onclick={refuse}><kbd class="ui-kbd">4</kbd> Deny</button>
+    <Button variant={!defaultToNo ? 'primary' : undefined} disabled={stale} onclick={once}>{#if !defaultToNo}<kbd class="ui-kbd">1</kbd> {/if}Allow once</Button>
+    {#if canSession}<Button disabled={stale} onclick={session}>{#if !defaultToNo}<kbd class="ui-kbd">2</kbd> {/if}Allow for this session</Button>{/if}
+    {#if canAlways}<Button disabled={stale} onclick={always}>{#if !defaultToNo}<kbd class="ui-kbd">3</kbd> {/if}Always allow</Button>{/if}
+    <Button variant={defaultToNo ? 'primary' : undefined} disabled={stale} onclick={refuse}><kbd class="ui-kbd">4</kbd> Deny</Button>
   </div>
 </CardFrame>
 

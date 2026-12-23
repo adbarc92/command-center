@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../ui';
   // Compact model selector chip in the chat composer. Works both before the first turn (choosing
   // the initial model to launch with) and mid-session (switching models live via the channel).
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -144,10 +145,10 @@
 <svelte:window onpointerdown={onwindowpointerdown} />
 
 <div class="picker" bind:this={root}>
-  <button
-    bind:this={trigger}
-    type="button"
-    class="ui-btn ghost small trigger"
+  <Button
+    bind:element={trigger}
+
+    variant="ghost" small class="trigger"
     data-testid="model-picker"
     aria-haspopup="listbox"
     aria-expanded={open}
@@ -159,7 +160,7 @@
     <Cpu size={13} aria-hidden="true" />
     <span class="label ui-truncate">{buttonLabel}</span>
     <ChevronDown size={12} aria-hidden="true" />
-  </button>
+  </Button>
 
   {#if open}
     <div class="popover ui-pop" role="dialog" tabindex="-1" aria-label="Choose model" data-testid="model-picker-menu" {onkeydown}>
@@ -213,7 +214,7 @@
     position: relative;
     flex: none;
   }
-  .trigger {
+  :global(.ui-btn.trigger) {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -225,11 +226,11 @@
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  .trigger:hover:not(:disabled) {
+  :global(.ui-btn.trigger):hover:not(:disabled) {
     background: var(--surface-3);
     color: var(--fg);
   }
-  .trigger > :global(svg) {
+  :global(.ui-btn.trigger) > :global(svg) {
     flex: none;
   }
   .label {

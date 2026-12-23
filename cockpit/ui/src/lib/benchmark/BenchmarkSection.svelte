@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge, Button } from '../ui';
   // The benchmark runner's place in the metrics view (O8b): a few fixed prompts run with one
   // profile, and what they used. A benchmark starts an agent, which can cost money, so nothing
   // here starts one: the operator reviews what would run, and the backend then asks them again in
@@ -110,7 +111,7 @@
 
 <div class="ui-section-title">
   Benchmark
-  <span class="ui-badge" title="A benchmark starts an agent, which can cost money. Nothing starts until you agree in a system dialog.">asks first</span>
+  <Badge title="A benchmark starts an agent, which can cost money. Nothing starts until you agree in a system dialog.">asks first</Badge>
 </div>
 <div class="benchmark" data-testid="benchmark">
   {#if plan}
@@ -145,10 +146,10 @@
         {/each}
       </ol>
       <div class="row">
-        <button type="button" class="ui-btn primary small" disabled={busy !== null} onclick={start}>
+        <Button variant="primary" small disabled={busy !== null} onclick={start}>
           {busy === 'confirm' ? 'Waiting for your answer…' : busy === 'start' ? 'Starting…' : 'Start benchmark…'}
-        </button>
-        <button type="button" class="ui-btn small" disabled={busy !== null} onclick={() => (plan = null)}>Cancel</button>
+        </Button>
+        <Button small disabled={busy !== null} onclick={() => (plan = null)}>Cancel</Button>
       </div>
       <p class="note ui-subtle">Vantage asks once more in a system dialog. Nothing starts unless you agree there.</p>
     </div>
@@ -173,15 +174,14 @@
         </label>
       </div>
       <div class="row">
-        <button
-          type="button"
-          class="ui-btn small"
+        <Button
+          small
           disabled={busy !== null || running}
           title={running ? 'A benchmark is running. Stop it or let it finish first.' : undefined}
           onclick={review}
         >
           Review benchmark…
-        </button>
+        </Button>
       </div>
     {:else}
       <p class="lead ui-subtle">There is no Claude Code profile to benchmark.</p>
@@ -195,10 +195,10 @@
       {#each runs as run (run.id)}
         <li data-testid="benchmark-run">
           <div class="line">
-            <span class="ui-badge">benchmark run</span>
+            <Badge>benchmark run</Badge>
             <span class="state" data-testid="benchmark-state">{stateWords(run)}</span>
             {#if run.status === 'running'}
-              <button type="button" class="ui-btn small" onclick={() => stop(run)}>Stop</button>
+              <Button small onclick={() => stop(run)}>Stop</Button>
             {/if}
           </div>
           {#if run.status === 'running' || !run.storeKey}

@@ -31,6 +31,7 @@ export interface FeedItem {
   title: string;
   status: string;
   detail?: string;
+  approval?: Record<string, unknown>;
   updatedAt: string;
   updatedMs: number;
   /** An absolute local folder; network folders are dropped in Rust. */

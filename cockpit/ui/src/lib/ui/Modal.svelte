@@ -3,8 +3,8 @@
   // closes it, and focus goes back to whatever had it. Put `data-autofocus` on the control that should
   // start focused.
   import { onMount, type Snippet } from 'svelte';
-  import { putInFront } from './in-front';
-  import { onBeside } from './switcher-go';
+  import { putInFront } from '../sessions/in-front';
+  import { onBeside } from '../sessions/switcher-go';
 
   interface Props {
     title: string;
@@ -89,7 +89,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-pop);
     background: var(--surface-2);
-    box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-pop);
+    box-shadow: inset 0 1px 0 var(--surface-sheen), var(--elev-2);
   }
   .panel.wide {
     width: min(600px, 100%);

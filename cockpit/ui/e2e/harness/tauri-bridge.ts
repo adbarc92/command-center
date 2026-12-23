@@ -1203,6 +1203,18 @@ export class VantageHarness {
         });
       case 'remote_publish_sessions':
         return ok(null);
+      case 'remote_intake_token_status':
+        return ok(false);
+      case 'remote_create_intake_token':
+        return ok({
+          token: 'e2e-test-intake-token',
+          url: 'https://desk.tailnet.ts.net:8443/api/intake',
+          snippet: 'curl -X POST https://desk.tailnet.ts.net:8443/api/intake -H "Authorization: Bearer e2e-test-intake-token"',
+        });
+      case 'remote_revoke_intake_token':
+        return ok(null);
+      case 'constellation_status':
+        return ok({ online: false, url: null, detail: 'constellation-server binary not found' });
 
       // Fenced worker lanes & quota pacing (O15a)
       case 'worker_quota': {

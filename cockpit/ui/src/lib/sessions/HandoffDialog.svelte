@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge, Button, Modal } from '../ui';
   // A handoff brief, read-only, with Pick up as its main action. What it says is untrusted: it is shown
   // as Markdown the way a transcript is, and its links are followed the same way: a file opens in the
   // editor, anything else outside the app. A click on one never navigates the app window.
@@ -7,7 +8,6 @@
   import { displayText, relativeTime } from './format';
   import { followLink } from './link-click';
   import MarkdownBlock from './MarkdownBlock.svelte';
-  import Modal from './Modal.svelte';
   import type { SessionsStore } from './store.svelte';
   import type { Handoff, HandoffPriority } from './types';
 
@@ -49,9 +49,9 @@
 
 <Modal title={displayText(handoffGoal(h))} wide {onclose}>
   <p class="meta" data-testid="handoff-meta">
-    {#if priority}<span class="ui-badge" data-testid="handoff-priority-badge" data-priority={priority}>{priority}</span>{/if}
-    {#if isSpinoff}<span class="ui-badge" data-testid="handoff-kind">Spinoff</span>{/if}
-    {#if h.queue === 'overnight'}<span class="ui-badge" data-testid="handoff-queue">Overnight</span>{/if}
+    {#if priority}<Badge data-testid="handoff-priority-badge" data-priority={priority}>{priority}</Badge>{/if}
+    {#if isSpinoff}<Badge data-testid="handoff-kind">Spinoff</Badge>{/if}
+    {#if h.queue === 'overnight'}<Badge data-testid="handoff-queue">Overnight</Badge>{/if}
     <span>{store.nameOfFolder(h.folder)}</span>
     {#if h.branch}<span class="mono">{displayText(h.branch)}</span>{/if}
     <span>{relativeTime(handoffAgeMs(h), store.now)}</span>
@@ -119,14 +119,14 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <div class="row end">
     {#if ondismiss}
-      <button type="button" class="ui-btn ghost dismiss" data-testid="handoff-dismiss" disabled={busy} onclick={ondismiss}>
+      <Button variant="ghost" class="dismiss" data-testid="handoff-dismiss" disabled={busy} onclick={ondismiss}>
         Dismiss
-      </button>
+      </Button>
     {/if}
-    <button type="button" class="ui-btn ghost" onclick={onclose}>Close</button>
-    <button type="button" class="ui-btn primary" data-autofocus disabled={busy} onclick={() => onpickup(profileId || undefined)}>
+    <Button variant="ghost" onclick={onclose}>Close</Button>
+    <Button variant="primary" data-autofocus disabled={busy} onclick={() => onpickup(profileId || undefined)}>
       {active ? 'Pick up anyway' : 'Pick up'}
-    </button>
+    </Button>
   </div>
 </Modal>
 
@@ -139,17 +139,17 @@
     font-size: var(--fs-sm);
     color: var(--fg-muted);
   }
-  .meta [data-priority='P0'] {
+  .meta :global([data-priority='P0']) {
     border-color: var(--st-error, var(--accent));
     color: var(--st-error, var(--accent));
     font-weight: 600;
   }
-  .meta [data-priority='P1'] {
+  .meta :global([data-priority='P1']) {
     border-color: var(--accent);
     color: var(--accent);
     font-weight: 600;
   }
-  .meta [data-priority='P2'] {
+  .meta :global([data-priority='P2']) {
     border-color: var(--border-strong, var(--border));
     color: var(--fg);
   }
@@ -187,7 +187,7 @@
   .end {
     justify-content: flex-end;
   }
-  .dismiss {
+  :global(.ui-btn.dismiss) {
     margin-right: auto;
   }
   .launch-row {

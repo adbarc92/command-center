@@ -39,6 +39,7 @@ use store::{DeviceView, Settings, Store};
 use crate::agent_host::channels::{AnswerOutcome, Channels, ChatEnvelope, RemoteChannelInfo};
 use crate::agent_host::protocol::{Delivery, PermissionMode};
 use crate::config::{self, ConfigStore};
+use crate::constellation_sidecar::{ConstellationClient, SidecarHealth};
 use crate::providers::{self, Providers};
 use crate::pty::Terminals;
 use crate::runtime_bus::{RuntimeBus, RuntimeEvent};
@@ -533,6 +534,16 @@ impl SessionHost for TauriSessionHost {
         let _ = self
             .app
             .emit_to(crate::recovery::page(&self.app), ACTION_EVENT, &notice);
+    }
+
+    fn constellation(&self) -> Option<Arc<dyn ConstellationClient>> {
+        self.app
+            .try_state::<Arc<dyn ConstellationClient>>()
+            .map(|client| Arc::clone(client.inner()))
+    }
+
+    fn task_brain_checkoff(&self, task_id: &str) -> Result<(), String> {
+        with_task_brain(&self.app, |engine| engine.check_off(task_id))
     }
 
     fn task_brain_snapshot(&self) -> Result<TaskBrainSnapshot, String> {
@@ -1229,6 +1240,58 @@ pub struct IntakeToken {
     token: String,
     label: String,
     created_at_ms: i64,
+}
+
+#[derive(Serialize)]
+pub struct ShortcutSetup {
+    token: String,
+    url: String,
+    snippet: String,
+}
+
+#[tauri::command]
+pub async fn remote_create_intake_token(
+    app: AppHandle,
+    label: Option<String>,
+) -> Result<ShortcutSetup, String> {
+    let origin = app
+        .state::<RemoteControl>()
+        .running
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or("turn Remote Control on first")?
+        .remote
+        .endpoint
+        .origin();
+    let url = format!("{origin}/api/intake");
+    let token = task_brain_create_intake_token(app, label).await?.token;
+    let snippet = format!(
+        "POST {url}\nAuthorization: Bearer {token}\nContent-Type: application/json\n\n{{\"text\":\"Shortcut Input\"}}"
+    );
+    Ok(ShortcutSetup {
+        token,
+        url,
+        snippet,
+    })
+}
+
+#[tauri::command]
+pub async fn remote_intake_token_status(app: AppHandle) -> Result<bool, String> {
+    task_brain_has_intake_token(app).await
+}
+
+#[tauri::command]
+pub async fn remote_revoke_intake_token(app: AppHandle) -> Result<(), String> {
+    task_brain_revoke_intake_token(app).await
+}
+
+#[tauri::command]
+pub async fn constellation_status(app: AppHandle) -> Result<SidecarHealth, String> {
+    task_brain_blocking(app, |app| {
+        Ok(app.state::<Arc<dyn ConstellationClient>>().health())
+    })
+    .await
 }
 
 /// `task_brain_snapshot {} -> TaskBrainSnapshot`

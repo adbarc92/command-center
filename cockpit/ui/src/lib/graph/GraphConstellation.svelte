@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // 2D interactive constellation view of a repository's work graph: layered nodes, smooth cubic
   // Bézier dependency arcs, hover/selection chain highlighting, zoom controls, and a compact
   // inspector strip. Read-only; selecting an openable node also opens its session.
@@ -260,16 +261,15 @@
         <span class="ins-id">{selected.id}</span>
         <span class="ins-status">{MARK_WORDS[mark(selected)]}</span>
         {#if opens(selected)}
-          <button
-            type="button"
-            class="ui-btn small ins-open"
+          <Button
+            small class="ins-open"
             onclick={(e) => {
               const sid = sessionOf(selected);
               if (sid) onopen?.(sid, byPointer(e));
             }}
           >
             Open session
-          </button>
+          </Button>
         {/if}
       </div>
       {#if selected.title}
@@ -529,7 +529,7 @@
   .ins-status {
     color: var(--fg-subtle);
   }
-  .ins-open {
+  :global(.ui-btn.ins-open) {
     margin-left: auto;
   }
   .ins-title {

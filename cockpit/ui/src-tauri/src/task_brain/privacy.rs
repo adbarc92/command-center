@@ -1,17 +1,27 @@
 //! Deterministic privacy firewall: a handful of linear byte scanners, no regex.
 //!
-//! `L0` (secrets, government ids, private health or finance terms, `#l0`) is blocked from every
-//! remote or AI surface. `L1` (contact details, outreach or postal markers) may reach the
-//! operator's own phone. `L2` is ordinary work.
+//! Secrets and explicit #l0 stay off disk, AI and phone. Personal tasks may reach
+//! the paired phone, but never an AI queue. L1 covers contacts, L2 ordinary work.
 
 use serde::{Deserialize, Serialize};
 
 /// How private a piece of text is; lower is more private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PrivacyTier {
-    L0,
+    #[serde(rename = "L0", alias = "L0Secret")]
+    L0Secret,
+    L0Personal,
     L1,
     L2,
+}
+
+impl PrivacyTier {
+    /// Backwards compatibility for existing Task Brain clients and saved records.
+    pub const L0: Self = Self::L0Secret;
+
+    pub fn blocks_ai(self) -> bool {
+        matches!(self, Self::L0Secret | Self::L0Personal)
+    }
 }
 
 /// What [`classify_privacy`] found. Reasons name the kind of signal, never the matched text.
@@ -29,29 +39,27 @@ type Pred = fn(u8) -> bool;
 
 /// Case-sensitive token prefixes: (prefix, minimum body length, body bytes, reason).
 const TOKEN_PREFIXES: &[(&str, usize, Pred, &str)] = &[
-    ("sk-", 16, is_token, "api key"),
-    ("ghp_", 20, is_token, "github token"),
+    ("sk-", 8, is_token, "api key"),
+    ("sk_live_", 8, is_token, "api key"),
+    ("sk_test_", 8, is_token, "api key"),
+    ("ghp_", 8, is_token, "github token"),
     ("gho_", 20, is_token, "github token"),
     ("ghu_", 20, is_token, "github token"),
     ("ghs_", 20, is_token, "github token"),
     ("ghr_", 20, is_token, "github token"),
-    ("github_pat_", 16, is_token, "github token"),
-    ("AKIA", 16, is_upper_digit, "aws access key"),
+    ("github_pat_", 8, is_token, "github token"),
+    ("AKIA", 8, is_upper_digit, "aws access key"),
     ("AIza", 20, is_token, "google api key"),
-    ("xoxb-", 10, is_token, "slack token"),
+    ("xoxb-", 8, is_token, "slack token"),
     ("xoxa-", 10, is_token, "slack token"),
     ("xoxp-", 10, is_token, "slack token"),
     ("xoxr-", 10, is_token, "slack token"),
     ("xoxs-", 10, is_token, "slack token"),
 ];
 
-const SECRET_KEYS: &[&str] = &["password", "secret", "api_key"];
+const SECRET_KEYS: &[&str] = &["password", "secret", "api_key", "token", "authorization"];
 
 const PRIVATE_TERMS: &[&str] = &[
-    "therapy",
-    "medical",
-    "diagnosis",
-    "prescription",
     "bank account",
     "routing number",
     "social security",
@@ -93,7 +101,7 @@ pub fn classify_privacy(text: &str) -> PrivacyClassification {
     }
     if !hits.reasons.is_empty() {
         return PrivacyClassification {
-            tier: PrivacyTier::L0,
+            tier: PrivacyTier::L0Secret,
             reasons: hits.reasons.into_iter().map(String::from).collect(),
             blocked: true,
             redacted_text: Some(redact(text, hits.spans)),
@@ -110,7 +118,20 @@ pub fn classify_privacy(text: &str) -> PrivacyClassification {
     if CONTACT_MARKERS.iter().any(|&m| lower.contains(m)) || !tag_spans(&lower, "#l1").is_empty() {
         reasons.push("outreach or postal marker".to_string());
     }
-    let tier = if reasons.is_empty() {
+    let tier = if [
+        "#personal",
+        "#l0personal",
+        "therapy",
+        "medical",
+        "diagnosis",
+        "prescription",
+    ]
+    .iter()
+    .any(|term| lower.contains(term))
+    {
+        reasons.push("personal task".into());
+        PrivacyTier::L0Personal
+    } else if reasons.is_empty() {
         PrivacyTier::L2
     } else {
         PrivacyTier::L1
@@ -219,7 +240,7 @@ fn id_numbers(hits: &mut Hits, raw: &[u8]) {
     }
 }
 
-/// `password`, `secret` or `api_key`, then `:` or `=`, then a value of 6+ non-blank bytes.
+/// Secret assignment followed by a nonempty value.
 fn assignments(hits: &mut Hits, lower: &str) {
     let raw = lower.as_bytes();
     let blank = |from: usize| run(raw, from, |b| b.is_ascii_whitespace());
@@ -233,7 +254,7 @@ fn assignments(hits: &mut Hits, lower: &str) {
             }
             j += 1 + blank(j + 1);
             let value = run(raw, j, |b| !b.is_ascii_whitespace());
-            if value >= 6 {
+            if value > 0 {
                 hits.add((at, j + value), "secret assignment");
             }
         }
@@ -336,6 +357,19 @@ mod tests {
         assert!(res.blocked);
         assert_eq!(res.reasons, ["bearer token"]);
         assert_eq!(res.redacted_text.as_deref(), Some("use [REDACTED] now"));
+    }
+
+    #[test]
+    fn personal_tasks_block_launch_and_secrets_take_priority() {
+        let personal = classify_privacy("medical appointment #l0personal");
+        assert_eq!(personal.tier, PrivacyTier::L0Personal);
+        assert!(personal.tier.blocks_ai());
+        assert!(!personal.blocked);
+        for text in ["token=xyz", "SSN 123-45-6789", "sk_live_123456789"] {
+            let secret = classify_privacy(&format!("{text} #personal"));
+            assert_eq!(secret.tier, PrivacyTier::L0Secret);
+            assert!(secret.blocked);
+        }
     }
 
     #[test]

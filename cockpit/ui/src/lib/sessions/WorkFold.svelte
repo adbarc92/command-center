@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, InlineArtifactCard } from '../ui';
   // What the agent ran, read and changed between two remarks: one line, and the calls behind it.
   // Everything in it is a text node. A question that was answered is a remark, so it is not folded.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -81,9 +82,9 @@
   {#if open}
     <div class="calls">
       {#if hidden > 0}
-        <button type="button" class="ui-btn ghost small" onclick={() => view.more(key, item.calls.length)}>
+        <Button variant="ghost" small onclick={() => view.more(key, item.calls.length)}>
           Show {Math.min(hidden, UNIT_PARTS)} more of the {hidden.toLocaleString('en')} before these
-        </button>
+        </Button>
       {/if}
       {#each shown as call, at (keys[at])}
         {@const i = hidden + at}
@@ -109,7 +110,7 @@
                 <a class="open" href="#open" data-file={call.target}>Open</a>
               {/if}
               {#if diff}
-                <pre class="diff" aria-label="Change" data-testid="diff">{#each diff.lines as line, n (n)}<span data-sign={line.sign}>{line.sign} {line.text}</span>{/each}</pre>
+                <InlineArtifactCard {diff} />
                 {#if diff.cut}
                   <p class="cut" data-testid="diff-cut">
                     Only the beginning of this change is shown.{#if call.target}{' '}Open shows the file as it is now.{/if}
@@ -187,7 +188,7 @@
     background: var(--code-bg);
     font-size: var(--fs-sm);
   }
-  .calls > .ui-btn {
+  .calls > :global(.ui-btn) {
     align-self: flex-start;
     height: auto;
     min-height: var(--control-sm-h);
@@ -266,18 +267,6 @@
   }
   .open {
     justify-self: start;
-  }
-  .diff span {
-    display: block;
-    min-height: 1lh;
-  }
-  .diff [data-sign='-'] {
-    color: var(--st-error);
-    background: var(--st-error-wash);
-  }
-  .diff [data-sign='+'] {
-    color: var(--fg);
-    background: var(--surface-3);
   }
   .cut {
     margin: 0;

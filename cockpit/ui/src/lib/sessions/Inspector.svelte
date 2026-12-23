@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge, Button } from '../ui';
   // What is known about a session and does not change while one works: the contents of Details. The
   // strip over the terminal says what does.
   import X from '@lucide/svelte/icons/x';
@@ -75,7 +76,7 @@
   {#if tab.kind === 'session'}
     <div class="ui-section-title">
       Cache
-      <span class="ui-badge" title="Worked out from the transcript. The provider does not report the cache's state.">estimate</span>
+      <Badge title="Worked out from the transcript. The provider does not report the cache's state.">estimate</Badge>
     </div>
     {#if summary?.cache && standing}
       {@const left = standing.remainingMs}
@@ -173,9 +174,9 @@
           <strong class="mono">{displayHost(host)}</strong>, which can see who is signed in.
         </p>
         {#if !commandShown}
-          <button type="button" class="ui-btn" onclick={() => (agreed = commandKey)}>
+          <Button onclick={() => (agreed = commandKey)}>
             Show the command that connects to {displayHost(host)}
-          </button>
+          </Button>
         {/if}
       </div>
     {/if}
@@ -189,16 +190,16 @@
 
   <div class="buttons">
     {#if tab.pty?.alive}
-      <button type="button" class="ui-btn" onclick={() => onend(tab)}>
+      <Button onclick={() => onend(tab)}>
         {tab.kind === 'session' ? 'End session' : 'End terminal'}
-      </button>
+      </Button>
     {:else if tab.kind === 'session' && summary && profile}
-      <button type="button" class="ui-btn" onclick={() => onresume(tab.sessionId)}>Resume</button>
+      <Button onclick={() => onresume(tab.sessionId)}>Resume</Button>
     {/if}
     {#if folder}
-      <button type="button" class="ui-btn" onclick={() => store.setPinned(folder, !pinned)}>
+      <Button onclick={() => store.setPinned(folder, !pinned)}>
         {pinned ? 'Unpin folder' : 'Pin folder'}
-      </button>
+      </Button>
     {/if}
   </div>
 </div>
@@ -275,7 +276,7 @@
   .network strong {
     color: var(--fg);
   }
-  .network .ui-btn {
+  .network :global(.ui-btn) {
     max-width: 100%;
     height: auto;
     min-height: var(--control-h);

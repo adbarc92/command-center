@@ -23,6 +23,7 @@
 </script>
 
 <script lang="ts">
+  import { Button } from '../../ui';
   // The built-ins drawn here instead of in a terminal: /model, /context, /mcp and /agents. Each asks
   // the channel when it opens. Give it a new key to show another one.
   import { onMount } from 'svelte';
@@ -94,7 +95,7 @@
 <div class="panel" role="group" aria-label="/{panel}" data-testid="slash-panel" {onkeydown}>
   <div class="head">
     <strong>/{panel}</strong>
-    <button type="button" class="ui-btn ghost small" onclick={onclose}>Close</button>
+    <Button variant="ghost" small onclick={onclose}>Close</Button>
   </div>
   {#if error}
     <p class="error" role="alert">{error}</p>
@@ -125,20 +126,14 @@
         {@const off = server.status === 'disabled'}
         <li class="row">
           <span class="grow">{server.name} <span class="muted">{server.status}{server.error ? `: ${server.error}` : ''}</span></span>
-          <button
-            type="button"
-            class="ui-btn ghost small"
+          <Button variant="ghost" small
             aria-label="Reconnect {server.name}"
             disabled={busy || off}
-            onclick={() => change('reconnectMcpServer', server.name)}>Reconnect</button
-          >
-          <button
-            type="button"
-            class="ui-btn small"
+            onclick={() => change('reconnectMcpServer', server.name)}>Reconnect</Button>
+          <Button small
             aria-label="Turn {off ? 'on' : 'off'} {server.name}"
             disabled={busy}
-            onclick={() => change('toggleMcpServer', server.name, off)}>Turn {off ? 'on' : 'off'}</button
-          >
+            onclick={() => change('toggleMcpServer', server.name, off)}>Turn {off ? 'on' : 'off'}</Button>
         </li>
       {:else}
         <li class="muted">No MCP servers.</li>

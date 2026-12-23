@@ -238,7 +238,7 @@ impl TaskBrainEngine {
         } else {
             given
         };
-        let check = classify_privacy(&format!("{title}\n{text}"));
+        let mut check = classify_privacy(&format!("{title}\n{text}"));
         let id = new_id()?;
         if check.blocked {
             return Ok(IntakeReceipt {
@@ -253,7 +253,14 @@ impl TaskBrainEngine {
         let domain = submission
             .domain
             .unwrap_or_else(|| infer_domain(&hint, false));
+        if domain == Domain::Life
+            || infer_domain(&hint, false) == Domain::Life
+            || submission.kind.trim().eq_ignore_ascii_case("life")
+        {
+            check.tier = PrivacyTier::L0Personal;
+        }
         let queue = match submission.target_queue {
+            _ if check.tier.blocks_ai() => IntakeTargetQueue::Life,
             IntakeTargetQueue::Auto if domain == Domain::Code => IntakeTargetQueue::Ai,
             IntakeTargetQueue::Auto => IntakeTargetQueue::Life,
             chosen => chosen,
@@ -285,6 +292,23 @@ impl TaskBrainEngine {
             queue: queue.as_str().into(),
             reasons: check.reasons,
         })
+    }
+
+    /// Check off a human task locally. Never executes an approval or edits its source.
+    pub fn check_off(&mut self, task_id: &str) -> Result<(), String> {
+        let item = self.find(task_id)?;
+        if item.privacy_tier == PrivacyTier::L0Secret
+            || item.executor != Executor::Human
+            || item.approval_kind.is_some()
+            || !item.context_bundle.gates.is_empty()
+        {
+            return Err("not a human checklist item".into());
+        }
+        self.update_checkpoint(task_id, |cp| {
+            cp.phase = "done".into();
+            cp.last_action = Some("checkoff".into());
+        })?;
+        Ok(())
     }
 
     /// Records a human decision. Nothing is sent anywhere: approval only stages execution.
@@ -342,12 +366,19 @@ impl TaskBrainEngine {
         subtasks: Vec<String>,
     ) -> Result<Vec<String>, String> {
         let parent = self.find(task_id)?;
+        if parent.privacy_tier.blocks_ai() {
+            return Err("private tasks cannot be split into AI tasks".into());
+        }
         let titles: Vec<String> = subtasks.iter().map(|s| clip(s, TITLE_MAX)).collect();
         if titles.is_empty() || titles.len() > MAX_SUBTASKS || titles.iter().any(String::is_empty) {
             return Err(format!("give 1 to {MAX_SUBTASKS} non-empty subtasks"));
         }
         let tiers: Vec<PrivacyTier> = titles.iter().map(|t| classify_privacy(t).tier).collect();
-        if tiers.contains(&PrivacyTier::L0) {
+        if tiers.iter().any(|tier| tier.blocks_ai())
+            || titles
+                .iter()
+                .any(|title| infer_domain(&title.to_ascii_lowercase(), false) == Domain::Life)
+        {
             return Err("a subtask looks private (L0); split it on the desk by hand".into());
         }
         let queue = match parent.executor {
@@ -385,15 +416,15 @@ impl TaskBrainEngine {
         resume: bool,
     ) -> Result<AiLaunchResult, String> {
         let item = self.find(task_id)?;
-        if item.privacy_tier == PrivacyTier::L0 {
-            return Err("L0 (private) tasks stay on the desk and never go to AI".into());
+        if item.privacy_tier.blocks_ai() {
+            return Err("L0 (private) tasks never go to AI".into());
         }
         let previous = item.checkpoint.and_then(|cp| cp.conversation_id);
         if resume && previous.is_none() {
             return Err("this task has no AI conversation to resume".into());
         }
         let prompt = build_prompt(&item.title, &item.context_bundle, resume);
-        if classify_privacy(&prompt).blocked {
+        if classify_privacy(&prompt).tier.blocks_ai() {
             return Err("the prompt for this task looks private (L0); nothing was sent".into());
         }
         let req = AiLaunchRequest {
@@ -737,6 +768,10 @@ impl Kind {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct HubTask {
+    mention_count: u32,
+    ai_prep: Option<String>,
+    #[serde(alias = "privacyTier", alias = "tier")]
+    privacy_tier: Option<String>,
     id: String,
     title: String,
     status: String,
@@ -767,6 +802,13 @@ fn parse_hub(kind: Kind, stem: &str, text: &str) -> Result<Option<TaskItem>, Str
     let id = non_empty(&t.id).unwrap_or(stem);
     let title = non_empty(&t.title).unwrap_or(id);
     let mut item = base_item(kind, id, title, text);
+    item.mention_count = t.mention_count;
+    item.ai_prep = t.ai_prep.map(|s| clip(&s, TEXT_MAX));
+    match t.privacy_tier.as_deref() {
+        Some("L0" | "L0Secret") => item.privacy_tier = PrivacyTier::L0Secret,
+        Some("L0Personal") => item.privacy_tier = item.privacy_tier.min(PrivacyTier::L0Personal),
+        _ => {}
+    }
     let extra = [&t.notes, &t.summary, &t.block].map(or_empty).join(" ");
     let hint = format!("{title} {extra}").to_ascii_lowercase();
     let choice = t.options.is_some() || t.default_choice.is_some();
@@ -866,7 +908,11 @@ struct PaperNote {
 /// is refused outright.
 fn parse_paper(kind: Kind, stem: &str, text: &str) -> Result<Option<TaskItem>, String> {
     let n: PaperNote = serde_json::from_str(text).map_err(|e| bad_json(kind, stem, &e))?;
-    if n.tier.trim().eq_ignore_ascii_case("l0") || n.id != stem {
+    if matches!(
+        n.tier.trim().to_ascii_lowercase().as_str(),
+        "l0" | "l0secret"
+    ) || n.id != stem
+    {
         return Err(format!(
             "{}: skipped a note marked L0 or misnamed",
             kind.label()
@@ -898,7 +944,9 @@ fn parse_paper(kind: Kind, stem: &str, text: &str) -> Result<Option<TaskItem>, S
         item.context_bundle.summary = Some(clip(&n.text, TEXT_MAX));
         item
     };
-    let declared = if n.tier.trim().eq_ignore_ascii_case("l1") {
+    let declared = if n.tier.trim().eq_ignore_ascii_case("l0personal") {
+        PrivacyTier::L0Personal
+    } else if n.tier.trim().eq_ignore_ascii_case("l1") {
         PrivacyTier::L1
     } else {
         PrivacyTier::L2
@@ -917,6 +965,7 @@ fn parse_intake(stem: &str, text: &str) -> Result<Option<TaskItem>, String> {
         return Err("mobile intake: skipped a file marked L0 or misnamed".into());
     }
     let mut item = base_item(Kind::Intake, &r.id, &r.title, text);
+    item.privacy_tier = item.privacy_tier.min(r.tier);
     item.domain = r.domain;
     item.executor = match r.target_queue {
         IntakeTargetQueue::Ai => Executor::AiReady,
@@ -933,6 +982,8 @@ fn parse_intake(stem: &str, text: &str) -> Result<Option<TaskItem>, String> {
 /// The tier comes from the whole raw file, so a secret anywhere in it makes the item L0.
 fn base_item(kind: Kind, id: &str, title: &str, raw: &str) -> TaskItem {
     TaskItem {
+        mention_count: 0,
+        ai_prep: None,
         id: format!("{}:{id}", kind.prefix()),
         title: clip(title, TITLE_MAX),
         domain: Domain::Ops,
@@ -1015,11 +1066,23 @@ fn build_prompt(title: &str, b: &ContextBundle, resume: bool) -> String {
 }
 
 fn attach(item: &mut TaskItem, checkpoints: &BTreeMap<String, CheckpointState>) {
+    if item.domain == Domain::Life && item.privacy_tier == PrivacyTier::L2 {
+        item.privacy_tier = PrivacyTier::L0Personal;
+    }
     if let Some(cp) = checkpoints.get(&item.id) {
+        if cp.phase == "done" {
+            item.status = "done".into();
+        }
         if cp.phase == PHASE_AI_RUNNING {
             item.executor = Executor::AiRunning;
         }
         item.checkpoint = Some(cp.clone());
+    }
+    if item.privacy_tier.blocks_ai() {
+        item.ai_prep = None;
+        if matches!(item.executor, Executor::AiReady | Executor::AiRunning) {
+            item.executor = Executor::Human;
+        }
     }
 }
 

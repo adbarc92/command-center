@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // One turn: what the operator said, what the agent wrote and did, and what it ended with. An
   // earlier one is a single line until it is opened.
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -6,7 +7,7 @@
   import CopyButton from './CopyButton.svelte';
   import { displayText } from './display';
   import { absoluteTime } from './format';
-  import MarkdownBlock from './MarkdownBlock.svelte';
+  import InlineArtifactCard from '../ui/InlineArtifactCard.svelte';
   import SummaryCard from './SummaryCard.svelte';
   import { endingWords, firstLine, ownWords, reason, shortTime, shownError, UNIT_PARTS, type TalkView } from './talk';
   import type { Turn } from './turns';
@@ -62,12 +63,12 @@
     {#if isTyped(words) && !long}
       <div class="typed">{displayText(words)}</div>
     {:else}
-      <div class="bubble md" class:cut={long && !expanded}><MarkdownBlock text={words} {whenNear} {keepPlace} /></div>
+      <div class="bubble md" class:cut={long && !expanded}><InlineArtifactCard text={words} {whenNear} {keepPlace} /></div>
     {/if}
     {#if long}
-      <button type="button" class="ui-btn ghost small" aria-expanded={expanded} onclick={() => view.toggle(fold)}>
+      <Button variant="ghost" small aria-expanded={expanded} onclick={() => view.toggle(fold)}>
         {expanded ? 'Show less' : 'Show all of it'}
-      </button>
+      </Button>
     {/if}
     {#if caption}
       <span class="caption">{caption}</span>
@@ -107,15 +108,15 @@
       <p class="quiet">The start of this turn is not shown.</p>
     {/if}
     {#if hidden > 0}
-      <button type="button" class="ui-btn more" onclick={() => view.more(key, turn.items.length)}>
+      <Button class="more" onclick={() => view.more(key, turn.items.length)}>
         Show {Math.min(hidden, UNIT_PARTS)} more of the {hidden.toLocaleString('en')} earlier parts of this turn
-      </button>
+      </Button>
     {/if}
     {#each items as item (item.key)}
       <svelte:boundary onerror={(err, reset) => view.failed(item.key, err, reset)}>
         {#if item.kind === 'prose'}
           <div class="prose-wrap" data-anchor={item.key}>
-            <div class="prose md" data-testid="prose"><MarkdownBlock text={item.text} {whenNear} {keepPlace} /></div>
+            <div class="prose md" data-testid="prose"><InlineArtifactCard text={item.text} {whenNear} {keepPlace} /></div>
             <CopyButton value={item.text} what="message" multiline />
           </div>
         {:else if item.kind === 'work'}
@@ -293,7 +294,7 @@
     background: var(--surface-3);
     color: var(--fg);
   }
-  .more {
+  :global(.ui-btn.more) {
     justify-self: start;
     height: auto;
     min-height: var(--control-sm-h);

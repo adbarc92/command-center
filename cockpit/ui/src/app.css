@@ -207,6 +207,8 @@
   --badge-notch: color-mix(in srgb, var(--fg) 20%, var(--surface-0));
   --badge-notch-ink: var(--fg);
 
+  --elev-1: var(--card-shadow);
+  --elev-2: var(--shadow-pop);
   --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.28), 0 18px 44px rgba(0, 0, 0, 0.46);
   --scrim: rgba(6, 7, 12, 0.56); /* dims the workbench behind a modal */
   --thumb: color-mix(in srgb, var(--d-ink3) 42%, var(--surface-0)); /* of a scrollbar */
@@ -274,6 +276,8 @@
   --reply-min-h: 62px;
 
   /* Metrics. */
+  --space-panel: var(--sp-4);
+  --space-control: var(--sp-2);
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -316,6 +320,7 @@
   --radius-sheet: 14px;
 
   /* Motion. */
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 130ms;
 
@@ -630,6 +635,14 @@ input[type='radio']:focus-visible {
   background: var(--surface-1);
 }
 .ui-pane-header {
+  box-shadow: inset 0 1px 0 var(--surface-sheen);
+  background: linear-gradient(var(--surface-2), var(--surface-1));
+  transition: border-color var(--dur-fast) var(--ease-snappy);
+}
+.ui-pane:focus-within > .ui-pane-header {
+  border-color: var(--accent);
+}
+.ui-pane-header {
   flex: none;
   display: flex;
   align-items: center;
@@ -753,7 +766,7 @@ input[type='radio']:focus-visible {
     background var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
-    transform 80ms var(--ease-out);
+    transform var(--dur-fast) var(--ease-snappy);
 }
 .ui-btn:hover:not(:disabled) {
   background: var(--btn-soft-hover);
@@ -961,12 +974,34 @@ input[type='radio']:focus-visible {
   border-radius: 8px;
 }
 
+.ui-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75em;
+  min-width: 0;
+  padding: var(--card-pad);
+  border: 1px solid var(--ask-border);
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  box-shadow: var(--elev-1);
+  font-size: var(--fs-summary);
+  line-height: var(--lh-summary);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.ui-card.flat {
+  border-color: var(--border-subtle);
+  background: transparent;
+  box-shadow: none;
+  font-size: inherit;
+  line-height: inherit;
+}
 /* Floats over the workbench: a popover, a menu, a switcher. */
 .ui-pop {
   border: 1px solid var(--border);
   border-radius: var(--radius-pop);
   background: var(--surface-2);
-  box-shadow: inset 0 1px 0 var(--surface-sheen), var(--shadow-pop);
+  box-shadow: inset 0 1px 0 var(--surface-sheen), var(--elev-2);
 }
 
 /* A small labelled state. Set data-tone to working | waiting | ok | error | info. */

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // Optional, collapsed-by-default provisional-decision audit strip.
   // Primary purpose of provisional choices is auditability — never slows down morning acceleration.
   import Check from '@lucide/svelte/icons/check';
@@ -66,26 +67,24 @@
               {/if}
             </div>
             <div class="actions">
-              <button
-                type="button"
-                class="ui-btn ghost small"
+              <Button
+                variant="ghost" small
                 data-testid="provisional-accept"
                 disabled={busyId === key}
                 onclick={() => void accept(item)}
               >
                 <Check size={13} aria-hidden="true" />
                 <span>Accept</span>
-              </button>
-              <button
-                type="button"
-                class="ui-btn small"
+              </Button>
+              <Button
+                small
                 data-testid="provisional-spinoff"
                 disabled={busyId === key}
                 onclick={() => onspinoff(item)}
               >
                 <GitBranchPlus size={13} aria-hidden="true" />
                 <span>Spin off fix</span>
-              </button>
+              </Button>
             </div>
           </li>
         {/each}

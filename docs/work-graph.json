@@ -2804,7 +2804,7 @@
       "title": "Design system and bundled typography",
       "kind": "task",
       "source": "ROADMAP.md#V",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O1",
@@ -2829,7 +2829,7 @@
       "title": "Shared component library",
       "kind": "task",
       "source": "ROADMAP.md#V",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "V1",
@@ -2853,7 +2853,7 @@
       "title": "Motion, surface polish and rich inline artifacts",
       "kind": "task",
       "source": "ROADMAP.md#V",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "V2",
@@ -2895,7 +2895,7 @@
       "title": "Desktop external approval queue",
       "kind": "task",
       "source": "ROADMAP.md#A",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O5b",

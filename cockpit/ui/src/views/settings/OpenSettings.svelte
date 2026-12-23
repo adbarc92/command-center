@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../lib/ui';
   // How a Claude session shows, as a chat or in its terminal, the mode a chat starts in, and the
   // folder a new session starts in.
   import { SHOW_AS, START_MODES, type Preferences, type ShowAs } from '../../lib/preferences.svelte';
@@ -75,7 +76,7 @@
         value={prefs.defaultFolder}
         onchange={(e) => prefs.setDefaultFolder(e.currentTarget.value)}
       />
-      <button type="button" class="ui-btn" disabled={!pickFolder} onclick={browse}>Browse…</button>
+      <Button disabled={!pickFolder} onclick={browse}>Browse…</Button>
     </div>
     <p id="{uid}-folder-hint" class="hint">
       A new session starts here when nothing is open, and its Browse opens here.

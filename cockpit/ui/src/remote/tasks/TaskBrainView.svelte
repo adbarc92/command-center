@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Task Brain: the unified phone view of every desk queue (L0 items never reach the phone).
+  // Task Brain: the unified phone view of every desk queue (personal items have no AI actions).
   // One-tap Port to AI / Split / Resume route through the desk's launcher; the phone never runs
   // agents itself. All untrusted strings render through PlainText.
   import PlainText from '../PlainText.svelte';
@@ -31,6 +31,7 @@
     onSplit: (item: TaskItem, subtasks: string[]) => Promise<void>;
     onResume: (item: TaskItem) => Promise<void>;
     onOpenCapture: () => void;
+    onExplore: (view: 'checklist' | 'constellation') => void;
     onRefresh?: () => void;
   }
   let {
@@ -46,6 +47,7 @@
     onSplit,
     onResume,
     onOpenCapture,
+    onExplore,
     onRefresh,
   }: Props = $props();
 
@@ -157,6 +159,10 @@
   </header>
 
   <main class="rc-list">
+    <nav class="explore-nav" aria-label="Task views">
+      <button class="rc-btn ghost rc-tap" onclick={() => onExplore('checklist')}>Checklist</button>
+      <button class="rc-btn ghost rc-tap" onclick={() => onExplore('constellation')}>Constellation</button>
+    </nav>
     {#if loadError}
       <p class="rc-error" role="alert">{loadError}</p>
     {/if}
@@ -172,7 +178,7 @@
       </div>
       {#if stats.l0RedactedCount > 0}
         <p class="rc-note" data-testid="task-brain-l0-note">
-          {stats.l0RedactedCount} private (L0) {stats.l0RedactedCount === 1 ? 'item stays' : 'items stay'} on the desk and
+          {stats.l0RedactedCount} secret {stats.l0RedactedCount === 1 ? 'item stays' : 'items stay'} on the desk and
           {stats.l0RedactedCount === 1 ? 'is' : 'are'} not shown here.
         </p>
       {/if}
@@ -309,7 +315,7 @@
             {/if}
           </details>
 
-          {#if item.status !== 'done'}
+          {#if item.status !== 'done' && (item.privacyTier === 'L1' || item.privacyTier === 'L2')}
             <div class="tb-task-actions">
               {#if item.executor !== 'ai-running'}
                 <button
@@ -346,7 +352,7 @@
             </div>
           {/if}
 
-          {#if splitFor === item.id}
+          {#if splitFor === item.id && (item.privacyTier === 'L1' || item.privacyTier === 'L2')}
             <form class="tb-split" data-testid="task-split-drawer" onsubmit={(e) => submitSplit(e, item)}>
               <label class="rc-field">
                 <span class="rc-label">Subtasks — one per line, at least two</span>

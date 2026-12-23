@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge, Button } from '../ui';
   // A session's conversation: its turns, the last one's summary first of all, and its agents beside.
   //
   // Everything shown here is untrusted text. Prose goes through `markdownRenderer`, which parses off
@@ -929,7 +930,7 @@
       <strong>The conversation could not be read again.</strong>
       <span>{shownError(loadError)}</span>
       <span>What was read before is shown.</span>
-      <button type="button" class="ui-btn retry" disabled={reading} onclick={retry}>Try again</button>
+      <Button class="retry" disabled={reading} onclick={retry}>Try again</Button>
     </div>
   {/if}
 
@@ -957,7 +958,7 @@
           <h2>The conversation could not be read</h2>
           <p>{shownError(loadError)}</p>
           <p>The session itself is untouched.{pty === null ? ' You can still resume it.' : ''}</p>
-          <button type="button" class="ui-btn" disabled={reading} onclick={retry}>Try again</button>
+          <Button disabled={reading} onclick={retry}>Try again</Button>
         </div>
       {:else if !has}
         <p class="ui-subtle">Reading the conversation…</p>
@@ -1020,16 +1021,16 @@
 
   {#if below}
     <div class="below">
-      <button type="button" class="ui-btn" onclick={goBelow}>
+      <Button onclick={goBelow}>
         <ArrowDown size={15} aria-hidden="true" />
         {last?.summary ? 'Go to the summary' : 'Go to the newest'}
-      </button>
+      </Button>
     </div>
   {/if}
 
   {#if pty === null && !composer}
     <p class="foot" data-testid="past-foot">
-      <span class="ui-badge">Read only</span>
+      <Badge>Read only</Badge>
       <span>
         {#if elsewhere}
           This session looks active in another window. Resuming it here would run it twice.
@@ -1042,15 +1043,14 @@
         {/if}
       </span>
       {#if elsewhere}
-        <button
-          type="button"
-          class="ui-btn small"
+        <Button
+          small
           aria-pressed={following}
           title={following ? 'New messages are gone to as they are written' : 'Go to the newest message and stay there'}
           onclick={follow}
         >
           <ArrowDownToLine size={13} aria-hidden="true" /> Follow
-        </button>
+        </Button>
       {/if}
     </p>
   {/if}
@@ -1189,7 +1189,7 @@
     align-items: flex-end;
     pointer-events: none;
   }
-  .below .ui-btn {
+  .below :global(.ui-btn) {
     margin-bottom: 14px;
     border-radius: 99px;
     border-color: var(--border-strong);
@@ -1211,10 +1211,10 @@
     color: var(--fg-muted);
     overflow-wrap: anywhere;
   }
-  .foot :is(.ui-badge, .ui-btn) {
+  .foot :is(:global(.ui-badge), :global(.ui-btn)) {
     flex: none;
   }
-  .foot .ui-btn[aria-pressed='true'] {
+  .foot :global(.ui-btn[aria-pressed='true']) {
     background: var(--surface-4);
   }
   .problem {
@@ -1233,7 +1233,7 @@
     font-weight: 600;
     color: var(--st-error);
   }
-  .retry {
+  :global(.ui-btn.retry) {
     align-self: flex-start;
     margin-top: var(--sp-1);
   }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, SegmentedControl } from '../ui';
   // The explorer: what is running, under Waiting on you, Running and Idle, then briefs ready to resume,
   // above the folders with their past sessions. Each half scrolls by itself, so that what waits stays on screen.
   // The briefs come after what is running: however many there are, they do not push it down.
@@ -7,6 +8,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
+  import { approvalQueue } from '../approvals/feed';
   import ExternalDetails from '../external/ExternalDetails.svelte';
   import ExternalItemRow from '../external/ExternalItemRow.svelte';
   import ExternalSections from '../external/ExternalSections.svelte';
@@ -121,6 +123,25 @@
   const extOn = $derived(store.prefs.externalSources);
   const extNow = $derived(store.now || Date.now());
   const extFeeds = $derived(extOn ? external.feeds : []);
+  // Keep local decisions across identical polls and closing the details. A changed approval
+  // invalidates the snapshot, including any batch that references a changed child.
+  const queues = new Map<string, { snapshot: string; queue: ReturnType<typeof approvalQueue> }>();
+  let extQueues = $state.raw(new Map<string, ReturnType<typeof approvalQueue>>());
+  $effect(() => {
+    const current = new Map<string, ReturnType<typeof approvalQueue>>();
+    for (const source of extFeeds) {
+      if (!source.feed || source.problem) continue;
+      const items = source.feed.items.filter(item => item.approval);
+      if (!items.length) continue;
+      const snapshot = JSON.stringify(items);
+      const previous = queues.get(source.key);
+      const queue = previous?.snapshot === snapshot ? previous.queue : approvalQueue(items);
+      queues.set(source.key, { snapshot, queue });
+      current.set(source.key, queue);
+    }
+    for (const key of queues.keys()) if (!current.has(key)) queues.delete(key);
+    extQueues = current;
+  });
   const extSections = $derived(sourceSections(extFeeds, { nowMs: extNow, collapsed: store.collapsedSections, words }));
   const extWaiting = $derived(
     words.length ? [] : waitingRows(extFeeds, linkWaiting(store.byId, store.sections.waiting), extNow),
@@ -349,15 +370,14 @@
 
 <aside class="ui-pane sidebar" aria-label="Sessions" data-testid="explorer">
   <div class="top">
-    <button
-      type="button"
-      class="ui-btn new"
+    <Button
+      class="new"
       aria-label="New session"
       title={`New session (${store.prefs.chord('newSession')})`}
       onclick={() => onnew()}
     >
       <Plus size={16} aria-hidden="true" />New session
-    </button>
+    </Button>
     <span class="filter">
       <ListFilter size={14} aria-hidden="true" />
       <input
@@ -376,33 +396,13 @@
   </div>
 
   <div class="quick-filters">
-    <div class="pill-group" role="group" aria-label="Filter by status" data-testid="sidebar-status-filter">
-      <button type="button" class="pill" aria-pressed={statusFilter === 'all'} onclick={() => (statusFilter = 'all')}>
-        All
-      </button>
-      <button type="button" class="pill" aria-pressed={statusFilter === 'waiting'} onclick={() => (statusFilter = 'waiting')}>
-        Waiting{#if waitingCount > 0}<span class="pill-count ui-num">{waitingCount}</span>{/if}
-      </button>
-      <button type="button" class="pill" aria-pressed={statusFilter === 'running'} onclick={() => (statusFilter = 'running')}>
-        Running{#if runningCount > 0}<span class="pill-count ui-num">{runningCount}</span>{/if}
-      </button>
-    </div>
+    <SegmentedControl label="Filter by status" testid="sidebar-status-filter"
+      value={statusFilter} onchoose={(id) => (statusFilter = id)}
+      options={[{ id: "all", label: "All" }, { id: "waiting", label: "Waiting", count: waitingCount }, { id: "running", label: "Running", count: runningCount }]} />
     {#if providers.length > 1}
-      <div class="pill-group" role="group" aria-label="Filter by provider" data-testid="sidebar-provider-filter">
-        <button type="button" class="pill" aria-pressed={providerFilter === 'all'} onclick={() => (providerFilter = 'all')}>
-          All
-        </button>
-        {#each providers as provider (provider.source)}
-          <button
-            type="button"
-            class="pill"
-            aria-pressed={providerFilter === provider.source}
-            onclick={() => (providerFilter = provider.source)}
-          >
-            {provider.label}
-          </button>
-        {/each}
-      </div>
+      <SegmentedControl label="Filter by provider" testid="sidebar-provider-filter"
+        value={providerFilter} onchoose={(id) => (providerFilter = id)}
+        options={[{ id: "all", label: "All" }, ...providers.map(p => ({ id: p.source, label: p.label }))]} />
     {/if}
   </div>
 
@@ -484,6 +484,7 @@
 {#if extShown}
   {@const row = extShown}
   <ExternalDetails
+    queue={extQueues.get(row.sourceKey)}
     {row}
     feed={extFeeds.find((f) => f.key === row.sourceKey)}
     nowMs={extNow}
@@ -546,7 +547,7 @@
     border-color: var(--accent);
     background: var(--surface-0);
   }
-  .new {
+  :global(.ui-btn.new) {
     flex: none;
     justify-content: flex-start;
     padding: 0 var(--sp-3);
@@ -560,54 +561,6 @@
   }
   :global([data-density='compact']) .quick-filters {
     padding: 0 var(--sp-2) var(--sp-1);
-  }
-  .pill-group {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-  }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 22px;
-    padding: 0 9px;
-    border: 1px solid var(--border-subtle);
-    border-radius: 99px;
-    background: transparent;
-    font-size: var(--fs-xs);
-    font-weight: 500;
-    color: var(--fg-muted);
-    cursor: pointer;
-    white-space: nowrap;
-    transition:
-      background var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out);
-  }
-  .pill:hover {
-    background: var(--row-hover);
-    border-color: var(--border);
-    color: var(--fg);
-  }
-  .pill[aria-pressed='true'] {
-    border-color: var(--border-strong);
-    background: var(--surface-4);
-    box-shadow: inset 0 1px 0 var(--surface-sheen);
-    color: var(--fg);
-  }
-  @media (forced-colors: active) {
-    .pill[aria-pressed='true']:not(:focus-visible) {
-      outline: 1px solid Highlight;
-      outline-offset: -1px;
-    }
-  }
-  .pill-count {
-    color: var(--fg-subtle);
-  }
-  .pill[aria-pressed='true'] .pill-count {
-    color: var(--fg-muted);
   }
   .scan-error {
     flex: none;

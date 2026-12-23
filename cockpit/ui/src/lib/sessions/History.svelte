@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // Every past session, newest first, with a search and filters by folder and tool. It covers the
   // groups while it is open; the filter is `store.history`. Only the rows in sight are in the page.
   import { tick } from 'svelte';
@@ -180,7 +181,7 @@
         {found.length.toLocaleString()} {found.length === 1 ? 'session' : 'sessions'}
       </span>
       <span class="ui-spacer"></span>
-      <button type="button" class="ui-btn small" title="Close History (Esc)" onclick={(e) => close(byPointer(e))}>Close</button>
+      <Button small title="Close History (Esc)" onclick={(e) => close(byPointer(e))}>Close</Button>
     </div>
     {#if found.length}
       <div
@@ -237,7 +238,7 @@
           <p>Reading sessions…</p>
         {:else if filtered}
           <p>No past session matches. Try fewer words, or all folders.</p>
-          <button type="button" class="ui-btn" onclick={clear}>Show all sessions</button>
+          <Button onclick={clear}>Show all sessions</Button>
         {:else}
           <p>There are no sessions yet.</p>
         {/if}

@@ -3,6 +3,8 @@
   // Off by default. Everything here is kept by Rust in `<data>/remote/`, never in `config.json`;
   // turning it on, off, pairing and revoking each ask natively at the desk.
   import { onMount } from 'svelte';
+  import { Button } from '../../lib/ui';
+  import ShortcutSettings from './ShortcutSettings.svelte';
   import { displayText, relativeTime } from '../../lib/sessions/format';
   import { defaultRemoteApi, OFF_STATUS, type RemoteApi, type RemoteStatus } from '../../lib/remote/api';
 
@@ -19,6 +21,7 @@
   let address = $state('');
   let port = $state(8743);
   let now = $state(Date.now());
+  let sidecar = $state<string>();
 
   async function refresh(): Promise<void> {
     try {
@@ -49,6 +52,10 @@
 
   onMount(() => {
     void refresh();
+    api.constellationStatus?.().then(
+      (s) => { sidecar = s.online ? 'Online' : s.detail; },
+      () => { sidecar = 'Unavailable'; },
+    );
     const stop = api.onChanged(() => void refresh());
     const timer = setInterval(() => {
       now = Date.now();
@@ -120,31 +127,29 @@
       <input id="{uid}-port" class="ui-input port" type="number" min="1" max="65535" data-testid="remote-port" bind:value={port} />
     </div>
     <div>
-      <button
-        type="button"
-        class="ui-btn"
+      <Button
         data-testid="remote-on"
         disabled={busy || !name.trim() || !address || !port}
         onclick={() => run(() => api.turnOn(name.trim(), address, Number(port)))}
       >
         Turn on…
-      </button>
+      </Button>
       <span class="note">You choose the certificate and key files next, then confirm.</span>
     </div>
   {:else}
     <div class="line">
       {#if status.pairing}
-        <button type="button" class="ui-btn" data-testid="remote-pair-cancel" disabled={busy} onclick={() => run(() => api.pairCancel())}>
+        <Button data-testid="remote-pair-cancel" disabled={busy} onclick={() => run(() => api.pairCancel())}>
           Stop pairing
-        </button>
+        </Button>
       {:else}
-        <button type="button" class="ui-btn" data-testid="remote-pair" disabled={busy} onclick={() => run(() => api.pairStart())}>
+        <Button data-testid="remote-pair" disabled={busy} onclick={() => run(() => api.pairStart())}>
           Pair a phone
-        </button>
+        </Button>
       {/if}
-      <button type="button" class="ui-btn" data-testid="remote-off" disabled={busy} onclick={() => run(() => api.turnOff())}>
+      <Button data-testid="remote-off" disabled={busy} onclick={() => run(() => api.turnOff())}>
         Turn off…
-      </button>
+      </Button>
     </div>
     {#if status.pairing}
       <div class="pairing" data-testid="remote-pairing">
@@ -174,6 +179,12 @@
     </p>
   {/if}
 
+  {#if sidecar}<p class="note">Constellation · {sidecar}</p>{/if}
+  {#if api.shortcut}
+    <h3>iOS Shortcuts</h3>
+    <ShortcutSettings api={api.shortcut} listening={status.listening} />
+  {/if}
+
   <h3>Paired phones</h3>
   <ul class="devices" data-testid="remote-devices">
     {#each status.devices as d (d.id)}
@@ -183,9 +194,9 @@
         <span class="note">
           last used {relativeTime(d.lastUsed * 1000, now)}{d.synced ? ' · synced: works on every device of that account' : ''}
         </span>
-        <button type="button" class="ui-btn small" data-testid="remote-revoke" disabled={busy} onclick={() => run(() => api.revoke(d.id))}>
+        <Button small data-testid="remote-revoke" disabled={busy} onclick={() => run(() => api.revoke(d.id))}>
           Revoke…
-        </button>
+        </Button>
       </li>
     {:else}
       <li class="note">None.</li>

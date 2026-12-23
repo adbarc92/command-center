@@ -94,6 +94,10 @@ pub struct CheckpointState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskItem {
+    #[serde(default, rename = "mention_count")]
+    pub mention_count: u32,
+    #[serde(default, rename = "ai_prep", skip_serializing_if = "Option::is_none")]
+    pub ai_prep: Option<String>,
     pub id: String,
     pub title: String,
     pub domain: Domain,
@@ -151,12 +155,12 @@ pub struct TaskBrainSnapshot {
 }
 
 impl TaskBrainSnapshot {
-    /// The projection the phone may see: every L0 item removed, stats recounted over what is left,
+    /// The authenticated phone sees personal tasks. Remove secrets and recount what is left,
     /// and the L0 count kept so the phone can say how many stayed on the desk.
     pub fn for_remote(&self) -> Self {
         let shareable = |list: &[TaskItem]| -> Vec<TaskItem> {
             list.iter()
-                .filter(|i| i.privacy_tier != PrivacyTier::L0)
+                .filter(|i| i.privacy_tier != PrivacyTier::L0Secret)
                 .map(|i| {
                     let mut item = i.clone();
                     if let Some(cp) = item.checkpoint.as_mut() {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '../../lib/ui';
   // A profile's key: typed once into a password field, sent to the backend, and never shown again.
   // The backend keeps it in the system's credential store and asks the operator, in a native dialog,
   // before it saves or replaces one. Nothing can be read back or copied out of this field.
@@ -89,8 +90,8 @@
     <div class="row">
       <span class="saved" data-testid="provider-key-saved">Saved in {status.store}</span>
       <span class="ui-spacer"></span>
-      <button type="button" class="ui-btn" data-testid="provider-key-replace" disabled={busy} onclick={() => (replacing = true)}>Replace</button>
-      <button type="button" class="ui-btn danger" data-testid="provider-key-remove" disabled={busy} onclick={remove}>Remove</button>
+      <Button data-testid="provider-key-replace" disabled={busy} onclick={() => (replacing = true)}>Replace</Button>
+      <Button variant="danger" data-testid="provider-key-remove" disabled={busy} onclick={remove}>Remove</Button>
     </div>
   {:else}
     <form
@@ -113,16 +114,13 @@
         oncut={block}
         ondragstart={block}
       />
-      <button type="submit" class="ui-btn primary" data-testid="provider-key-save" disabled={busy || !typed.trim()}>Save key</button>
+      <Button type="submit" variant="primary" data-testid="provider-key-save" disabled={busy || !typed.trim()}>Save key</Button>
       {#if replacing}
-        <button
-          type="button"
-          class="ui-btn"
+        <Button
           onclick={() => {
             clear();
             replacing = false;
-          }}>Cancel</button
-        >
+          }}>Cancel</Button>
       {/if}
     </form>
   {/if}

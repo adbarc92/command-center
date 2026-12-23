@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Modal } from '../ui';
   // Pick a folder and a launch profile, then start. The folder field has the keyboard, with the
   // folder of what is in front chosen: Enter starts there, and typing searches.
   import { invoke } from '@tauri-apps/api/core';
@@ -17,7 +18,6 @@
   import { badgeFor } from './badges';
   import { displayText } from './display';
   import { errorText, folderName, normalizePath, projectKey } from './format';
-  import Modal from './Modal.svelte';
   import { discoveryRoots, folderOptions, type FolderOption } from './new-session';
   import ProfileBadge from './ProfileBadge.svelte';
   import type { SessionsStore } from './store.svelte';
@@ -256,7 +256,7 @@
         {onkeydown}
         bind:this={input}
       />
-      <button type="button" class="ui-btn" onclick={browse}>Browse…</button>
+      <Button onclick={browse}>Browse…</Button>
     </div>
     <!-- A click does not take the keyboard from the field. -->
     <!-- svelte-ignore a11y_interactive_supports_focus -->
@@ -356,21 +356,19 @@
     {/if}
 
     <div class="buttons">
-      <button type="button" class="ui-btn ghost" onclick={onclose}>Cancel</button>
+      <Button variant="ghost" onclick={onclose}>Cancel</Button>
       {#if store.tabs.length > 0}
-        <button
-          type="button"
-          class="ui-btn"
+        <Button
           data-testid="start-to-side"
           disabled={!folder || !profileId || starting}
           onclick={() => void launch(true)}
         >
           Start to the side
-        </button>
+        </Button>
       {/if}
-      <button type="submit" class="ui-btn primary" disabled={!folder || !profileId || starting}>
+      <Button type="submit" variant="primary" disabled={!folder || !profileId || starting}>
         {starting ? 'Starting…' : 'Start'}
-      </button>
+      </Button>
     </div>
   </form>
 </Modal>

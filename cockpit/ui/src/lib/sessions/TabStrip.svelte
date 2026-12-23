@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Badge } from '../ui';
   // The tabs of one group. Closing a tab never ends a running session. A tab can be dragged along
   // its group, into another, or to the side; its menu does the same without a pointer. One alone looks
   // like a title, for it is that: the row is always there, and always as high.
@@ -332,9 +333,9 @@
           {#if waiting}<span class="ui-sr">, waiting on you</span>{/if}
           {#if store.previewTab === tab.key}<span class="ui-sr">, preview</span>{/if}
           {#if tab.pty && !tab.pty.alive}
-            <span class="ui-badge ui-num" data-tone={tab.pty.exitCode ? 'error' : undefined} data-testid="tab-exit">
+            <Badge class="ui-num" data-tone={tab.pty.exitCode ? 'error' : undefined} data-testid="tab-exit">
               {tab.pty.exitCode === null ? 'ended' : `exit ${tab.pty.exitCode}`}
-            </span>
+            </Badge>
           {/if}
         </button>
         <span class="end">
@@ -523,7 +524,7 @@
   .ui-tab:focus-within .ui-wait-dot {
     opacity: 0;
   }
-  .ui-tab .ui-badge {
+  .ui-tab :global(.ui-badge) {
     height: var(--sp-4);
   }
   .tab-badge {
