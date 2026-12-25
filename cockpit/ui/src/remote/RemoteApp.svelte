@@ -1598,17 +1598,17 @@
           onReject={(card, note) => decideTask(card, withNote('reject', note))}
           onRequestEdit={(card, note) => decideTask(card, { decision: 'edit', note })}
         />
-        {#if externalApprovals && externalApprovals.cards.length > 0}
-          <RemoteApprovalTriage
-            snapshot={externalApprovals}
-            {busy}
-            onDecide={decideExternalCard}
-            onBatchDecide={decideExternalBatch}
-            onRefresh={loadExternalApprovals}
-          />
-        {/if}
       {:else}
         {@render taskBrainPlaceholder()}
+      {/if}
+      {#if externalApprovals && (externalApprovals.cards.length > 0 || externalApprovals.truncated)}
+        <RemoteApprovalTriage
+          snapshot={externalApprovals}
+          {busy}
+          onDecide={decideExternalCard}
+          onBatchDecide={decideExternalBatch}
+          onRefresh={loadExternalApprovals}
+        />
       {/if}
     </main>
   {:else if screen === 'brain'}

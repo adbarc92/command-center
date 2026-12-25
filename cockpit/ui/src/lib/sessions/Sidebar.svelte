@@ -132,10 +132,33 @@
   // invalidates the snapshot, including any batch that references a changed child.
   const queues = new Map<string, { snapshot: string; queue: ReturnType<typeof approvalQueue> }>();
   let extQueues = $state.raw(new Map<string, ReturnType<typeof approvalQueue>>());
-  const approvalTransport = createTauriApprovalSealTransport();
+  const baseApprovalTransport = createTauriApprovalSealTransport();
   let sealedReceipts = $state.raw<SealedApprovalReceipt[]>([]);
+  function mergeReceipts(incoming: SealedApprovalReceipt[]) {
+    if (!incoming.length) return;
+    const byId = new Map(sealedReceipts.map((r) => [r.receiptId, r]));
+    for (const r of incoming) byId.set(r.receiptId, r);
+    sealedReceipts = [...byId.values()];
+    for (const entry of queues.values()) entry.queue.hydrateReceipts(sealedReceipts);
+  }
+  const approvalTransport = {
+    async decide(input: Parameters<typeof baseApprovalTransport.decide>[0]) {
+      const receipt = await baseApprovalTransport.decide(input);
+      mergeReceipts([receipt]);
+      return receipt;
+    },
+    async decideBatch(inputs: Parameters<typeof baseApprovalTransport.decideBatch>[0]) {
+      const receipts = await baseApprovalTransport.decideBatch(inputs);
+      mergeReceipts(receipts);
+      return receipts;
+    },
+  };
   $effect(() => {
     if (!extOn) return;
+    // Re-sync authoritative persisted receipts on every feed poll so phone decisions and
+    // prior desktop decisions survive queue reconstruction.
+    const _pollKey = extFeeds.map((f) => `${f.key}:${f.feed?.updatedMs ?? 0}:${f.feed?.items.length ?? 0}`).join('|');
+    void _pollKey;
     let cancelled = false;
     void listSealedApprovalReceipts()
       .then((receipts) => {

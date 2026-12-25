@@ -199,7 +199,7 @@ impl TaskHost {
                     title: "Archive old notes".into(),
                     summary: "Large screenshot card".into(),
                     estimated_spend_usd: 0.0,
-                    dry_run_summary: None,
+                    dry_run_summary: Some("X".repeat(70 * 1024)),
                     screenshot_path: Some(big_preview),
                     child_ids: vec![],
                     prompt_injection_flags: vec![],
@@ -352,13 +352,23 @@ impl SessionHost for TaskHost {
         let input = crate::approvals::build_verified_input_from_snapshot(
             &snap, source_id, card_id, decision, note, None,
         )?;
-        self.approvals.decide(
+        let receipt = self.approvals.decide(
             input,
             crate::approvals::ApprovalActor::RemotePasskey {
                 device_id: device_id.to_owned(),
                 device_name: device_name.to_owned(),
             },
-        )
+        )?;
+        let mut locked = self.approval_cards.lock().unwrap();
+        if let Some(card) = locked
+            .cards
+            .iter_mut()
+            .find(|c| c.source_id == source_id && c.id == card_id)
+        {
+            card.sealed_receipt = Some(receipt.clone());
+        }
+        locked.receipt_count += 1;
+        Ok(receipt)
     }
 
     fn external_approval_batch_decide(
@@ -971,7 +981,8 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     let log_text2 = fs::read_to_string(store.dir().join(store::LOG)).unwrap_or_default();
     assert!(!log_text2.contains("EXT_CANARY_NOTE_999"));
 
-    // Snapshot with 3 x 36 KiB screenshots (>108 KiB raw) must still fit strictly under MAX_MESSAGE.
+    // Snapshot with 3 x 36 KiB screenshots + 70 KiB dry-run summary must fit strictly under
+    // MAX_MESSAGE and omit terminally approved ext-card-1 at presentation time.
     let ext_list_after = ws_rpc(&mut ws, 96, json!({ "type": "externalApprovalsList" })).await;
     assert_eq!(ext_list_after["type"], "externalApprovalsSnapshot");
     let frame_bytes = serde_json::to_vec(&ext_list_after).unwrap().len();
@@ -979,14 +990,10 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
         frame_bytes < MAX_MESSAGE,
         "externalApprovalsSnapshot exceeded MAX_MESSAGE: {frame_bytes} >= {MAX_MESSAGE}"
     );
-    assert_eq!(
-        ext_list_after["snapshot"]["cards"]
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
-    assert!(ext_list_after["previewsOmitted"].as_u64().unwrap_or(0) >= 2);
+    let remaining_cards = ext_list_after["snapshot"]["cards"].as_array().unwrap();
+    assert_eq!(remaining_cards.len(), 2);
+    assert!(remaining_cards.iter().all(|c| c["id"] != "ext-card-1"));
+    assert!(ext_list_after["previewsOmitted"].as_u64().unwrap_or(0) >= 1);
 
     let _ = ws.close(None).await;
     let _ = stop_tx.send(true);

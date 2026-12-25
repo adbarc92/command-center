@@ -256,4 +256,53 @@ describe('A1 desktop external approval queue', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     cleanup();
   });
+
+  it('uses prototype-safe receipt lookup for card IDs like constructor and toString', () => {
+    const queue = approvalQueue([
+      {
+        id: 'constructor',
+        kind: 'work',
+        status: 'waiting',
+        title: 'Constructor card',
+        updatedAt: '2026-12-25T00:00:00Z',
+        updatedMs: Date.now(),
+        approval: {
+          kind: 'desk_batch_bundle',
+          priority: 'P1',
+          estimatedSpendUsd: 0,
+          childIds: [],
+          promptInjectionFlags: [],
+          killSwitchLevel: 0,
+          dryRunSummary: null,
+          screenshotPath: null,
+        },
+      },
+      {
+        id: 'toString',
+        kind: 'work',
+        status: 'waiting',
+        title: 'toString card',
+        updatedAt: '2026-12-25T00:00:00Z',
+        updatedMs: Date.now(),
+        approval: {
+          kind: 'desk_batch_bundle',
+          priority: 'P1',
+          estimatedSpendUsd: 0,
+          childIds: [],
+          promptInjectionFlags: [],
+          killSwitchLevel: 0,
+          dryRunSummary: null,
+          screenshotPath: null,
+        },
+      },
+    ]);
+
+    expect(queue.sealedReceipt('constructor')).toBeNull();
+    expect(queue.sealedReceipt('toString')).toBeNull();
+    expect(queue.pendingCount()).toBe(2);
+    render(ApprovalBatchCard, { props: { card: queue.cards[0], queue } });
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+    cleanup();
+  });
 });

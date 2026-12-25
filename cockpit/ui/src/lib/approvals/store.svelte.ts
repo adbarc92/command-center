@@ -43,6 +43,9 @@ export interface ApprovalDecisionInput {
   promptInjectionFlags: string[];
   childPromptInjectionFlags: string[];
   killSwitchLevel: number;
+  reviewedTitle?: string;
+  reviewedEstimatedSpendUsd?: number;
+  reviewedDryRunSummary?: string | null;
 }
 
 export interface ApprovalSealTransport {
@@ -72,12 +75,13 @@ export function createApprovalQueueStore(
   const byId = new Map(cards.map(card => [card.id, card]));
   const defaultSourceId = options.sourceId ?? 'external-feed';
   let staged = $state.raw<Decision[]>([]);
-  let sealed = $state.raw<Record<string, SealedApprovalReceipt>>({});
+  // Prototype-safe Map so card IDs like "constructor" or "toString" never collide with Object.prototype.
+  let sealed = $state.raw<Map<string, SealedApprovalReceipt>>(new Map());
   let preview = $state.raw<{ src: string; title: string } | null>(null);
 
   function hydrateReceipts(receipts: SealedApprovalReceipt[]) {
     if (!receipts.length) return;
-    const next = { ...sealed };
+    const next = new Map(sealed);
     let changed = false;
     for (const r of receipts) {
       if (r.decision === 'defer') continue;
@@ -85,8 +89,8 @@ export function createApprovalQueueStore(
       if (!card) continue;
       const expectedSource = card.sourceId ?? defaultSourceId;
       if (r.sourceId !== expectedSource) continue;
-      if (next[card.id]?.receiptId !== r.receiptId) {
-        next[card.id] = r;
+      if (next.get(card.id)?.receiptId !== r.receiptId) {
+        next.set(card.id, r);
         changed = true;
       }
     }
@@ -139,6 +143,9 @@ export function createApprovalQueueStore(
       promptInjectionFlags: [...card.promptInjectionFlags],
       childPromptInjectionFlags: childInjectionFlags(card),
       killSwitchLevel: options.killSwitchLevel,
+      reviewedTitle: card.title,
+      reviewedEstimatedSpendUsd: card.estimatedSpendUsd,
+      reviewedDryRunSummary: card.dryRunSummary,
     };
   }
 
@@ -149,7 +156,9 @@ export function createApprovalQueueStore(
     if (action === 'approve' && reason) throw new Error(reason);
     if (!options.transport) throw new Error('Approval seal bridge unavailable.');
     const receipt = await options.transport.decide(toInput(card, action, note));
-    sealed = { ...sealed, [id]: receipt };
+    const nextSealed = new Map(sealed);
+    nextSealed.set(id, receipt);
+    sealed = nextSealed;
     if (action === 'approve' || action === 'reject') {
       const decision: Decision = {
         id,
@@ -176,10 +185,10 @@ export function createApprovalQueueStore(
       inputs.push(toInput(card, action, note));
     }
     const receipts = await options.transport.decideBatch(inputs);
-    const nextSealed = { ...sealed };
+    const nextSealed = new Map(sealed);
     const nextStaged = [...staged];
     for (const receipt of receipts) {
-      nextSealed[receipt.cardId] = receipt;
+      nextSealed.set(receipt.cardId, receipt);
       if (action === 'approve' || action === 'reject') {
         const idx = nextStaged.findIndex(d => d.id === receipt.cardId);
         const entry: Decision = {
@@ -207,12 +216,12 @@ export function createApprovalQueueStore(
     commitBatch,
     hydrateReceipts,
     hasSealBridge: () => Boolean(options.transport),
-    sealedReceipt: (id: string) => sealed[id] ?? null,
+    sealedReceipt: (id: string) => sealed.get(id) ?? null,
     pendingCount: () =>
-      cards.filter(c => !sealed[c.id] && !staged.some(d => d.id === c.id)).length,
+      cards.filter(c => !sealed.has(c.id) && !staged.some(d => d.id === c.id)).length,
     stagedDecisions: () => staged,
     undo: (id: string) => {
-      if (sealed[id]) return;
+      if (sealed.has(id)) return;
       staged = staged.filter(d => d.id !== id);
     },
     killSwitchLevel: () => options.killSwitchLevel,

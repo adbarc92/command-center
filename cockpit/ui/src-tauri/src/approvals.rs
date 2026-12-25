@@ -179,6 +179,14 @@ pub struct ApprovalDecisionInput {
     pub kill_switch_level: u32,
     #[serde(default)]
     pub nonce: Option<String>,
+    #[serde(default)]
+    pub expected_content_hash: Option<String>,
+    #[serde(default)]
+    pub reviewed_title: Option<String>,
+    #[serde(default)]
+    pub reviewed_estimated_spend_usd: Option<f64>,
+    #[serde(default)]
+    pub reviewed_dry_run_summary: Option<Option<String>>,
 }
 
 /// Immutable, hash-chained, HMAC-SHA256 sealed approval decision receipt.
@@ -245,6 +253,28 @@ pub struct PendingApprovalCard {
     pub kill_switch_level: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sealed_receipt: Option<SealedApprovalReceipt>,
+}
+
+impl PendingApprovalCard {
+    /// Canonical SHA-256 fingerprint of the reviewed card contents so decisions fail closed if
+    /// the feed mutates spend, title, summary, dry-run preview, child IDs, or safety flags
+    /// between review and commit.
+    pub fn content_hash(&self) -> String {
+        let canonical = json!({
+            "sourceId": self.source_id,
+            "id": self.id,
+            "kind": self.kind,
+            "priority": self.priority,
+            "title": self.title,
+            "summary": self.summary,
+            "estimatedSpendUsd": self.estimated_spend_usd.to_bits(),
+            "dryRunSummary": self.dry_run_summary,
+            "childIds": self.child_ids,
+            "promptInjectionFlags": self.prompt_injection_flags,
+            "killSwitchLevel": self.kill_switch_level,
+        });
+        hex_encode(&Sha256::digest(canonical.to_string().as_bytes()))
+    }
 }
 
 /// Snapshot of pending external approval cards + kill-switch level.
@@ -713,8 +743,21 @@ impl ApprovalSealEngine {
             .map_err(|e| format!("approval ledger verification failed: {e}"))?;
 
         let mut used_nonces: HashSet<String> = receipts.iter().map(|r| r.nonce.clone()).collect();
+        let terminal_cards: HashSet<(String, String)> = receipts
+            .iter()
+            .filter(|r| r.decision != ApprovalDecisionKind::Defer)
+            .map(|r| (r.source_id.clone(), r.card_id.clone()))
+            .collect();
+        let mut batch_cards: HashSet<(String, String)> = HashSet::with_capacity(inputs.len());
         let mut validated = Vec::with_capacity(inputs.len());
         for input in inputs {
+            let card_key = (input.source_id.clone(), input.card_id.clone());
+            if terminal_cards.contains(&card_key) {
+                return Err("approval refused: card already has a terminal sealed decision".into());
+            }
+            if !batch_cards.insert(card_key) {
+                return Err("approval refused: duplicate card in batch".into());
+            }
             let note = Self::validate_input(&input, &used_nonces)?;
             let nonce = match input.nonce.clone() {
                 Some(n) => n,
@@ -999,15 +1042,6 @@ pub fn project_external_approvals(
                 .get(&(feed.source_id.as_str(), item.id.as_str()))
                 .copied()
                 .cloned();
-            // On the Remote Control WS surface, omit terminally decided cards before bounding
-            // so completed cards never crowd out pending or deferred cards under the 64 KiB cap.
-            if remote_only
-                && sealed_receipt
-                    .as_ref()
-                    .is_some_and(|r| r.decision != ApprovalDecisionKind::Defer)
-            {
-                continue;
-            }
             cards.push(PendingApprovalCard {
                 id: item.id.clone(),
                 source_id: feed.source_id.clone(),
@@ -1073,7 +1107,63 @@ pub fn build_verified_input_from_snapshot(
         child_prompt_injection_flags: child_flags,
         kill_switch_level: snapshot.kill_switch_level.max(card.kill_switch_level),
         nonce,
+        expected_content_hash: Some(card.content_hash()),
+        reviewed_title: None,
+        reviewed_estimated_spend_usd: None,
+        reviewed_dry_run_summary: None,
     })
+}
+
+fn verify_reviewed_card_unchanged(
+    card: &PendingApprovalCard,
+    submitted: &ApprovalDecisionInput,
+) -> Result<(), String> {
+    if card
+        .sealed_receipt
+        .as_ref()
+        .is_some_and(|r| r.decision != ApprovalDecisionKind::Defer)
+    {
+        return Err("approval refused: card already has a terminal sealed decision".into());
+    }
+    if submitted.child_ids != card.child_ids {
+        return Err(
+            "approval refused: card childIds changed since review; refresh and review again".into(),
+        );
+    }
+    if let Some(ref expected_hash) = submitted.expected_content_hash {
+        let live_hash = card.content_hash();
+        if !ct_eq(expected_hash.as_bytes(), live_hash.as_bytes()) {
+            return Err(
+                "approval refused: card contents changed since review; refresh and review again"
+                    .into(),
+            );
+        }
+    }
+    if let Some(ref title) = submitted.reviewed_title {
+        if title != &card.title {
+            return Err(
+                "approval refused: card title changed since review; refresh and review again"
+                    .into(),
+            );
+        }
+    }
+    if let Some(spend) = submitted.reviewed_estimated_spend_usd {
+        if !spend.is_finite() || (spend - card.estimated_spend_usd).abs() > 1e-9 {
+            return Err(
+                "approval refused: card estimated spend changed since review; refresh and review again"
+                    .into(),
+            );
+        }
+    }
+    if let Some(ref dry_run) = submitted.reviewed_dry_run_summary {
+        if dry_run != &card.dry_run_summary {
+            return Err(
+                "approval refused: card dry-run preview changed since review; refresh and review again"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 // ── Tauri integration ────────────────────────────────────────────────────────
@@ -1120,6 +1210,12 @@ pub fn decide_against_snapshot(
     input: ApprovalDecisionInput,
     actor: ApprovalActor,
 ) -> Result<SealedApprovalReceipt, String> {
+    let card = snapshot
+        .cards
+        .iter()
+        .find(|c| c.source_id == input.source_id && c.id == input.card_id)
+        .ok_or_else(|| "approval card not found".to_owned())?;
+    verify_reviewed_card_unchanged(card, &input)?;
     let verified = build_verified_input_from_snapshot(
         snapshot,
         &input.source_id,
@@ -1143,6 +1239,12 @@ pub fn decide_batch_against_snapshot(
     }
     let mut verified = Vec::with_capacity(inputs.len());
     for input in inputs {
+        let card = snapshot
+            .cards
+            .iter()
+            .find(|c| c.source_id == input.source_id && c.id == input.card_id)
+            .ok_or_else(|| "approval card not found".to_owned())?;
+        verify_reviewed_card_unchanged(card, &input)?;
         verified.push(build_verified_input_from_snapshot(
             snapshot,
             &input.source_id,
@@ -1253,6 +1355,10 @@ mod tests {
             child_prompt_injection_flags: vec![],
             kill_switch_level: 0,
             nonce: None,
+            expected_content_hash: None,
+            reviewed_title: None,
+            reviewed_estimated_spend_usd: None,
+            reviewed_dry_run_summary: None,
         }
     }
 
@@ -1528,7 +1634,8 @@ mod tests {
             receipt_count: 0,
         };
 
-        let stale_input = sample_input("batch-1", ApprovalDecisionKind::Approve);
+        let mut stale_input = sample_input("batch-1", ApprovalDecisionKind::Approve);
+        stale_input.child_ids = vec!["child-flagged".into()];
         assert!(decide_against_snapshot(
             &engine,
             &snapshot,
@@ -1537,6 +1644,134 @@ mod tests {
         )
         .is_err());
         assert_eq!(engine.list_receipts().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_terminal_conflicts_content_mutations_and_preserves_rejected_child_flags() {
+        let dir = temp_dir("terminal_and_content");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), keys);
+
+        // 1. Deferring a card allows revisiting and approving it later, but once terminally
+        // approved (e.g. from phone), a conflicting desktop reject MUST fail closed.
+        let mut defer_card = sample_input("card-life", ApprovalDecisionKind::Defer);
+        defer_card.child_ids = vec![];
+        engine
+            .decide(
+                defer_card,
+                ApprovalActor::RemotePasskey {
+                    device_id: "phone-1".into(),
+                    device_name: "Phone".into(),
+                },
+            )
+            .unwrap();
+        let mut approve_card = sample_input("card-life", ApprovalDecisionKind::Approve);
+        approve_card.child_ids = vec![];
+        engine
+            .decide(
+                approve_card,
+                ApprovalActor::RemotePasskey {
+                    device_id: "phone-1".into(),
+                    device_name: "Phone".into(),
+                },
+            )
+            .unwrap();
+        let mut conflict_reject = sample_input("card-life", ApprovalDecisionKind::Reject);
+        conflict_reject.child_ids = vec![];
+        assert!(engine
+            .decide(conflict_reject, ApprovalActor::DesktopOwner)
+            .is_err());
+
+        // Duplicate card key inside a single batch must fail atomically.
+        let dup_a = sample_input("card-dup", ApprovalDecisionKind::Approve);
+        let dup_b = sample_input("card-dup", ApprovalDecisionKind::Reject);
+        assert!(engine
+            .decide_batch(vec![dup_a, dup_b], ApprovalActor::DesktopOwner)
+            .is_err());
+
+        // 2. Post-review content mutation (spend increased or childIds replaced) is refused.
+        let mut mutated_snap = ExternalApprovalsSnapshot {
+            cards: vec![PendingApprovalCard {
+                id: "card-spend".into(),
+                source_id: "desk-queue".into(),
+                source_name: "Desk Queue".into(),
+                kind: "desk_batch_bundle".into(),
+                priority: "P1".into(),
+                title: "Deploy".into(),
+                summary: "Clean".into(),
+                estimated_spend_usd: 500.0,
+                dry_run_summary: Some("dry-run".into()),
+                screenshot_path: None,
+                child_ids: vec!["c1".into()],
+                prompt_injection_flags: vec![],
+                kill_switch_level: 0,
+                sealed_receipt: None,
+            }],
+            kill_switch_level: 0,
+            chain_valid: true,
+            receipt_count: 2,
+        };
+        let mut reviewed_zero_spend = sample_input("card-spend", ApprovalDecisionKind::Approve);
+        reviewed_zero_spend.child_ids = vec!["c1".into()];
+        reviewed_zero_spend.reviewed_estimated_spend_usd = Some(0.0);
+        assert!(decide_against_snapshot(
+            &engine,
+            &mutated_snap,
+            reviewed_zero_spend,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
+
+        // 3. Even after a flagged child is rejected (carries a terminal receipt), the complete
+        // safety projection retains the child so approving its parent still fails closed.
+        let mut child_reject = sample_input("child-bad", ApprovalDecisionKind::Reject);
+        child_reject.child_ids = vec![];
+        let child_receipt = engine
+            .decide(child_reject, ApprovalActor::DesktopOwner)
+            .unwrap();
+        mutated_snap.cards.push(PendingApprovalCard {
+            id: "parent-batch".into(),
+            source_id: "desk-queue".into(),
+            source_name: "Desk Queue".into(),
+            kind: "desk_batch_bundle".into(),
+            priority: "P1".into(),
+            title: "Parent".into(),
+            summary: "".into(),
+            estimated_spend_usd: 0.0,
+            dry_run_summary: None,
+            screenshot_path: None,
+            child_ids: vec!["child-bad".into()],
+            prompt_injection_flags: vec![],
+            kill_switch_level: 0,
+            sealed_receipt: None,
+        });
+        mutated_snap.cards.push(PendingApprovalCard {
+            id: "child-bad".into(),
+            source_id: "desk-queue".into(),
+            source_name: "Desk Queue".into(),
+            kind: "desk_batch_bundle".into(),
+            priority: "P1".into(),
+            title: "Bad child".into(),
+            summary: "".into(),
+            estimated_spend_usd: 0.0,
+            dry_run_summary: None,
+            screenshot_path: None,
+            child_ids: vec![],
+            prompt_injection_flags: vec!["exfil_payload".into()],
+            kill_switch_level: 0,
+            sealed_receipt: Some(child_receipt),
+        });
+        let mut parent_approve = sample_input("parent-batch", ApprovalDecisionKind::Approve);
+        parent_approve.child_ids = vec!["child-bad".into()];
+        assert!(decide_against_snapshot(
+            &engine,
+            &mutated_snap,
+            parent_approve,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
