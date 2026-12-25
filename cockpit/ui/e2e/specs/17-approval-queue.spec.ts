@@ -1,6 +1,6 @@
 import { expect, test } from '../harness/tauri-bridge';
 
-test('reviews a batch screenshot and stages an undoable local decision', async ({ page, vantage }) => {
+test('reviews a batch screenshot and seals a local HMAC receipt', async ({ page, vantage }) => {
   const updatedMs = Date.now();
   const updatedAt = new Date(updatedMs).toISOString();
   const source = { key: 'fixture', label: 'Fixture', enabled: true, attention: false, path: 'C:/fixture.json' };
@@ -23,9 +23,10 @@ test('reviews a batch screenshot and stages an undoable local decision', async (
   await expect(page.getByRole('button', { name: 'Close screenshot' })).toBeVisible();
   await page.keyboard.press('Escape');
   await queue.getByRole('button', { name: 'Approve batch' }).click();
-  await expect(queue).toContainText('Approval staged locally');
+  await expect(queue).toContainText('Approval sealed locally');
+  await expect(queue.getByRole('button', { name: 'Undo' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await entry.click();
-  await queue.getByRole('button', { name: 'Undo' }).click();
-  await expect(queue).toContainText('1 pending');
+  await expect(queue).toContainText('0 pending');
+  await expect(queue).toContainText('Approval sealed locally');
 });

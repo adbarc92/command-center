@@ -776,6 +776,65 @@ export class VantageHarness {
       case 'external_sources_read':
         return ok(structuredClone(this.state.externalFeeds));
 
+      // Authenticated approval write-back & local seal bridge (A2; provisional ADR 0017).
+      case 'approvals_list_pending':
+        return ok({
+          cards: [],
+          killSwitchLevel: 0,
+          chainValid: true,
+          receiptCount: 0,
+        });
+      case 'approvals_list_receipts':
+        return ok([]);
+      case 'approvals_verify_chain':
+        return ok({
+          valid: true,
+          count: 0,
+          headHash: '0'.repeat(64),
+        });
+      case 'approvals_decide': {
+        const input = (args as { input?: Record<string, unknown> }).input ?? {};
+        return ok({
+          schemaVersion: 1,
+          receiptId: `appr_e2e_${String(input.cardId ?? 'card')}`,
+          sourceId: String(input.sourceId ?? 'fixture'),
+          cardId: String(input.cardId ?? 'card'),
+          decision: String(input.decision ?? 'approve'),
+          note: String(input.note ?? ''),
+          childIds: Array.isArray(input.childIds) ? input.childIds : [],
+          actor: { kind: 'desktopOwner' },
+          decidedAtMs: Date.now(),
+          nonce: `e2e_${Date.now()}`,
+          prevHash: '0'.repeat(64),
+          payloadHash: 'a'.repeat(64),
+          mac: 'b'.repeat(64),
+          externalSendPerformed: false,
+        });
+      }
+      case 'approvals_decide_batch': {
+        const inputs = Array.isArray((args as { inputs?: unknown[] }).inputs)
+          ? ((args as { inputs: Record<string, unknown>[] }).inputs)
+          : [];
+        return ok(
+          inputs.map((input, i) => ({
+            schemaVersion: 1,
+            receiptId: `appr_e2e_${i}_${String(input.cardId ?? 'card')}`,
+            sourceId: String(input.sourceId ?? 'fixture'),
+            cardId: String(input.cardId ?? 'card'),
+            decision: String(input.decision ?? 'approve'),
+            note: String(input.note ?? ''),
+            childIds: Array.isArray(input.childIds) ? input.childIds : [],
+            actor: { kind: 'desktopOwner' },
+            decidedAtMs: Date.now(),
+            nonce: `e2e_${Date.now()}_${i}`,
+            prevHash: '0'.repeat(64),
+            payloadHash: 'a'.repeat(64),
+            mac: 'b'.repeat(64),
+            externalSendPerformed: false,
+          })),
+        );
+      }
+
       // Plan usage (C7b — off by default). As the backend does, it goes by the saved setting.
       case 'plan_usage_read': {
         const saved = (this.state.config.ui as Record<string, unknown>).workbench as Record<string, unknown> | undefined;

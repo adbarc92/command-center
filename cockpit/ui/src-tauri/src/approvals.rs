@@ -1439,40 +1439,63 @@ pub fn decide_batch_against_snapshot(
 }
 
 #[tauri::command]
-pub fn approvals_decide(
+pub async fn approvals_decide(
     app: AppHandle,
     input: ApprovalDecisionInput,
 ) -> Result<SealedApprovalReceipt, String> {
-    let snapshot = load_external_snapshot(&app, false)?;
-    let engine = app.state::<Arc<ApprovalSealEngine>>();
-    decide_against_snapshot(&engine, &snapshot, input, ApprovalActor::DesktopOwner)
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = load_external_snapshot(&app, false)?;
+        let engine = app.state::<Arc<ApprovalSealEngine>>();
+        decide_against_snapshot(&engine, &snapshot, input, ApprovalActor::DesktopOwner)
+    })
+    .await
+    .map_err(|e| format!("approval worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn approvals_decide_batch(
+pub async fn approvals_decide_batch(
     app: AppHandle,
     inputs: Vec<ApprovalDecisionInput>,
 ) -> Result<Vec<SealedApprovalReceipt>, String> {
-    let snapshot = load_external_snapshot(&app, false)?;
-    let engine = app.state::<Arc<ApprovalSealEngine>>();
-    decide_batch_against_snapshot(&engine, &snapshot, inputs, ApprovalActor::DesktopOwner)
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = load_external_snapshot(&app, false)?;
+        let engine = app.state::<Arc<ApprovalSealEngine>>();
+        decide_batch_against_snapshot(&engine, &snapshot, inputs, ApprovalActor::DesktopOwner)
+    })
+    .await
+    .map_err(|e| format!("approval batch worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn approvals_list_receipts(app: AppHandle) -> Result<Vec<SealedApprovalReceipt>, String> {
-    let engine = app.state::<Arc<ApprovalSealEngine>>();
-    engine.list_receipts()
+pub async fn approvals_list_receipts(app: AppHandle) -> Result<Vec<SealedApprovalReceipt>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<Arc<ApprovalSealEngine>>();
+        engine.list_receipts()
+    })
+    .await
+    .map_err(|e| format!("approval list worker failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn approvals_verify_chain(app: AppHandle) -> ChainVerification {
-    let engine = app.state::<Arc<ApprovalSealEngine>>();
-    engine.verify_chain()
+pub async fn approvals_verify_chain(app: AppHandle) -> ChainVerification {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<Arc<ApprovalSealEngine>>();
+        engine.verify_chain()
+    })
+    .await
+    .unwrap_or_else(|e| ChainVerification {
+        valid: false,
+        count: 0,
+        head_hash: GENESIS_HASH.to_owned(),
+        error: Some(format!("approval verify worker failed: {e}")),
+    })
 }
 
 #[tauri::command]
-pub fn approvals_list_pending(app: AppHandle) -> Result<ExternalApprovalsSnapshot, String> {
-    load_external_snapshot(&app, false)
+pub async fn approvals_list_pending(app: AppHandle) -> Result<ExternalApprovalsSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || load_external_snapshot(&app, false))
+        .await
+        .map_err(|e| format!("approval snapshot worker failed: {e}"))?
 }
 
 // ── Unit & Security Oracle Tests ─────────────────────────────────────────────
