@@ -605,12 +605,19 @@ impl SessionHost for TauriSessionHost {
         &self,
         source_id: &str,
         card_id: &str,
+        expected_content_hash: &str,
         decision: crate::approvals::ApprovalDecisionKind,
         note: String,
         device_id: &str,
         device_name: &str,
     ) -> Result<crate::approvals::SealedApprovalReceipt, String> {
         let snapshot = crate::approvals::load_external_snapshot(&self.app, true)?;
+        let card = snapshot
+            .cards
+            .iter()
+            .find(|c| c.source_id == source_id && c.id == card_id)
+            .ok_or_else(|| "approval card not found".to_owned())?;
+        crate::approvals::verify_card_content_hash(card, expected_content_hash)?;
         let input = crate::approvals::build_verified_input_from_snapshot(
             &snapshot, source_id, card_id, decision, note, None,
         )?;
@@ -631,14 +638,24 @@ impl SessionHost for TauriSessionHost {
         &self,
         source_id: &str,
         card_ids: Vec<String>,
+        expected_content_hashes: Vec<String>,
         decision: crate::approvals::ApprovalDecisionKind,
         note: String,
         device_id: &str,
         device_name: &str,
     ) -> Result<Vec<crate::approvals::SealedApprovalReceipt>, String> {
+        if card_ids.len() != expected_content_hashes.len() {
+            return Err("mismatched cardIds and contentHashes length".into());
+        }
         let snapshot = crate::approvals::load_external_snapshot(&self.app, true)?;
         let mut inputs = Vec::with_capacity(card_ids.len());
-        for card_id in &card_ids {
+        for (card_id, expected_hash) in card_ids.iter().zip(expected_content_hashes.iter()) {
+            let card = snapshot
+                .cards
+                .iter()
+                .find(|c| c.source_id == source_id && c.id == *card_id)
+                .ok_or_else(|| "approval card not found".to_owned())?;
+            crate::approvals::verify_card_content_hash(card, expected_hash)?;
             inputs.push(crate::approvals::build_verified_input_from_snapshot(
                 &snapshot,
                 source_id,

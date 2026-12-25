@@ -771,15 +771,18 @@
   ) {
     busy = true;
     try {
+      const contentHash = card.contentHash ?? '';
       const recheck = await client.recheck({
         kind: 'approveExternalCard',
         sourceId: card.sourceId,
         cardId: card.id,
+        contentHash,
         decision,
       });
       const receipt = await client.externalApprovalDecide(
         card.sourceId,
         card.id,
+        contentHash,
         decision,
         recheck,
         note ?? '',
@@ -802,6 +805,7 @@
   async function decideExternalBatch(
     sourceId: string,
     cardIds: string[],
+    contentHashes: string[],
     decision: ExternalApprovalDecisionKind,
     note?: string,
   ) {
@@ -811,11 +815,13 @@
         kind: 'approveExternalBatch',
         sourceId,
         cardIds,
+        contentHashes,
         decision,
       });
       const batchResult = await client.externalApprovalBatchDecide(
         sourceId,
         cardIds,
+        contentHashes,
         decision,
         recheck,
         note ?? '',

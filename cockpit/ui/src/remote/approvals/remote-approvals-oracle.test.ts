@@ -25,6 +25,7 @@ function makeCard(overrides: Partial<PendingExternalApprovalCard> = {}): Pending
     childIds: ['c1', 'c2'],
     promptInjectionFlags: [],
     killSwitchLevel: 0,
+    contentHash: 'h'.repeat(64),
     sealedReceipt: null,
     ...overrides,
   };
@@ -54,8 +55,13 @@ describe('A3 Remote Control PWA external approval triage', () => {
     const onDecide = vi.fn(async (card: PendingExternalApprovalCard, decision: 'approve' | 'reject' | 'defer') =>
       makeReceipt(card.id, decision),
     );
-    const onBatchDecide = vi.fn(async (_sourceId: string, ids: string[], decision: 'approve' | 'reject' | 'defer') =>
-      ids.map(id => makeReceipt(id, decision)),
+    const onBatchDecide = vi.fn(
+      async (
+        _sourceId: string,
+        ids: string[],
+        _hashes: string[],
+        decision: 'approve' | 'reject' | 'defer',
+      ) => ids.map(id => makeReceipt(id, decision)),
     );
     const snapshot: ExternalApprovalsSnapshot = {
       cards: [makeCard({ id: 'card-1' }), makeCard({ id: 'card-2', title: 'Approve SS-4 PDF', screenshotPath: '/etc/passwd' })],
@@ -90,7 +96,13 @@ describe('A3 Remote Control PWA external approval triage', () => {
     await fireEvent.click(checkboxes[1]);
     expect(getByTestId('ext-batch-bar')).toBeTruthy();
     await fireEvent.click(getByText('Batch approve (2)'));
-    expect(onBatchDecide).toHaveBeenCalledWith('desk-queue', ['card-1', 'card-2'], 'approve', undefined);
+    expect(onBatchDecide).toHaveBeenCalledWith(
+      'desk-queue',
+      ['card-1', 'card-2'],
+      ['h'.repeat(64), 'h'.repeat(64)],
+      'approve',
+      undefined,
+    );
   });
 
   it('disables Approve on prompt-injection-flagged cards and when kill switch or chain check fails', async () => {

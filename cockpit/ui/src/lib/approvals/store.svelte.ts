@@ -44,6 +44,7 @@ export interface ApprovalDecisionInput {
   childPromptInjectionFlags: string[];
   killSwitchLevel: number;
   reviewedTitle?: string;
+  reviewedSummary?: string;
   reviewedEstimatedSpendUsd?: number;
   reviewedDryRunSummary?: string | null;
 }
@@ -144,6 +145,7 @@ export function createApprovalQueueStore(
       childPromptInjectionFlags: childInjectionFlags(card),
       killSwitchLevel: options.killSwitchLevel,
       reviewedTitle: card.title,
+      reviewedSummary: card.summary,
       reviewedEstimatedSpendUsd: card.estimatedSpendUsd,
       reviewedDryRunSummary: card.dryRunSummary,
     };

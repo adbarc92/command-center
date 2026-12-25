@@ -278,11 +278,14 @@ pub trait SessionHost: Send + Sync + 'static {
         Err("External approvals are not available".into())
     }
 
-    /// Seal one remote decision on an external approval card (server-verified flags & kill switch).
+    /// Seal one remote decision on an external approval card (server-verified flags, kill switch,
+    /// and reviewed content hash).
+    #[allow(clippy::too_many_arguments)]
     fn external_approval_decide(
         &self,
         _source_id: &str,
         _card_id: &str,
+        _expected_content_hash: &str,
         _decision: ApprovalDecisionKind,
         _note: String,
         _device_id: &str,
@@ -292,10 +295,12 @@ pub trait SessionHost: Send + Sync + 'static {
     }
 
     /// Atomically validate and seal a remote batch decision across external approval cards.
+    #[allow(clippy::too_many_arguments)]
     fn external_approval_batch_decide(
         &self,
         _source_id: &str,
         _card_ids: Vec<String>,
+        _expected_content_hashes: Vec<String>,
         _decision: ApprovalDecisionKind,
         _note: String,
         _device_id: &str,

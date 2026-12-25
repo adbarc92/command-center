@@ -160,6 +160,14 @@ pub enum ApprovalActor {
     },
 }
 
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Request to seal a single external approval decision.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -184,8 +192,10 @@ pub struct ApprovalDecisionInput {
     #[serde(default)]
     pub reviewed_title: Option<String>,
     #[serde(default)]
-    pub reviewed_estimated_spend_usd: Option<f64>,
+    pub reviewed_summary: Option<String>,
     #[serde(default)]
+    pub reviewed_estimated_spend_usd: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_some")]
     pub reviewed_dry_run_summary: Option<Option<String>>,
 }
 
@@ -251,6 +261,8 @@ pub struct PendingApprovalCard {
     pub child_ids: Vec<String>,
     pub prompt_injection_flags: Vec<String>,
     pub kill_switch_level: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sealed_receipt: Option<SealedApprovalReceipt>,
 }
@@ -995,6 +1007,13 @@ pub fn project_external_approvals(
             let Some(appr) = item.approval.as_ref().and_then(Value::as_object) else {
                 continue;
             };
+            // Always fold safety metadata (killSwitchLevel) even if display fields are malformed
+            // so a malformed child card can never lower or hide the feed's kill-switch level.
+            let raw_level = match appr.get("killSwitchLevel").and_then(Value::as_u64) {
+                Some(n) => u32::try_from(n).unwrap_or(u32::MAX),
+                None => 1,
+            };
+            kill_switch_level = kill_switch_level.max(raw_level);
             let Some(kind) = appr.get("kind").and_then(Value::as_str) else {
                 continue;
             };
@@ -1042,7 +1061,7 @@ pub fn project_external_approvals(
                 .get(&(feed.source_id.as_str(), item.id.as_str()))
                 .copied()
                 .cloned();
-            cards.push(PendingApprovalCard {
+            let mut card = PendingApprovalCard {
                 id: item.id.clone(),
                 source_id: feed.source_id.clone(),
                 source_name: feed.source_name.clone(),
@@ -1056,8 +1075,11 @@ pub fn project_external_approvals(
                 child_ids,
                 prompt_injection_flags: flags,
                 kill_switch_level: level,
+                content_hash: String::new(),
                 sealed_receipt,
-            });
+            };
+            card.content_hash = card.content_hash();
+            cards.push(card);
         }
     }
 
@@ -1093,8 +1115,11 @@ pub fn build_verified_input_from_snapshot(
         .collect();
     let mut child_flags = Vec::new();
     for cid in &card.child_ids {
-        if let Some(child) = by_id.get(cid.as_str()) {
-            child_flags.extend(child.prompt_injection_flags.iter().cloned());
+        match by_id.get(cid.as_str()) {
+            Some(child) => child_flags.extend(child.prompt_injection_flags.iter().cloned()),
+            // Fail closed: if any referenced child card is missing or was dropped for malformed
+            // fields, we cannot verify it is free of prompt-injection flags.
+            None => child_flags.push(format!("missing_or_malformed_child:{cid}")),
         }
     }
     Ok(ApprovalDecisionInput {
@@ -1109,9 +1134,26 @@ pub fn build_verified_input_from_snapshot(
         nonce,
         expected_content_hash: Some(card.content_hash()),
         reviewed_title: None,
+        reviewed_summary: None,
         reviewed_estimated_spend_usd: None,
         reviewed_dry_run_summary: None,
     })
+}
+
+pub fn verify_card_content_hash(
+    card: &PendingApprovalCard,
+    expected_content_hash: &str,
+) -> Result<(), String> {
+    if expected_content_hash.trim().is_empty() {
+        return Err("approval refused: missing reviewed contentHash".into());
+    }
+    let live_hash = card.content_hash();
+    if !ct_eq(expected_content_hash.as_bytes(), live_hash.as_bytes()) {
+        return Err(
+            "approval refused: card contents changed since review; refresh and review again".into(),
+        );
+    }
+    Ok(())
 }
 
 fn verify_reviewed_card_unchanged(
@@ -1131,18 +1173,20 @@ fn verify_reviewed_card_unchanged(
         );
     }
     if let Some(ref expected_hash) = submitted.expected_content_hash {
-        let live_hash = card.content_hash();
-        if !ct_eq(expected_hash.as_bytes(), live_hash.as_bytes()) {
-            return Err(
-                "approval refused: card contents changed since review; refresh and review again"
-                    .into(),
-            );
-        }
+        verify_card_content_hash(card, expected_hash)?;
     }
     if let Some(ref title) = submitted.reviewed_title {
         if title != &card.title {
             return Err(
                 "approval refused: card title changed since review; refresh and review again"
+                    .into(),
+            );
+        }
+    }
+    if let Some(ref summary) = submitted.reviewed_summary {
+        if summary != &card.summary {
+            return Err(
+                "approval refused: card summary changed since review; refresh and review again"
                     .into(),
             );
         }
@@ -1357,6 +1401,7 @@ mod tests {
             nonce: None,
             expected_content_hash: None,
             reviewed_title: None,
+            reviewed_summary: None,
             reviewed_estimated_spend_usd: None,
             reviewed_dry_run_summary: None,
         }
@@ -1610,6 +1655,7 @@ mod tests {
                     child_ids: vec!["child-flagged".into()],
                     prompt_injection_flags: vec![],
                     kill_switch_level: 0,
+                    content_hash: String::new(),
                     sealed_receipt: None,
                 },
                 PendingApprovalCard {
@@ -1626,6 +1672,7 @@ mod tests {
                     child_ids: vec![],
                     prompt_injection_flags: vec!["prompt_injection".into()],
                     kill_switch_level: 1,
+                    content_hash: String::new(),
                     sealed_receipt: None,
                 },
             ],
@@ -1707,6 +1754,7 @@ mod tests {
                 child_ids: vec!["c1".into()],
                 prompt_injection_flags: vec![],
                 kill_switch_level: 0,
+                content_hash: String::new(),
                 sealed_receipt: None,
             }],
             kill_switch_level: 0,
@@ -1720,6 +1768,46 @@ mod tests {
             &engine,
             &mutated_snap,
             reviewed_zero_spend,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
+
+        // 2b. JSON null for reviewedDryRunSummary must deserialize as Some(None) so adding a
+        // dry-run preview after review fails closed; changing summary also fails closed.
+        let json_null_input: ApprovalDecisionInput = serde_json::from_value(json!({
+            "sourceId": "desk-queue",
+            "cardId": "card-spend",
+            "decision": "approve",
+            "childIds": ["c1"],
+            "reviewedTitle": "Deploy",
+            "reviewedSummary": "Clean",
+            "reviewedEstimatedSpendUsd": 500.0,
+            "reviewedDryRunSummary": null
+        }))
+        .unwrap();
+        assert_eq!(json_null_input.reviewed_dry_run_summary, Some(None));
+        assert!(decide_against_snapshot(
+            &engine,
+            &mutated_snap,
+            json_null_input,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
+        let json_changed_summary: ApprovalDecisionInput = serde_json::from_value(json!({
+            "sourceId": "desk-queue",
+            "cardId": "card-spend",
+            "decision": "approve",
+            "childIds": ["c1"],
+            "reviewedTitle": "Deploy",
+            "reviewedSummary": "Different description",
+            "reviewedEstimatedSpendUsd": 500.0,
+            "reviewedDryRunSummary": "dry-run"
+        }))
+        .unwrap();
+        assert!(decide_against_snapshot(
+            &engine,
+            &mutated_snap,
+            json_changed_summary,
             ApprovalActor::DesktopOwner,
         )
         .is_err());
@@ -1745,6 +1833,7 @@ mod tests {
             child_ids: vec!["child-bad".into()],
             prompt_injection_flags: vec![],
             kill_switch_level: 0,
+            content_hash: String::new(),
             sealed_receipt: None,
         });
         mutated_snap.cards.push(PendingApprovalCard {
@@ -1761,6 +1850,7 @@ mod tests {
             child_ids: vec![],
             prompt_injection_flags: vec!["exfil_payload".into()],
             kill_switch_level: 0,
+            content_hash: String::new(),
             sealed_receipt: Some(child_receipt),
         });
         let mut parent_approve = sample_input("parent-batch", ApprovalDecisionKind::Approve);
@@ -1769,6 +1859,79 @@ mod tests {
             &engine,
             &mutated_snap,
             parent_approve,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
+
+        // 4. Malformed child item dropped during feed projection must still block parent approval
+        // fail-closed (missing_or_malformed_child + folded killSwitchLevel).
+        let read = FeedRead {
+            key: "k1".into(),
+            label: "Desk".into(),
+            path: "feed.json".into(),
+            attention: true,
+            problem: None,
+            feed: Some(crate::external_sources::Feed {
+                source_id: "desk-queue".into(),
+                source_name: "Desk".into(),
+                updated_at: "2026-12-25T00:00:00Z".into(),
+                updated_ms: 1,
+                skipped: 0,
+                over_limit: 0,
+                items: vec![
+                    crate::external_sources::FeedItem {
+                        id: "parent-ok".into(),
+                        kind: "work",
+                        title: "Parent".into(),
+                        status: "waiting".into(),
+                        detail: Some("Clean parent".into()),
+                        approval: Some(json!({
+                            "kind": "desk_batch_bundle",
+                            "priority": "P1",
+                            "estimatedSpendUsd": 0.0,
+                            "childIds": ["child-malformed"],
+                            "promptInjectionFlags": [],
+                            "killSwitchLevel": 0
+                        })),
+                        updated_at: "2026-12-25T00:00:00Z".into(),
+                        updated_ms: 1,
+                        project: None,
+                        session: None,
+                        graph: None,
+                        link: None,
+                    },
+                    crate::external_sources::FeedItem {
+                        id: "child-malformed".into(),
+                        kind: "work",
+                        title: "Malformed Child".into(),
+                        status: "waiting".into(),
+                        detail: None,
+                        approval: Some(json!({
+                            "kind": "desk_batch_bundle",
+                            "priority": "P1",
+                            "estimatedSpendUsd": -5.0,
+                            "childIds": [],
+                            "promptInjectionFlags": ["injected"],
+                            "killSwitchLevel": 0
+                        })),
+                        updated_at: "2026-12-25T00:00:00Z".into(),
+                        updated_ms: 1,
+                        project: None,
+                        session: None,
+                        graph: None,
+                        link: None,
+                    },
+                ],
+            }),
+        };
+        let projected = project_external_approvals(&[read], &[], true, false);
+        assert_eq!(projected.cards.len(), 1);
+        let mut parent_input = sample_input("parent-ok", ApprovalDecisionKind::Approve);
+        parent_input.child_ids = vec!["child-malformed".into()];
+        assert!(decide_against_snapshot(
+            &engine,
+            &projected,
+            parent_input,
             ApprovalActor::DesktopOwner,
         )
         .is_err());

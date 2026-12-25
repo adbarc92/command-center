@@ -172,6 +172,7 @@ impl TaskHost {
                     child_ids: vec![],
                     prompt_injection_flags: vec![],
                     kill_switch_level: 0,
+                    content_hash: String::new(),
                     sealed_receipt: None,
                 },
                 crate::approvals::PendingApprovalCard {
@@ -188,6 +189,7 @@ impl TaskHost {
                     child_ids: vec![],
                     prompt_injection_flags: vec!["ignore_previous_instructions".into()],
                     kill_switch_level: 0,
+                    content_hash: String::new(),
                     sealed_receipt: None,
                 },
                 crate::approvals::PendingApprovalCard {
@@ -204,6 +206,7 @@ impl TaskHost {
                     child_ids: vec![],
                     prompt_injection_flags: vec![],
                     kill_switch_level: 0,
+                    content_hash: String::new(),
                     sealed_receipt: None,
                 },
             ],
@@ -343,12 +346,19 @@ impl SessionHost for TaskHost {
         &self,
         source_id: &str,
         card_id: &str,
+        expected_content_hash: &str,
         decision: crate::approvals::ApprovalDecisionKind,
         note: String,
         device_id: &str,
         device_name: &str,
     ) -> Result<crate::approvals::SealedApprovalReceipt, String> {
         let snap = self.approval_cards.lock().unwrap().clone();
+        let card = snap
+            .cards
+            .iter()
+            .find(|c| c.source_id == source_id && c.id == card_id)
+            .ok_or_else(|| "approval card not found".to_owned())?;
+        crate::approvals::verify_card_content_hash(card, expected_content_hash)?;
         let input = crate::approvals::build_verified_input_from_snapshot(
             &snap, source_id, card_id, decision, note, None,
         )?;
@@ -375,14 +385,24 @@ impl SessionHost for TaskHost {
         &self,
         source_id: &str,
         card_ids: Vec<String>,
+        expected_content_hashes: Vec<String>,
         decision: crate::approvals::ApprovalDecisionKind,
         note: String,
         device_id: &str,
         device_name: &str,
     ) -> Result<Vec<crate::approvals::SealedApprovalReceipt>, String> {
+        if card_ids.len() != expected_content_hashes.len() {
+            return Err("mismatched cardIds and contentHashes length".into());
+        }
         let snap = self.approval_cards.lock().unwrap().clone();
         let mut inputs = Vec::with_capacity(card_ids.len());
-        for cid in &card_ids {
+        for (cid, expected_hash) in card_ids.iter().zip(expected_content_hashes.iter()) {
+            let card = snap
+                .cards
+                .iter()
+                .find(|c| c.source_id == source_id && c.id == *cid)
+                .ok_or_else(|| "approval card not found".to_owned())?;
+            crate::approvals::verify_card_content_hash(card, expected_hash)?;
             inputs.push(crate::approvals::build_verified_input_from_snapshot(
                 &snap,
                 source_id,
@@ -402,7 +422,7 @@ impl SessionHost for TaskHost {
     }
 }
 
-fn setup(tag: &str) -> (Arc<Remote>, Store, String) {
+fn setup(tag: &str) -> (Arc<Remote>, Store, String, Arc<TaskHost>) {
     let (host, store, token) = TaskHost::new(tag);
     let desk = Arc::new(NoopDesk {
         answer: Mutex::new(true),
@@ -415,13 +435,13 @@ fn setup(tag: &str) -> (Arc<Remote>, Store, String) {
         endpoint,
         store.clone(),
         desk,
-        host,
+        host.clone() as Arc<dyn SessionHost>,
         fallback_assets(),
         Uuid::from_bytes([7; 16]),
         None,
     )
     .unwrap();
-    (Arc::new(remote), store, token)
+    (Arc::new(remote), store, token, host)
 }
 
 fn phone_ip() -> IpAddr {
@@ -462,7 +482,7 @@ async fn http_intake(
 
 #[tokio::test]
 async fn api_intake_enforces_bearer_origin_host_l0_and_rate_limit() {
-    let (remote, store, token) = setup("tb-intake");
+    let (remote, store, token, _) = setup("tb-intake");
     let bearer = format!("Bearer {token}");
     let body = json!({
         "text": "CANARY_CAPTURE_BODY_999 fix mobile nav spacing",
@@ -555,7 +575,7 @@ async fn ws_rpc(
 
 #[tokio::test]
 async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_approvals() {
-    let (remote, store, _) = setup("tb-ws");
+    let (remote, store, _, host) = setup("tb-ws");
     let mut auth = SoftPasskey::new(true);
     let origin_url = Url::parse(ORIGIN).unwrap();
 
@@ -888,7 +908,30 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     // blocks injection-flagged cards, seals HMAC receipts, and refuses proof replay.
     let ext_list = ws_rpc(&mut ws, 90, json!({"type": "externalApprovalsList"})).await;
     assert_eq!(ext_list["type"], "externalApprovalsSnapshot", "{ext_list}");
-    assert_eq!(ext_list["snapshot"]["cards"].as_array().unwrap().len(), 3);
+    let listed_cards = ext_list["snapshot"]["cards"].as_array().unwrap();
+    assert_eq!(listed_cards.len(), 3);
+    let card1_hash = listed_cards
+        .iter()
+        .find(|c| c["id"] == "ext-card-1")
+        .unwrap()["contentHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let flagged_hash = listed_cards
+        .iter()
+        .find(|c| c["id"] == "ext-card-flagged")
+        .unwrap()["contentHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card3_hash = listed_cards
+        .iter()
+        .find(|c| c["id"] == "ext-card-3")
+        .unwrap()["contentHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(card1_hash.len(), 64);
 
     // Without WebAuthn recheck -> refused
     let ext_no_recheck = ws_rpc(
@@ -898,6 +941,7 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
             "type": "externalApprovalDecide",
             "sourceId": "desk-queue",
             "cardId": "ext-card-1",
+            "contentHash": card1_hash,
             "decision": "approve",
             "note": "EXT_CANARY_NOTE_999"
         }),
@@ -915,12 +959,40 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
                 "kind": "approveExternalCard",
                 "sourceId": "desk-queue",
                 "cardId": "ext-card-flagged",
+                "contentHash": flagged_hash,
                 "decision": "approve"
             }
         }),
     )
     .await;
     assert_eq!(flagged_recheck["type"], "error", "{flagged_recheck}");
+
+    // Stale displayed contentHash refused when feed mutates card spend after display.
+    {
+        let mut locked = host.approval_cards.lock().unwrap();
+        let c3 = locked
+            .cards
+            .iter_mut()
+            .find(|c| c.id == "ext-card-3")
+            .unwrap();
+        c3.estimated_spend_usd = 999.0;
+    }
+    let stale_hash_recheck = ws_rpc(
+        &mut ws,
+        925,
+        json!({
+            "type": "recheckBegin",
+            "action": {
+                "kind": "approveExternalCard",
+                "sourceId": "desk-queue",
+                "cardId": "ext-card-3",
+                "contentHash": card3_hash,
+                "decision": "approve"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(stale_hash_recheck["type"], "error", "{stale_hash_recheck}");
 
     // Valid action-bound WebAuthn recheck -> seals HMAC receipt
     let ext_begin = ws_rpc(
@@ -932,6 +1004,7 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
                 "kind": "approveExternalCard",
                 "sourceId": "desk-queue",
                 "cardId": "ext-card-1",
+                "contentHash": card1_hash,
                 "decision": "approve"
             }
         }),
@@ -951,6 +1024,7 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
             "type": "externalApprovalDecide",
             "sourceId": "desk-queue",
             "cardId": "ext-card-1",
+            "contentHash": card1_hash,
             "decision": "approve",
             "note": "EXT_CANARY_NOTE_999",
             "recheck": { "challenge": ext_ch, "credential": ext_cred }
@@ -970,6 +1044,7 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
             "type": "externalApprovalDecide",
             "sourceId": "desk-queue",
             "cardId": "ext-card-1",
+            "contentHash": card1_hash,
             "decision": "approve",
             "recheck": { "challenge": ext_ch, "credential": ext_cred }
         }),

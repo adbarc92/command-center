@@ -24,6 +24,7 @@
     onBatchDecide: (
       sourceId: string,
       cardIds: string[],
+      contentHashes: string[],
       decision: ExternalApprovalDecisionKind,
       note?: string,
     ) => Promise<SealedApprovalReceipt[]>;
@@ -122,7 +123,14 @@
     try {
       const submitted = selectedPending.slice();
       const ids = submitted.map(c => c.id);
-      const receipts = await onBatchDecide(selectedSourceId, ids, decision, note.trim() || undefined);
+      const hashes = submitted.map(c => c.contentHash ?? '');
+      const receipts = await onBatchDecide(
+        selectedSourceId,
+        ids,
+        hashes,
+        decision,
+        note.trim() || undefined,
+      );
       lastReceipt = receipts[receipts.length - 1] ?? null;
       const next = { ...selectedIds };
       for (const c of submitted) delete next[cardKey(c)];

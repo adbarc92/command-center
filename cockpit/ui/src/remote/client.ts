@@ -417,6 +417,7 @@ export class RemoteClient {
   async externalApprovalDecide(
     sourceId: string,
     cardId: string,
+    contentHash: string,
     decision: ExternalApprovalDecisionKind,
     recheck: RecheckProof,
     note = '',
@@ -425,6 +426,7 @@ export class RemoteClient {
       type: 'externalApprovalDecide',
       sourceId,
       cardId,
+      contentHash,
       decision,
       note,
       recheck,
@@ -435,6 +437,7 @@ export class RemoteClient {
   async externalApprovalBatchDecide(
     sourceId: string,
     cardIds: string[],
+    contentHashes: string[],
     decision: ExternalApprovalDecisionKind,
     recheck: RecheckProof,
     note = '',
@@ -443,6 +446,7 @@ export class RemoteClient {
       type: 'externalApprovalBatchDecide',
       sourceId,
       cardIds,
+      contentHashes,
       decision,
       note,
       recheck,

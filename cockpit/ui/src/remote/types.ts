@@ -147,8 +147,8 @@ export type RecheckAction =
   | { kind: 'revokeDevice'; targetDeviceId: string }
   | { kind: 'approveTaskAction'; taskId: string; decision: string }
   | { kind: 'portTask'; taskId: string; resume: boolean }
-  | { kind: 'approveExternalCard'; sourceId: string; cardId: string; decision: 'approve' | 'reject' | 'defer' }
-  | { kind: 'approveExternalBatch'; sourceId: string; cardIds: string[]; decision: 'approve' | 'reject' | 'defer' };
+  | { kind: 'approveExternalCard'; sourceId: string; cardId: string; contentHash: string; decision: 'approve' | 'reject' | 'defer' }
+  | { kind: 'approveExternalBatch'; sourceId: string; cardIds: string[]; contentHashes: string[]; decision: 'approve' | 'reject' | 'defer' };
 
 export type ExternalApprovalDecisionKind = 'approve' | 'reject' | 'defer';
 
@@ -185,6 +185,7 @@ export interface PendingExternalApprovalCard {
   childIds: string[];
   promptInjectionFlags: string[];
   killSwitchLevel: number;
+  contentHash?: string;
   sealedReceipt?: SealedApprovalReceipt | null;
 }
 

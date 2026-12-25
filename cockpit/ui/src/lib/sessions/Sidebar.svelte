@@ -179,9 +179,9 @@
       if (!source.feed || source.problem) continue;
       const items = source.feed.items.filter(item => item.approval);
       if (!items.length) continue;
-      const snapshot = JSON.stringify(items);
-      const previous = queues.get(source.key);
       const sourceId = source.feed.sourceId || source.key;
+      const snapshot = JSON.stringify({ sourceId, items });
+      const previous = queues.get(source.key);
       const queue =
         previous?.snapshot === snapshot
           ? previous.queue
