@@ -1032,6 +1032,9 @@ pub fn project_external_approvals(
         if r.content_hash.is_empty() {
             latest_legacy.insert((r.source_id.as_str(), r.card_id.as_str()), r);
         } else {
+            // Once a newer revision-bound receipt exists for this card, invalidate any older
+            // legacy (hashless) receipt so it can never match an unseen future revision.
+            latest_legacy.remove(&(r.source_id.as_str(), r.card_id.as_str()));
             latest_by_rev.insert(
                 (
                     r.source_id.as_str(),
@@ -2312,7 +2315,51 @@ mod tests {
         });
         std::fs::write(legacy_engine.ledger_path(), format!("{legacy_line}\n")).unwrap();
         assert!(legacy_engine.verify_chain().valid);
-        assert_eq!(legacy_engine.list_receipts().unwrap().len(), 1);
+        let legacy_receipts = legacy_engine.list_receipts().unwrap();
+        assert_eq!(legacy_receipts.len(), 1);
+
+        // 6b. Mixed-ledger regression: legacy approval followed by a hash-bound rejection on
+        // revision B must NOT allow the superseded legacy approval to match unseen revision C.
+        let mut rev_b_reject = legacy_receipts[0].clone();
+        rev_b_reject.receipt_id = "appr_rev_b".into();
+        rev_b_reject.decision = ApprovalDecisionKind::Reject;
+        rev_b_reject.content_hash = "b".repeat(64);
+        let mixed_receipts = vec![legacy_receipts[0].clone(), rev_b_reject];
+        let unseen_c = project_external_approvals(
+            &[make_read(crate::external_sources::Feed {
+                source_id: "desk-queue".into(),
+                source_name: "Desk".into(),
+                updated_at: "2026-12-25T00:00:00Z".into(),
+                updated_ms: 4,
+                skipped: 0,
+                over_limit: 0,
+                items: vec![crate::external_sources::FeedItem {
+                    id: "legacy-card".into(),
+                    kind: "work",
+                    title: "Unseen rev C".into(),
+                    status: "waiting".into(),
+                    detail: Some("New unseen revision".into()),
+                    approval: Some(json!({
+                        "kind": "desk_batch_bundle",
+                        "priority": "P1",
+                        "estimatedSpendUsd": 999.0,
+                        "childIds": [],
+                        "promptInjectionFlags": [],
+                        "killSwitchLevel": 0
+                    })),
+                    updated_at: "2026-12-25T00:00:00Z".into(),
+                    updated_ms: 4,
+                    project: None,
+                    session: None,
+                    graph: None,
+                    link: None,
+                }],
+            })],
+            &mixed_receipts,
+            true,
+            false,
+        );
+        assert!(unseen_c.cards[0].sealed_receipt.is_none());
         let _ = std::fs::remove_dir_all(&legacy_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
