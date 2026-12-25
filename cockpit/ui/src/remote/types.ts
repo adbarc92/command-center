@@ -146,7 +146,64 @@ export type RecheckAction =
   | { kind: 'cardText'; channelId: string; requestId: string; action: string; text: string }
   | { kind: 'revokeDevice'; targetDeviceId: string }
   | { kind: 'approveTaskAction'; taskId: string; decision: string }
-  | { kind: 'portTask'; taskId: string; resume: boolean };
+  | { kind: 'portTask'; taskId: string; resume: boolean }
+  | { kind: 'approveExternalCard'; sourceId: string; cardId: string; contentHash: string; decision: 'approve' | 'reject' | 'defer' }
+  | { kind: 'approveExternalBatch'; sourceId: string; cardIds: string[]; contentHashes: string[]; decision: 'approve' | 'reject' | 'defer' };
+
+export type ExternalApprovalDecisionKind = 'approve' | 'reject' | 'defer';
+
+export interface SealedApprovalReceipt {
+  schemaVersion: number;
+  receiptId: string;
+  sourceId: string;
+  cardId: string;
+  decision: ExternalApprovalDecisionKind;
+  note: string;
+  childIds: string[];
+  actor:
+    | { kind: 'desktopOwner' }
+    | { kind: 'remotePasskey'; deviceId: string; deviceName: string };
+  decidedAtMs: number;
+  nonce: string;
+  prevHash: string;
+  payloadHash: string;
+  mac: string;
+  externalSendPerformed: boolean;
+}
+
+export interface PendingExternalApprovalCard {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  kind: string;
+  priority: string;
+  title: string;
+  summary: string;
+  estimatedSpendUsd: number;
+  dryRunSummary?: string | null;
+  screenshotPath?: string | null;
+  childIds: string[];
+  promptInjectionFlags: string[];
+  killSwitchLevel: number;
+  contentHash?: string;
+  sealedReceipt?: SealedApprovalReceipt | null;
+}
+
+export interface ExternalApprovalsSnapshot {
+  cards: PendingExternalApprovalCard[];
+  killSwitchLevel: number;
+  chainValid: boolean;
+  receiptCount: number;
+  totalCards?: number;
+  previewsOmitted?: number;
+  truncated?: boolean;
+}
+
+export interface ExternalApprovalBatchResult {
+  receipts: SealedApprovalReceipt[];
+  totalReceipts?: number;
+  truncated?: boolean;
+}
 
 export interface SignedInInfo {
   device: PairedDevice;

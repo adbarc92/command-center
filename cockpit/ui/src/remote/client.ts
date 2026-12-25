@@ -6,12 +6,16 @@
 import type {
   CardClass,
   Delivery,
+  ExternalApprovalBatchResult,
+  ExternalApprovalDecisionKind,
+  ExternalApprovalsSnapshot,
   PairedDevice,
   PermissionMode,
   PhoneCardChoice,
   RecheckAction,
   RemoteChannelSnapshot,
   RemoteChatEnvelope,
+  SealedApprovalReceipt,
   SessionsPayload,
   SignedInInfo,
   TranscriptEntry,
@@ -389,6 +393,69 @@ export class RemoteClient {
       recheck,
     });
     return res.result;
+  }
+
+  // ── External approval queue triage (A3; action-bound WebAuthn re-check) ──────
+
+  async externalApprovalsList(): Promise<ExternalApprovalsSnapshot> {
+    const res = await this.#rpc<{
+      snapshot: ExternalApprovalsSnapshot;
+      totalCards?: number;
+      previewsOmitted?: number;
+      truncated?: boolean;
+    }>({
+      type: 'externalApprovalsList',
+    });
+    return {
+      ...res.snapshot,
+      totalCards: res.totalCards,
+      previewsOmitted: res.previewsOmitted,
+      truncated: res.truncated,
+    };
+  }
+
+  async externalApprovalDecide(
+    sourceId: string,
+    cardId: string,
+    contentHash: string,
+    decision: ExternalApprovalDecisionKind,
+    recheck: RecheckProof,
+    note = '',
+  ): Promise<SealedApprovalReceipt> {
+    const res = await this.#rpc<{ receipt: SealedApprovalReceipt }>({
+      type: 'externalApprovalDecide',
+      sourceId,
+      cardId,
+      contentHash,
+      decision,
+      note,
+      recheck,
+    });
+    return res.receipt;
+  }
+
+  async externalApprovalBatchDecide(
+    sourceId: string,
+    cardIds: string[],
+    contentHashes: string[],
+    decision: ExternalApprovalDecisionKind,
+    recheck: RecheckProof,
+    note = '',
+  ): Promise<ExternalApprovalBatchResult> {
+    const res = await this.#rpc<ExternalApprovalBatchResult>({
+      type: 'externalApprovalBatchDecide',
+      sourceId,
+      cardIds,
+      contentHashes,
+      decision,
+      note,
+      recheck,
+    });
+    return {
+      receipts: res.receipts,
+      totalReceipts: res.totalReceipts,
+      truncated: res.truncated,
+    };
   }
 
   async turnOff(): Promise<void> {

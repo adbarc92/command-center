@@ -9,6 +9,12 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
   import { approvalQueue } from '../approvals/feed';
+  import type { SealedApprovalReceipt } from '../approvals/store.svelte';
+  import {
+    createTauriApprovalSealTransport,
+    listPendingApprovals,
+    type PendingApprovalSnapshotCard,
+  } from '../approvals/transport';
   import ExternalDetails from '../external/ExternalDetails.svelte';
   import ExternalItemRow from '../external/ExternalItemRow.svelte';
   import ExternalSections from '../external/ExternalSections.svelte';
@@ -127,15 +133,73 @@
   // invalidates the snapshot, including any batch that references a changed child.
   const queues = new Map<string, { snapshot: string; queue: ReturnType<typeof approvalQueue> }>();
   let extQueues = $state.raw(new Map<string, ReturnType<typeof approvalQueue>>());
+  const baseApprovalTransport = createTauriApprovalSealTransport();
+  let sealedReceipts = $state.raw<SealedApprovalReceipt[]>([]);
+  let pendingCardMeta = $state.raw<PendingApprovalSnapshotCard[]>([]);
+  function mergeReceipts(incoming: SealedApprovalReceipt[]) {
+    if (!incoming.length) return;
+    const byId = new Map(sealedReceipts.map((r) => [r.receiptId, r]));
+    for (const r of incoming) byId.set(r.receiptId, r);
+    sealedReceipts = [...byId.values()];
+    for (const entry of queues.values()) entry.queue.hydrateReceipts(sealedReceipts);
+  }
+  const approvalTransport = {
+    async decide(input: Parameters<typeof baseApprovalTransport.decide>[0]) {
+      const receipt = await baseApprovalTransport.decide(input);
+      mergeReceipts([receipt]);
+      return receipt;
+    },
+    async decideBatch(inputs: Parameters<typeof baseApprovalTransport.decideBatch>[0]) {
+      const receipts = await baseApprovalTransport.decideBatch(inputs);
+      mergeReceipts(receipts);
+      return receipts;
+    },
+  };
+  $effect(() => {
+    if (!extOn) return;
+    // Re-sync authoritative content hashes (including child hashes) and content-matched sealed
+    // receipts on every feed poll so modified cards never reuse prior receipts and parent
+    // decisions bind to reviewed child contents.
+    const _pollKey = extFeeds.map((f) => `${f.key}:${f.feed?.sourceId ?? ''}:${f.feed?.updatedMs ?? 0}:${f.feed?.items.length ?? 0}`).join('|');
+    void _pollKey;
+    let cancelled = false;
+    void listPendingApprovals()
+      .then((snap) => {
+        if (cancelled) return;
+        pendingCardMeta = snap.cards;
+        const matched = snap.cards
+          .map((c) => c.sealedReceipt)
+          .filter((r): r is SealedApprovalReceipt => Boolean(r));
+        sealedReceipts = matched;
+        for (const entry of queues.values()) {
+          entry.queue.hydrateCardMeta(snap.cards);
+        }
+      })
+      .catch(() => {
+        // Non-Tauri test environments or unavailable keystore fall back cleanly.
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
   $effect(() => {
     const current = new Map<string, ReturnType<typeof approvalQueue>>();
     for (const source of extFeeds) {
       if (!source.feed || source.problem) continue;
       const items = source.feed.items.filter(item => item.approval);
       if (!items.length) continue;
-      const snapshot = JSON.stringify(items);
+      const sourceId = source.feed.sourceId || source.key;
+      const snapshot = JSON.stringify({ sourceId, items });
       const previous = queues.get(source.key);
-      const queue = previous?.snapshot === snapshot ? previous.queue : approvalQueue(items);
+      const queue =
+        previous?.snapshot === snapshot
+          ? previous.queue
+          : approvalQueue(items, {
+              sourceId,
+              transport: approvalTransport,
+              initialReceipts: sealedReceipts,
+            });
+      queue.hydrateCardMeta(pendingCardMeta);
       queues.set(source.key, { snapshot, queue });
       current.set(source.key, queue);
     }

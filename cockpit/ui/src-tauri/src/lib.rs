@@ -51,6 +51,8 @@ mod editor;
 mod external;
 // Feeds written by programs outside Vantage, shown in the sidebar (O5).
 mod external_sources;
+// Authenticated approval write-back and local HMAC seal bridge (A2 / A3).
+pub mod approvals;
 // Local project folder discovery for New session (N1).
 mod folders;
 // A repository's work graph, docs/work-graph.json, read for the graph pane.
@@ -251,6 +253,12 @@ pub fn run() {
             external_sources::external_source_set,
             external_sources::external_source_remove,
             external_sources::external_sources_read,
+            // EXTERNAL APPROVAL WRITE-BACK (A2; provisional ADR 0017).
+            approvals::approvals_decide,
+            approvals::approvals_decide_batch,
+            approvals::approvals_list_receipts,
+            approvals::approvals_verify_chain,
+            approvals::approvals_list_pending,
             changes::git_changes,
             changes::git_diff,
             changes::git_worktree_create,
@@ -331,6 +339,9 @@ pub fn run() {
             // MODEL PROVIDERS: the credential store, named after this build's identifier, and
             // the native confirmation. Before the chats, which read keys through it.
             app.manage(providers::manage(app.handle()));
+
+            // EXTERNAL APPROVALS (A2): OS-keyed HMAC seal engine, after Providers.
+            app.manage(approvals::manage(app.handle()));
 
             // CHAT VIEW: the chats' state. It starts nothing: the helper starts with the first
             // chat that opens.

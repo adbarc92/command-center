@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "gates": [
+    {
+      "id": "approvals.G1",
+      "form": "approvals",
+      "guards": ["I1", "I2"],
+      "check": "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml --lib approvals::tests",
+      "where": ["commit", "ci", "session-stop"],
+      "mode": "shadow",
+      "fixHint": "Preserve HMAC-SHA256 hash chaining, replay nonce checks, and prompt-injection/kill-switch refusals in cockpit/ui/src-tauri/src/approvals.rs.",
+      "timeoutMs": 240000,
+      "requires": ["cockpit/ui/src-tauri/Cargo.toml"],
+      "since": "2026-12-24"
+    },
+    {
+      "id": "remote.G1",
+      "form": "remote",
+      "guards": ["I1"],
+      "check": "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml --lib remote::actions::tests",
+      "where": ["commit", "ci", "session-stop"],
+      "mode": "shadow",
+      "fixHint": "Keep action-bound WebAuthn re-check digests intact in cockpit/ui/src-tauri/src/remote/actions.rs.",
+      "timeoutMs": 240000,
+      "requires": ["cockpit/ui/src-tauri/Cargo.toml"],
+      "since": "2026-12-24"
+    },
+    {
+      "id": "remote.G2",
+      "form": "remote",
+      "guards": ["I1", "I2"],
+      "check": "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml --lib remote::server::task_brain_tests",
+      "where": ["commit", "ci", "session-stop"],
+      "mode": "shadow",
+      "fixHint": "Preserve end-to-end WebAuthn re-check, replay refusal, and <64 KiB WS reply bounds in remote/server.rs.",
+      "timeoutMs": 240000,
+      "requires": ["cockpit/ui/src-tauri/Cargo.toml"],
+      "since": "2026-12-25"
+    },
+    {
+      "id": "remote.G3",
+      "form": "remote",
+      "guards": ["I2"],
+      "check": "npm --prefix cockpit/ui test -- --run src/remote/approvals/remote-approvals-oracle.test.ts",
+      "where": ["commit", "ci", "session-stop"],
+      "mode": "shadow",
+      "fixHint": "Keep PlainText rendering, inline data-URI-only lightbox, single-source batch gating, and composite selection keys in RemoteApprovalTriage.svelte.",
+      "timeoutMs": 120000,
+      "requires": ["cockpit/ui/package.json"],
+      "since": "2026-12-25"
+    },
+    {
+      "id": "constellation.G1",
+      "form": "constellation-sidecar",
+      "guards": ["I1"],
+      "check": "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml --test constellation_sidecar_oracle",
+      "where": ["commit", "ci", "session-stop"],
+      "mode": "shadow",
+      "fixHint": "Keep Constellation sidecar strictly loopback-only with no redirects, no proxy, and L0 secret stripping.",
+      "timeoutMs": 240000,
+      "requires": ["cockpit/ui/src-tauri/Cargo.toml"],
+      "since": "2026-12-24"
+    },
+    {
+      "id": "constellation.G2",
+      "form": "constellation-sidecar",
+      "guards": ["I2"],
+      "check": "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml --lib external_sources::tests",
+      "where": ["commit", "ci", "session-stop"],
+      "mode": "shadow",
+      "fixHint": "Keep external_sources feed reads no-follow, bounded to 1 MiB, and validated with SHA-256 cache keys.",
+      "timeoutMs": 240000,
+      "requires": ["cockpit/ui/src-tauri/Cargo.toml"],
+      "since": "2026-12-25"
+    }
+  ]
+}

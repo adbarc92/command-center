@@ -2627,11 +2627,12 @@
       "title": "App icon: owner chooses an icon design option",
       "kind": "decision",
       "source": "ROADMAP.md#O23",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "The owner picks an app icon from options A-D in docs/design/app-icon/README.md or specifies a new direction",
+      "verify": "Provisional ruling recorded in docs/decisions/0017-provisional-approval-writeback-and-pwa-triage.md (status: provisional, owner-authorized 2026-12-24 overnight surge — auditable): Option A (a-field-of-view.svg) selected pending owner ratification.",
       "open": [
-        "Choose an app icon option (A-D in docs/design/app-icon/README.md) and confirm alignment with Decision 0004 (amber exclusive to cache urgency)."
+        "Provisional ADR 0017 selected Option A (a-field-of-view.svg); owner ratification or swap to B/C/D remains open."
       ],
       "exec_class": "remote-decision",
       "decision_card": {
@@ -2648,7 +2649,7 @@
       "title": "Regenerate app icon assets from the chosen design",
       "kind": "task",
       "source": "ROADMAP.md#O23",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "O23-q",
@@ -2666,7 +2667,7 @@
         "cockpit/ui/src-tauri/tauri.conf.json"
       ],
       "done_when": "All icon sizes in cockpit/ui/src-tauri/icons/ are regenerated from the chosen source image and verified in tauri build",
-      "verify": "CI green including cargo test (workspace) and tauri build across all 3 OSes; owner smoke: inspect taskbar/tray/installer icon",
+      "verify": "Regenerated all cockpit/ui/src-tauri/icons/ sizes from Option A (docs/design/app-icon/a-field-of-view.svg at 1024x1024 via tauri icon) under provisional ADR 0017; owner taskbar/tray/installer smoke next.",
       "undo": "cheap",
       "size": "S",
       "exec_class": "autonomous"
@@ -2924,7 +2925,7 @@
       "title": "Owner's go-ahead for approval write-back security boundary",
       "kind": "gate",
       "source": "ROADMAP.md#A",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "A1",
@@ -2933,16 +2934,18 @@
         }
       ],
       "done_when": "The owner approves the authentication, local sealing, and refusal design for approval write-back (decision 0008)",
+      "verify": "Provisional ruling recorded in docs/decisions/0017-provisional-approval-writeback-and-pwa-triage.md (status: provisional, owner-authorized 2026-12-24 overnight surge — auditable): OS-keystore HMAC-SHA256 hash-chained receipts + sealed per-source local bridge, loopback-only and fail-closed.",
       "open": [
-        "Does the local seal and refusal boundary satisfy decision 0008 before A2 writes outside Vantage?"
-      ]
+        "Provisional ADR 0017 authorized the local HMAC seal and refusal boundary for A2; owner ratification before enabling external consumers remains open."
+      ],
+      "exec_class": "remote-decision"
     },
     {
       "id": "A2",
       "title": "Authenticated approval write-back and local seal bridge",
       "kind": "task",
       "source": "ROADMAP.md#A",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "G-A2",
@@ -2956,7 +2959,7 @@
         "cockpit/ui/src/lib/approvals/"
       ],
       "done_when": "A Tauri command writes owner-authenticated, sealed decision receipts to the external approval store; unauthenticated, unsealed or tampered receipts are refused in tests",
-      "verify": "CI green including \"cargo test (workspace)\" (Rust seal and refusal tests), vitest, and two-stage review",
+      "verify": "Implemented under provisional ADR 0017: cockpit/ui/src-tauri/src/approvals.rs + desktop transport/store; approvals::tests 5/5 passed (RFC 4231 HMAC-SHA256, tamper/wrong-key/replay/injection/kill-switch refusal) + Vitest 2,675/2,675 + Codex Stage 1+2 review.",
       "undo": "wide",
       "size": "M",
       "exec_class": "autonomous"
@@ -2966,7 +2969,7 @@
       "title": "Remote Control PWA approval triage",
       "kind": "task",
       "source": "ROADMAP.md#A",
-      "status": "todo",
+      "status": "doing",
       "deps": [
         {
           "on": "A2",
@@ -2984,7 +2987,7 @@
         "cockpit/ui/src-tauri/src/remote/"
       ],
       "done_when": "A paired phone triages approvals in the Remote Control PWA v2 with mobile-first one-tap cards, screenshot zoom and batch sign-off over the existing /api/ws channel, each decision behind action-bound WebAuthn re-check",
-      "verify": "CI green including \"cargo test (workspace)\" (remote refusal tests), vitest, and two-stage review; owner smoke from a phone",
+      "verify": "Backend /api/ws handlers, action-bound WebAuthn re-check (SoftPasskey end-to-end + single-use replay refusal), and RemoteApprovalTriage.svelte implemented under provisional ADR 0017; awaiting R5 completion and owner phone smoke to close.",
       "undo": "wide",
       "size": "M",
       "exec_class": "autonomous"

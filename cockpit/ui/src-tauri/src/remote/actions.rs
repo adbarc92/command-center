@@ -150,6 +150,41 @@ pub mod digest {
             "resume": resume,
         }))
     }
+
+    /// A Remote PWA decision (`approve`, `reject`, or `defer`) on one external approval card (A3),
+    /// bound to the card's canonical content hash so feed mutations invalidate the proof.
+    pub fn approve_external_card(
+        source_id: &str,
+        card_id: &str,
+        content_hash: &str,
+        decision: &str,
+    ) -> [u8; 32] {
+        canonical(json!({
+            "kind": "approveExternalCard",
+            "sourceId": source_id,
+            "cardId": card_id,
+            "contentHash": content_hash,
+            "decision": decision,
+        }))
+    }
+
+    /// A Remote PWA batch sign-off across one or more external approval cards (A3), bound to each
+    /// card's canonical content hash.
+    pub fn approve_external_batch(
+        source_id: &str,
+        card_hashes: &[(String, String)],
+        decision: &str,
+    ) -> [u8; 32] {
+        canonical(json!({
+            "kind": "approveExternalBatch",
+            "sourceId": source_id,
+            "cards": card_hashes
+                .iter()
+                .map(|(id, hash)| json!({ "cardId": id, "contentHash": hash }))
+                .collect::<Vec<_>>(),
+            "decision": decision,
+        }))
+    }
 }
 
 /// Whether a phone's Task Brain decision needs a fresh passkey re-check: approving an email
