@@ -992,6 +992,20 @@ enum RecheckRequestAction {
         #[serde(default)]
         resume: bool,
     },
+    ApproveExternalCard {
+        #[serde(rename = "sourceId")]
+        source_id: String,
+        #[serde(rename = "cardId")]
+        card_id: String,
+        decision: String,
+    },
+    ApproveExternalBatch {
+        #[serde(rename = "sourceId")]
+        source_id: String,
+        #[serde(rename = "cardIds")]
+        card_ids: Vec<String>,
+        decision: String,
+    },
 }
 
 fn attach_id(mut reply: Value, req_id: Option<&Value>) -> Value {
@@ -1847,6 +1861,113 @@ fn handle_ws_message(
             }
         }
 
+        // ── External approval queue triage (A3; provisional ADR 0017) ────────
+        Some("externalApprovalsList") => match remote.host.external_approvals_snapshot() {
+            Ok(snapshot) => attach_id(
+                json!({ "type": "externalApprovalsSnapshot", "snapshot": snapshot }),
+                req_id,
+            ),
+            Err(e) => err_reply(req_id, e),
+        },
+
+        Some("externalApprovalDecide") => {
+            let Some(source_id) = message["sourceId"].as_str() else {
+                return err_reply(req_id, "missing sourceId");
+            };
+            let Some(card_id) = message["cardId"].as_str() else {
+                return err_reply(req_id, "missing cardId");
+            };
+            let Ok(decision) = serde_json::from_value::<crate::approvals::ApprovalDecisionKind>(
+                message["decision"].clone(),
+            ) else {
+                return err_reply(req_id, "invalid decision");
+            };
+            let note = message["note"].as_str().unwrap_or_default().to_owned();
+            // Every remote external approval decision requires a fresh action-bound WebAuthn re-check.
+            let digest =
+                actions::digest::approve_external_card(source_id, card_id, decision.as_str());
+            let proof: Option<RecheckProof> = message
+                .get("recheck")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                return err_reply(req_id, e);
+            }
+            match remote.host.external_approval_decide(
+                source_id,
+                card_id,
+                decision,
+                note,
+                device_id,
+                device_name,
+            ) {
+                Ok(receipt) => {
+                    remote.store.log(
+                        device_name,
+                        &format!(
+                            "external approval {} on {source_id}/{card_id}",
+                            decision.as_str()
+                        ),
+                    );
+                    attach_id(
+                        json!({ "type": "externalApprovalReceipt", "receipt": receipt }),
+                        req_id,
+                    )
+                }
+                Err(e) => err_reply(req_id, e),
+            }
+        }
+
+        Some("externalApprovalBatchDecide") => {
+            let Some(source_id) = message["sourceId"].as_str() else {
+                return err_reply(req_id, "missing sourceId");
+            };
+            let Ok(card_ids) = serde_json::from_value::<Vec<String>>(message["cardIds"].clone())
+            else {
+                return err_reply(req_id, "missing or invalid cardIds");
+            };
+            if card_ids.is_empty() || card_ids.len() > crate::approvals::MAX_BATCH_SIZE {
+                return err_reply(req_id, "invalid cardIds batch size");
+            }
+            let Ok(decision) = serde_json::from_value::<crate::approvals::ApprovalDecisionKind>(
+                message["decision"].clone(),
+            ) else {
+                return err_reply(req_id, "invalid decision");
+            };
+            let note = message["note"].as_str().unwrap_or_default().to_owned();
+            let digest =
+                actions::digest::approve_external_batch(source_id, &card_ids, decision.as_str());
+            let proof: Option<RecheckProof> = message
+                .get("recheck")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Err(e) = remote.verify_recheck(source, device_id, &digest, proof.as_ref()) {
+                return err_reply(req_id, e);
+            }
+            let count = card_ids.len();
+            match remote.host.external_approval_batch_decide(
+                source_id,
+                card_ids,
+                decision,
+                note,
+                device_id,
+                device_name,
+            ) {
+                Ok(receipts) => {
+                    remote.store.log(
+                        device_name,
+                        &format!(
+                            "external approval batch {} ({count} cards) on {source_id}",
+                            decision.as_str()
+                        ),
+                    );
+                    attach_id(
+                        json!({ "type": "externalApprovalBatchReceipts", "receipts": receipts }),
+                        req_id,
+                    )
+                }
+                Err(e) => err_reply(req_id, e),
+            }
+        }
+
         _ => err_reply(req_id, "not offered"),
     }
 }
@@ -1961,6 +2082,61 @@ fn compute_recheck_digest(
         RecheckRequestAction::PortTask { task_id, resume } => {
             remote_task(remote, task_id)?;
             Ok(actions::digest::port_task(task_id, *resume))
+        }
+        RecheckRequestAction::ApproveExternalCard {
+            source_id,
+            card_id,
+            decision,
+        } => {
+            if !matches!(decision.as_str(), "approve" | "reject" | "defer") {
+                return Err("unknown external approval decision".into());
+            }
+            let snap = remote.host.external_approvals_snapshot()?;
+            let card = snap
+                .cards
+                .iter()
+                .find(|c| c.source_id == *source_id && c.id == *card_id)
+                .ok_or("approval card not found")?;
+            if decision == "approve"
+                && (!card.prompt_injection_flags.is_empty()
+                    || snap.kill_switch_level != 0
+                    || card.kill_switch_level != 0)
+            {
+                return Err("approval blocked by safety policy".into());
+            }
+            Ok(actions::digest::approve_external_card(
+                source_id, card_id, decision,
+            ))
+        }
+        RecheckRequestAction::ApproveExternalBatch {
+            source_id,
+            card_ids,
+            decision,
+        } => {
+            if !matches!(decision.as_str(), "approve" | "reject" | "defer") {
+                return Err("unknown external approval decision".into());
+            }
+            if card_ids.is_empty() || card_ids.len() > crate::approvals::MAX_BATCH_SIZE {
+                return Err("invalid batch size".into());
+            }
+            let snap = remote.host.external_approvals_snapshot()?;
+            for card_id in card_ids {
+                let card = snap
+                    .cards
+                    .iter()
+                    .find(|c| c.source_id == *source_id && c.id == *card_id)
+                    .ok_or("approval card not found")?;
+                if decision == "approve"
+                    && (!card.prompt_injection_flags.is_empty()
+                        || snap.kill_switch_level != 0
+                        || card.kill_switch_level != 0)
+                {
+                    return Err("approval batch blocked by safety policy".into());
+                }
+            }
+            Ok(actions::digest::approve_external_batch(
+                source_id, card_ids, decision,
+            ))
         }
     }
 }

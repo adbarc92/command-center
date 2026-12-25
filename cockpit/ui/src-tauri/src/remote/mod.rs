@@ -594,6 +594,72 @@ impl SessionHost for TauriSessionHost {
         let mut limiter = state.limiter.lock().unwrap();
         limiter.allow(source, Instant::now())
     }
+
+    fn external_approvals_snapshot(
+        &self,
+    ) -> Result<crate::approvals::ExternalApprovalsSnapshot, String> {
+        crate::approvals::load_external_snapshot(&self.app, true)
+    }
+
+    fn external_approval_decide(
+        &self,
+        source_id: &str,
+        card_id: &str,
+        decision: crate::approvals::ApprovalDecisionKind,
+        note: String,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<crate::approvals::SealedApprovalReceipt, String> {
+        let snapshot = crate::approvals::load_external_snapshot(&self.app, true)?;
+        let input = crate::approvals::build_verified_input_from_snapshot(
+            &snapshot, source_id, card_id, decision, note, None,
+        )?;
+        let engine = self
+            .app
+            .try_state::<Arc<crate::approvals::ApprovalSealEngine>>()
+            .ok_or("External approval engine is not available")?;
+        engine.decide(
+            input,
+            crate::approvals::ApprovalActor::RemotePasskey {
+                device_id: device_id.to_owned(),
+                device_name: device_name.to_owned(),
+            },
+        )
+    }
+
+    fn external_approval_batch_decide(
+        &self,
+        source_id: &str,
+        card_ids: Vec<String>,
+        decision: crate::approvals::ApprovalDecisionKind,
+        note: String,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<Vec<crate::approvals::SealedApprovalReceipt>, String> {
+        let snapshot = crate::approvals::load_external_snapshot(&self.app, true)?;
+        let mut inputs = Vec::with_capacity(card_ids.len());
+        for card_id in &card_ids {
+            inputs.push(crate::approvals::build_verified_input_from_snapshot(
+                &snapshot,
+                source_id,
+                card_id,
+                decision,
+                note.clone(),
+                None,
+            )?);
+        }
+        let engine = self
+            .app
+            .try_state::<Arc<crate::approvals::ApprovalSealEngine>>()
+            .ok_or("External approval engine is not available")?;
+        engine.decide_batch(
+            inputs,
+            crate::approvals::ApprovalActor::RemotePasskey {
+                device_id: device_id.to_owned(),
+                device_name: device_name.to_owned(),
+            },
+        )
+    }
 }
 
 /// Serves the built phone PWA (`remote.html`, `/assets/*`, `/manifest.webmanifest`, `/sw.js`)

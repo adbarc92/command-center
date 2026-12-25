@@ -36,3 +36,4 @@ node_modules/
 # agent-host helper
 /cockpit/ui/agent-host/dist/
 /cockpit/ui/agent-host/node_modules/
+.atlas/cache/

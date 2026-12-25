@@ -76,4 +76,59 @@ describe('A1 desktop external approval queue', () => {
     store.closeLightbox();
     expect(store.lightbox()).toBeNull();
   });
+
+  it('commits sealed HMAC receipts through the A2 transport and refuses flagged approvals', async () => {
+    const calls: unknown[] = [];
+    const store = createApprovalQueueStore(sampleCards, {
+      killSwitchLevel: 0,
+      sourceId: 'desk-queue',
+      transport: {
+        async decide(input) {
+          calls.push(input);
+          return {
+            schemaVersion: 1,
+            receiptId: 'appr_1',
+            sourceId: input.sourceId,
+            cardId: input.cardId,
+            decision: input.decision,
+            note: input.note,
+            childIds: input.childIds,
+            actor: { kind: 'desktopOwner' },
+            decidedAtMs: Date.now(),
+            nonce: 'n1',
+            prevHash: '0'.repeat(64),
+            payloadHash: 'a'.repeat(64),
+            mac: 'b'.repeat(64),
+            externalSendPerformed: false,
+          };
+        },
+        async decideBatch(inputs) {
+          return inputs.map((input, idx) => ({
+            schemaVersion: 1,
+            receiptId: `appr_b_${idx}`,
+            sourceId: input.sourceId,
+            cardId: input.cardId,
+            decision: input.decision,
+            note: input.note,
+            childIds: input.childIds,
+            actor: { kind: 'desktopOwner' as const },
+            decidedAtMs: Date.now(),
+            nonce: `nb_${idx}`,
+            prevHash: '0'.repeat(64),
+            payloadHash: 'a'.repeat(64),
+            mac: 'b'.repeat(64),
+            externalSendPerformed: false,
+          }));
+        },
+      },
+    });
+
+    const receipt = await store.commitDecision('desk-p0-urgent-bounce', 'approve', 'Verified');
+    expect(receipt.externalSendPerformed).toBe(false);
+    expect(store.sealedReceipt('desk-p0-urgent-bounce')?.receiptId).toBe('appr_1');
+    expect(calls).toHaveLength(1);
+
+    const batch = await store.commitBatch(['desk-batch-p1-cash-20261223', 'desk-p0-urgent-bounce'], 'reject');
+    expect(batch).toHaveLength(2);
+  });
 });

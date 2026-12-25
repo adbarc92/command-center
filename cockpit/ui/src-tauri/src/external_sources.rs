@@ -23,6 +23,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
 use crate::reach;
@@ -773,14 +774,17 @@ pub fn read_all(dir: &Path, cache: &FeedCache, reach: Reach) -> Result<Vec<FeedR
         .map(|e| {
             let result = match read_feed_bytes(Path::new(&e.path), reach) {
                 Err(p) => Err(p),
-                Ok(bytes) => match cache.get(&e.key) {
-                    Some((seen, parsed)) if *seen == bytes => parsed.clone(),
-                    _ => {
-                        let parsed = parse_feed(&bytes);
-                        cache.insert(e.key.clone(), (bytes, parsed.clone()));
-                        parsed
+                Ok(bytes) => {
+                    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+                    match cache.get(&e.key) {
+                        Some((seen, parsed)) if *seen == digest => parsed.clone(),
+                        _ => {
+                            let parsed = parse_feed(&bytes);
+                            cache.insert(e.key.clone(), (digest, parsed.clone()));
+                            parsed
+                        }
                     }
-                },
+                }
             };
             let (feed, problem) = match result {
                 Ok(feed) => (Some(feed), None),
@@ -798,8 +802,8 @@ pub fn read_all(dir: &Path, cache: &FeedCache, reach: Reach) -> Result<Vec<FeedR
         .collect())
 }
 
-/// A feed's last bytes, and what they parsed to.
-type Parsed = (Vec<u8>, Result<Feed, Problem>);
+/// A feed's last SHA-256 digest (32 bytes vs up to 1 MiB raw bytes), and what it parsed to.
+type Parsed = ([u8; 32], Result<Feed, Problem>);
 
 /// The last bytes read of each enabled feed, and what they parsed to.
 #[derive(Default)]
@@ -810,6 +814,12 @@ pub struct FeedCache(Mutex<HashMap<String, Parsed>>);
 pub struct ExternalSources {
     lock: Mutex<()>,
     cache: FeedCache,
+}
+
+/// Read all enabled external sources from `dir` using the standard local reachability check.
+pub fn read_all_default(dir: &Path, state: &ExternalSources) -> Result<Vec<FeedRead>, String> {
+    let _held = state.lock.lock().unwrap();
+    read_all(dir, &state.cache, &stays_here)
 }
 
 fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {

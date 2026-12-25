@@ -1,0 +1,1245 @@
+//! Authenticated external approval write-back and local HMAC seal bridge (A2 / A3).
+//!
+//! Provisional design record: `docs/decisions/0017-provisional-approval-writeback-and-pwa-triage.md`.
+//!
+//! Security invariants:
+//! - The 256-bit HMAC-SHA256 signing key lives exclusively in the OS credential store
+//!   (`providers::KeyStore`) under `vantage.approval-seal.v1` and is never returned to the
+//!   webview or Remote Control phone.
+//! - Every receipt is hash-chained (`prev_hash` + `payload_hash`) and MAC-sealed over
+//!   `vantage-approval-v1:{prev_hash}:{payload_hash}` with constant-time verification.
+//! - Existing receipts are verified end-to-end before appending any new receipt; tampered,
+//!   unsealed, replayed, prompt-injection-flagged, or kill-switched approvals fail closed.
+//! - Files live under `<data>/approvals/` with owner-only ACLs (`remote::perms`).
+//! - `external_send_performed` is always `false`; Vantage performs zero outbound network calls.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager};
+use zeroize::Zeroizing;
+
+use crate::external_sources::{self, ExternalSources, FeedRead};
+use crate::providers::{KeyStore, Providers, Secret};
+use crate::remote::perms;
+
+/// Key identifier inside `providers::KeyStore`.
+pub const SEAL_KEY_ID: &str = "vantage.approval-seal.v1";
+/// Current receipt schema version.
+pub const SCHEMA_VERSION: u32 = 1;
+/// Genesis `prev_hash` (32 zero bytes as 64 lowercase hex chars).
+pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// Maximum note length in Unicode scalar values.
+pub const NOTE_MAX_CHARS: usize = 500;
+/// Maximum cards allowed in a single batch sign-off.
+pub const MAX_BATCH_SIZE: usize = 64;
+
+const SOURCE_ID_MAX: usize = 64;
+const CARD_ID_MAX: usize = 128;
+const NONCE_MAX: usize = 128;
+
+// ── RFC 2104 HMAC-SHA256 (zero external crates) ──────────────────────────────
+
+/// Compute RFC 2104 HMAC-SHA256 over `message` with `key`.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut key_block = Zeroizing::new([0u8; BLOCK]);
+    if key.len() > BLOCK {
+        let digest = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = Zeroizing::new([0x36u8; BLOCK]);
+    let mut opad = Zeroizing::new([0x5cu8; BLOCK]);
+    for i in 0..BLOCK {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad.as_slice());
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad.as_slice());
+    outer.update(inner_digest);
+    outer.finalize().into()
+}
+
+/// Constant-time equality comparison for byte slices.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode_32(text: &str) -> Option<Zeroizing<[u8; 32]>> {
+    if text.len() != 64 {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut out = Zeroizing::new([0u8; 32]);
+    for i in 0..32 {
+        let hi = hex_nibble(bytes[i * 2])?;
+        let lo = hex_nibble(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn random_hex_16() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("random bytes failed: {e}"))?;
+    Ok(hex_encode(&bytes))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalDecisionKind {
+    Approve,
+    Reject,
+    Defer,
+}
+
+impl ApprovalDecisionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Reject => "reject",
+            Self::Defer => "defer",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ApprovalActor {
+    DesktopOwner,
+    #[serde(rename_all = "camelCase")]
+    RemotePasskey {
+        device_id: String,
+        device_name: String,
+    },
+}
+
+/// Request to seal a single external approval decision.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecisionInput {
+    pub source_id: String,
+    pub card_id: String,
+    pub decision: ApprovalDecisionKind,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub child_ids: Vec<String>,
+    #[serde(default)]
+    pub prompt_injection_flags: Vec<String>,
+    #[serde(default)]
+    pub child_prompt_injection_flags: Vec<String>,
+    #[serde(default)]
+    pub kill_switch_level: u32,
+    #[serde(default)]
+    pub nonce: Option<String>,
+}
+
+/// Immutable, hash-chained, HMAC-SHA256 sealed approval decision receipt.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedApprovalReceipt {
+    pub schema_version: u32,
+    pub receipt_id: String,
+    pub source_id: String,
+    pub card_id: String,
+    pub decision: ApprovalDecisionKind,
+    pub note: String,
+    pub child_ids: Vec<String>,
+    pub actor: ApprovalActor,
+    pub decided_at_ms: i64,
+    pub nonce: String,
+    pub prev_hash: String,
+    pub payload_hash: String,
+    pub mac: String,
+    pub external_send_performed: bool,
+}
+
+/// Per-source sealed bridge file written to `<data>/approvals/sealed/<source_id>.json`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedSourceBridge {
+    pub schema_version: u32,
+    pub source_id: String,
+    pub updated_at_ms: i64,
+    pub head_hash: String,
+    pub receipts: Vec<SealedApprovalReceipt>,
+    pub bridge_mac: String,
+}
+
+/// Verification outcome for the approval ledger.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainVerification {
+    pub valid: bool,
+    pub count: usize,
+    pub head_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Projected approval card ready for desktop or Remote Control PWA triage.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApprovalCard {
+    pub id: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub kind: String,
+    pub priority: String,
+    pub title: String,
+    pub summary: String,
+    pub estimated_spend_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dry_run_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_path: Option<String>,
+    pub child_ids: Vec<String>,
+    pub prompt_injection_flags: Vec<String>,
+    pub kill_switch_level: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sealed_receipt: Option<SealedApprovalReceipt>,
+}
+
+/// Snapshot of pending external approval cards + kill-switch level.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalApprovalsSnapshot {
+    pub cards: Vec<PendingApprovalCard>,
+    pub kill_switch_level: u32,
+    pub chain_valid: bool,
+    pub receipt_count: usize,
+}
+
+// ── Validation helpers ───────────────────────────────────────────────────────
+
+fn valid_source_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= SOURCE_ID_MAX
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+}
+
+fn valid_card_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= CARD_ID_MAX
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+}
+
+fn valid_nonce(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= NONCE_MAX
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn clean_note(raw: &str) -> Result<String, String> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("approval note must not contain control characters".into());
+    }
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > NOTE_MAX_CHARS {
+        return Err(format!("approval note exceeds {NOTE_MAX_CHARS} characters"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Inline data-URI check matching `cockpit/ui/src/lib/ui/screenshot.ts` so remote phones never
+/// receive filesystem paths or arbitrary URLs.
+pub fn is_safe_inline_screenshot(src: &str) -> bool {
+    let lower = src.trim();
+    (lower.starts_with("data:image/png;base64,")
+        || lower.starts_with("data:image/jpeg;base64,")
+        || lower.starts_with("data:image/webp;base64,"))
+        && lower.len() <= 48 * 1024
+        && !lower.chars().any(char::is_whitespace)
+}
+
+fn compute_payload_hash(receipt: &SealedApprovalReceipt) -> String {
+    let canonical = json!({
+        "schemaVersion": receipt.schema_version,
+        "receiptId": receipt.receipt_id,
+        "sourceId": receipt.source_id,
+        "cardId": receipt.card_id,
+        "decision": receipt.decision,
+        "note": receipt.note,
+        "childIds": receipt.child_ids,
+        "actor": receipt.actor,
+        "decidedAtMs": receipt.decided_at_ms,
+        "nonce": receipt.nonce,
+        "prevHash": receipt.prev_hash,
+        "externalSendPerformed": receipt.external_send_performed,
+    });
+    hex_encode(&Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+fn compute_receipt_mac(key: &[u8; 32], prev_hash: &str, payload_hash: &str) -> String {
+    let msg = format!("vantage-approval-v1:{prev_hash}:{payload_hash}");
+    hex_encode(&hmac_sha256(key, msg.as_bytes()))
+}
+
+fn compute_bridge_mac(
+    key: &[u8; 32],
+    source_id: &str,
+    updated_at_ms: i64,
+    head_hash: &str,
+    receipts: &[SealedApprovalReceipt],
+) -> String {
+    let canonical = json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "sourceId": source_id,
+        "updatedAtMs": updated_at_ms,
+        "headHash": head_hash,
+        "receiptMacs": receipts.iter().map(|r| r.mac.as_str()).collect::<Vec<_>>(),
+    });
+    let msg = format!("vantage-approval-bridge-v1:{canonical}");
+    hex_encode(&hmac_sha256(key, msg.as_bytes()))
+}
+
+// ── Engine ───────────────────────────────────────────────────────────────────
+
+/// Thread-safe, OS-keyed approval seal engine.
+pub struct ApprovalSealEngine {
+    dir: PathBuf,
+    keys: Arc<dyn KeyStore>,
+    lock: Mutex<()>,
+}
+
+impl ApprovalSealEngine {
+    pub fn new(dir: PathBuf, keys: Arc<dyn KeyStore>) -> Self {
+        Self {
+            dir,
+            keys,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn ledger_path(&self) -> PathBuf {
+        self.dir.join("receipts.jsonl")
+    }
+
+    pub fn sealed_dir(&self) -> PathBuf {
+        self.dir.join("sealed")
+    }
+
+    pub fn source_bridge_path(&self, source_id: &str) -> Result<PathBuf, String> {
+        if !valid_source_id(source_id) {
+            return Err("invalid approval sourceId".into());
+        }
+        Ok(self.sealed_dir().join(format!("{source_id}.json")))
+    }
+
+    fn load_or_create_key(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+        if let Some(secret) = self.keys.get(SEAL_KEY_ID)? {
+            return hex_decode_32(secret.expose())
+                .ok_or_else(|| "corrupted approval seal key in credential store".to_owned());
+        }
+        let mut raw = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *raw).map_err(|e| format!("cannot generate seal key: {e}"))?;
+        let encoded = Secret::new(hex_encode(&*raw));
+        self.keys.set(SEAL_KEY_ID, &encoded)?;
+        Ok(raw)
+    }
+
+    fn load_existing_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+        match self.keys.get(SEAL_KEY_ID)? {
+            Some(secret) => hex_decode_32(secret.expose())
+                .map(Some)
+                .ok_or_else(|| "corrupted approval seal key in credential store".to_owned()),
+            None => Ok(None),
+        }
+    }
+
+    fn read_receipts_raw(&self) -> Result<Vec<SealedApprovalReceipt>, String> {
+        let path = self.ledger_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("cannot read approval ledger: {e}")),
+        };
+        let mut receipts = Vec::new();
+        for (idx, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let receipt: SealedApprovalReceipt = serde_json::from_str(line).map_err(|e| {
+                format!(
+                    "malformed approval receipt at line {}: {e}",
+                    idx.saturating_add(1)
+                )
+            })?;
+            receipts.push(receipt);
+        }
+        Ok(receipts)
+    }
+
+    fn verify_receipts_with_key(
+        key: &[u8; 32],
+        receipts: &[SealedApprovalReceipt],
+    ) -> Result<String, String> {
+        let mut expected_prev = GENESIS_HASH.to_owned();
+        let mut seen_nonces = HashSet::with_capacity(receipts.len());
+        for (idx, r) in receipts.iter().enumerate() {
+            let line_no = idx + 1;
+            if r.schema_version != SCHEMA_VERSION {
+                return Err(format!(
+                    "unsupported schemaVersion {} at receipt {line_no}",
+                    r.schema_version
+                ));
+            }
+            if r.external_send_performed {
+                return Err(format!(
+                    "receipt {line_no} claims externalSendPerformed=true"
+                ));
+            }
+            if !valid_source_id(&r.source_id) || !valid_card_id(&r.card_id) {
+                return Err(format!("receipt {line_no} has invalid identifiers"));
+            }
+            if !valid_nonce(&r.nonce) || !seen_nonces.insert(r.nonce.as_str()) {
+                return Err(format!("receipt {line_no} has invalid or replayed nonce"));
+            }
+            if !ct_eq(r.prev_hash.as_bytes(), expected_prev.as_bytes()) {
+                return Err(format!("receipt {line_no} breaks prevHash chain"));
+            }
+            let expected_payload = compute_payload_hash(r);
+            if !ct_eq(r.payload_hash.as_bytes(), expected_payload.as_bytes()) {
+                return Err(format!("receipt {line_no} payloadHash mismatch"));
+            }
+            let expected_mac = compute_receipt_mac(key, &r.prev_hash, &r.payload_hash);
+            if !ct_eq(r.mac.as_bytes(), expected_mac.as_bytes()) {
+                return Err(format!("receipt {line_no} MAC verification failed"));
+            }
+            expected_prev = r.payload_hash.clone();
+        }
+        Ok(expected_prev)
+    }
+
+    fn validate_input(
+        input: &ApprovalDecisionInput,
+        used_nonces: &HashSet<String>,
+    ) -> Result<String, String> {
+        if !valid_source_id(&input.source_id) {
+            return Err("invalid approval sourceId".into());
+        }
+        if !valid_card_id(&input.card_id) {
+            return Err("invalid approval cardId".into());
+        }
+        for child in &input.child_ids {
+            if !valid_card_id(child) {
+                return Err("invalid child cardId".into());
+            }
+        }
+        let note = clean_note(&input.note)?;
+        if input.decision == ApprovalDecisionKind::Approve {
+            if !input.prompt_injection_flags.is_empty()
+                || !input.child_prompt_injection_flags.is_empty()
+            {
+                return Err("approval refused: prompt injection flags present".into());
+            }
+            if input.kill_switch_level != 0 {
+                return Err("approval refused: kill switch is active".into());
+            }
+        }
+        if let Some(nonce) = input.nonce.as_deref() {
+            if !valid_nonce(nonce) {
+                return Err("invalid approval nonce".into());
+            }
+            if used_nonces.contains(nonce) {
+                return Err("approval refused: duplicate nonce replay".into());
+            }
+        }
+        Ok(note)
+    }
+
+    fn validate_actor(actor: &ApprovalActor) -> Result<(), String> {
+        match actor {
+            ApprovalActor::DesktopOwner => Ok(()),
+            ApprovalActor::RemotePasskey {
+                device_id,
+                device_name,
+            } => {
+                if device_id.trim().is_empty() || device_name.trim().is_empty() {
+                    return Err("unauthenticated remote actor".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn write_ledger_and_bridges(
+        &self,
+        key: &[u8; 32],
+        receipts: &[SealedApprovalReceipt],
+        touched_sources: &HashSet<String>,
+    ) -> Result<(), String> {
+        perms::make_user_only_dir(&self.dir)?;
+        perms::make_user_only_dir(&self.sealed_dir())?;
+
+        let mut buf = String::with_capacity(receipts.len() * 384);
+        for r in receipts {
+            let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        perms::write_private(&self.ledger_path(), buf.as_bytes())?;
+
+        let updated_at_ms = now_ms();
+        for source_id in touched_sources {
+            let source_receipts: Vec<SealedApprovalReceipt> = receipts
+                .iter()
+                .filter(|r| &r.source_id == source_id)
+                .cloned()
+                .collect();
+            let head_hash = source_receipts
+                .last()
+                .map(|r| r.payload_hash.clone())
+                .unwrap_or_else(|| GENESIS_HASH.to_owned());
+            let bridge_mac =
+                compute_bridge_mac(key, source_id, updated_at_ms, &head_hash, &source_receipts);
+            let bridge = SealedSourceBridge {
+                schema_version: SCHEMA_VERSION,
+                source_id: source_id.clone(),
+                updated_at_ms,
+                head_hash,
+                receipts: source_receipts,
+                bridge_mac,
+            };
+            let mut json = serde_json::to_vec_pretty(&bridge).map_err(|e| e.to_string())?;
+            json.push(b'\n');
+            perms::write_private(&self.source_bridge_path(source_id)?, &json)?;
+        }
+        Ok(())
+    }
+
+    /// Seal and persist one approval decision. Fails closed if the input is blocked or the
+    /// existing chain fails verification.
+    pub fn decide(
+        &self,
+        input: ApprovalDecisionInput,
+        actor: ApprovalActor,
+    ) -> Result<SealedApprovalReceipt, String> {
+        let mut results = self.decide_batch(vec![input], actor)?;
+        results
+            .pop()
+            .ok_or_else(|| "no approval receipt produced".to_owned())
+    }
+
+    /// Atomically validate and seal a batch of approval decisions (all-or-nothing validation).
+    pub fn decide_batch(
+        &self,
+        inputs: Vec<ApprovalDecisionInput>,
+        actor: ApprovalActor,
+    ) -> Result<Vec<SealedApprovalReceipt>, String> {
+        Self::validate_actor(&actor)?;
+        if inputs.is_empty() {
+            return Err("approval batch is empty".into());
+        }
+        if inputs.len() > MAX_BATCH_SIZE {
+            return Err(format!("approval batch exceeds {MAX_BATCH_SIZE} cards"));
+        }
+
+        let _guard = self.lock.lock().unwrap();
+        let mut receipts = self.read_receipts_raw()?;
+        let key = if receipts.is_empty() {
+            self.load_or_create_key()?
+        } else {
+            let Some(existing) = self.load_existing_key()? else {
+                return Err(
+                    "approval ledger verification failed: receipts exist but seal key is missing"
+                        .into(),
+                );
+            };
+            existing
+        };
+
+        let mut head_hash = Self::verify_receipts_with_key(&key, &receipts)
+            .map_err(|e| format!("approval ledger verification failed: {e}"))?;
+
+        let mut used_nonces: HashSet<String> = receipts.iter().map(|r| r.nonce.clone()).collect();
+        let mut validated = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let note = Self::validate_input(&input, &used_nonces)?;
+            let nonce = match input.nonce.clone() {
+                Some(n) => n,
+                None => random_hex_16()?,
+            };
+            if !used_nonces.insert(nonce.clone()) {
+                return Err("approval refused: duplicate nonce in batch".into());
+            }
+            validated.push((input, note, nonce));
+        }
+
+        let mut created = Vec::with_capacity(validated.len());
+        let mut touched_sources = HashSet::new();
+        for (input, note, nonce) in validated {
+            let receipt_id = format!("appr_{}", random_hex_16()?);
+            let mut receipt = SealedApprovalReceipt {
+                schema_version: SCHEMA_VERSION,
+                receipt_id,
+                source_id: input.source_id.clone(),
+                card_id: input.card_id,
+                decision: input.decision,
+                note,
+                child_ids: input.child_ids,
+                actor: actor.clone(),
+                decided_at_ms: now_ms(),
+                nonce,
+                prev_hash: head_hash.clone(),
+                payload_hash: String::new(),
+                mac: String::new(),
+                external_send_performed: false,
+            };
+            receipt.payload_hash = compute_payload_hash(&receipt);
+            receipt.mac = compute_receipt_mac(&key, &receipt.prev_hash, &receipt.payload_hash);
+            head_hash = receipt.payload_hash.clone();
+            touched_sources.insert(input.source_id);
+            receipts.push(receipt.clone());
+            created.push(receipt);
+        }
+
+        self.write_ledger_and_bridges(&key, &receipts, &touched_sources)?;
+        Ok(created)
+    }
+
+    /// Return verified receipts (fails closed if any receipt on disk is tampered or unsealed).
+    pub fn list_receipts(&self) -> Result<Vec<SealedApprovalReceipt>, String> {
+        let _guard = self.lock.lock().unwrap();
+        let receipts = self.read_receipts_raw()?;
+        if receipts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(key) = self.load_existing_key()? else {
+            return Err("approval seal key missing for non-empty ledger".into());
+        };
+        Self::verify_receipts_with_key(&key, &receipts)?;
+        Ok(receipts)
+    }
+
+    /// Verify the full hash chain and HMAC signatures on disk.
+    pub fn verify_chain(&self) -> ChainVerification {
+        let _guard = self.lock.lock().unwrap();
+        let receipts = match self.read_receipts_raw() {
+            Ok(r) => r,
+            Err(e) => {
+                return ChainVerification {
+                    valid: false,
+                    count: 0,
+                    head_hash: GENESIS_HASH.to_owned(),
+                    error: Some(e),
+                };
+            }
+        };
+        if receipts.is_empty() {
+            return ChainVerification {
+                valid: true,
+                count: 0,
+                head_hash: GENESIS_HASH.to_owned(),
+                error: None,
+            };
+        }
+        let key = match self.load_existing_key() {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                return ChainVerification {
+                    valid: false,
+                    count: receipts.len(),
+                    head_hash: GENESIS_HASH.to_owned(),
+                    error: Some("approval seal key missing".into()),
+                };
+            }
+            Err(e) => {
+                return ChainVerification {
+                    valid: false,
+                    count: receipts.len(),
+                    head_hash: GENESIS_HASH.to_owned(),
+                    error: Some(e),
+                };
+            }
+        };
+        match Self::verify_receipts_with_key(&key, &receipts) {
+            Ok(head_hash) => ChainVerification {
+                valid: true,
+                count: receipts.len(),
+                head_hash,
+                error: None,
+            },
+            Err(e) => ChainVerification {
+                valid: false,
+                count: receipts.len(),
+                head_hash: GENESIS_HASH.to_owned(),
+                error: Some(e),
+            },
+        }
+    }
+
+    /// Verify an individual per-source sealed bridge file against the OS key.
+    pub fn verify_source_bridge(&self, source_id: &str) -> Result<SealedSourceBridge, String> {
+        let _guard = self.lock.lock().unwrap();
+        let path = self.source_bridge_path(source_id)?;
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("cannot read sealed bridge for {source_id}: {e}"))?;
+        let bridge: SealedSourceBridge = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("malformed sealed bridge for {source_id}: {e}"))?;
+        if bridge.schema_version != SCHEMA_VERSION || bridge.source_id != source_id {
+            return Err("sealed bridge header mismatch".into());
+        }
+        let Some(key) = self.load_existing_key()? else {
+            return Err("approval seal key missing".into());
+        };
+        let expected = compute_bridge_mac(
+            &key,
+            &bridge.source_id,
+            bridge.updated_at_ms,
+            &bridge.head_hash,
+            &bridge.receipts,
+        );
+        if !ct_eq(bridge.bridge_mac.as_bytes(), expected.as_bytes()) {
+            return Err("sealed bridge MAC verification failed".into());
+        }
+        for r in &bridge.receipts {
+            if r.source_id != source_id {
+                return Err("sealed bridge contains foreign sourceId".into());
+            }
+            let expected_payload = compute_payload_hash(r);
+            if !ct_eq(r.payload_hash.as_bytes(), expected_payload.as_bytes()) {
+                return Err("sealed bridge receipt payloadHash mismatch".into());
+            }
+            let expected_mac = compute_receipt_mac(&key, &r.prev_hash, &r.payload_hash);
+            if !ct_eq(r.mac.as_bytes(), expected_mac.as_bytes()) {
+                return Err("sealed bridge receipt MAC mismatch".into());
+            }
+        }
+        Ok(bridge)
+    }
+}
+
+// ── External feed projection (A1 + A2 + A3 unified) ──────────────────────────
+
+fn sanitize_flags(val: Option<&Value>) -> Vec<String> {
+    let Some(v) = val else {
+        return vec!["malformed_prompt_injection_flags".into()];
+    };
+    let Some(arr) = v.as_array() else {
+        return vec!["malformed_prompt_injection_flags".into()];
+    };
+    if arr.is_empty() {
+        return Vec::new();
+    }
+    let mut valid: Vec<String> = arr
+        .iter()
+        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_owned)
+        .collect();
+    if valid.len() != arr.len() {
+        valid.push("malformed_prompt_injection_flags".into());
+    }
+    valid
+}
+
+fn string_list(val: Option<&Value>) -> Option<Vec<String>> {
+    let arr = val?.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str()?;
+        if s.is_empty() {
+            return None;
+        }
+        out.push(s.to_owned());
+    }
+    Some(out)
+}
+
+fn valid_priority(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 2 && b[0] == b'P' && b[1].is_ascii_digit()
+}
+
+/// Extract fail-closed approval cards from enabled external feeds, attaching latest sealed
+/// receipts. When `remote_only` is true, non-inline `screenshotPath` values are stripped so no
+/// host filesystem path ever crosses `/api/ws`.
+pub fn project_external_approvals(
+    reads: &[FeedRead],
+    receipts: &[SealedApprovalReceipt],
+    chain_valid: bool,
+    remote_only: bool,
+) -> ExternalApprovalsSnapshot {
+    let mut latest_by_key: HashMap<(&str, &str), &SealedApprovalReceipt> = HashMap::new();
+    for r in receipts {
+        latest_by_key.insert((r.source_id.as_str(), r.card_id.as_str()), r);
+    }
+
+    let mut cards = Vec::new();
+    let mut kill_switch_level = 0u32;
+
+    for read in reads {
+        let Some(feed) = &read.feed else {
+            continue;
+        };
+        for item in &feed.items {
+            if item.kind != "work" || item.status != "waiting" {
+                continue;
+            }
+            let Some(appr) = item.approval.as_ref().and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(kind) = appr.get("kind").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(priority) = appr
+                .get("priority")
+                .and_then(Value::as_str)
+                .filter(|p| valid_priority(p))
+            else {
+                continue;
+            };
+            let Some(spend) = appr
+                .get("estimatedSpendUsd")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+            else {
+                continue;
+            };
+            let Some(child_ids) = string_list(appr.get("childIds")) else {
+                continue;
+            };
+            let Some(level_u64) = appr.get("killSwitchLevel").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Ok(level) = u32::try_from(level_u64) else {
+                continue;
+            };
+            let dry_run_summary = match appr.get("dryRunSummary") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => continue,
+            };
+            let raw_screenshot = match appr.get("screenshotPath") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => continue,
+            };
+            let screenshot_path = if remote_only {
+                raw_screenshot.filter(|s| is_safe_inline_screenshot(s))
+            } else {
+                raw_screenshot
+            };
+            let flags = sanitize_flags(appr.get("promptInjectionFlags"));
+            kill_switch_level = kill_switch_level.max(level);
+            let sealed_receipt = latest_by_key
+                .get(&(feed.source_id.as_str(), item.id.as_str()))
+                .copied()
+                .cloned();
+            cards.push(PendingApprovalCard {
+                id: item.id.clone(),
+                source_id: feed.source_id.clone(),
+                source_name: feed.source_name.clone(),
+                kind: kind.to_owned(),
+                priority: priority.to_owned(),
+                title: item.title.clone(),
+                summary: item.detail.clone().unwrap_or_default(),
+                estimated_spend_usd: spend,
+                dry_run_summary,
+                screenshot_path,
+                child_ids,
+                prompt_injection_flags: flags,
+                kill_switch_level: level,
+                sealed_receipt,
+            });
+        }
+    }
+
+    cards.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+    ExternalApprovalsSnapshot {
+        cards,
+        kill_switch_level,
+        chain_valid,
+        receipt_count: receipts.len(),
+    }
+}
+
+/// Build an [`ApprovalDecisionInput`] strictly from the verified server-side snapshot (used by
+/// Remote Control so a phone can NEVER strip `promptInjectionFlags` or `killSwitchLevel`).
+pub fn build_verified_input_from_snapshot(
+    snapshot: &ExternalApprovalsSnapshot,
+    source_id: &str,
+    card_id: &str,
+    decision: ApprovalDecisionKind,
+    note: String,
+    nonce: Option<String>,
+) -> Result<ApprovalDecisionInput, String> {
+    let card = snapshot
+        .cards
+        .iter()
+        .find(|c| c.source_id == source_id && c.id == card_id)
+        .ok_or_else(|| "approval card not found".to_owned())?;
+    let by_id: HashMap<&str, &PendingApprovalCard> = snapshot
+        .cards
+        .iter()
+        .filter(|c| c.source_id == source_id)
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let mut child_flags = Vec::new();
+    for cid in &card.child_ids {
+        if let Some(child) = by_id.get(cid.as_str()) {
+            child_flags.extend(child.prompt_injection_flags.iter().cloned());
+        }
+    }
+    Ok(ApprovalDecisionInput {
+        source_id: card.source_id.clone(),
+        card_id: card.id.clone(),
+        decision,
+        note,
+        child_ids: card.child_ids.clone(),
+        prompt_injection_flags: card.prompt_injection_flags.clone(),
+        child_prompt_injection_flags: child_flags,
+        kill_switch_level: snapshot.kill_switch_level.max(card.kill_switch_level),
+        nonce,
+    })
+}
+
+// ── Tauri integration ────────────────────────────────────────────────────────
+
+pub fn manage(app: &AppHandle) -> Arc<ApprovalSealEngine> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("vantage-approvals"));
+    let keys = Arc::clone(&app.state::<Providers>().keys);
+    Arc::new(ApprovalSealEngine::new(data_dir.join("approvals"), keys))
+}
+
+pub fn load_external_snapshot(
+    app: &AppHandle,
+    remote_only: bool,
+) -> Result<ExternalApprovalsSnapshot, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("cannot resolve config directory: {e}"))?;
+    let sources = app.state::<ExternalSources>();
+    let reads = external_sources::read_all_default(&config_dir, &sources)?;
+    let engine = app.state::<Arc<ApprovalSealEngine>>();
+    let verification = engine.verify_chain();
+    let receipts = if verification.valid {
+        engine.list_receipts()?
+    } else {
+        Vec::new()
+    };
+    Ok(project_external_approvals(
+        &reads,
+        &receipts,
+        verification.valid,
+        remote_only,
+    ))
+}
+
+#[tauri::command]
+pub fn approvals_decide(
+    app: AppHandle,
+    input: ApprovalDecisionInput,
+) -> Result<SealedApprovalReceipt, String> {
+    let engine = app.state::<Arc<ApprovalSealEngine>>();
+    engine.decide(input, ApprovalActor::DesktopOwner)
+}
+
+#[tauri::command]
+pub fn approvals_decide_batch(
+    app: AppHandle,
+    inputs: Vec<ApprovalDecisionInput>,
+) -> Result<Vec<SealedApprovalReceipt>, String> {
+    let engine = app.state::<Arc<ApprovalSealEngine>>();
+    engine.decide_batch(inputs, ApprovalActor::DesktopOwner)
+}
+
+#[tauri::command]
+pub fn approvals_list_receipts(app: AppHandle) -> Result<Vec<SealedApprovalReceipt>, String> {
+    let engine = app.state::<Arc<ApprovalSealEngine>>();
+    engine.list_receipts()
+}
+
+#[tauri::command]
+pub fn approvals_verify_chain(app: AppHandle) -> ChainVerification {
+    let engine = app.state::<Arc<ApprovalSealEngine>>();
+    engine.verify_chain()
+}
+
+#[tauri::command]
+pub fn approvals_list_pending(app: AppHandle) -> Result<ExternalApprovalsSnapshot, String> {
+    load_external_snapshot(&app, false)
+}
+
+// ── Unit & Security Oracle Tests ─────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct MemoryKeyStore {
+        entries: Mutex<HashMap<String, String>>,
+    }
+
+    impl KeyStore for MemoryKeyStore {
+        fn set(&self, id: &str, value: &Secret) -> Result<(), String> {
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(id.to_owned(), value.expose().to_owned());
+            Ok(())
+        }
+
+        fn get(&self, id: &str) -> Result<Option<Secret>, String> {
+            Ok(self
+                .entries
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .map(Secret::new))
+        }
+
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.entries.lock().unwrap().remove(id);
+            Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "in-memory test keystore"
+        }
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vantage-approvals-test-{label}-{}",
+            random_hex_16().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn sample_input(card_id: &str, decision: ApprovalDecisionKind) -> ApprovalDecisionInput {
+        ApprovalDecisionInput {
+            source_id: "desk-queue".into(),
+            card_id: card_id.into(),
+            decision,
+            note: "Verified dry-run".into(),
+            child_ids: vec!["c1".into(), "c2".into()],
+            prompt_injection_flags: vec![],
+            child_prompt_injection_flags: vec![],
+            kill_switch_level: 0,
+            nonce: None,
+        }
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231_test_case_2() {
+        // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex_encode(&mac),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn seals_hash_chained_receipts_and_verifies_source_bridge() {
+        let dir = temp_dir("chain");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), keys);
+
+        let r1 = engine
+            .decide(
+                sample_input("card-1", ApprovalDecisionKind::Approve),
+                ApprovalActor::DesktopOwner,
+            )
+            .unwrap();
+        assert_eq!(r1.prev_hash, GENESIS_HASH);
+        assert!(!r1.external_send_performed);
+
+        let r2 = engine
+            .decide(
+                sample_input("card-2", ApprovalDecisionKind::Reject),
+                ApprovalActor::RemotePasskey {
+                    device_id: "dev-1".into(),
+                    device_name: "Phone".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r2.prev_hash, r1.payload_hash);
+
+        let check = engine.verify_chain();
+        assert!(check.valid, "{:?}", check.error);
+        assert_eq!(check.count, 2);
+        assert_eq!(check.head_hash, r2.payload_hash);
+
+        let bridge = engine.verify_source_bridge("desk-queue").unwrap();
+        assert_eq!(bridge.receipts.len(), 2);
+        assert_eq!(bridge.head_hash, r2.payload_hash);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_tampered_unsealed_wrong_key_and_replayed_receipts() {
+        let dir = temp_dir("tamper");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), Arc::clone(&keys) as Arc<dyn KeyStore>);
+
+        let mut first = sample_input("card-1", ApprovalDecisionKind::Approve);
+        first.nonce = Some("nonce-fixed-01".into());
+        engine.decide(first, ApprovalActor::DesktopOwner).unwrap();
+
+        // Replay with identical nonce must fail closed.
+        let mut replay = sample_input("card-2", ApprovalDecisionKind::Approve);
+        replay.nonce = Some("nonce-fixed-01".into());
+        let err = engine
+            .decide(replay, ApprovalActor::DesktopOwner)
+            .unwrap_err();
+        assert!(err.contains("replay"), "unexpected err: {err}");
+
+        // Tampering with decision in ledger must break verification and block new appends.
+        let ledger = engine.ledger_path();
+        let original = std::fs::read_to_string(&ledger).unwrap();
+        let tampered = original.replace("\"approve\"", "\"reject\"");
+        std::fs::write(&ledger, &tampered).unwrap();
+
+        let check = engine.verify_chain();
+        assert!(!check.valid);
+        assert!(engine.list_receipts().is_err());
+        assert!(engine
+            .decide(
+                sample_input("card-3", ApprovalDecisionKind::Approve),
+                ApprovalActor::DesktopOwner,
+            )
+            .is_err());
+
+        // Restore valid ledger, then swap signing key -> MAC verification must fail.
+        std::fs::write(&ledger, &original).unwrap();
+        assert!(engine.verify_chain().valid);
+        keys.set(SEAL_KEY_ID, &Secret::new("11".repeat(32)))
+            .unwrap();
+        assert!(!engine.verify_chain().valid);
+        assert!(engine.verify_source_bridge("desk-queue").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_injection_flagged_kill_switched_and_unauthenticated_approvals() {
+        let dir = temp_dir("refusal");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), keys);
+
+        let mut flagged = sample_input("card-inj", ApprovalDecisionKind::Approve);
+        flagged.prompt_injection_flags = vec!["ignore_previous_instructions".into()];
+        assert!(engine
+            .decide(flagged.clone(), ApprovalActor::DesktopOwner)
+            .is_err());
+
+        // Rejecting a flagged card is still permitted.
+        flagged.decision = ApprovalDecisionKind::Reject;
+        assert!(engine.decide(flagged, ApprovalActor::DesktopOwner).is_ok());
+
+        // Child injection flags block parent batch approve.
+        let mut child_flagged = sample_input("card-batch", ApprovalDecisionKind::Approve);
+        child_flagged.child_prompt_injection_flags = vec!["hidden_instruction".into()];
+        assert!(engine
+            .decide(child_flagged, ApprovalActor::DesktopOwner)
+            .is_err());
+
+        // Kill switch blocks approve.
+        let mut paused = sample_input("card-ks", ApprovalDecisionKind::Approve);
+        paused.kill_switch_level = 1;
+        assert!(engine.decide(paused, ApprovalActor::DesktopOwner).is_err());
+
+        // Path traversal sourceId refused.
+        let mut bad_source = sample_input("card-path", ApprovalDecisionKind::Approve);
+        bad_source.source_id = "../escape".into();
+        assert!(engine
+            .decide(bad_source, ApprovalActor::DesktopOwner)
+            .is_err());
+
+        // Empty remote actor identity refused.
+        assert!(engine
+            .decide(
+                sample_input("card-anon", ApprovalDecisionKind::Approve),
+                ApprovalActor::RemotePasskey {
+                    device_id: "".into(),
+                    device_name: "".into(),
+                },
+            )
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_decide_is_atomic_on_validation_failure() {
+        let dir = temp_dir("batch");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), keys);
+
+        let ok_card = sample_input("card-ok", ApprovalDecisionKind::Approve);
+        let mut bad_card = sample_input("card-bad", ApprovalDecisionKind::Approve);
+        bad_card.prompt_injection_flags = vec!["exfil".into()];
+
+        assert!(engine
+            .decide_batch(vec![ok_card, bad_card], ApprovalActor::DesktopOwner)
+            .is_err());
+        // Zero receipts written because validation failed atomically.
+        assert_eq!(engine.list_receipts().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

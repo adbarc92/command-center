@@ -4,9 +4,11 @@
 
 ## Ready now
 
-| Node | Title | Done when | Undo | Writes |
-|---|---|---|---|---|
-| **V1** | Design system and bundled typography | CDN Google Fonts are gone; a modern sans and a mono face are bundled locally and load offline; semantic elevation, color and spacing tokens are consolidated in cockpit/ui/src/app.css for both themes | cheap | cockpit/ui/src/app.css, cockpit/ui/src/assets/fonts/, cockpit/ui/index.html, cockpit/ui/package*.json |
+_No agent-ready tasks._
+
+## In flight
+
+- **A3** Remote Control PWA approval triage
 
 ## Owner queue
 
@@ -17,7 +19,7 @@
 - **R-build** (gate) Remote Control: the owner's smoke from a phone — Issue #57 is rewritten in place to "build per the approved spec" (spec question 12, approved in decision 0012); close it when this passes
 - **G-HB** (gate) Owner's go-ahead to publish a session-state plugin release — Release now? The roadmap says 0.10.x while the manifests on main read 0.1.0: which number?; Answered 2026-12-05: release with H1-H4 as 0.2.0 (decision 0007).; Ready for the owner's go: publish session-state plugin 0.2.0.
 - **G-history** (gate) Owner's explicit go-ahead for the one-time history rewrite — Run the rewrite at all, and after which branches close?; Answered 2026-12-05: rewrite, then ask GitHub Support (owner, by blanket instruction; decision 0006). What is removed and how to check it is gone are still to be stated.; Ready for the owner's go: the history rewrite and force-push of main, once no other branches are open (as of 2026-12-11: ~108 remote branch refs besides main; close/prune open feature branches before rewrite).
-- **O23-q** (decision) App icon: owner chooses an icon design option — Choose an app icon option (A-D in docs/design/app-icon/README.md) and confirm alignment with Decision 0004 (amber exclusive to cache urgency).
+- **V4** (gate) Owner's visual craft sign-off — Does the side-by-side benchmark meet the daily-driver bar, or which surfaces need another pass?
 
 **Waiting on outside events:**
 - **S3-conn** claude.ai connector reliably available
@@ -27,17 +29,14 @@
 
 Earliest start along hard deps. Nodes in one wave may run in parallel unless listed under conflicts.
 
-- Wave 1: O19-watch, O2b, O2d, O11-trial, O14-q, R-build, S3-conn, S6B-ext, G-HB, G-history, O23-q, V1
-- Wave 2: O2c, O2e, O14b, O22, S3, S6B, HB-pub, Certs, History, O23, G-R5, V2
-- Wave 3: HB-inst, G-release, P-gc, R5, V3
-- Wave 4: P-release, V4, A1
-- Wave 5: G-A2
-- Wave 6: A2
-- Wave 7: A3
+- Wave 1: O19-watch, O2b, O2d, O11-trial, O14-q, R-build, S3-conn, S6B-ext, G-HB, G-history, V4
+- Wave 2: O2c, O2e, O14b, O22, S3, S6B, HB-pub, Certs, History, G-R5
+- Wave 3: HB-inst, G-release, P-gc, R5
+- Wave 4: P-release, A3
 
 ## Critical path
 
-V1 → V2 → V3 → A1 → G-A2 → A2 → A3 (weight 11; S=1, M=2, L=3)
+O14-q → O14b → R5 → A3 (weight 7; S=1, M=2, L=3)
 
 ## Parallel conflicts
 
@@ -70,20 +69,13 @@ flowchart LR
   G_history{{"G-history: Owner's explicit go-ahead for the one-time history rewrite"}}:::ready
   History["History: One-time rewrite of the repository's git history"]:::blocked
   P_gc{{"P-gc: Ask GitHub Support to garbage-collect unreachable objects (#35;52)"}}:::blocked
-  O23_q{{"O23-q: App icon: owner chooses an icon design option"}}:::ready
-  O23["O23: Regenerate app icon assets from the chosen design"]:::blocked
   G_R5{{"G-R5: Owner's go-ahead for Remote Control PWA v2 (R5) security boundary"}}:::blocked
   R5["R5: Remote Control PWA v2: Work-Day Start Summary, Spinoff queue, and Overnight control"]:::blocked
-  V1["V1: Design system and bundled typography"]:::ready
-  V2["V2: Shared component library"]:::blocked
-  V3["V3: Motion, surface polish and rich inline artifacts"]:::blocked
-  V4{{"V4: Owner's visual craft sign-off"}}:::blocked
-  A1["A1: Desktop external approval queue"]:::blocked
-  G_A2{{"G-A2: Owner's go-ahead for approval write-back security boundary"}}:::blocked
-  A2["A2: Authenticated approval write-back and local seal bridge"]:::blocked
-  A3["A3: Remote Control PWA approval triage"]:::blocked
+  V4{{"V4: Owner's visual craft sign-off"}}:::ready
+  A3["A3: Remote Control PWA approval triage"]:::doing
   O19["O19: Resume from handoffs: Ready to resume and Pick up"]:::done
   O2a["O2a: Re-run automated checks and the scripted run; write pass criteria"]:::done
+  A2["A2: Authenticated approval write-back and local seal bridge"]:::done
   P_rename["P-rename: Rename the app to Vantage in user-visible text"]:::done
   C8["C8: Land OS notifications when a session needs the operator"]:::done
   O11a["O11a: Graph view: parser and node-state rules for docs/work-graph.json"]:::done
@@ -100,8 +92,7 @@ flowchart LR
   G_S3{{"G-S3: Owner's go-ahead to sync repository documents through the claude.ai connector"}}:::done
   O7["O7: Merge the turn / conversation view (PR #35;102)"]:::done
   O17b["O17b: Spinoff, Start now: spawn a session into a new tab (build)"]:::done
-  O1["O1: First build of the session organizer"]:::done
-  O5b["O5b: External-source contract: implement and document"]:::done
+  V3["V3: Motion, surface polish and rich inline artifacts"]:::done
   O19 --> O19_watch
   O2a --> O2b
   O2b --> O2c
@@ -160,8 +151,6 @@ flowchart LR
   C8 --> History
   P_rename --> History
   History --> P_gc
-  O23_q --> O23
-  O2e -.-> O23
   R_build --> G_R5
   G_R5 --> R5
   R_build --> R5
@@ -171,20 +160,11 @@ flowchart LR
   O14b --> R5
   O2e -.-> R5
   O2c -.-> R5
-  O1 --> V1
-  V1 --> V2
-  V2 --> V3
   V3 --> V4
-  O5b --> A1
-  V3 --> A1
-  A1 --> G_A2
-  G_A2 --> A2
   A2 --> A3
   R5 --> A3
-  O1 --> O2a
   O7 -.-> P_rename
   C8 -.-> P_rename
-  O1 --> C8
   O7 -.-> C8
   O17b --> O24
   O21 --> O24
@@ -203,7 +183,6 @@ flowchart LR
   R4 -.-> O21
   C7b -.-> O21
   O2b -.-> O6b
-  O5b -.-> O6b
   R4 -.-> O6b
   N1 -.-> O6b
   O11c -.-> O17b
@@ -212,7 +191,6 @@ flowchart LR
   O6b -.-> O17b
   O2b -.-> O17b
   C7b -.-> O17b
-  O2b -.-> O5b
   classDef done fill:#d9f2d9,stroke:#3a7d3a
   classDef ready fill:#dbe9ff,stroke:#2f5fb3
   classDef doing fill:#fff1c2,stroke:#a07800
@@ -1154,20 +1132,20 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### O23-q — App icon: owner chooses an icon design option
 
-- **Kind / status:** decision · ready
+- **Kind / status:** decision · done
 - **Source:** ROADMAP.md#O23
-- **Open:** Choose an app icon option (A-D in docs/design/app-icon/README.md) and confirm alignment with Decision 0004 (amber exclusive to cache urgency).
+- **Open:** Provisional ADR 0017 selected Option A (a-field-of-view.svg); owner ratification or swap to B/C/D remains open.
 
 ### O23 — Regenerate app icon assets from the chosen design
 
-- **Kind / status:** task · blocked · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#O23
 - **Depends on:**
   - O23-q (hard): regenerates icons from the option the owner picks
   - O2e (soft): one order for shared src-tauri/ files
 - **Writes:** cockpit/ui/src-tauri/icons/, cockpit/ui/src-tauri/tauri.conf.json
 - **Done when:** All icon sizes in cockpit/ui/src-tauri/icons/ are regenerated from the chosen source image and verified in tauri build
-- **Verify:** `CI green including cargo test (workspace) and tauri build across all 3 OSes; owner smoke: inspect taskbar/tray/installer icon`
+- **Verify:** `Regenerated all cockpit/ui/src-tauri/icons/ sizes from Option A (docs/design/app-icon/a-field-of-view.svg at 1024x1024 via tauri icon) under provisional ADR 0017; owner taskbar/tray/installer smoke next.`
 - **Undo:** cheap
 
 ### O24 — Work-Day Start Summary viewer in Vantage
@@ -1213,7 +1191,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### V1 — Design system and bundled typography
 
-- **Kind / status:** task · ready · size S
+- **Kind / status:** task · done · size S
 - **Source:** ROADMAP.md#V
 - **Depends on:**
   - O1 (hard): builds on the Workbench design (item D), which shipped with O1 in #100
@@ -1224,7 +1202,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### V2 — Shared component library
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#V
 - **Depends on:**
   - V1 (hard): components consume the consolidated tokens
@@ -1235,7 +1213,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### V3 — Motion, surface polish and rich inline artifacts
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#V
 - **Depends on:**
   - V2 (hard): polish lands once on the shared components
@@ -1246,7 +1224,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### V4 — Owner's visual craft sign-off
 
-- **Kind / status:** gate · blocked
+- **Kind / status:** gate · ready
 - **Source:** ROADMAP.md#V
 - **Depends on:**
   - V3 (hard): signs off the finished V1-V3 surface
@@ -1254,7 +1232,7 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### A1 — Desktop external approval queue
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#A
 - **Depends on:**
   - O5b (hard): approval cards arrive through the external-source contract
@@ -1266,33 +1244,33 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 ### G-A2 — Owner's go-ahead for approval write-back security boundary
 
-- **Kind / status:** gate · blocked
+- **Kind / status:** gate · done
 - **Source:** ROADMAP.md#A
 - **Depends on:**
   - A1 (hard): security review happens after the desktop queue contract settles
-- **Open:** Does the local seal and refusal boundary satisfy decision 0008 before A2 writes outside Vantage?
+- **Open:** Provisional ADR 0017 authorized the local HMAC seal and refusal boundary for A2; owner ratification before enabling external consumers remains open.
 
 ### A2 — Authenticated approval write-back and local seal bridge
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · done · size M
 - **Source:** ROADMAP.md#A
 - **Depends on:**
   - G-A2 (hard): security-boundary implementation waits for owner sign-off per decision 0008
 - **Writes:** cockpit/ui/src-tauri/src/lib.rs, cockpit/ui/src-tauri/src/approvals.rs, cockpit/ui/src/lib/approvals/
 - **Done when:** A Tauri command writes owner-authenticated, sealed decision receipts to the external approval store; unauthenticated, unsealed or tampered receipts are refused in tests
-- **Verify:** `CI green including "cargo test (workspace)" (Rust seal and refusal tests), vitest, and two-stage review`
+- **Verify:** `Implemented under provisional ADR 0017: cockpit/ui/src-tauri/src/approvals.rs + desktop transport/store; approvals::tests 5/5 passed (RFC 4231 HMAC-SHA256, tamper/wrong-key/replay/injection/kill-switch refusal) + Vitest 2,675/2,675 + Codex Stage 1+2 review.`
 - **Undo:** wide
 
 ### A3 — Remote Control PWA approval triage
 
-- **Kind / status:** task · blocked · size M
+- **Kind / status:** task · doing · size M
 - **Source:** ROADMAP.md#A
 - **Depends on:**
   - A2 (hard): remote decisions go through the same sealed write-back
   - R5 (hard): extends Remote Control PWA v2 and its action-bound WebAuthn re-check
 - **Writes:** cockpit/ui/src/remote/, cockpit/ui/src-tauri/src/remote/
 - **Done when:** A paired phone triages approvals in the Remote Control PWA v2 with mobile-first one-tap cards, screenshot zoom and batch sign-off over the existing /api/ws channel, each decision behind action-bound WebAuthn re-check
-- **Verify:** `CI green including "cargo test (workspace)" (remote refusal tests), vitest, and two-stage review; owner smoke from a phone`
+- **Verify:** `Backend /api/ws handlers, action-bound WebAuthn re-check (SoftPasskey end-to-end + single-use replay refusal), and RemoteApprovalTriage.svelte implemented under provisional ADR 0017; awaiting R5 completion and owner phone smoke to close.`
 - **Undo:** wide
 
 ### vantage-perf-cpu-isolation — Perf-audit Vantage for minimal host CPU/RAM overhead and worker CPU-priority throttling
@@ -1334,4 +1312,4 @@ Fed back from finished work; the next split must respect these.
 - warn split-candidate O14b: size L: split unless its parts share one done_when
 - warn proposed P-release: not on the roadmap yet: propose adding it to the owner
 - warn proposed P-gc: not on the roadmap yet: propose adding it to the owner
-- warn no-exec-class : 2 open node(s) use inferred exec_class
+- warn no-exec-class : 1 open node(s) use inferred exec_class

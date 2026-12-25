@@ -1,7 +1,7 @@
 ---
 stage: Build
-readiness: "session organizer only; first build and the Workbench design merged to main (#100), reviewed by automated passes; CI passed; a trial by the owner on Windows is next; not released"
-updated: "2026-12-19"
+readiness: "session organizer + approval queue + Remote Control PWA approval triage; CI fixed, A2/A3/O23 shipped under provisional ADR 0017; owner ratification & daily-driver trial next; not released"
+updated: "2026-12-25"
 name: "Command Center"
 base_branch: "main"
 test_cmd: "cargo test --manifest-path cockpit/ui/src-tauri/Cargo.toml"
@@ -21,32 +21,31 @@ repository reads the front-matter since the Projects board was removed on 2026-1
 
 <!-- repo-state:summary — rewritten by `repo-state wrap`; delete this line to keep a hand-written summary -->
 
-- **Updated:** 2026-12-19
-- **Branch:** `main` (`156a4a5`)
-- **Focus:** Merged `#205` (`156a4a5`), implementing Finding F1 from the Neon whole-pipeline performance and memory audit in `cockpit/ui/src-tauri/src/antigravity.rs` (per-file metadata cache, per-conversation `meta_entry_hash` cache key eliminating O(N) stampedes, and bounded head/tail typed transcript summaries for files > 192 KiB). Prior milestones on `main`: `O24` Daily Brief (`#200`), sleeker UI pass (`#201`), `llm-suite` CI rename (`#202`), work-graph reconciliation (`#203`), and 2026-12-15 status sync (`#204`). Work graph: 58/85 done, 0 doing, 27 todo; no agent-ready tasks.
+- **Updated:** 2026-12-25
+- **Branch:** `feat/wave2-ci-and-approvals` (off `origin/main` `9a55a01`)
+- **Focus:** Fixed the `main`/PR #216 Rust `1.101` `clippy::needless-borrows-for-generic-args` failure in `cockpit/sessiond/src/client.rs`. Recorded provisional [ADR 0017](decisions/0017-provisional-approval-writeback-and-pwa-triage.md) (`status: provisional (owner-authorized 2026-12-24 overnight surge — auditable)`) and shipped **`A2`** (OS-keystore RFC 2104 HMAC-SHA256 hash-chained approval write-back + sealed per-source bridge), **`A3`** (Remote Control PWA approval triage over `/api/ws` behind action-bound WebAuthn re-check), and **`O23`** (Option A icon regen via `tauri icon`). Completed Neon `perf-audit` on Constellation sidecar & external-source pollers (**58.8× faster**: `4,232 ms` / `42,321 µs/poll` → `72 ms` / `727 µs/poll` via persistent keep-alive worker + 32-byte SHA-256 `FeedCache` key, ratcheted at `<5,000 µs/poll`). Added [`docs/SECURITY.md`](SECURITY.md), Atlas v2 shadow Forms (`approvals`, `remote`, `constellation-sidecar`), and `.agents/skills/verify-vantage/SKILL.md`. Prior merges since 2026-12-19: Task Brain (`#207`), worker CPU isolation (`#212`), work-graph V1–V4/A1–A3 (`#213`), ADR 0016 (`#214`), V1–V3 + A1 + Constellation sidecar (`#215`).
 - **Active handoff:** none.
-- **Open PRs:** none (this sync: `docs/status-sync-2026-12-19`).
-- **Worktrees / cleanup:** pruned 8 merged local branches plus `vantage-wt/pr205`; untouched active checkouts are the primary checkout (`feat/spinoff-priority-and-sorting`, uncommitted WIP), `vantage-wt/c7b` (`feat/c7b-plan-usage-panel`, uncommitted WIP), and `vantage-wt/daily` (`b7c54cc`, awaiting owner quit before rebuild).
+- **Open PRs:** Wave 2-03 PR supersedes the CI fix in `#216`.
+- **Worktrees / cleanup:** untouched active checkouts are the primary checkout (`feat/spinoff-priority-and-sorting`, uncommitted WIP — never mutated), `vantage-wt/c7b` (`feat/c7b-plan-usage-panel`, uncommitted WIP), and `vantage-wt/daily` (awaiting owner quit before rebuild).
 - **Next steps:**
-  - Rebuild `vantage-wt/daily` once the owner quits it (`pwsh scripts/vantage-daily.ps1 build -Source .`) so they can try the Daily Brief, Antigravity parity and native Spinoff.
-  - `O24` owner smoke: orient in < 2 minutes and launch a decision-consolidated spinoff.
-  - Owner queue: `O2b`, `O19-watch`, `O11-trial`, `O14-q` (B2/B3/B5 + 5 questions in the [overnight/summary spec](superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md)), `O23-q`, `R-build`, `G-HB`, `G-history`; then `G-R5`. Critical path: `O14-q` → `O14b` → `R5`.
+  - Owner ratification of provisional [ADR 0017](decisions/0017-provisional-approval-writeback-and-pwa-triage.md) (`G-A2`, `A3` remote approval triage, `O23-q` Option A) and phone smoke of `A3`.
+  - Rebuild `vantage-wt/daily` once the owner quits it (`pwsh scripts/vantage-daily.ps1 build -Source .`).
+  - Owner queue: `O2b`, `O19-watch`, `O11-trial`, `O14-q`, `R-build`, `G-HB`, `G-history`, `V4`, `G-R5`. Critical path: `O14-q` → `O14b` → `R5` → `A3` phone smoke.
   - Merges keep the two-stage review gate (`0005`/`0011`).
-- **Open questions:** see `node tools/owner-inbox.mjs inbox`.
+- **Open questions:** see `node tools/owner-inbox.mjs inbox` and [ADR 0017](decisions/0017-provisional-approval-writeback-and-pwa-triage.md).
 
 ## Session log
+
+### 2026-12-25 — Wave 2-03: CI fix, provisional ADR 0017, A2/A3, O23, 58.8× Constellation perf-audit, SECURITY & Atlas v2
+- **Branch:** `feat/wave2-ci-and-approvals` (off `9a55a01`)
+- **On `main` since 2026-12-19:** #206 (`bbba099`, status sync), #207 (`5148fa0`, Task Brain), #208–#211 (license adopt/revert), #212 (`a4bd01e`, worker CPU isolation), #213 (`b40c36e`, V1–V4/A1–A3 work-graph), #214 (`9a55a01`, ADR 0016), #215 (`663e0b3`, V1–V3 + A1 + Constellation sidecar).
+- Fixed `sessiond` clippy error on Rust `1.101`; implemented `A2` (`approvals.rs` + sealed bridge + desktop UI), `A3` (`/api/ws` external approval handlers + WebAuthn re-check + `RemoteApprovalTriage.svelte`), `O23` (Option A icon assets), Neon 58.8× Constellation sidecar keep-alive optimization + ratchet oracle, `<80`-line `docs/SECURITY.md`, Atlas v2 shadow Forms + CI workflow, and `verify-vantage`.
 
 ### 2026-12-19 — Antigravity perf audit F1 (#205) and branch housekeeping
 - **Branch:** `docs/status-sync-2026-12-19`
 - **On `main`:** #204 (`5cf4d2f`, 2026-12-15 status sync), #205 (`156a4a5`, Antigravity metadata cache + per-conversation hash key + bounded head/tail transcript summary; fixed `rustfmt` and `clippy::type_complexity` before squash-merge).
-- Fast-forwarded local `main` to `156a4a5`, removed `vantage-wt/pr205`, deleted merged `perf/neon-scan-and-clock-audit` (local + remote) and 8 older merged local branches; dropped the 2026-12-11 session-log entry (archived in [`Status-2026-12-15.md`](Status-2026-12-15.md)).
+- Fast-forwarded local `main` to `156a4a5`, removed `vantage-wt/pr205`, deleted merged branches.
 
 ### 2026-12-15 — Status sync: O24 Daily Brief (#200), llm-suite CI rename (#202), work-graph reconciliation (#203)
 - **Branch:** `docs/status-sync`
 - **On `main`:** #200 (`fc9a00b`, `O24` Daily Brief viewer + Rust aggregator), #201 (`8dc95c8`, UI pass), #202 (`8cea20e`, claudekit → `llm-suite` in CI), #203 (`00965e3`, `O24` done + explicit `exec_class`).
-- Rewrote the state summary for `00965e3` (58/85 done); archived the prior file verbatim to [`Status-2026-12-15.md`](Status-2026-12-15.md), dropped the 2026-12-09 entry and condensed the two below.
-
-### 2026-12-12 — Antigravity parity (#194), Overnight/Summary decisions & spec (#195), Native Spinoff Registry (#196)
-- **Branch:** `docs/coordinator-sync-2026-12-12`
-- **Merged:** #194 (Antigravity wrapper parity, 5-tab Settings trim), #195 (Decision 0010 amended, Decision 0015, overnight/summary spec), #196 (`O17b` + `O21` native Spinoff Registry: `SpinoffDialog`, `Ctrl+Shift+O`, `/spinoff`; 35/35 E2E green).
-- Reconciled the work graph, `ROADMAP.md` and `STATUS.md`: `O17-q`, `O17b`, `O21` done; added `O24`, `G-R5`, `R5` (57/85 done).

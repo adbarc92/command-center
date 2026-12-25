@@ -72,10 +72,41 @@ impl AiLauncher for MockAi {
 
 struct TaskHost {
     engine: Mutex<TaskBrainEngine>,
+    approvals: Arc<crate::approvals::ApprovalSealEngine>,
+    approval_cards: Mutex<crate::approvals::ExternalApprovalsSnapshot>,
     tokens: IntakeTokenStore,
     limiter: Mutex<RateLimiter>,
     chat_tx: broadcast::Sender<ChatEnvelope>,
     list_tx: broadcast::Sender<()>,
+}
+
+#[derive(Default)]
+struct TestApprovalKeyStore(Mutex<HashMap<String, String>>);
+
+impl crate::providers::KeyStore for TestApprovalKeyStore {
+    fn set(&self, id: &str, value: &crate::providers::Secret) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), value.expose().to_owned());
+        Ok(())
+    }
+    fn get(&self, id: &str) -> Result<Option<crate::providers::Secret>, String> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .map(crate::providers::Secret::new))
+    }
+    fn delete(&self, id: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+    fn name(&self) -> &'static str {
+        "test approval keystore"
+    }
 }
 
 impl TaskHost {
@@ -120,8 +151,53 @@ impl TaskHost {
         });
         let (chat_tx, _) = broadcast::channel(16);
         let (list_tx, _) = broadcast::channel(16);
+        let approvals = Arc::new(crate::approvals::ApprovalSealEngine::new(
+            root.join("approvals"),
+            Arc::new(TestApprovalKeyStore::default()),
+        ));
+        let approval_cards = Mutex::new(crate::approvals::ExternalApprovalsSnapshot {
+            cards: vec![
+                crate::approvals::PendingApprovalCard {
+                    id: "ext-card-1".into(),
+                    source_id: "desk-queue".into(),
+                    source_name: "Desk Queue".into(),
+                    kind: "desk_batch_bundle".into(),
+                    priority: "P1".into(),
+                    title: "Launch static PWA".into(),
+                    summary: "Zero-spend deploy".into(),
+                    estimated_spend_usd: 0.0,
+                    dry_run_summary: Some("dry-run ok".into()),
+                    screenshot_path: None,
+                    child_ids: vec![],
+                    prompt_injection_flags: vec![],
+                    kill_switch_level: 0,
+                    sealed_receipt: None,
+                },
+                crate::approvals::PendingApprovalCard {
+                    id: "ext-card-flagged".into(),
+                    source_id: "desk-queue".into(),
+                    source_name: "Desk Queue".into(),
+                    kind: "desk_batch_bundle".into(),
+                    priority: "P0".into(),
+                    title: "Suspicious card".into(),
+                    summary: "Has injection flag".into(),
+                    estimated_spend_usd: 0.0,
+                    dry_run_summary: None,
+                    screenshot_path: None,
+                    child_ids: vec![],
+                    prompt_injection_flags: vec!["ignore_previous_instructions".into()],
+                    kill_switch_level: 0,
+                    sealed_receipt: None,
+                },
+            ],
+            kill_switch_level: 0,
+            chain_valid: true,
+            receipt_count: 0,
+        });
         let host = Arc::new(Self {
             engine: Mutex::new(engine),
+            approvals,
+            approval_cards,
             tokens,
             limiter: Mutex::new(RateLimiter::new(2, Duration::from_secs(60))),
             chat_tx,
@@ -238,6 +314,64 @@ impl SessionHost for TaskHost {
     }
     fn task_brain_intake_rate_allow(&self, source: IpAddr) -> bool {
         self.limiter.lock().unwrap().allow(source, Instant::now())
+    }
+
+    fn external_approvals_snapshot(
+        &self,
+    ) -> Result<crate::approvals::ExternalApprovalsSnapshot, String> {
+        Ok(self.approval_cards.lock().unwrap().clone())
+    }
+
+    fn external_approval_decide(
+        &self,
+        source_id: &str,
+        card_id: &str,
+        decision: crate::approvals::ApprovalDecisionKind,
+        note: String,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<crate::approvals::SealedApprovalReceipt, String> {
+        let snap = self.approval_cards.lock().unwrap().clone();
+        let input = crate::approvals::build_verified_input_from_snapshot(
+            &snap, source_id, card_id, decision, note, None,
+        )?;
+        self.approvals.decide(
+            input,
+            crate::approvals::ApprovalActor::RemotePasskey {
+                device_id: device_id.to_owned(),
+                device_name: device_name.to_owned(),
+            },
+        )
+    }
+
+    fn external_approval_batch_decide(
+        &self,
+        source_id: &str,
+        card_ids: Vec<String>,
+        decision: crate::approvals::ApprovalDecisionKind,
+        note: String,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<Vec<crate::approvals::SealedApprovalReceipt>, String> {
+        let snap = self.approval_cards.lock().unwrap().clone();
+        let mut inputs = Vec::with_capacity(card_ids.len());
+        for cid in &card_ids {
+            inputs.push(crate::approvals::build_verified_input_from_snapshot(
+                &snap,
+                source_id,
+                cid,
+                decision,
+                note.clone(),
+                None,
+            )?);
+        }
+        self.approvals.decide_batch(
+            inputs,
+            crate::approvals::ApprovalActor::RemotePasskey {
+                device_id: device_id.to_owned(),
+                device_name: device_name.to_owned(),
+            },
+        )
     }
 }
 
@@ -722,6 +856,103 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     // 6. Remote log must never carry operator note text.
     let log_text = fs::read_to_string(store.dir().join(store::LOG)).unwrap_or_default();
     assert!(!log_text.contains("CANARY_NOTE_777"));
+
+    // 7. A3 external approval triage over /api/ws: requires action-bound WebAuthn re-check,
+    // blocks injection-flagged cards, seals HMAC receipts, and refuses proof replay.
+    let ext_list = ws_rpc(&mut ws, 90, json!({"type": "externalApprovalsList"})).await;
+    assert_eq!(ext_list["type"], "externalApprovalsSnapshot", "{ext_list}");
+    assert_eq!(ext_list["snapshot"]["cards"].as_array().unwrap().len(), 2);
+
+    // Without WebAuthn recheck -> refused
+    let ext_no_recheck = ws_rpc(
+        &mut ws,
+        91,
+        json!({
+            "type": "externalApprovalDecide",
+            "sourceId": "desk-queue",
+            "cardId": "ext-card-1",
+            "decision": "approve",
+            "note": "EXT_CANARY_NOTE_999"
+        }),
+    )
+    .await;
+    assert_eq!(ext_no_recheck["type"], "error", "{ext_no_recheck}");
+
+    // Prompt-injection-flagged card refused at recheckBegin
+    let flagged_recheck = ws_rpc(
+        &mut ws,
+        92,
+        json!({
+            "type": "recheckBegin",
+            "action": {
+                "kind": "approveExternalCard",
+                "sourceId": "desk-queue",
+                "cardId": "ext-card-flagged",
+                "decision": "approve"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(flagged_recheck["type"], "error", "{flagged_recheck}");
+
+    // Valid action-bound WebAuthn recheck -> seals HMAC receipt
+    let ext_begin = ws_rpc(
+        &mut ws,
+        93,
+        json!({
+            "type": "recheckBegin",
+            "action": {
+                "kind": "approveExternalCard",
+                "sourceId": "desk-queue",
+                "cardId": "ext-card-1",
+                "decision": "approve"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ext_begin["type"], "recheckOptions", "{ext_begin}");
+    let ext_ch = ext_begin["challenge"].as_str().unwrap().to_owned();
+    let ext_rcr: RequestChallengeResponse =
+        serde_json::from_value(ext_begin["options"].clone()).unwrap();
+    let ext_cred = auth
+        .do_authentication(Url::parse(ORIGIN).unwrap(), ext_rcr)
+        .unwrap();
+    let ext_ok = ws_rpc(
+        &mut ws,
+        94,
+        json!({
+            "type": "externalApprovalDecide",
+            "sourceId": "desk-queue",
+            "cardId": "ext-card-1",
+            "decision": "approve",
+            "note": "EXT_CANARY_NOTE_999",
+            "recheck": { "challenge": ext_ch, "credential": ext_cred }
+        }),
+    )
+    .await;
+    assert_eq!(ext_ok["type"], "externalApprovalReceipt", "{ext_ok}");
+    assert_eq!(ext_ok["receipt"]["externalSendPerformed"], false);
+    assert_eq!(ext_ok["receipt"]["payloadHash"].as_str().unwrap().len(), 64);
+    assert_eq!(ext_ok["receipt"]["mac"].as_str().unwrap().len(), 64);
+
+    // Replaying the exact same single-use WebAuthn recheck proof must fail closed.
+    let ext_replay = ws_rpc(
+        &mut ws,
+        95,
+        json!({
+            "type": "externalApprovalDecide",
+            "sourceId": "desk-queue",
+            "cardId": "ext-card-1",
+            "decision": "approve",
+            "recheck": { "challenge": ext_ch, "credential": ext_cred }
+        }),
+    )
+    .await;
+    assert_eq!(ext_replay["type"], "error", "{ext_replay}");
+
+    // Note text must never appear in remote.log
+    let log_text2 = fs::read_to_string(store.dir().join(store::LOG)).unwrap_or_default();
+    assert!(!log_text2.contains("EXT_CANARY_NOTE_999"));
 
     let _ = ws.close(None).await;
     let _ = stop_tx.send(true);

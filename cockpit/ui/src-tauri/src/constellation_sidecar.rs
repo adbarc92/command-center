@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -165,9 +165,128 @@ impl Drop for SidecarProcess {
     }
 }
 
+struct SidecarRequest {
+    path: &'static str,
+    body: Option<String>,
+    reply: mpsc::SyncSender<Result<Vec<u8>, &'static str>>,
+}
+
+struct PooledTransport {
+    tx: Mutex<Option<mpsc::SyncSender<SidecarRequest>>>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl PooledTransport {
+    fn start(url: String, token: Zeroizing<String>) -> Result<Self, &'static str> {
+        const OFFLINE: &str = "Constellation unavailable";
+        let (tx, rx) = mpsc::sync_channel::<SidecarRequest>(16);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), &'static str>>(1);
+        let handle = std::thread::Builder::new()
+            .name("constellation-sidecar-http".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(OFFLINE));
+                        return;
+                    }
+                };
+                let http = match reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(3))
+                    .pool_max_idle_per_host(2)
+                    .build()
+                {
+                    Ok(c) => c,
+                    Err(_) => {
+                        let _ = ready_tx.send(Err(OFFLINE));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(()));
+                while let Ok(req) = rx.recv() {
+                    let result = runtime.block_on(async {
+                        let full_url = format!("{url}{}", req.path);
+                        let builder = match req.body {
+                            None => http.get(full_url),
+                            Some(json_body) => http
+                                .post(full_url)
+                                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                                .body(json_body),
+                        };
+                        let mut response = builder
+                            .bearer_auth(token.as_str())
+                            .send()
+                            .await
+                            .map_err(|_| OFFLINE)?;
+                        if !response.status().is_success() {
+                            return Err(OFFLINE);
+                        }
+                        let mut bytes = Vec::new();
+                        while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
+                            if bytes.len() + chunk.len() > 1024 * 1024 {
+                                return Err("Sidecar response too large");
+                            }
+                            bytes.extend_from_slice(&chunk);
+                        }
+                        Ok(bytes)
+                    });
+                    let _ = req.reply.send(result);
+                }
+            })
+            .map_err(|_| OFFLINE)?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx: Mutex::new(Some(tx)),
+                worker: Mutex::new(Some(handle)),
+            }),
+            _ => {
+                let _ = handle.join();
+                Err(OFFLINE)
+            }
+        }
+    }
+
+    fn send(&self, path: &'static str, body: Option<String>) -> Result<Vec<u8>, &'static str> {
+        const OFFLINE: &str = "Constellation unavailable";
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        {
+            let guard = self.tx.lock().map_err(|_| OFFLINE)?;
+            let Some(tx) = guard.as_ref() else {
+                return Err(OFFLINE);
+            };
+            tx.send(SidecarRequest {
+                path,
+                body,
+                reply: reply_tx,
+            })
+            .map_err(|_| OFFLINE)?;
+        }
+        reply_rx.recv().map_err(|_| OFFLINE)?
+    }
+}
+
+impl Drop for PooledTransport {
+    fn drop(&mut self) {
+        if let Ok(mut tx) = self.tx.lock() {
+            tx.take();
+        }
+        if let Ok(mut worker) = self.worker.lock() {
+            if let Some(handle) = worker.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
 pub struct LoopbackConstellationClient {
     url: String,
     token: Zeroizing<String>,
+    transport: PooledTransport,
     process: Option<SidecarProcess>,
 }
 
@@ -177,9 +296,13 @@ impl LoopbackConstellationClient {
         if port == 0 || token.trim().is_empty() {
             return Err("Missing sidecar port or token");
         }
+        let url = format!("http://127.0.0.1:{port}");
+        let token = Zeroizing::new(token);
+        let transport = PooledTransport::start(url.clone(), token.clone())?;
         Ok(Self {
-            url: format!("http://127.0.0.1:{port}"),
-            token: Zeroizing::new(token),
+            url,
+            token,
+            transport,
             process: None,
         })
     }
@@ -196,53 +319,9 @@ impl LoopbackConstellationClient {
                 return Err(OFFLINE.into());
             }
         }
-        // Run async reqwest off the caller's thread, even inside a Tokio runtime.
-        // The helper borrows the token and cannot outlive the managed child.
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .spawn_scoped(scope, move || {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|_| OFFLINE)?;
-                    runtime.block_on(async {
-                        let http = reqwest::Client::builder()
-                            .no_proxy()
-                            .redirect(reqwest::redirect::Policy::none())
-                            .timeout(Duration::from_secs(3))
-                            .build()
-                            .map_err(|_| OFFLINE)?;
-                        let url = format!("{}{path}", self.url);
-                        let req = match body {
-                            None => http.get(url),
-                            Some(value) => http
-                                .post(url)
-                                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                                .body(value.to_string()),
-                        };
-                        let mut response = req
-                            .bearer_auth(self.token.as_str())
-                            .send()
-                            .await
-                            .map_err(|_| OFFLINE)?;
-                        if !response.status().is_success() {
-                            return Err(OFFLINE);
-                        }
-                        let mut bytes = Vec::new();
-                        while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
-                            if bytes.len() + chunk.len() > 1024 * 1024 {
-                                return Err("Sidecar response too large");
-                            }
-                            bytes.extend_from_slice(&chunk);
-                        }
-                        Ok(bytes)
-                    })
-                })
-                .map_err(|_| OFFLINE)?
-                .join()
-                .map_err(|_| OFFLINE)?
-        })
-        .map_err(str::to_owned)
+        self.transport
+            .send(path, body.map(|v| v.to_string()))
+            .map_err(str::to_owned)
     }
 }
 

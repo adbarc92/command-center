@@ -15,6 +15,7 @@ use tokio::sync::broadcast;
 use crate::agent_host::channels::{AnswerOutcome, ChatEnvelope, ChatStatus, RemoteChannelInfo};
 use crate::agent_host::protocol::{AdapterKind, Delivery, PermissionMode};
 use crate::agent_host::requests::PendingRequest;
+use crate::approvals::{ApprovalDecisionKind, ExternalApprovalsSnapshot, SealedApprovalReceipt};
 use crate::sessions::TranscriptEntry;
 use crate::task_brain::adapter::{ApprovalDecision, ApprovalReceipt};
 use crate::task_brain::intake::{IntakeReceipt, IntakeSubmission};
@@ -268,6 +269,39 @@ pub trait SessionHost: Send + Sync + 'static {
     /// Whether `source` may post one more intake capture now (an allowed one is counted).
     fn task_brain_intake_rate_allow(&self, _source: IpAddr) -> bool {
         false
+    }
+
+    // ── External approval queue (A2/A3; fail-closed defaults) ────────────────
+
+    /// Remote-safe external approval queue snapshot (only inline data-URI screenshots).
+    fn external_approvals_snapshot(&self) -> Result<ExternalApprovalsSnapshot, String> {
+        Err("External approvals are not available".into())
+    }
+
+    /// Seal one remote decision on an external approval card (server-verified flags & kill switch).
+    fn external_approval_decide(
+        &self,
+        _source_id: &str,
+        _card_id: &str,
+        _decision: ApprovalDecisionKind,
+        _note: String,
+        _device_id: &str,
+        _device_name: &str,
+    ) -> Result<SealedApprovalReceipt, String> {
+        Err("External approvals are not available".into())
+    }
+
+    /// Atomically validate and seal a remote batch decision across external approval cards.
+    fn external_approval_batch_decide(
+        &self,
+        _source_id: &str,
+        _card_ids: Vec<String>,
+        _decision: ApprovalDecisionKind,
+        _note: String,
+        _device_id: &str,
+        _device_name: &str,
+    ) -> Result<Vec<SealedApprovalReceipt>, String> {
+        Err("External approvals are not available".into())
     }
 }
 

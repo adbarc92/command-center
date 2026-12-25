@@ -150,6 +150,30 @@ pub mod digest {
             "resume": resume,
         }))
     }
+
+    /// A Remote PWA decision (`approve`, `reject`, or `defer`) on one external approval card (A3).
+    pub fn approve_external_card(source_id: &str, card_id: &str, decision: &str) -> [u8; 32] {
+        canonical(json!({
+            "kind": "approveExternalCard",
+            "sourceId": source_id,
+            "cardId": card_id,
+            "decision": decision,
+        }))
+    }
+
+    /// A Remote PWA batch sign-off across one or more external approval cards (A3).
+    pub fn approve_external_batch(
+        source_id: &str,
+        card_ids: &[String],
+        decision: &str,
+    ) -> [u8; 32] {
+        canonical(json!({
+            "kind": "approveExternalBatch",
+            "sourceId": source_id,
+            "cardIds": card_ids,
+            "decision": decision,
+        }))
+    }
 }
 
 /// Whether a phone's Task Brain decision needs a fresh passkey re-check: approving an email

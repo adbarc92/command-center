@@ -104,7 +104,7 @@ pub fn connect(
     let server = stream
         .server_process()
         .map_err(|e| refuse(format!("cannot tell who the session host is: {e}")))?;
-    access::check_server(&me, &server, &expected_exe(&info)).map_err(&refuse)?;
+    access::check_server(&me, &server, &expected_exe(&info)).map_err(refuse)?;
     if server.pid != info.pid {
         return Err(refuse(
             "the session host is not the one endpoint.json names".into(),

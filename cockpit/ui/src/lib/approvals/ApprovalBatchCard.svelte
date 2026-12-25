@@ -6,9 +6,18 @@
 
   let { card, queue }: { card: ExternalApprovalCard; queue: ApprovalQueue } = $props();
   const decision = $derived(queue.stagedDecisions().find(d => d.id === card.id));
+  const sealed = $derived(queue.sealedReceipt(card.id));
   const blocked = $derived(queue.blockReason(card));
   const batch = $derived(card.childIds.length > 0);
   const src = $derived(card.screenshotPath);
+
+  async function submit(action: 'approve' | 'reject') {
+    if (queue.hasSealBridge()) {
+      await queue.commitDecision(card.id, action);
+    } else {
+      queue.stageDecision(card.id, action);
+    }
+  }
 </script>
 
 <Card as="article" aria-label={displayText(card.title)} data-testid="approval-card">
@@ -38,11 +47,14 @@
   {#if blocked}<p class="warning">{blocked} {displayText(card.promptInjectionFlags.join(', '))}</p>{/if}
   <div class="row">
     {#if decision}
-      <span role="status">{decision.status === 'staged_approved' ? 'Approval' : 'Rejection'} staged locally</span>
+      <span role="status">
+        {decision.status === 'staged_approved' ? 'Approval' : 'Rejection'}
+        {#if sealed}sealed locally ({sealed.receiptId}){:else}staged locally{/if}
+      </span>
       <Button onclick={() => queue.undo(card.id)}>Undo</Button>
     {:else}
-      <Button onclick={() => queue.stageDecision(card.id, 'reject')}>Reject{batch ? ' batch' : ''}</Button>
-      <Button variant="primary" disabled={!!blocked} onclick={() => queue.stageDecision(card.id, 'approve')}>Approve{batch ? ' batch' : ''}</Button>
+      <Button onclick={() => void submit('reject')}>Reject{batch ? ' batch' : ''}</Button>
+      <Button variant="primary" disabled={!!blocked} onclick={() => void submit('approve')}>Approve{batch ? ' batch' : ''}</Button>
     {/if}
   </div>
 </Card>

@@ -20,8 +20,11 @@
   } from './plain-text';
   import type {
     Delivery,
+    ExternalApprovalDecisionKind,
+    ExternalApprovalsSnapshot,
     PairedDevice,
     PendingCard,
+    PendingExternalApprovalCard,
     PermissionMode,
     RemoteChannelSnapshot,
     RemoteChatEnvelope,
@@ -32,6 +35,7 @@
   import { subscribeBrowserPush, unsubscribeBrowserPush } from './webauthn';
   import CashRadarCard from './radar/CashRadarCard.svelte';
   import ApprovalSwipeDeck from './tasks/ApprovalSwipeDeck.svelte';
+  import RemoteApprovalTriage from './approvals/RemoteApprovalTriage.svelte';
   import ConstellationRemoteView from './constellation/ConstellationRemoteView.svelte';
   import ChecklistRemoteView from './constellation/ChecklistRemoteView.svelte';
   import MirrorRemoteView from './constellation/MirrorRemoteView.svelte';
@@ -107,6 +111,7 @@
 
   // Task Brain cockpit (Radar / Swipe / Brain). Memory only; cleared on sign-out or disconnect.
   let taskSnapshot = $state<TaskBrainSnapshot | null>(null);
+  let externalApprovals = $state<ExternalApprovalsSnapshot | null>(null);
   let taskLoading = $state(false);
   let taskError = $state<string | null>(null);
   let taskLoadSeq = 0;
@@ -709,6 +714,7 @@
       void refreshSessions();
       return;
     }
+    if (tab === 'swipe') void loadExternalApprovals();
     if (!taskSnapshot && !taskLoading) void loadTaskBrain();
   }
 
@@ -737,12 +743,99 @@
     explore = 'radar';
     taskLoadSeq++;
     taskSnapshot = null;
+    externalApprovals = null;
     taskLoading = false;
     taskError = null;
     lastApprovalReceipt = null;
     lastApprovalTitle = null;
     lastLaunch = null;
     captureOpen = false;
+  }
+
+  async function loadExternalApprovals() {
+    try {
+      externalApprovals = await withTimeout(
+        client.externalApprovalsList(),
+        TASK_BRAIN_TIMEOUT_MS,
+        'External approvals unavailable',
+      );
+    } catch {
+      // Optional on older hosts; keep existing Task Brain deck usable.
+    }
+  }
+
+  async function decideExternalCard(
+    card: PendingExternalApprovalCard,
+    decision: ExternalApprovalDecisionKind,
+    note?: string,
+  ) {
+    busy = true;
+    try {
+      const recheck = await client.recheck({
+        kind: 'approveExternalCard',
+        sourceId: card.sourceId,
+        cardId: card.id,
+        decision,
+      });
+      const receipt = await client.externalApprovalDecide(
+        card.sourceId,
+        card.id,
+        decision,
+        recheck,
+        note ?? '',
+      );
+      if (externalApprovals) {
+        externalApprovals = {
+          ...externalApprovals,
+          receiptCount: externalApprovals.receiptCount + 1,
+          cards: externalApprovals.cards.map((c) =>
+            c.sourceId === card.sourceId && c.id === card.id ? { ...c, sealedReceipt: receipt } : c,
+          ),
+        };
+      }
+      return receipt;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function decideExternalBatch(
+    sourceId: string,
+    cardIds: string[],
+    decision: ExternalApprovalDecisionKind,
+    note?: string,
+  ) {
+    busy = true;
+    try {
+      const recheck = await client.recheck({
+        kind: 'approveExternalBatch',
+        sourceId,
+        cardIds,
+        decision,
+      });
+      const receipts = await client.externalApprovalBatchDecide(
+        sourceId,
+        cardIds,
+        decision,
+        recheck,
+        note ?? '',
+      );
+      if (externalApprovals) {
+        const byCard = new Map(receipts.map((r) => [r.cardId, r]));
+        externalApprovals = {
+          ...externalApprovals,
+          receiptCount: externalApprovals.receiptCount + receipts.length,
+          cards: externalApprovals.cards.map((c) =>
+            c.sourceId === sourceId && byCard.has(c.id)
+              ? { ...c, sealedReceipt: byCard.get(c.id)! }
+              : c,
+          ),
+        };
+      }
+      return receipts;
+    } finally {
+      busy = false;
+    }
   }
 
   async function loadTaskBrain() {
@@ -1502,6 +1595,15 @@
           onReject={(card, note) => decideTask(card, withNote('reject', note))}
           onRequestEdit={(card, note) => decideTask(card, { decision: 'edit', note })}
         />
+        {#if externalApprovals && externalApprovals.cards.length > 0}
+          <RemoteApprovalTriage
+            snapshot={externalApprovals}
+            {busy}
+            onDecide={decideExternalCard}
+            onBatchDecide={decideExternalBatch}
+            onRefresh={loadExternalApprovals}
+          />
+        {/if}
       {:else}
         {@render taskBrainPlaceholder()}
       {/if}

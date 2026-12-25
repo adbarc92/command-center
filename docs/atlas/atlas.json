@@ -1,0 +1,52 @@
+{
+  "version": 2,
+  "kitVersion": "2.0.0",
+  "modules": [
+    {
+      "name": "approvals",
+      "globs": [
+        "cockpit/ui/src-tauri/src/approvals.rs",
+        "cockpit/ui/src/lib/approvals/**"
+      ],
+      "packages": []
+    },
+    {
+      "name": "remote",
+      "globs": [
+        "cockpit/ui/src-tauri/src/remote/**",
+        "cockpit/ui/src/remote/**"
+      ],
+      "packages": []
+    },
+    {
+      "name": "constellation-sidecar",
+      "globs": [
+        "cockpit/ui/src-tauri/src/constellation_sidecar.rs",
+        "cockpit/ui/src-tauri/src/constellation_adapters.rs",
+        "cockpit/ui/src-tauri/src/external_sources.rs"
+      ],
+      "packages": []
+    },
+    {
+      "name": "sessiond",
+      "globs": [
+        "cockpit/sessiond/src/**"
+      ],
+      "packages": ["sessiond"]
+    }
+  ],
+  "unmappedOnPurpose": [
+    "docs/**",
+    "scripts/**",
+    "spikes/**",
+    "tools/**",
+    "plugins/**",
+    ".claude-plugin/**"
+  ],
+  "checks": {
+    "docs": "shadow",
+    "formchange": "shadow",
+    "lint": "shadow",
+    "duty": "shadow"
+  }
+}

@@ -146,7 +146,54 @@ export type RecheckAction =
   | { kind: 'cardText'; channelId: string; requestId: string; action: string; text: string }
   | { kind: 'revokeDevice'; targetDeviceId: string }
   | { kind: 'approveTaskAction'; taskId: string; decision: string }
-  | { kind: 'portTask'; taskId: string; resume: boolean };
+  | { kind: 'portTask'; taskId: string; resume: boolean }
+  | { kind: 'approveExternalCard'; sourceId: string; cardId: string; decision: 'approve' | 'reject' | 'defer' }
+  | { kind: 'approveExternalBatch'; sourceId: string; cardIds: string[]; decision: 'approve' | 'reject' | 'defer' };
+
+export type ExternalApprovalDecisionKind = 'approve' | 'reject' | 'defer';
+
+export interface SealedApprovalReceipt {
+  schemaVersion: number;
+  receiptId: string;
+  sourceId: string;
+  cardId: string;
+  decision: ExternalApprovalDecisionKind;
+  note: string;
+  childIds: string[];
+  actor:
+    | { kind: 'desktopOwner' }
+    | { kind: 'remotePasskey'; deviceId: string; deviceName: string };
+  decidedAtMs: number;
+  nonce: string;
+  prevHash: string;
+  payloadHash: string;
+  mac: string;
+  externalSendPerformed: boolean;
+}
+
+export interface PendingExternalApprovalCard {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  kind: string;
+  priority: string;
+  title: string;
+  summary: string;
+  estimatedSpendUsd: number;
+  dryRunSummary?: string | null;
+  screenshotPath?: string | null;
+  childIds: string[];
+  promptInjectionFlags: string[];
+  killSwitchLevel: number;
+  sealedReceipt?: SealedApprovalReceipt | null;
+}
+
+export interface ExternalApprovalsSnapshot {
+  cards: PendingExternalApprovalCard[];
+  killSwitchLevel: number;
+  chainValid: boolean;
+  receiptCount: number;
+}
 
 export interface SignedInInfo {
   device: PairedDevice;

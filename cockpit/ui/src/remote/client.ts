@@ -6,12 +6,15 @@
 import type {
   CardClass,
   Delivery,
+  ExternalApprovalDecisionKind,
+  ExternalApprovalsSnapshot,
   PairedDevice,
   PermissionMode,
   PhoneCardChoice,
   RecheckAction,
   RemoteChannelSnapshot,
   RemoteChatEnvelope,
+  SealedApprovalReceipt,
   SessionsPayload,
   SignedInInfo,
   TranscriptEntry,
@@ -389,6 +392,51 @@ export class RemoteClient {
       recheck,
     });
     return res.result;
+  }
+
+  // ── External approval queue triage (A3; action-bound WebAuthn re-check) ──────
+
+  async externalApprovalsList(): Promise<ExternalApprovalsSnapshot> {
+    const res = await this.#rpc<{ snapshot: ExternalApprovalsSnapshot }>({
+      type: 'externalApprovalsList',
+    });
+    return res.snapshot;
+  }
+
+  async externalApprovalDecide(
+    sourceId: string,
+    cardId: string,
+    decision: ExternalApprovalDecisionKind,
+    recheck: RecheckProof,
+    note = '',
+  ): Promise<SealedApprovalReceipt> {
+    const res = await this.#rpc<{ receipt: SealedApprovalReceipt }>({
+      type: 'externalApprovalDecide',
+      sourceId,
+      cardId,
+      decision,
+      note,
+      recheck,
+    });
+    return res.receipt;
+  }
+
+  async externalApprovalBatchDecide(
+    sourceId: string,
+    cardIds: string[],
+    decision: ExternalApprovalDecisionKind,
+    recheck: RecheckProof,
+    note = '',
+  ): Promise<SealedApprovalReceipt[]> {
+    const res = await this.#rpc<{ receipts: SealedApprovalReceipt[] }>({
+      type: 'externalApprovalBatchDecide',
+      sourceId,
+      cardIds,
+      decision,
+      note,
+      recheck,
+    });
+    return res.receipts;
   }
 
   async turnOff(): Promise<void> {
