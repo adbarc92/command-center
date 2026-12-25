@@ -27,6 +27,24 @@ export function verifyApprovalChain(): Promise<ChainVerification> {
   return invoke<ChainVerification>('approvals_verify_chain');
 }
 
+export interface PendingApprovalSnapshotCard {
+  id: string;
+  sourceId: string;
+  contentHash?: string;
+  sealedReceipt?: SealedApprovalReceipt | null;
+}
+
+export interface PendingApprovalsSnapshot {
+  cards: PendingApprovalSnapshotCard[];
+  killSwitchLevel: number;
+  chainValid: boolean;
+  receiptCount: number;
+}
+
 export function listSealedApprovalReceipts(): Promise<SealedApprovalReceipt[]> {
   return invoke<SealedApprovalReceipt[]>('approvals_list_receipts');
+}
+
+export function listPendingApprovals(): Promise<PendingApprovalsSnapshot> {
+  return invoke<PendingApprovalsSnapshot>('approvals_list_pending');
 }

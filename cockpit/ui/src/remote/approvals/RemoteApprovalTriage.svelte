@@ -33,7 +33,11 @@
 
   let { snapshot, busy = false, onDecide, onBatchDecide, onRefresh }: Props = $props();
 
-  let selectedIds = $state<Record<string, boolean>>({});
+  const MAX_BATCH_SIZE = 64;
+
+  // Bind each selection to the card's reviewed contentHash so a refresh that changes a card's
+  // contents automatically invalidates its selection until the owner re-reviews and re-selects it.
+  let selectedHashes = $state<Record<string, string>>({});
   let note = $state('');
   let error = $state<string | null>(null);
   let lastReceipt = $state<SealedApprovalReceipt | null>(null);
@@ -77,23 +81,39 @@
     return null;
   }
 
-  function toggleSelect(card: PendingExternalApprovalCard) {
+  function isCardSelected(card: PendingExternalApprovalCard): boolean {
     const key = cardKey(card);
-    selectedIds = { ...selectedIds, [key]: !selectedIds[key] };
+    return (
+      Object.prototype.hasOwnProperty.call(selectedHashes, key) &&
+      selectedHashes[key] === (card.contentHash ?? '')
+    );
   }
 
-  const selectedPending = $derived(pendingCards.filter(c => selectedIds[cardKey(c)]));
+  function toggleSelect(card: PendingExternalApprovalCard) {
+    const key = cardKey(card);
+    if (isCardSelected(card)) {
+      const next = { ...selectedHashes };
+      delete next[key];
+      selectedHashes = next;
+    } else {
+      selectedHashes = { ...selectedHashes, [key]: card.contentHash ?? '' };
+    }
+  }
+
+  const selectedPending = $derived(pendingCards.filter(c => isCardSelected(c)));
   const selectedSourceId = $derived(selectedPending[0]?.sourceId ?? null);
   const singleSourceSelected = $derived(
     selectedPending.length >= 2 &&
       selectedPending.every(c => c.sourceId === selectedSourceId),
   );
+  const batchWithinLimit = $derived(selectedPending.length <= MAX_BATCH_SIZE);
   const canBatchApprove = $derived(
     chainValid &&
       singleSourceSelected &&
+      batchWithinLimit &&
       selectedPending.every(c => !isBlockedForApprove(c)),
   );
-  const canBatchReject = $derived(singleSourceSelected);
+  const canBatchReject = $derived(singleSourceSelected && batchWithinLimit);
 
   async function decideOne(card: PendingExternalApprovalCard, decision: ExternalApprovalDecisionKind) {
     if (busy || acting) return;
@@ -104,10 +124,10 @@
       lastReceipt = receipt;
       note = '';
       const key = cardKey(card);
-      if (selectedIds[key]) {
-        const next = { ...selectedIds };
+      if (Object.prototype.hasOwnProperty.call(selectedHashes, key)) {
+        const next = { ...selectedHashes };
         delete next[key];
-        selectedIds = next;
+        selectedHashes = next;
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -117,13 +137,13 @@
   }
 
   async function decideBatch(decision: ExternalApprovalDecisionKind) {
-    if (busy || acting || !singleSourceSelected || !selectedSourceId) return;
+    if (busy || acting || !singleSourceSelected || !batchWithinLimit || !selectedSourceId) return;
     error = null;
     acting = true;
     try {
       const submitted = selectedPending.slice();
       const ids = submitted.map(c => c.id);
-      const hashes = submitted.map(c => c.contentHash ?? '');
+      const hashes = submitted.map(c => selectedHashes[cardKey(c)] ?? '');
       const receipts = await onBatchDecide(
         selectedSourceId,
         ids,
@@ -132,9 +152,9 @@
         note.trim() || undefined,
       );
       lastReceipt = receipts[receipts.length - 1] ?? null;
-      const next = { ...selectedIds };
+      const next = { ...selectedHashes };
       for (const c of submitted) delete next[cardKey(c)];
-      selectedIds = next;
+      selectedHashes = next;
       note = '';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -191,6 +211,8 @@
       <span>{selectedPending.length} selected</span>
       {#if !singleSourceSelected}
         <span class="ext-meta" role="note">Select cards from one source for batch actions</span>
+      {:else if !batchWithinLimit}
+        <span class="ext-meta" role="note" data-testid="ext-batch-limit-notice">Max {MAX_BATCH_SIZE} cards per batch ({selectedPending.length} selected)</span>
       {/if}
       <button
         type="button"
@@ -229,19 +251,19 @@
       {#each pendingCards as card (card.sourceId + ':' + card.id)}
         {@const blocked = isBlockedForApprove(card)}
         {@const previewSrc = safeInlineDataUri(card.screenshotPath)}
-        {@const key = cardKey(card)}
         {@const deferred = card.sealedReceipt?.decision === 'defer'}
         <article class="ext-card" data-testid="ext-triage-card" data-source-id={card.sourceId} data-card-id={card.id}>
           <div class="ext-card-top">
             <label class="ext-check">
               <input
                 type="checkbox"
-                checked={Boolean(selectedIds[key])}
+                checked={isCardSelected(card)}
                 onchange={() => toggleSelect(card)}
                 disabled={busy || acting}
               />
               <span class="ext-pill">{card.priority}</span>
             </label>
+            <span class="ext-source" data-testid="ext-card-source"><PlainText text={card.sourceName || card.sourceId} /></span>
             {#if deferred}
               <span class="ext-pill" data-testid="ext-deferred-badge">Deferred</span>
             {/if}

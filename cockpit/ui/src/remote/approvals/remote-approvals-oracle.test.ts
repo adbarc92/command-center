@@ -215,4 +215,73 @@ describe('A3 Remote Control PWA external approval triage', () => {
     await fireEvent.click(approveBtn);
     expect(onDecide).toHaveBeenCalledWith(expect.objectContaining({ id: 'card-deferred' }), 'approve', undefined);
   });
+
+  it('invalidates batch selections when refreshed card contentHash changes, shows source label, and enforces 64-card batch limit', async () => {
+    const onBatchDecide = vi.fn();
+    const initial: ExternalApprovalsSnapshot = {
+      cards: [
+        makeCard({ id: 'c1', sourceId: 'src-a', sourceName: 'Alpha Feed', contentHash: '1'.repeat(64) }),
+        makeCard({ id: 'c2', sourceId: 'src-a', sourceName: 'Alpha Feed', contentHash: '2'.repeat(64) }),
+      ],
+      killSwitchLevel: 0,
+      chainValid: true,
+      receiptCount: 0,
+    };
+
+    const { getAllByTestId, queryByTestId, rerender, unmount } = render(RemoteApprovalTriage, {
+      props: { snapshot: initial, onDecide: vi.fn(), onBatchDecide },
+    });
+
+    // Each card displays its source name in plain text.
+    expect(getAllByTestId('ext-card-source')[0].textContent).toContain('Alpha Feed');
+
+    const cbs = getAllByTestId('ext-triage-card').map(
+      el => el.querySelector('input[type="checkbox"]') as HTMLInputElement,
+    );
+    await fireEvent.click(cbs[0]);
+    await fireEvent.click(cbs[1]);
+    expect(queryByTestId('ext-batch-bar')).toBeTruthy();
+
+    // Refresh changes c2's contentHash -> c2 selection MUST be invalidated automatically.
+    await rerender({
+      snapshot: {
+        ...initial,
+        cards: [
+          initial.cards[0],
+          makeCard({ id: 'c2', sourceId: 'src-a', sourceName: 'Alpha Feed', estimatedSpendUsd: 999, contentHash: '9'.repeat(64) }),
+        ],
+      },
+      onDecide: vi.fn(),
+      onBatchDecide,
+    });
+    const cbsAfter = getAllByTestId('ext-triage-card').map(
+      el => el.querySelector('input[type="checkbox"]') as HTMLInputElement,
+    );
+    expect(cbsAfter[0].checked).toBe(true);
+    expect(cbsAfter[1].checked).toBe(false);
+    expect(queryByTestId('ext-batch-bar')).toBeNull();
+    unmount();
+
+    // 64 vs 65 batch size boundary: 64 enabled, 65 disables both batch approve and batch reject.
+    const manyCards = Array.from({ length: 65 }, (_, i) =>
+      makeCard({ id: `m-${i}`, sourceId: 'bulk', sourceName: 'Bulk Feed', contentHash: `${i}`.padStart(64, '0') }),
+    );
+    const rMany = render(RemoteApprovalTriage, {
+      props: {
+        snapshot: { cards: manyCards, killSwitchLevel: 0, chainValid: true, receiptCount: 0 },
+        onDecide: vi.fn(),
+        onBatchDecide,
+      },
+    });
+    const manyCbs = rMany
+      .getAllByTestId('ext-triage-card')
+      .map(el => el.querySelector('input[type="checkbox"]') as HTMLInputElement);
+    for (let i = 0; i < 64; i++) await fireEvent.click(manyCbs[i]);
+    expect((rMany.getByText('Batch approve (64)') as HTMLButtonElement).disabled).toBe(false);
+    expect((rMany.getByText('Batch reject') as HTMLButtonElement).disabled).toBe(false);
+    await fireEvent.click(manyCbs[64]);
+    expect(rMany.getByTestId('ext-batch-limit-notice')).toBeTruthy();
+    expect((rMany.getByText('Batch approve (65)') as HTMLButtonElement).disabled).toBe(true);
+    expect((rMany.getByText('Batch reject') as HTMLButtonElement).disabled).toBe(true);
+  });
 });

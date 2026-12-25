@@ -1901,7 +1901,7 @@ fn handle_ws_message(
             else {
                 return err_reply(req_id, "approval card not found");
             };
-            if let Err(e) = crate::approvals::verify_card_content_hash(card, content_hash) {
+            if let Err(e) = crate::approvals::verify_card_content_hash(&snap, card, content_hash) {
                 return err_reply(req_id, e);
             }
             let digest = actions::digest::approve_external_card(
@@ -1980,7 +1980,9 @@ fn handle_ws_message(
                 else {
                     return err_reply(req_id, "approval card not found");
                 };
-                if let Err(e) = crate::approvals::verify_card_content_hash(card, expected_hash) {
+                if let Err(e) =
+                    crate::approvals::verify_card_content_hash(&snap, card, expected_hash)
+                {
                     return err_reply(req_id, e);
                 }
                 card_hashes.push((cid.clone(), expected_hash.clone()));
@@ -2038,6 +2040,23 @@ fn bound_external_approvals_reply(
     mut snapshot: crate::approvals::ExternalApprovalsSnapshot,
     req_id: Option<&Value>,
 ) -> Value {
+    // Populate composite canonical content hashes (including children) BEFORE filtering
+    // terminal cards or truncating display fields so the phone binds its WebAuthn re-check to
+    // the exact unmodified parent + child card contents.
+    let pre_hashes: Vec<String> = snapshot
+        .cards
+        .iter()
+        .map(|c| {
+            if c.content_hash.is_empty() {
+                crate::approvals::snapshot_card_content_hash(&snapshot, c)
+            } else {
+                c.content_hash.clone()
+            }
+        })
+        .collect();
+    for (card, hash) in snapshot.cards.iter_mut().zip(pre_hashes) {
+        card.content_hash = hash;
+    }
     // Filter terminal (approve/reject) cards strictly at presentation time so the underlying
     // snapshot still retains every child card's safety metadata for verification.
     snapshot.cards.retain(|c| {
@@ -2045,12 +2064,7 @@ fn bound_external_approvals_reply(
             .as_ref()
             .is_some_and(|r| r.decision != crate::approvals::ApprovalDecisionKind::Defer)
     });
-    // Populate canonical content hashes BEFORE truncating display fields so the phone binds
-    // its WebAuthn re-check to the unmodified card contents.
     for card in &mut snapshot.cards {
-        if card.content_hash.is_empty() {
-            card.content_hash = card.content_hash();
-        }
         card.title = truncate_display_text(&card.title, 256);
         card.summary = truncate_display_text(&card.summary, 1024);
         if let Some(ref dry) = card.dry_run_summary {
@@ -2300,7 +2314,7 @@ fn compute_recheck_digest(
                 .iter()
                 .find(|c| c.source_id == *source_id && c.id == *card_id)
                 .ok_or("approval card not found")?;
-            crate::approvals::verify_card_content_hash(card, content_hash)?;
+            crate::approvals::verify_card_content_hash(&snap, card, content_hash)?;
             if card
                 .sealed_receipt
                 .as_ref()
@@ -2356,7 +2370,7 @@ fn compute_recheck_digest(
                     .iter()
                     .find(|c| c.source_id == *source_id && c.id == *card_id)
                     .ok_or("approval card not found")?;
-                crate::approvals::verify_card_content_hash(card, expected_hash)?;
+                crate::approvals::verify_card_content_hash(&snap, card, expected_hash)?;
                 if card
                     .sealed_receipt
                     .as_ref()

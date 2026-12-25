@@ -358,7 +358,7 @@ impl SessionHost for TaskHost {
             .iter()
             .find(|c| c.source_id == source_id && c.id == card_id)
             .ok_or_else(|| "approval card not found".to_owned())?;
-        crate::approvals::verify_card_content_hash(card, expected_content_hash)?;
+        crate::approvals::verify_card_content_hash(&snap, card, expected_content_hash)?;
         let input = crate::approvals::build_verified_input_from_snapshot(
             &snap, source_id, card_id, decision, note, None,
         )?;
@@ -402,7 +402,7 @@ impl SessionHost for TaskHost {
                 .iter()
                 .find(|c| c.source_id == source_id && c.id == *cid)
                 .ok_or_else(|| "approval card not found".to_owned())?;
-            crate::approvals::verify_card_content_hash(card, expected_hash)?;
+            crate::approvals::verify_card_content_hash(&snap, card, expected_hash)?;
             inputs.push(crate::approvals::build_verified_input_from_snapshot(
                 &snap,
                 source_id,

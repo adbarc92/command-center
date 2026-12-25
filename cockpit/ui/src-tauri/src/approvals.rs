@@ -216,6 +216,8 @@ pub struct SealedApprovalReceipt {
     pub prev_hash: String,
     pub payload_hash: String,
     pub mac: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_hash: String,
     pub external_send_performed: bool,
 }
 
@@ -360,6 +362,7 @@ fn compute_payload_hash(receipt: &SealedApprovalReceipt) -> String {
         "decidedAtMs": receipt.decided_at_ms,
         "nonce": receipt.nonce,
         "prevHash": receipt.prev_hash,
+        "contentHash": receipt.content_hash,
         "externalSendPerformed": receipt.external_send_performed,
     });
     hex_encode(&Sha256::digest(canonical.to_string().as_bytes()))
@@ -755,18 +758,30 @@ impl ApprovalSealEngine {
             .map_err(|e| format!("approval ledger verification failed: {e}"))?;
 
         let mut used_nonces: HashSet<String> = receipts.iter().map(|r| r.nonce.clone()).collect();
-        let terminal_cards: HashSet<(String, String)> = receipts
+        let terminal_receipts: Vec<(&str, &str, &str)> = receipts
             .iter()
             .filter(|r| r.decision != ApprovalDecisionKind::Defer)
-            .map(|r| (r.source_id.clone(), r.card_id.clone()))
+            .map(|r| {
+                (
+                    r.source_id.as_str(),
+                    r.card_id.as_str(),
+                    r.content_hash.as_str(),
+                )
+            })
             .collect();
         let mut batch_cards: HashSet<(String, String)> = HashSet::with_capacity(inputs.len());
         let mut validated = Vec::with_capacity(inputs.len());
         for input in inputs {
-            let card_key = (input.source_id.clone(), input.card_id.clone());
-            if terminal_cards.contains(&card_key) {
+            let input_hash = input.expected_content_hash.as_deref().unwrap_or("");
+            let conflicts_terminal = terminal_receipts.iter().any(|&(s, c, h)| {
+                s == input.source_id
+                    && c == input.card_id
+                    && (h.is_empty() || input_hash.is_empty() || h == input_hash)
+            });
+            if conflicts_terminal {
                 return Err("approval refused: card already has a terminal sealed decision".into());
             }
+            let card_key = (input.source_id.clone(), input.card_id.clone());
             if !batch_cards.insert(card_key) {
                 return Err("approval refused: duplicate card in batch".into());
             }
@@ -799,6 +814,7 @@ impl ApprovalSealEngine {
                 prev_hash: head_hash.clone(),
                 payload_hash: String::new(),
                 mac: String::new(),
+                content_hash: input.expected_content_hash.unwrap_or_default(),
                 external_send_performed: false,
             };
             receipt.payload_hash = compute_payload_hash(&receipt);
@@ -1057,11 +1073,7 @@ pub fn project_external_approvals(
             };
             let flags = sanitize_flags(appr.get("promptInjectionFlags"));
             kill_switch_level = kill_switch_level.max(level);
-            let sealed_receipt = latest_by_key
-                .get(&(feed.source_id.as_str(), item.id.as_str()))
-                .copied()
-                .cloned();
-            let mut card = PendingApprovalCard {
+            cards.push(PendingApprovalCard {
                 id: item.id.clone(),
                 source_id: feed.source_id.clone(),
                 source_name: feed.source_name.clone(),
@@ -1076,20 +1088,70 @@ pub fn project_external_approvals(
                 prompt_injection_flags: flags,
                 kill_switch_level: level,
                 content_hash: String::new(),
-                sealed_receipt,
-            };
-            card.content_hash = card.content_hash();
-            cards.push(card);
+                sealed_receipt: None,
+            });
         }
     }
 
     cards.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
-    ExternalApprovalsSnapshot {
+    let mut snapshot = ExternalApprovalsSnapshot {
         cards,
         kill_switch_level,
         chain_valid,
         receipt_count: receipts.len(),
+    };
+    // Compute composite content hashes (including every referenced child's content hash) before
+    // matching receipts, so a modified card or modified child never inherits a prior receipt.
+    let hashes: Vec<String> = snapshot
+        .cards
+        .iter()
+        .map(|c| snapshot_card_content_hash(&snapshot, c))
+        .collect();
+    for (card, hash) in snapshot.cards.iter_mut().zip(hashes) {
+        card.content_hash = hash;
+        if let Some(&receipt) = latest_by_key.get(&(card.source_id.as_str(), card.id.as_str())) {
+            if receipt.content_hash.is_empty()
+                || ct_eq(
+                    receipt.content_hash.as_bytes(),
+                    card.content_hash.as_bytes(),
+                )
+            {
+                card.sealed_receipt = Some(receipt.clone());
+            }
+        }
     }
+    snapshot
+}
+
+/// Canonical SHA-256 fingerprint for `card` within `snapshot`, incorporating both the card's own
+/// contents and every referenced child card's content hash so mutating a child invalidates any
+/// pending parent batch review.
+pub fn snapshot_card_content_hash(
+    snapshot: &ExternalApprovalsSnapshot,
+    card: &PendingApprovalCard,
+) -> String {
+    let self_hash = card.content_hash();
+    if card.child_ids.is_empty() {
+        return self_hash;
+    }
+    let child_hashes: Vec<(&str, String)> = card
+        .child_ids
+        .iter()
+        .map(|cid| {
+            let h = snapshot
+                .cards
+                .iter()
+                .find(|c| c.source_id == card.source_id && c.id == *cid)
+                .map(PendingApprovalCard::content_hash)
+                .unwrap_or_else(|| "MISSING".to_owned());
+            (cid.as_str(), h)
+        })
+        .collect();
+    let canonical = json!({
+        "selfHash": self_hash,
+        "children": child_hashes,
+    });
+    hex_encode(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 /// Build an [`ApprovalDecisionInput`] strictly from the verified server-side snapshot (used by
@@ -1132,7 +1194,7 @@ pub fn build_verified_input_from_snapshot(
         child_prompt_injection_flags: child_flags,
         kill_switch_level: snapshot.kill_switch_level.max(card.kill_switch_level),
         nonce,
-        expected_content_hash: Some(card.content_hash()),
+        expected_content_hash: Some(snapshot_card_content_hash(snapshot, card)),
         reviewed_title: None,
         reviewed_summary: None,
         reviewed_estimated_spend_usd: None,
@@ -1141,13 +1203,14 @@ pub fn build_verified_input_from_snapshot(
 }
 
 pub fn verify_card_content_hash(
+    snapshot: &ExternalApprovalsSnapshot,
     card: &PendingApprovalCard,
     expected_content_hash: &str,
 ) -> Result<(), String> {
     if expected_content_hash.trim().is_empty() {
         return Err("approval refused: missing reviewed contentHash".into());
     }
-    let live_hash = card.content_hash();
+    let live_hash = snapshot_card_content_hash(snapshot, card);
     if !ct_eq(expected_content_hash.as_bytes(), live_hash.as_bytes()) {
         return Err(
             "approval refused: card contents changed since review; refresh and review again".into(),
@@ -1157,6 +1220,7 @@ pub fn verify_card_content_hash(
 }
 
 fn verify_reviewed_card_unchanged(
+    snapshot: &ExternalApprovalsSnapshot,
     card: &PendingApprovalCard,
     submitted: &ApprovalDecisionInput,
 ) -> Result<(), String> {
@@ -1173,7 +1237,7 @@ fn verify_reviewed_card_unchanged(
         );
     }
     if let Some(ref expected_hash) = submitted.expected_content_hash {
-        verify_card_content_hash(card, expected_hash)?;
+        verify_card_content_hash(snapshot, card, expected_hash)?;
     }
     if let Some(ref title) = submitted.reviewed_title {
         if title != &card.title {
@@ -1259,7 +1323,7 @@ pub fn decide_against_snapshot(
         .iter()
         .find(|c| c.source_id == input.source_id && c.id == input.card_id)
         .ok_or_else(|| "approval card not found".to_owned())?;
-    verify_reviewed_card_unchanged(card, &input)?;
+    verify_reviewed_card_unchanged(snapshot, card, &input)?;
     let verified = build_verified_input_from_snapshot(
         snapshot,
         &input.source_id,
@@ -1288,7 +1352,7 @@ pub fn decide_batch_against_snapshot(
             .iter()
             .find(|c| c.source_id == input.source_id && c.id == input.card_id)
             .ok_or_else(|| "approval card not found".to_owned())?;
-        verify_reviewed_card_unchanged(card, &input)?;
+        verify_reviewed_card_unchanged(snapshot, card, &input)?;
         verified.push(build_verified_input_from_snapshot(
             snapshot,
             &input.source_id,
@@ -1932,6 +1996,126 @@ mod tests {
             &engine,
             &projected,
             parent_input,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
+
+        // 5. Mutating a child's spend invalidates the parent's composite snapshot contentHash,
+        // and mutating an approved card's spend prevents old receipts from matching the new revision.
+        let mut child_mut_feed = crate::external_sources::Feed {
+            source_id: "desk-queue".into(),
+            source_name: "Desk".into(),
+            updated_at: "2026-12-25T00:00:00Z".into(),
+            updated_ms: 2,
+            skipped: 0,
+            over_limit: 0,
+            items: vec![
+                crate::external_sources::FeedItem {
+                    id: "p-batch".into(),
+                    kind: "work",
+                    title: "Parent batch".into(),
+                    status: "waiting".into(),
+                    detail: Some("Two children".into()),
+                    approval: Some(json!({
+                        "kind": "desk_batch_bundle",
+                        "priority": "P1",
+                        "estimatedSpendUsd": 0.0,
+                        "childIds": ["c-clean"],
+                        "promptInjectionFlags": [],
+                        "killSwitchLevel": 0
+                    })),
+                    updated_at: "2026-12-25T00:00:00Z".into(),
+                    updated_ms: 2,
+                    project: None,
+                    session: None,
+                    graph: None,
+                    link: None,
+                },
+                crate::external_sources::FeedItem {
+                    id: "c-clean".into(),
+                    kind: "work",
+                    title: "Clean child".into(),
+                    status: "waiting".into(),
+                    detail: Some("Child cost".into()),
+                    approval: Some(json!({
+                        "kind": "desk_batch_bundle",
+                        "priority": "P1",
+                        "estimatedSpendUsd": 0.0,
+                        "childIds": [],
+                        "promptInjectionFlags": [],
+                        "killSwitchLevel": 0
+                    })),
+                    updated_at: "2026-12-25T00:00:00Z".into(),
+                    updated_ms: 2,
+                    project: None,
+                    session: None,
+                    graph: None,
+                    link: None,
+                },
+            ],
+        };
+        let make_read = |f: crate::external_sources::Feed| FeedRead {
+            key: "k1".into(),
+            label: "Desk".into(),
+            path: "feed.json".into(),
+            attention: true,
+            problem: None,
+            feed: Some(f),
+        };
+        let snap_v1 =
+            project_external_approvals(&[make_read(child_mut_feed.clone())], &[], true, false);
+        let parent_v1_hash = snap_v1
+            .cards
+            .iter()
+            .find(|c| c.id == "p-batch")
+            .unwrap()
+            .content_hash
+            .clone();
+        let mut clean_approve = sample_input("c-clean", ApprovalDecisionKind::Approve);
+        clean_approve.child_ids = vec![];
+        clean_approve.expected_content_hash = Some(
+            snap_v1
+                .cards
+                .iter()
+                .find(|c| c.id == "c-clean")
+                .unwrap()
+                .content_hash
+                .clone(),
+        );
+        let c_receipt = decide_against_snapshot(
+            &engine,
+            &snap_v1,
+            clean_approve,
+            ApprovalActor::DesktopOwner,
+        )
+        .unwrap();
+        assert!(!c_receipt.content_hash.is_empty());
+
+        child_mut_feed.items[1].approval = Some(json!({
+            "kind": "desk_batch_bundle",
+            "priority": "P1",
+            "estimatedSpendUsd": 250.0,
+            "childIds": [],
+            "promptInjectionFlags": [],
+            "killSwitchLevel": 0
+        }));
+        let all_receipts = engine.list_receipts().unwrap();
+        let snap_v2 =
+            project_external_approvals(&[make_read(child_mut_feed)], &all_receipts, true, false);
+        assert!(snap_v2
+            .cards
+            .iter()
+            .find(|c| c.id == "c-clean")
+            .unwrap()
+            .sealed_receipt
+            .is_none());
+        let mut stale_parent = sample_input("p-batch", ApprovalDecisionKind::Approve);
+        stale_parent.child_ids = vec!["c-clean".into()];
+        stale_parent.expected_content_hash = Some(parent_v1_hash);
+        assert!(decide_against_snapshot(
+            &engine,
+            &snap_v2,
+            stale_parent,
             ApprovalActor::DesktopOwner,
         )
         .is_err());

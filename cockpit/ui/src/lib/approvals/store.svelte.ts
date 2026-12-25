@@ -11,6 +11,7 @@ export interface ExternalApprovalCard {
   screenshotPath: string | null;
   childIds: string[];
   promptInjectionFlags: string[];
+  contentHash?: string;
 }
 
 export type ApprovalAction = 'approve' | 'reject' | 'defer';
@@ -31,6 +32,7 @@ export interface SealedApprovalReceipt {
   prevHash: string;
   payloadHash: string;
   mac: string;
+  contentHash?: string;
   externalSendPerformed: boolean;
 }
 
@@ -43,6 +45,7 @@ export interface ApprovalDecisionInput {
   promptInjectionFlags: string[];
   childPromptInjectionFlags: string[];
   killSwitchLevel: number;
+  expectedContentHash?: string;
   reviewedTitle?: string;
   reviewedSummary?: string;
   reviewedEstimatedSpendUsd?: number;
@@ -78,7 +81,45 @@ export function createApprovalQueueStore(
   let staged = $state.raw<Decision[]>([]);
   // Prototype-safe Map so card IDs like "constructor" or "toString" never collide with Object.prototype.
   let sealed = $state.raw<Map<string, SealedApprovalReceipt>>(new Map());
+  let contentHashes = $state.raw<Map<string, string>>(
+    new Map(cards.filter(c => c.contentHash).map(c => [c.id, c.contentHash!])),
+  );
   let preview = $state.raw<{ src: string; title: string } | null>(null);
+
+  function hydrateCardMeta(
+    entries: Array<{ id: string; sourceId: string; contentHash?: string; sealedReceipt?: SealedApprovalReceipt | null }>,
+  ) {
+    if (!entries.length) return;
+    const nextHashes = new Map(contentHashes);
+    const nextSealed = new Map(sealed);
+    let hashChanged = false;
+    let sealedChanged = false;
+    for (const entry of entries) {
+      const card = byId.get(entry.id);
+      if (!card) continue;
+      const expectedSource = card.sourceId ?? defaultSourceId;
+      if (entry.sourceId !== expectedSource) continue;
+      if (entry.contentHash && nextHashes.get(card.id) !== entry.contentHash) {
+        nextHashes.set(card.id, entry.contentHash);
+        hashChanged = true;
+      }
+      const r = entry.sealedReceipt;
+      if (r && r.decision !== 'defer') {
+        if (nextSealed.get(card.id)?.receiptId !== r.receiptId) {
+          nextSealed.set(card.id, r);
+          sealedChanged = true;
+        }
+      } else if (entry.contentHash) {
+        const cur = nextSealed.get(card.id);
+        if (cur?.contentHash && cur.contentHash !== entry.contentHash) {
+          nextSealed.delete(card.id);
+          sealedChanged = true;
+        }
+      }
+    }
+    if (hashChanged) contentHashes = nextHashes;
+    if (sealedChanged) sealed = nextSealed;
+  }
 
   function hydrateReceipts(receipts: SealedApprovalReceipt[]) {
     if (!receipts.length) return;
@@ -90,6 +131,8 @@ export function createApprovalQueueStore(
       if (!card) continue;
       const expectedSource = card.sourceId ?? defaultSourceId;
       if (r.sourceId !== expectedSource) continue;
+      const knownHash = contentHashes.get(card.id) ?? card.contentHash;
+      if (r.contentHash && knownHash && r.contentHash !== knownHash) continue;
       if (next.get(card.id)?.receiptId !== r.receiptId) {
         next.set(card.id, r);
         changed = true;
@@ -144,6 +187,7 @@ export function createApprovalQueueStore(
       promptInjectionFlags: [...card.promptInjectionFlags],
       childPromptInjectionFlags: childInjectionFlags(card),
       killSwitchLevel: options.killSwitchLevel,
+      expectedContentHash: contentHashes.get(card.id) ?? card.contentHash,
       reviewedTitle: card.title,
       reviewedSummary: card.summary,
       reviewedEstimatedSpendUsd: card.estimatedSpendUsd,
@@ -217,6 +261,7 @@ export function createApprovalQueueStore(
     commitDecision,
     commitBatch,
     hydrateReceipts,
+    hydrateCardMeta,
     hasSealBridge: () => Boolean(options.transport),
     sealedReceipt: (id: string) => sealed.get(id) ?? null,
     pendingCount: () =>

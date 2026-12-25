@@ -12,7 +12,8 @@
   import type { SealedApprovalReceipt } from '../approvals/store.svelte';
   import {
     createTauriApprovalSealTransport,
-    listSealedApprovalReceipts,
+    listPendingApprovals,
+    type PendingApprovalSnapshotCard,
   } from '../approvals/transport';
   import ExternalDetails from '../external/ExternalDetails.svelte';
   import ExternalItemRow from '../external/ExternalItemRow.svelte';
@@ -134,6 +135,7 @@
   let extQueues = $state.raw(new Map<string, ReturnType<typeof approvalQueue>>());
   const baseApprovalTransport = createTauriApprovalSealTransport();
   let sealedReceipts = $state.raw<SealedApprovalReceipt[]>([]);
+  let pendingCardMeta = $state.raw<PendingApprovalSnapshotCard[]>([]);
   function mergeReceipts(incoming: SealedApprovalReceipt[]) {
     if (!incoming.length) return;
     const byId = new Map(sealedReceipts.map((r) => [r.receiptId, r]));
@@ -155,16 +157,23 @@
   };
   $effect(() => {
     if (!extOn) return;
-    // Re-sync authoritative persisted receipts on every feed poll so phone decisions and
-    // prior desktop decisions survive queue reconstruction.
-    const _pollKey = extFeeds.map((f) => `${f.key}:${f.feed?.updatedMs ?? 0}:${f.feed?.items.length ?? 0}`).join('|');
+    // Re-sync authoritative content hashes (including child hashes) and content-matched sealed
+    // receipts on every feed poll so modified cards never reuse prior receipts and parent
+    // decisions bind to reviewed child contents.
+    const _pollKey = extFeeds.map((f) => `${f.key}:${f.feed?.sourceId ?? ''}:${f.feed?.updatedMs ?? 0}:${f.feed?.items.length ?? 0}`).join('|');
     void _pollKey;
     let cancelled = false;
-    void listSealedApprovalReceipts()
-      .then((receipts) => {
+    void listPendingApprovals()
+      .then((snap) => {
         if (cancelled) return;
-        sealedReceipts = receipts;
-        for (const entry of queues.values()) entry.queue.hydrateReceipts(receipts);
+        pendingCardMeta = snap.cards;
+        const matched = snap.cards
+          .map((c) => c.sealedReceipt)
+          .filter((r): r is SealedApprovalReceipt => Boolean(r));
+        sealedReceipts = matched;
+        for (const entry of queues.values()) {
+          entry.queue.hydrateCardMeta(snap.cards);
+        }
       })
       .catch(() => {
         // Non-Tauri test environments or unavailable keystore fall back cleanly.
@@ -190,7 +199,7 @@
               transport: approvalTransport,
               initialReceipts: sealedReceipts,
             });
-      queue.hydrateReceipts(sealedReceipts);
+      queue.hydrateCardMeta(pendingCardMeta);
       queues.set(source.key, { snapshot, queue });
       current.set(source.key, queue);
     }
