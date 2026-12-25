@@ -10,12 +10,23 @@
   const blocked = $derived(queue.blockReason(card));
   const batch = $derived(card.childIds.length > 0);
   const src = $derived(card.screenshotPath);
+  let submitError = $state<string | null>(null);
+  let submitting = $state(false);
 
   async function submit(action: 'approve' | 'reject') {
-    if (queue.hasSealBridge()) {
-      await queue.commitDecision(card.id, action);
-    } else {
-      queue.stageDecision(card.id, action);
+    if (submitting) return;
+    submitError = null;
+    submitting = true;
+    try {
+      if (queue.hasSealBridge()) {
+        await queue.commitDecision(card.id, action);
+      } else {
+        queue.stageDecision(card.id, action);
+      }
+    } catch (e) {
+      submitError = e instanceof Error ? e.message : String(e);
+    } finally {
+      submitting = false;
     }
   }
 </script>
@@ -45,16 +56,21 @@
     <p>Screenshot unavailable. The source must embed a PNG, JPEG or WebP preview.</p>
   {/if}
   {#if blocked}<p class="warning">{blocked} {displayText(card.promptInjectionFlags.join(', '))}</p>{/if}
+  {#if submitError}<p class="warning" role="alert">{submitError}</p>{/if}
   <div class="row">
-    {#if decision}
+    {#if sealed}
       <span role="status">
-        {decision.status === 'staged_approved' ? 'Approval' : 'Rejection'}
-        {#if sealed}sealed locally ({sealed.receiptId}){:else}staged locally{/if}
+        {sealed.decision === 'approve' ? 'Approval' : sealed.decision === 'reject' ? 'Rejection' : 'Deferral'}
+        sealed locally ({sealed.receiptId} · nothing sent externally)
+      </span>
+    {:else if decision}
+      <span role="status">
+        {decision.status === 'staged_approved' ? 'Approval' : 'Rejection'} staged locally
       </span>
       <Button onclick={() => queue.undo(card.id)}>Undo</Button>
     {:else}
-      <Button onclick={() => void submit('reject')}>Reject{batch ? ' batch' : ''}</Button>
-      <Button variant="primary" disabled={!!blocked} onclick={() => void submit('approve')}>Approve{batch ? ' batch' : ''}</Button>
+      <Button disabled={submitting} onclick={() => void submit('reject')}>Reject{batch ? ' batch' : ''}</Button>
+      <Button variant="primary" disabled={submitting || !!blocked} onclick={() => void submit('approve')}>Approve{batch ? ' batch' : ''}</Button>
     {/if}
   </div>
 </Card>

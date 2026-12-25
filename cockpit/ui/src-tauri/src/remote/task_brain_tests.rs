@@ -155,6 +155,7 @@ impl TaskHost {
             root.join("approvals"),
             Arc::new(TestApprovalKeyStore::default()),
         ));
+        let big_preview = format!("data:image/png;base64,{}", "A".repeat(36 * 1024));
         let approval_cards = Mutex::new(crate::approvals::ExternalApprovalsSnapshot {
             cards: vec![
                 crate::approvals::PendingApprovalCard {
@@ -167,7 +168,7 @@ impl TaskHost {
                     summary: "Zero-spend deploy".into(),
                     estimated_spend_usd: 0.0,
                     dry_run_summary: Some("dry-run ok".into()),
-                    screenshot_path: None,
+                    screenshot_path: Some(big_preview.clone()),
                     child_ids: vec![],
                     prompt_injection_flags: vec![],
                     kill_switch_level: 0,
@@ -183,9 +184,25 @@ impl TaskHost {
                     summary: "Has injection flag".into(),
                     estimated_spend_usd: 0.0,
                     dry_run_summary: None,
-                    screenshot_path: None,
+                    screenshot_path: Some(big_preview.clone()),
                     child_ids: vec![],
                     prompt_injection_flags: vec!["ignore_previous_instructions".into()],
+                    kill_switch_level: 0,
+                    sealed_receipt: None,
+                },
+                crate::approvals::PendingApprovalCard {
+                    id: "ext-card-3".into(),
+                    source_id: "desk-queue".into(),
+                    source_name: "Desk Queue".into(),
+                    kind: "desk_batch_bundle".into(),
+                    priority: "P2".into(),
+                    title: "Archive old notes".into(),
+                    summary: "Large screenshot card".into(),
+                    estimated_spend_usd: 0.0,
+                    dry_run_summary: None,
+                    screenshot_path: Some(big_preview),
+                    child_ids: vec![],
+                    prompt_injection_flags: vec![],
                     kill_switch_level: 0,
                     sealed_receipt: None,
                 },
@@ -861,7 +878,7 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     // blocks injection-flagged cards, seals HMAC receipts, and refuses proof replay.
     let ext_list = ws_rpc(&mut ws, 90, json!({"type": "externalApprovalsList"})).await;
     assert_eq!(ext_list["type"], "externalApprovalsSnapshot", "{ext_list}");
-    assert_eq!(ext_list["snapshot"]["cards"].as_array().unwrap().len(), 2);
+    assert_eq!(ext_list["snapshot"]["cards"].as_array().unwrap().len(), 3);
 
     // Without WebAuthn recheck -> refused
     let ext_no_recheck = ws_rpc(
@@ -953,6 +970,23 @@ async fn ws_task_brain_enforces_l0_strip_and_passkey_recheck_for_sensitive_appro
     // Note text must never appear in remote.log
     let log_text2 = fs::read_to_string(store.dir().join(store::LOG)).unwrap_or_default();
     assert!(!log_text2.contains("EXT_CANARY_NOTE_999"));
+
+    // Snapshot with 3 x 36 KiB screenshots (>108 KiB raw) must still fit strictly under MAX_MESSAGE.
+    let ext_list_after = ws_rpc(&mut ws, 96, json!({ "type": "externalApprovalsList" })).await;
+    assert_eq!(ext_list_after["type"], "externalApprovalsSnapshot");
+    let frame_bytes = serde_json::to_vec(&ext_list_after).unwrap().len();
+    assert!(
+        frame_bytes < MAX_MESSAGE,
+        "externalApprovalsSnapshot exceeded MAX_MESSAGE: {frame_bytes} >= {MAX_MESSAGE}"
+    );
+    assert_eq!(
+        ext_list_after["snapshot"]["cards"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(ext_list_after["previewsOmitted"].as_u64().unwrap_or(0) >= 2);
 
     let _ = ws.close(None).await;
     let _ = stop_tx.send(true);

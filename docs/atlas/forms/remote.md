@@ -26,7 +26,9 @@ I2: Phone PWA holds sign-in tokens only in JS memory, imports zero `@tauri-apps/
 ## Gates
 | ID | Guards | Mode |
 |----|--------|------|
-| remote.G1 | I1, I2 | shadow |
+| remote.G1 | I1 | shadow |
+| remote.G2 | I1, I2 | shadow |
+| remote.G3 | I2 | shadow |
 
 ## Unenforced
 None.

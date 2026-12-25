@@ -1,7 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { invoke } from '@tauri-apps/api/core';
+import ApprovalBatchCard from './ApprovalBatchCard.svelte';
+import { approvalQueue } from './feed';
 import { createApprovalQueueStore, type ExternalApprovalCard } from './store.svelte';
+import { createTauriApprovalSealTransport } from './transport';
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(),
+}));
 
 describe('V1-V2 design tokens and offline typography', () => {
   it('loads zero external Google Fonts CDN URLs in index.html, remote.html, and app.css', () => {
@@ -130,5 +139,66 @@ describe('A1 desktop external approval queue', () => {
 
     const batch = await store.commitBatch(['desk-batch-p1-cash-20261223', 'desk-p0-urgent-bounce'], 'reject');
     expect(batch).toHaveLength(2);
+  });
+
+  it('wires approvalQueue + ApprovalBatchCard to Tauri approvals_decide and omits Undo once sealed', async () => {
+    const invokeMock = vi.mocked(invoke);
+    invokeMock.mockResolvedValueOnce({
+      schemaVersion: 1,
+      receiptId: 'appr_desktop_1',
+      sourceId: 'desk-queue',
+      cardId: 'card-tauri-1',
+      decision: 'approve',
+      note: '',
+      childIds: [],
+      actor: { kind: 'desktopOwner' },
+      decidedAtMs: Date.now(),
+      nonce: 'n-desktop-1',
+      prevHash: '0'.repeat(64),
+      payloadHash: 'c'.repeat(64),
+      mac: 'd'.repeat(64),
+      externalSendPerformed: false,
+    });
+
+    const queue = approvalQueue(
+      [
+        {
+          id: 'card-tauri-1',
+          kind: 'work',
+          status: 'waiting',
+          title: 'Ship desktop receipt',
+          updatedAt: '2026-12-25T00:00:00Z',
+          updatedMs: Date.now(),
+          approval: {
+            kind: 'desk_batch_bundle',
+            priority: 'P1',
+            estimatedSpendUsd: 0,
+            childIds: [],
+            promptInjectionFlags: [],
+            killSwitchLevel: 0,
+            dryRunSummary: null,
+            screenshotPath: null,
+          },
+        },
+      ],
+      { sourceId: 'desk-queue', transport: createTauriApprovalSealTransport() },
+    );
+
+    render(ApprovalBatchCard, { props: { card: queue.cards[0], queue } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'approvals_decide',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          sourceId: 'desk-queue',
+          cardId: 'card-tauri-1',
+          decision: 'approve',
+        }),
+      }),
+    );
+    expect(await screen.findByText(/sealed locally \(appr_desktop_1/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    cleanup();
   });
 });

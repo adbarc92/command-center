@@ -1,5 +1,9 @@
 import type { FeedItem } from '../external/types';
-import { createApprovalQueueStore, type ExternalApprovalCard } from './store.svelte';
+import {
+  createApprovalQueueStore,
+  type ApprovalSealTransport,
+  type ExternalApprovalCard,
+} from './store.svelte';
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string' && x.length > 0);
 const optionalText = (v: unknown): v is string | undefined | null => v == null || typeof v === 'string';
@@ -11,7 +15,10 @@ function sanitizeFlags(v: unknown): string[] {
   return valid.length ? valid : ['malformed_prompt_injection_flags'];
 }
 
-export function approvalQueue(items: FeedItem[]) {
+export function approvalQueue(
+  items: FeedItem[],
+  options?: { sourceId?: string; transport?: ApprovalSealTransport },
+) {
   const cards: ExternalApprovalCard[] = [];
   let level = 0;
   for (const item of items) {
@@ -24,9 +31,13 @@ export function approvalQueue(items: FeedItem[]) {
       || typeof killSwitchLevel !== 'number' || !Number.isSafeInteger(killSwitchLevel) || killSwitchLevel < 0) continue;
     level = Math.max(level, killSwitchLevel);
     cards.push({
-      id: item.id, title: item.title, status: 'pending', summary: item.detail ?? '', kind, priority, estimatedSpendUsd,
+      id: item.id, sourceId: options?.sourceId, title: item.title, status: 'pending', summary: item.detail ?? '', kind, priority, estimatedSpendUsd,
       childIds, promptInjectionFlags: flags, dryRunSummary: dryRunSummary ?? null, screenshotPath: screenshotPath ?? null,
     });
   }
-  return createApprovalQueueStore(cards.sort((a, b) => a.priority.localeCompare(b.priority)), { killSwitchLevel: level });
+  return createApprovalQueueStore(cards.sort((a, b) => a.priority.localeCompare(b.priority)), {
+    killSwitchLevel: level,
+    sourceId: options?.sourceId,
+    transport: options?.transport,
+  });
 }

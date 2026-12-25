@@ -115,4 +115,67 @@ describe('A3 Remote Control PWA external approval triage', () => {
       expect(approveBtn.disabled).toBe(true);
     }
   });
+
+  it('keys selections by (sourceId, cardId) and disables both batch approve and reject across mixed sources', async () => {
+    const onBatchDecide = vi.fn();
+    const snapshot: ExternalApprovalsSnapshot = {
+      cards: [
+        makeCard({ id: 'card-1', sourceId: 'source-a', sourceName: 'Source A', title: 'Card 1 from A' }),
+        makeCard({ id: 'card-1', sourceId: 'source-b', sourceName: 'Source B', title: 'Card 1 from B' }),
+      ],
+      killSwitchLevel: 0,
+      chainValid: true,
+      receiptCount: 0,
+    };
+
+    const { getAllByTestId, getByTestId, getByText } = render(RemoteApprovalTriage, {
+      props: { snapshot, onDecide: vi.fn(), onBatchDecide },
+    });
+
+    const checkboxes = getAllByTestId('ext-triage-card').map(
+      el => el.querySelector('input[type="checkbox"]') as HTMLInputElement,
+    );
+    // Checking source-a's card-1 must NOT check source-b's card-1.
+    await fireEvent.click(checkboxes[0]);
+    expect(checkboxes[0].checked).toBe(true);
+    expect(checkboxes[1].checked).toBe(false);
+
+    // Selecting both sources reveals the batch bar with BOTH batch approve and batch reject disabled.
+    await fireEvent.click(checkboxes[1]);
+    expect(getByTestId('ext-batch-bar')).toBeTruthy();
+    const batchApprove = getByText('Batch approve (2)') as HTMLButtonElement;
+    const batchReject = getByText('Batch reject') as HTMLButtonElement;
+    expect(batchApprove.disabled).toBe(true);
+    expect(batchReject.disabled).toBe(true);
+    expect(onBatchDecide).not.toHaveBeenCalled();
+  });
+
+  it('keeps deferred cards visible after refresh with a Deferred badge so they can still be approved', async () => {
+    const onDecide = vi.fn(async (card: PendingExternalApprovalCard, decision: 'approve' | 'reject' | 'defer') =>
+      makeReceipt(card.id, decision),
+    );
+    const snapshot: ExternalApprovalsSnapshot = {
+      cards: [
+        makeCard({ id: 'card-deferred', sealedReceipt: makeReceipt('card-deferred', 'defer') }),
+        makeCard({ id: 'card-approved', sealedReceipt: makeReceipt('card-approved', 'approve') }),
+      ],
+      killSwitchLevel: 0,
+      chainValid: true,
+      receiptCount: 2,
+    };
+
+    const { getAllByTestId, getByTestId } = render(RemoteApprovalTriage, {
+      props: { snapshot, onDecide, onBatchDecide: vi.fn() },
+    });
+
+    // Terminal approved card is hidden; deferred card stays visible with Deferred badge.
+    const visible = getAllByTestId('ext-triage-card');
+    expect(visible).toHaveLength(1);
+    expect(visible[0].getAttribute('data-card-id')).toBe('card-deferred');
+    expect(getByTestId('ext-deferred-badge')).toBeTruthy();
+
+    const approveBtn = visible[0].querySelector('button.primary') as HTMLButtonElement;
+    await fireEvent.click(approveBtn);
+    expect(onDecide).toHaveBeenCalledWith(expect.objectContaining({ id: 'card-deferred' }), 'approve', undefined);
+  });
 });

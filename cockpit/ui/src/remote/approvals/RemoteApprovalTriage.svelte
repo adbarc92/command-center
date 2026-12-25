@@ -40,8 +40,15 @@
   let zoomPreview = $state<{ src: string; title: string } | null>(null);
 
   const cards = $derived(snapshot?.cards ?? []);
-  const pendingCards = $derived(cards.filter(c => !c.sealedReceipt));
+  // Keep deferred cards visible for revisit; only terminal approve/reject receipts leave the queue.
+  const pendingCards = $derived(
+    cards.filter(c => !c.sealedReceipt || c.sealedReceipt.decision === 'defer'),
+  );
   const killSwitchLevel = $derived(snapshot?.killSwitchLevel ?? 0);
+
+  function cardKey(card: { sourceId: string; id: string }): string {
+    return `${card.sourceId}\0${card.id}`;
+  }
 
   function safeInlineDataUri(src: string | null | undefined): string | null {
     if (!src) return null;
@@ -68,16 +75,21 @@
     return null;
   }
 
-  function toggleSelect(id: string) {
-    selectedIds = { ...selectedIds, [id]: !selectedIds[id] };
+  function toggleSelect(card: PendingExternalApprovalCard) {
+    const key = cardKey(card);
+    selectedIds = { ...selectedIds, [key]: !selectedIds[key] };
   }
 
-  const selectedPending = $derived(pendingCards.filter(c => selectedIds[c.id]));
+  const selectedPending = $derived(pendingCards.filter(c => selectedIds[cardKey(c)]));
   const selectedSourceId = $derived(selectedPending[0]?.sourceId ?? null);
-  const canBatchApprove = $derived(
+  const singleSourceSelected = $derived(
     selectedPending.length >= 2 &&
-      selectedPending.every(c => c.sourceId === selectedSourceId && !isBlockedForApprove(c)),
+      selectedPending.every(c => c.sourceId === selectedSourceId),
   );
+  const canBatchApprove = $derived(
+    singleSourceSelected && selectedPending.every(c => !isBlockedForApprove(c)),
+  );
+  const canBatchReject = $derived(singleSourceSelected);
 
   async function decideOne(card: PendingExternalApprovalCard, decision: ExternalApprovalDecisionKind) {
     if (busy || acting) return;
@@ -87,9 +99,10 @@
       const receipt = await onDecide(card, decision, note.trim() || undefined);
       lastReceipt = receipt;
       note = '';
-      if (selectedIds[card.id]) {
+      const key = cardKey(card);
+      if (selectedIds[key]) {
         const next = { ...selectedIds };
-        delete next[card.id];
+        delete next[key];
         selectedIds = next;
       }
     } catch (e) {
@@ -100,16 +113,17 @@
   }
 
   async function decideBatch(decision: ExternalApprovalDecisionKind) {
-    if (busy || acting || !selectedSourceId || selectedPending.length === 0) return;
+    if (busy || acting || !singleSourceSelected || !selectedSourceId) return;
     error = null;
     acting = true;
     try {
-      const ids = selectedPending
-        .filter(c => c.sourceId === selectedSourceId)
-        .map(c => c.id);
+      const submitted = selectedPending.slice();
+      const ids = submitted.map(c => c.id);
       const receipts = await onBatchDecide(selectedSourceId, ids, decision, note.trim() || undefined);
       lastReceipt = receipts[receipts.length - 1] ?? null;
-      selectedIds = {};
+      const next = { ...selectedIds };
+      for (const c of submitted) delete next[cardKey(c)];
+      selectedIds = next;
       note = '';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -158,6 +172,9 @@
   {#if selectedPending.length >= 2}
     <div class="ext-batch-bar" data-testid="ext-batch-bar">
       <span>{selectedPending.length} selected</span>
+      {#if !singleSourceSelected}
+        <span class="ext-meta" role="note">Select cards from one source for batch actions</span>
+      {/if}
       <button
         type="button"
         class="ext-btn primary"
@@ -169,7 +186,7 @@
       <button
         type="button"
         class="ext-btn"
-        disabled={busy || acting}
+        disabled={busy || acting || !canBatchReject}
         onclick={() => decideBatch('reject')}
       >
         Batch reject
@@ -195,17 +212,22 @@
       {#each pendingCards as card (card.sourceId + ':' + card.id)}
         {@const blocked = isBlockedForApprove(card)}
         {@const previewSrc = safeInlineDataUri(card.screenshotPath)}
-        <article class="ext-card" data-testid="ext-triage-card" data-card-id={card.id}>
+        {@const key = cardKey(card)}
+        {@const deferred = card.sealedReceipt?.decision === 'defer'}
+        <article class="ext-card" data-testid="ext-triage-card" data-source-id={card.sourceId} data-card-id={card.id}>
           <div class="ext-card-top">
             <label class="ext-check">
               <input
                 type="checkbox"
-                checked={Boolean(selectedIds[card.id])}
-                onchange={() => toggleSelect(card.id)}
+                checked={Boolean(selectedIds[key])}
+                onchange={() => toggleSelect(card)}
                 disabled={busy || acting}
               />
               <span class="ext-pill">{card.priority}</span>
             </label>
+            {#if deferred}
+              <span class="ext-pill" data-testid="ext-deferred-badge">Deferred</span>
+            {/if}
             <span class="ext-kind"><PlainText text={card.kind.replaceAll('_', ' ')} /></span>
             <span class="ext-spend">Est. ${card.estimatedSpendUsd.toFixed(2)}</span>
           </div>

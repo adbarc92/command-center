@@ -9,6 +9,7 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
   import { approvalQueue } from '../approvals/feed';
+  import { createTauriApprovalSealTransport } from '../approvals/transport';
   import ExternalDetails from '../external/ExternalDetails.svelte';
   import ExternalItemRow from '../external/ExternalItemRow.svelte';
   import ExternalSections from '../external/ExternalSections.svelte';
@@ -127,6 +128,7 @@
   // invalidates the snapshot, including any batch that references a changed child.
   const queues = new Map<string, { snapshot: string; queue: ReturnType<typeof approvalQueue> }>();
   let extQueues = $state.raw(new Map<string, ReturnType<typeof approvalQueue>>());
+  const approvalTransport = createTauriApprovalSealTransport();
   $effect(() => {
     const current = new Map<string, ReturnType<typeof approvalQueue>>();
     for (const source of extFeeds) {
@@ -135,7 +137,11 @@
       if (!items.length) continue;
       const snapshot = JSON.stringify(items);
       const previous = queues.get(source.key);
-      const queue = previous?.snapshot === snapshot ? previous.queue : approvalQueue(items);
+      const sourceId = source.feed.sourceId || source.key;
+      const queue =
+        previous?.snapshot === snapshot
+          ? previous.queue
+          : approvalQueue(items, { sourceId, transport: approvalTransport });
       queues.set(source.key, { snapshot, queue });
       current.set(source.key, queue);
     }

@@ -26,7 +26,8 @@ I2: `external_sources::read_feed_bytes` refuses symlinks, network/UNC shares, an
 ## Gates
 | ID | Guards | Mode |
 |----|--------|------|
-| constellation.G1 | I1, I2 | shadow |
+| constellation.G1 | I1 | shadow |
+| constellation.G2 | I2 | shadow |
 
 ## Unenforced
 None.

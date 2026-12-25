@@ -1863,10 +1863,7 @@ fn handle_ws_message(
 
         // ── External approval queue triage (A3; provisional ADR 0017) ────────
         Some("externalApprovalsList") => match remote.host.external_approvals_snapshot() {
-            Ok(snapshot) => attach_id(
-                json!({ "type": "externalApprovalsSnapshot", "snapshot": snapshot }),
-                req_id,
-            ),
+            Ok(snapshot) => bound_external_approvals_reply(snapshot, req_id),
             Err(e) => err_reply(req_id, e),
         },
 
@@ -1959,16 +1956,138 @@ fn handle_ws_message(
                             decision.as_str()
                         ),
                     );
-                    attach_id(
-                        json!({ "type": "externalApprovalBatchReceipts", "receipts": receipts }),
-                        req_id,
-                    )
+                    bound_external_batch_receipts_reply(receipts, req_id)
                 }
                 Err(e) => err_reply(req_id, e),
             }
         }
 
         _ => err_reply(req_id, "not offered"),
+    }
+}
+
+/// Serialized JSON reply cap for `/api/ws` external approval frames (4 KiB headroom under
+/// `MAX_MESSAGE` = 64 KiB so framing and envelope overhead never trip the WebSocket limit).
+const MAX_EXTERNAL_APPROVALS_WS_BYTES: usize = MAX_MESSAGE - 4 * 1024;
+
+fn bound_external_approvals_reply(
+    mut snapshot: crate::approvals::ExternalApprovalsSnapshot,
+    req_id: Option<&Value>,
+) -> Value {
+    let total_cards = snapshot.cards.len();
+    let mut previews_omitted = 0usize;
+    let mut truncated = false;
+
+    let build =
+        |snap: &crate::approvals::ExternalApprovalsSnapshot, omitted: usize, trunc: bool| {
+            let mut msg = json!({
+                "type": "externalApprovalsSnapshot",
+                "snapshot": snap,
+                "totalCards": total_cards,
+            });
+            if omitted > 0 {
+                msg["previewsOmitted"] = json!(omitted);
+            }
+            if trunc {
+                msg["truncated"] = json!(true);
+            }
+            attach_id(msg, req_id)
+        };
+
+    let mut reply = build(&snapshot, previews_omitted, truncated);
+    if serde_json::to_vec(&reply)
+        .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
+        .unwrap_or(false)
+    {
+        return reply;
+    }
+
+    // Pass 1: drop inline screenshot previews from the tail until the reply fits under 64 KiB.
+    for idx in (0..snapshot.cards.len()).rev() {
+        if snapshot.cards[idx].screenshot_path.take().is_some() {
+            previews_omitted += 1;
+            reply = build(&snapshot, previews_omitted, truncated);
+            if serde_json::to_vec(&reply)
+                .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
+                .unwrap_or(false)
+            {
+                return reply;
+            }
+        }
+    }
+
+    // Pass 2: trim trailing cards until the reply fits strictly under MAX_MESSAGE.
+    while !snapshot.cards.is_empty() {
+        snapshot.cards.pop();
+        truncated = true;
+        reply = build(&snapshot, previews_omitted, truncated);
+        if serde_json::to_vec(&reply)
+            .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
+            .unwrap_or(false)
+        {
+            return reply;
+        }
+    }
+    reply
+}
+
+fn bound_external_batch_receipts_reply(
+    receipts: Vec<crate::approvals::SealedApprovalReceipt>,
+    req_id: Option<&Value>,
+) -> Value {
+    let total = receipts.len();
+    let full = attach_id(
+        json!({ "type": "externalApprovalBatchReceipts", "receipts": &receipts }),
+        req_id,
+    );
+    if serde_json::to_vec(&full)
+        .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
+        .unwrap_or(false)
+    {
+        return full;
+    }
+    // Compact receipts by omitting note/childIds when a large batch would exceed MAX_MESSAGE.
+    let mut compact: Vec<Value> = receipts
+        .iter()
+        .map(|r| {
+            json!({
+                "schemaVersion": r.schema_version,
+                "receiptId": r.receipt_id,
+                "sourceId": r.source_id,
+                "cardId": r.card_id,
+                "decision": r.decision,
+                "note": "",
+                "childIds": [],
+                "actor": r.actor,
+                "decidedAtMs": r.decided_at_ms,
+                "nonce": r.nonce,
+                "prevHash": r.prev_hash,
+                "payloadHash": r.payload_hash,
+                "mac": r.mac,
+                "externalSendPerformed": r.external_send_performed,
+            })
+        })
+        .collect();
+    let mut truncated = false;
+    loop {
+        let mut msg = json!({
+            "type": "externalApprovalBatchReceipts",
+            "receipts": compact,
+            "totalReceipts": total,
+        });
+        if truncated {
+            msg["truncated"] = json!(true);
+        }
+        let candidate = attach_id(msg, req_id);
+        if compact.is_empty()
+            || serde_json::to_vec(&candidate)
+                .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
+                .unwrap_or(false)
+        {
+            return candidate;
+        }
+        compact.pop();
+        truncated = true;
     }
 }
 

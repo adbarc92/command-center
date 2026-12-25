@@ -525,16 +525,32 @@ impl ApprovalSealEngine {
         perms::make_user_only_dir(&self.dir)?;
         perms::make_user_only_dir(&self.sealed_dir())?;
 
-        let mut buf = String::with_capacity(receipts.len() * 384);
+        // Serialize ledger and every touched bridge in memory first so no partial disk writes
+        // happen on serialization errors.
+        let mut ledger_buf = String::with_capacity(receipts.len() * 384);
         for r in receipts {
             let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
-            buf.push_str(&line);
-            buf.push('\n');
+            ledger_buf.push_str(&line);
+            ledger_buf.push('\n');
         }
-        perms::write_private(&self.ledger_path(), buf.as_bytes())?;
+
+        struct StagedBridgeWrite {
+            path: PathBuf,
+            previous: Option<Vec<u8>>,
+            next: Vec<u8>,
+        }
 
         let updated_at_ms = now_ms();
-        for source_id in touched_sources {
+        let mut sorted_sources: Vec<&String> = touched_sources.iter().collect();
+        sorted_sources.sort();
+        let mut bridge_writes: Vec<StagedBridgeWrite> = Vec::with_capacity(sorted_sources.len());
+        for source_id in sorted_sources {
+            let path = self.source_bridge_path(source_id)?;
+            let previous = match std::fs::read(&path) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("read prior source bridge {}: {e}", path.display())),
+            };
             let source_receipts: Vec<SealedApprovalReceipt> = receipts
                 .iter()
                 .filter(|r| &r.source_id == source_id)
@@ -556,7 +572,44 @@ impl ApprovalSealEngine {
             };
             let mut json = serde_json::to_vec_pretty(&bridge).map_err(|e| e.to_string())?;
             json.push(b'\n');
-            perms::write_private(&self.source_bridge_path(source_id)?, &json)?;
+            bridge_writes.push(StagedBridgeWrite {
+                path,
+                previous,
+                next: json,
+            });
+        }
+
+        // Write bridges first with rollback on any error, then commit the authoritative ledger
+        // last (rolling back all bridges if the ledger write fails).
+        let mut written_bridges: Vec<usize> = Vec::with_capacity(bridge_writes.len());
+        let rollback_bridges = |indices: &[usize], writes: &[StagedBridgeWrite]| {
+            for &idx in indices.iter().rev() {
+                let staged = &writes[idx];
+                match &staged.previous {
+                    Some(prev) => {
+                        let _ = perms::write_private(&staged.path, prev);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&staged.path);
+                    }
+                }
+            }
+        };
+
+        for (idx, staged) in bridge_writes.iter().enumerate() {
+            if let Err(e) = perms::write_private(&staged.path, &staged.next) {
+                rollback_bridges(&written_bridges, &bridge_writes);
+                return Err(format!(
+                    "write source bridge {}: {e}",
+                    staged.path.display()
+                ));
+            }
+            written_bridges.push(idx);
+        }
+
+        if let Err(e) = perms::write_private(&self.ledger_path(), ledger_buf.as_bytes()) {
+            rollback_bridges(&written_bridges, &bridge_writes);
+            return Err(format!("write approval ledger: {e}"));
         }
         Ok(())
     }
@@ -1239,6 +1292,53 @@ mod tests {
             .is_err());
         // Zero receipts written because validation failed atomically.
         assert_eq!(engine.list_receipts().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_decide_rolls_back_on_bridge_persistence_failure() {
+        let dir = temp_dir("persist_rollback");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), keys);
+
+        let mut seed = sample_input("card-seed", ApprovalDecisionKind::Approve);
+        seed.source_id = "source-a".into();
+        engine.decide(seed, ApprovalActor::DesktopOwner).unwrap();
+        assert_eq!(engine.list_receipts().unwrap().len(), 1);
+        assert_eq!(
+            engine
+                .verify_source_bridge("source-a")
+                .unwrap()
+                .receipts
+                .len(),
+            1
+        );
+
+        // Make source-b's bridge path an existing directory so persisting source-b fails.
+        let blocked_bridge = engine.source_bridge_path("source-b").unwrap();
+        std::fs::create_dir_all(&blocked_bridge).unwrap();
+
+        let mut a2 = sample_input("card-a2", ApprovalDecisionKind::Approve);
+        a2.source_id = "source-a".into();
+        let mut b1 = sample_input("card-b1", ApprovalDecisionKind::Approve);
+        b1.source_id = "source-b".into();
+
+        assert!(engine
+            .decide_batch(vec![a2, b1], ApprovalActor::DesktopOwner)
+            .is_err());
+
+        // Both the authoritative ledger AND source-a's bridge must remain at 1 receipt.
+        assert_eq!(engine.list_receipts().unwrap().len(), 1);
+        assert!(engine.verify_chain().valid);
+        assert_eq!(
+            engine
+                .verify_source_bridge("source-a")
+                .unwrap()
+                .receipts
+                .len(),
+            1
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
