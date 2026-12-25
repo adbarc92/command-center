@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install frontend dependencies for Vitest gates
+        run: npm --prefix cockpit/ui ci
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux Tauri system deps
         run: |

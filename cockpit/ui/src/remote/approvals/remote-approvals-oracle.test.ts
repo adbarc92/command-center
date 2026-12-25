@@ -93,7 +93,7 @@ describe('A3 Remote Control PWA external approval triage', () => {
     expect(onBatchDecide).toHaveBeenCalledWith('desk-queue', ['card-1', 'card-2'], 'approve', undefined);
   });
 
-  it('disables Approve on prompt-injection-flagged cards and when kill switch or chain check fails', () => {
+  it('disables Approve on prompt-injection-flagged cards and when kill switch or chain check fails', async () => {
     const snapshot: ExternalApprovalsSnapshot = {
       cards: [
         makeCard({ id: 'flagged', promptInjectionFlags: ['ignore_previous_instructions'] }),
@@ -103,7 +103,7 @@ describe('A3 Remote Control PWA external approval triage', () => {
       chainValid: true,
       receiptCount: 0,
     };
-    const { getAllByTestId } = render(RemoteApprovalTriage, {
+    const { getAllByTestId, unmount } = render(RemoteApprovalTriage, {
       props: {
         snapshot,
         onDecide: vi.fn(),
@@ -114,6 +114,31 @@ describe('A3 Remote Control PWA external approval triage', () => {
       const approveBtn = cardEl.querySelector('button.primary') as HTMLButtonElement;
       expect(approveBtn.disabled).toBe(true);
     }
+    unmount();
+
+    // When chainValid is false (even with killSwitchLevel=0 and unflagged cards), BOTH single
+    // Approve AND Batch approve must be disabled, and truncated notice renders when set.
+    const brokenChain: ExternalApprovalsSnapshot = {
+      cards: [makeCard({ id: 'clean-1' }), makeCard({ id: 'clean-2' })],
+      killSwitchLevel: 0,
+      chainValid: false,
+      receiptCount: 2,
+      totalCards: 10,
+      truncated: true,
+    };
+    const r2 = render(RemoteApprovalTriage, {
+      props: { snapshot: brokenChain, onDecide: vi.fn(), onBatchDecide: vi.fn() },
+    });
+    expect(r2.getByTestId('ext-truncated-notice')).toBeTruthy();
+    for (const cardEl of r2.getAllByTestId('ext-triage-card')) {
+      expect((cardEl.querySelector('button.primary') as HTMLButtonElement).disabled).toBe(true);
+    }
+    const cbs = r2
+      .getAllByTestId('ext-triage-card')
+      .map(el => el.querySelector('input[type="checkbox"]') as HTMLInputElement);
+    await fireEvent.click(cbs[0]);
+    await fireEvent.click(cbs[1]);
+    expect((r2.getByText('Batch approve (2)') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('keys selections by (sourceId, cardId) and disables both batch approve and reject across mixed sources', async () => {

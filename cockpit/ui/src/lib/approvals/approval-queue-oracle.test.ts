@@ -201,4 +201,59 @@ describe('A1 desktop external approval queue', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     cleanup();
   });
+
+  it('restores persisted receipts (including phone decisions) when reconstructing a desktop queue', () => {
+    const remoteReceipt = {
+      schemaVersion: 1,
+      receiptId: 'appr_phone_1',
+      sourceId: 'desk-queue',
+      cardId: 'card-phone-approved',
+      decision: 'approve' as const,
+      note: '',
+      childIds: [],
+      actor: { kind: 'remotePasskey' as const, deviceId: 'dev-1', deviceName: 'iPhone' },
+      decidedAtMs: Date.now(),
+      nonce: 'n-phone-1',
+      prevHash: '0'.repeat(64),
+      payloadHash: 'e'.repeat(64),
+      mac: 'f'.repeat(64),
+      externalSendPerformed: false,
+    };
+
+    const reconstructed = approvalQueue(
+      [
+        {
+          id: 'card-phone-approved',
+          kind: 'work',
+          status: 'waiting',
+          title: 'Already decided on phone',
+          updatedAt: '2026-12-25T00:00:00Z',
+          updatedMs: Date.now(),
+          approval: {
+            kind: 'desk_batch_bundle',
+            priority: 'P1',
+            estimatedSpendUsd: 0,
+            childIds: [],
+            promptInjectionFlags: [],
+            killSwitchLevel: 0,
+            dryRunSummary: null,
+            screenshotPath: null,
+          },
+        },
+      ],
+      {
+        sourceId: 'desk-queue',
+        transport: createTauriApprovalSealTransport(),
+        initialReceipts: [remoteReceipt],
+      },
+    );
+
+    expect(reconstructed.pendingCount()).toBe(0);
+    render(ApprovalBatchCard, { props: { card: reconstructed.cards[0], queue: reconstructed } });
+    expect(screen.getByText(/sealed locally \(appr_phone_1/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    cleanup();
+  });
 });

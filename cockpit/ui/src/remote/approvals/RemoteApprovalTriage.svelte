@@ -45,6 +45,7 @@
     cards.filter(c => !c.sealedReceipt || c.sealedReceipt.decision === 'defer'),
   );
   const killSwitchLevel = $derived(snapshot?.killSwitchLevel ?? 0);
+  const chainValid = $derived(snapshot ? snapshot.chainValid : true);
 
   function cardKey(card: { sourceId: string; id: string }): string {
     return `${card.sourceId}\0${card.id}`;
@@ -87,7 +88,9 @@
       selectedPending.every(c => c.sourceId === selectedSourceId),
   );
   const canBatchApprove = $derived(
-    singleSourceSelected && selectedPending.every(c => !isBlockedForApprove(c)),
+    chainValid &&
+      singleSourceSelected &&
+      selectedPending.every(c => !isBlockedForApprove(c)),
   );
   const canBatchReject = $derived(singleSourceSelected);
 
@@ -155,6 +158,12 @@
   {#if snapshot && !snapshot.chainValid}
     <div class="ext-error" role="alert">
       Approval receipt chain failed verification on desk. Approving is blocked until inspected.
+    </div>
+  {/if}
+
+  {#if snapshot?.truncated}
+    <div class="ext-banner" role="status" data-testid="ext-truncated-notice">
+      Showing {snapshot.cards.length} of {snapshot.totalCards ?? snapshot.cards.length} pending cards to stay under the 64 KiB frame limit. Decide visible cards and tap Refresh to load the rest.
     </div>
   {/if}
 

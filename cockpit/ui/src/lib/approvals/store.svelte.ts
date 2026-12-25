@@ -62,13 +62,40 @@ interface Decision {
 
 export function createApprovalQueueStore(
   cards: ExternalApprovalCard[],
-  options: { killSwitchLevel: number; sourceId?: string; transport?: ApprovalSealTransport },
+  options: {
+    killSwitchLevel: number;
+    sourceId?: string;
+    transport?: ApprovalSealTransport;
+    initialReceipts?: SealedApprovalReceipt[];
+  },
 ) {
   const byId = new Map(cards.map(card => [card.id, card]));
   const defaultSourceId = options.sourceId ?? 'external-feed';
   let staged = $state.raw<Decision[]>([]);
   let sealed = $state.raw<Record<string, SealedApprovalReceipt>>({});
   let preview = $state.raw<{ src: string; title: string } | null>(null);
+
+  function hydrateReceipts(receipts: SealedApprovalReceipt[]) {
+    if (!receipts.length) return;
+    const next = { ...sealed };
+    let changed = false;
+    for (const r of receipts) {
+      if (r.decision === 'defer') continue;
+      const card = byId.get(r.cardId);
+      if (!card) continue;
+      const expectedSource = card.sourceId ?? defaultSourceId;
+      if (r.sourceId !== expectedSource) continue;
+      if (next[card.id]?.receiptId !== r.receiptId) {
+        next[card.id] = r;
+        changed = true;
+      }
+    }
+    if (changed) sealed = next;
+  }
+
+  if (options.initialReceipts?.length) {
+    hydrateReceipts(options.initialReceipts);
+  }
 
   function childInjectionFlags(card: ExternalApprovalCard): string[] {
     const out: string[] = [];
@@ -178,11 +205,16 @@ export function createApprovalQueueStore(
     stageDecision,
     commitDecision,
     commitBatch,
+    hydrateReceipts,
     hasSealBridge: () => Boolean(options.transport),
     sealedReceipt: (id: string) => sealed[id] ?? null,
-    pendingCount: () => cards.length - staged.length,
+    pendingCount: () =>
+      cards.filter(c => !sealed[c.id] && !staged.some(d => d.id === c.id)).length,
     stagedDecisions: () => staged,
-    undo: (id: string) => { staged = staged.filter(d => d.id !== id); },
+    undo: (id: string) => {
+      if (sealed[id]) return;
+      staged = staged.filter(d => d.id !== id);
+    },
     killSwitchLevel: () => options.killSwitchLevel,
     lightbox: () => preview,
     openLightbox: (src: string, title: string) => { preview = { src, title }; },

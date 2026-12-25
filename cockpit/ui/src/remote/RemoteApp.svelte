@@ -813,18 +813,21 @@
         cardIds,
         decision,
       });
-      const receipts = await client.externalApprovalBatchDecide(
+      const batchResult = await client.externalApprovalBatchDecide(
         sourceId,
         cardIds,
         decision,
         recheck,
         note ?? '',
       );
-      if (externalApprovals) {
+      const receipts = batchResult.receipts;
+      if (batchResult.truncated) {
+        await loadExternalApprovals();
+      } else if (externalApprovals) {
         const byCard = new Map(receipts.map((r) => [r.cardId, r]));
         externalApprovals = {
           ...externalApprovals,
-          receiptCount: externalApprovals.receiptCount + receipts.length,
+          receiptCount: externalApprovals.receiptCount + (batchResult.totalReceipts ?? receipts.length),
           cards: externalApprovals.cards.map((c) =>
             c.sourceId === sourceId && byCard.has(c.id)
               ? { ...c, sealedReceipt: byCard.get(c.id)! }

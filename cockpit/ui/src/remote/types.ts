@@ -193,6 +193,15 @@ export interface ExternalApprovalsSnapshot {
   killSwitchLevel: number;
   chainValid: boolean;
   receiptCount: number;
+  totalCards?: number;
+  previewsOmitted?: number;
+  truncated?: boolean;
+}
+
+export interface ExternalApprovalBatchResult {
+  receipts: SealedApprovalReceipt[];
+  totalReceipts?: number;
+  truncated?: boolean;
 }
 
 export interface SignedInInfo {

@@ -353,6 +353,10 @@ pub struct ApprovalSealEngine {
     dir: PathBuf,
     keys: Arc<dyn KeyStore>,
     lock: Mutex<()>,
+    #[cfg(test)]
+    fail_after_bridge_writes: Mutex<Option<usize>>,
+    #[cfg(test)]
+    fail_ledger_write: Mutex<bool>,
 }
 
 impl ApprovalSealEngine {
@@ -361,6 +365,10 @@ impl ApprovalSealEngine {
             dir,
             keys,
             lock: Mutex::new(()),
+            #[cfg(test)]
+            fail_after_bridge_writes: Mutex::new(None),
+            #[cfg(test)]
+            fail_ledger_write: Mutex::new(false),
         }
     }
 
@@ -580,36 +588,82 @@ impl ApprovalSealEngine {
         }
 
         // Write bridges first with rollback on any error, then commit the authoritative ledger
-        // last (rolling back all bridges if the ledger write fails).
+        // last (rolling back all bridges if the ledger write fails). Any rollback error is
+        // propagated so callers never mistake a partially rolled-back store for a clean abort.
         let mut written_bridges: Vec<usize> = Vec::with_capacity(bridge_writes.len());
-        let rollback_bridges = |indices: &[usize], writes: &[StagedBridgeWrite]| {
+        let rollback_bridges = |indices: &[usize], writes: &[StagedBridgeWrite]| -> Vec<String> {
+            let mut errs = Vec::new();
             for &idx in indices.iter().rev() {
                 let staged = &writes[idx];
                 match &staged.previous {
                     Some(prev) => {
-                        let _ = perms::write_private(&staged.path, prev);
+                        if let Err(e) = perms::write_private(&staged.path, prev) {
+                            errs.push(format!("restore {}: {e}", staged.path.display()));
+                        }
                     }
                     None => {
-                        let _ = std::fs::remove_file(&staged.path);
+                        if let Err(e) = std::fs::remove_file(&staged.path) {
+                            if e.kind() != std::io::ErrorKind::NotFound {
+                                errs.push(format!("remove {}: {e}", staged.path.display()));
+                            }
+                        }
                     }
                 }
             }
+            errs
         };
 
         for (idx, staged) in bridge_writes.iter().enumerate() {
-            if let Err(e) = perms::write_private(&staged.path, &staged.next) {
-                rollback_bridges(&written_bridges, &bridge_writes);
+            #[cfg(test)]
+            let injected_bridge_err = self
+                .fail_after_bridge_writes
+                .lock()
+                .unwrap()
+                .is_some_and(|limit| idx >= limit);
+            #[cfg(not(test))]
+            let injected_bridge_err = false;
+
+            let write_res = if injected_bridge_err {
+                Err("injected bridge write failure".to_owned())
+            } else {
+                perms::write_private(&staged.path, &staged.next)
+            };
+            if let Err(e) = write_res {
+                let rb_errs = rollback_bridges(&written_bridges, &bridge_writes);
+                if rb_errs.is_empty() {
+                    return Err(format!(
+                        "write source bridge {}: {e}",
+                        staged.path.display()
+                    ));
+                }
                 return Err(format!(
-                    "write source bridge {}: {e}",
-                    staged.path.display()
+                    "write source bridge {}: {e}; rollback errors: {}",
+                    staged.path.display(),
+                    rb_errs.join("; ")
                 ));
             }
             written_bridges.push(idx);
         }
 
-        if let Err(e) = perms::write_private(&self.ledger_path(), ledger_buf.as_bytes()) {
-            rollback_bridges(&written_bridges, &bridge_writes);
-            return Err(format!("write approval ledger: {e}"));
+        #[cfg(test)]
+        let injected_ledger_err = *self.fail_ledger_write.lock().unwrap();
+        #[cfg(not(test))]
+        let injected_ledger_err = false;
+
+        let ledger_res = if injected_ledger_err {
+            Err("injected ledger write failure".to_owned())
+        } else {
+            perms::write_private(&self.ledger_path(), ledger_buf.as_bytes())
+        };
+        if let Err(e) = ledger_res {
+            let rb_errs = rollback_bridges(&written_bridges, &bridge_writes);
+            if rb_errs.is_empty() {
+                return Err(format!("write approval ledger: {e}"));
+            }
+            return Err(format!(
+                "write approval ledger: {e}; rollback errors: {}",
+                rb_errs.join("; ")
+            ));
         }
         Ok(())
     }
@@ -812,6 +866,19 @@ impl ApprovalSealEngine {
                 return Err("sealed bridge receipt MAC mismatch".into());
             }
         }
+        // Cross-check the bridge against the authoritative verified ledger so an uncommitted
+        // bridge can never validate receipts absent from receipts.jsonl.
+        let ledger_receipts = self.read_receipts_raw()?;
+        if !ledger_receipts.is_empty() {
+            Self::verify_receipts_with_key(&key, &ledger_receipts)?;
+        }
+        let expected_source_receipts: Vec<SealedApprovalReceipt> = ledger_receipts
+            .into_iter()
+            .filter(|r| r.source_id == source_id)
+            .collect();
+        if bridge.receipts != expected_source_receipts {
+            return Err("sealed bridge diverges from authoritative approval ledger".into());
+        }
         Ok(bridge)
     }
 }
@@ -932,6 +999,15 @@ pub fn project_external_approvals(
                 .get(&(feed.source_id.as_str(), item.id.as_str()))
                 .copied()
                 .cloned();
+            // On the Remote Control WS surface, omit terminally decided cards before bounding
+            // so completed cards never crowd out pending or deferred cards under the 64 KiB cap.
+            if remote_only
+                && sealed_receipt
+                    .as_ref()
+                    .is_some_and(|r| r.decision != ApprovalDecisionKind::Defer)
+            {
+                continue;
+            }
             cards.push(PendingApprovalCard {
                 id: item.id.clone(),
                 source_id: feed.source_id.clone(),
@@ -1036,13 +1112,57 @@ pub fn load_external_snapshot(
     ))
 }
 
+/// Re-validate a single desktop/remote decision against the live external-feed snapshot so a
+/// stale webview or caller cannot bypass newly active kill switches or child injection flags.
+pub fn decide_against_snapshot(
+    engine: &ApprovalSealEngine,
+    snapshot: &ExternalApprovalsSnapshot,
+    input: ApprovalDecisionInput,
+    actor: ApprovalActor,
+) -> Result<SealedApprovalReceipt, String> {
+    let verified = build_verified_input_from_snapshot(
+        snapshot,
+        &input.source_id,
+        &input.card_id,
+        input.decision,
+        input.note,
+        input.nonce,
+    )?;
+    engine.decide(verified, actor)
+}
+
+/// Re-validate a batch of decisions against the live external-feed snapshot before sealing.
+pub fn decide_batch_against_snapshot(
+    engine: &ApprovalSealEngine,
+    snapshot: &ExternalApprovalsSnapshot,
+    inputs: Vec<ApprovalDecisionInput>,
+    actor: ApprovalActor,
+) -> Result<Vec<SealedApprovalReceipt>, String> {
+    if inputs.is_empty() {
+        return Err("approval batch is empty".into());
+    }
+    let mut verified = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        verified.push(build_verified_input_from_snapshot(
+            snapshot,
+            &input.source_id,
+            &input.card_id,
+            input.decision,
+            input.note,
+            input.nonce,
+        )?);
+    }
+    engine.decide_batch(verified, actor)
+}
+
 #[tauri::command]
 pub fn approvals_decide(
     app: AppHandle,
     input: ApprovalDecisionInput,
 ) -> Result<SealedApprovalReceipt, String> {
+    let snapshot = load_external_snapshot(&app, false)?;
     let engine = app.state::<Arc<ApprovalSealEngine>>();
-    engine.decide(input, ApprovalActor::DesktopOwner)
+    decide_against_snapshot(&engine, &snapshot, input, ApprovalActor::DesktopOwner)
 }
 
 #[tauri::command]
@@ -1050,8 +1170,9 @@ pub fn approvals_decide_batch(
     app: AppHandle,
     inputs: Vec<ApprovalDecisionInput>,
 ) -> Result<Vec<SealedApprovalReceipt>, String> {
+    let snapshot = load_external_snapshot(&app, false)?;
     let engine = app.state::<Arc<ApprovalSealEngine>>();
-    engine.decide_batch(inputs, ApprovalActor::DesktopOwner)
+    decide_batch_against_snapshot(&engine, &snapshot, inputs, ApprovalActor::DesktopOwner)
 }
 
 #[tauri::command]
@@ -1297,7 +1418,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_decide_rolls_back_on_bridge_persistence_failure() {
+    fn batch_decide_rolls_back_on_bridge_and_ledger_persistence_failures() {
         let dir = temp_dir("persist_rollback");
         let keys = Arc::new(MemoryKeyStore::default());
         let engine = ApprovalSealEngine::new(dir.clone(), keys);
@@ -1315,20 +1436,18 @@ mod tests {
             1
         );
 
-        // Make source-b's bridge path an existing directory so persisting source-b fails.
-        let blocked_bridge = engine.source_bridge_path("source-b").unwrap();
-        std::fs::create_dir_all(&blocked_bridge).unwrap();
-
+        // Case 1: fail AFTER source-a bridge has already been overwritten (index 1 = source-b).
+        *engine.fail_after_bridge_writes.lock().unwrap() = Some(1);
         let mut a2 = sample_input("card-a2", ApprovalDecisionKind::Approve);
         a2.source_id = "source-a".into();
         let mut b1 = sample_input("card-b1", ApprovalDecisionKind::Approve);
         b1.source_id = "source-b".into();
-
         assert!(engine
-            .decide_batch(vec![a2, b1], ApprovalActor::DesktopOwner)
+            .decide_batch(vec![a2.clone(), b1.clone()], ApprovalActor::DesktopOwner)
             .is_err());
+        *engine.fail_after_bridge_writes.lock().unwrap() = None;
 
-        // Both the authoritative ledger AND source-a's bridge must remain at 1 receipt.
+        // source-a was written and rolled back cleanly; source-b does not exist; ledger still 1.
         assert_eq!(engine.list_receipts().unwrap().len(), 1);
         assert!(engine.verify_chain().valid);
         assert_eq!(
@@ -1339,6 +1458,85 @@ mod tests {
                 .len(),
             1
         );
+        assert!(!engine.source_bridge_path("source-b").unwrap().exists());
+
+        // Case 2: both bridges succeed, then ledger persistence fails -> BOTH bridges roll back.
+        *engine.fail_ledger_write.lock().unwrap() = true;
+        assert!(engine
+            .decide_batch(vec![a2, b1], ApprovalActor::DesktopOwner)
+            .is_err());
+        *engine.fail_ledger_write.lock().unwrap() = false;
+
+        assert_eq!(engine.list_receipts().unwrap().len(), 1);
+        assert!(engine.verify_chain().valid);
+        assert_eq!(
+            engine
+                .verify_source_bridge("source-a")
+                .unwrap()
+                .receipts
+                .len(),
+            1
+        );
+        assert!(!engine.source_bridge_path("source-b").unwrap().exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_revalidation_refuses_stale_webview_input_when_live_feed_blocks() {
+        let dir = temp_dir("desktop_reval");
+        let keys = Arc::new(MemoryKeyStore::default());
+        let engine = ApprovalSealEngine::new(dir.clone(), keys);
+
+        let snapshot = ExternalApprovalsSnapshot {
+            cards: vec![
+                PendingApprovalCard {
+                    id: "batch-1".into(),
+                    source_id: "desk-queue".into(),
+                    source_name: "Desk Queue".into(),
+                    kind: "desk_batch_bundle".into(),
+                    priority: "P1".into(),
+                    title: "Batch".into(),
+                    summary: "".into(),
+                    estimated_spend_usd: 0.0,
+                    dry_run_summary: None,
+                    screenshot_path: None,
+                    child_ids: vec!["child-flagged".into()],
+                    prompt_injection_flags: vec![],
+                    kill_switch_level: 0,
+                    sealed_receipt: None,
+                },
+                PendingApprovalCard {
+                    id: "child-flagged".into(),
+                    source_id: "desk-queue".into(),
+                    source_name: "Desk Queue".into(),
+                    kind: "desk_batch_bundle".into(),
+                    priority: "P1".into(),
+                    title: "Child".into(),
+                    summary: "".into(),
+                    estimated_spend_usd: 0.0,
+                    dry_run_summary: None,
+                    screenshot_path: None,
+                    child_ids: vec![],
+                    prompt_injection_flags: vec!["prompt_injection".into()],
+                    kill_switch_level: 1,
+                    sealed_receipt: None,
+                },
+            ],
+            kill_switch_level: 1,
+            chain_valid: true,
+            receipt_count: 0,
+        };
+
+        let stale_input = sample_input("batch-1", ApprovalDecisionKind::Approve);
+        assert!(decide_against_snapshot(
+            &engine,
+            &snapshot,
+            stale_input,
+            ApprovalActor::DesktopOwner
+        )
+        .is_err());
+        assert_eq!(engine.list_receipts().unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

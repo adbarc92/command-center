@@ -9,7 +9,11 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { untrack } from 'svelte';
   import { approvalQueue } from '../approvals/feed';
-  import { createTauriApprovalSealTransport } from '../approvals/transport';
+  import type { SealedApprovalReceipt } from '../approvals/store.svelte';
+  import {
+    createTauriApprovalSealTransport,
+    listSealedApprovalReceipts,
+  } from '../approvals/transport';
   import ExternalDetails from '../external/ExternalDetails.svelte';
   import ExternalItemRow from '../external/ExternalItemRow.svelte';
   import ExternalSections from '../external/ExternalSections.svelte';
@@ -129,6 +133,23 @@
   const queues = new Map<string, { snapshot: string; queue: ReturnType<typeof approvalQueue> }>();
   let extQueues = $state.raw(new Map<string, ReturnType<typeof approvalQueue>>());
   const approvalTransport = createTauriApprovalSealTransport();
+  let sealedReceipts = $state.raw<SealedApprovalReceipt[]>([]);
+  $effect(() => {
+    if (!extOn) return;
+    let cancelled = false;
+    void listSealedApprovalReceipts()
+      .then((receipts) => {
+        if (cancelled) return;
+        sealedReceipts = receipts;
+        for (const entry of queues.values()) entry.queue.hydrateReceipts(receipts);
+      })
+      .catch(() => {
+        // Non-Tauri test environments or unavailable keystore fall back cleanly.
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
   $effect(() => {
     const current = new Map<string, ReturnType<typeof approvalQueue>>();
     for (const source of extFeeds) {
@@ -141,7 +162,12 @@
       const queue =
         previous?.snapshot === snapshot
           ? previous.queue
-          : approvalQueue(items, { sourceId, transport: approvalTransport });
+          : approvalQueue(items, {
+              sourceId,
+              transport: approvalTransport,
+              initialReceipts: sealedReceipts,
+            });
+      queue.hydrateReceipts(sealedReceipts);
       queues.set(source.key, { snapshot, queue });
       current.set(source.key, queue);
     }

@@ -3,6 +3,7 @@ import {
   createApprovalQueueStore,
   type ApprovalSealTransport,
   type ExternalApprovalCard,
+  type SealedApprovalReceipt,
 } from './store.svelte';
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string' && x.length > 0);
@@ -17,7 +18,11 @@ function sanitizeFlags(v: unknown): string[] {
 
 export function approvalQueue(
   items: FeedItem[],
-  options?: { sourceId?: string; transport?: ApprovalSealTransport },
+  options?: {
+    sourceId?: string;
+    transport?: ApprovalSealTransport;
+    initialReceipts?: SealedApprovalReceipt[];
+  },
 ) {
   const cards: ExternalApprovalCard[] = [];
   let level = 0;
@@ -39,5 +44,6 @@ export function approvalQueue(
     killSwitchLevel: level,
     sourceId: options?.sourceId,
     transport: options?.transport,
+    initialReceipts: options?.initialReceipts,
   });
 }

@@ -2032,61 +2032,33 @@ fn bound_external_approvals_reply(
 }
 
 fn bound_external_batch_receipts_reply(
-    receipts: Vec<crate::approvals::SealedApprovalReceipt>,
+    mut receipts: Vec<crate::approvals::SealedApprovalReceipt>,
     req_id: Option<&Value>,
 ) -> Value {
     let total = receipts.len();
-    let full = attach_id(
-        json!({ "type": "externalApprovalBatchReceipts", "receipts": &receipts }),
-        req_id,
-    );
-    if serde_json::to_vec(&full)
-        .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
-        .unwrap_or(false)
-    {
-        return full;
-    }
-    // Compact receipts by omitting note/childIds when a large batch would exceed MAX_MESSAGE.
-    let mut compact: Vec<Value> = receipts
-        .iter()
-        .map(|r| {
-            json!({
-                "schemaVersion": r.schema_version,
-                "receiptId": r.receipt_id,
-                "sourceId": r.source_id,
-                "cardId": r.card_id,
-                "decision": r.decision,
-                "note": "",
-                "childIds": [],
-                "actor": r.actor,
-                "decidedAtMs": r.decided_at_ms,
-                "nonce": r.nonce,
-                "prevHash": r.prev_hash,
-                "payloadHash": r.payload_hash,
-                "mac": r.mac,
-                "externalSendPerformed": r.external_send_performed,
-            })
-        })
-        .collect();
     let mut truncated = false;
+    // Never mutate receipt fields (`note`, `childIds`, etc.) because they are covered by
+    // `payloadHash` + HMAC `mac`. When a batch reply exceeds MAX_EXTERNAL_APPROVALS_WS_BYTES,
+    // paginate by trimming intact trailing receipts and signalling `truncated: true` so the
+    // client reloads the authoritative snapshot.
     loop {
         let mut msg = json!({
             "type": "externalApprovalBatchReceipts",
-            "receipts": compact,
+            "receipts": &receipts,
             "totalReceipts": total,
         });
         if truncated {
             msg["truncated"] = json!(true);
         }
         let candidate = attach_id(msg, req_id);
-        if compact.is_empty()
+        if receipts.is_empty()
             || serde_json::to_vec(&candidate)
                 .map(|b| b.len() <= MAX_EXTERNAL_APPROVALS_WS_BYTES)
                 .unwrap_or(false)
         {
             return candidate;
         }
-        compact.pop();
+        receipts.pop();
         truncated = true;
     }
 }
