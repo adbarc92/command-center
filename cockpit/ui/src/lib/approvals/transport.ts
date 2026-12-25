@@ -30,6 +30,11 @@ export function verifyApprovalChain(): Promise<ChainVerification> {
 export interface PendingApprovalSnapshotCard {
   id: string;
   sourceId: string;
+  title?: string;
+  summary?: string;
+  estimatedSpendUsd?: number;
+  dryRunSummary?: string | null;
+  childIds?: string[];
   contentHash?: string;
   sealedReceipt?: SealedApprovalReceipt | null;
 }

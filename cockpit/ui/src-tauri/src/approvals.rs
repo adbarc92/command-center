@@ -197,6 +197,21 @@ pub struct ApprovalDecisionInput {
     pub reviewed_estimated_spend_usd: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub reviewed_dry_run_summary: Option<Option<String>>,
+    #[serde(default)]
+    pub reviewed_children: Option<Vec<ReviewedChildSnapshot>>,
+}
+
+/// Snapshot of a child card's reviewed display fields submitted by the desktop UI from the exact
+/// feed snapshot the owner viewed, eliminating async hash races between display and commit.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedChildSnapshot {
+    pub card_id: String,
+    pub title: String,
+    pub summary: String,
+    pub estimated_spend_usd: f64,
+    #[serde(default)]
+    pub dry_run_summary: Option<String>,
 }
 
 /// Immutable, hash-chained, HMAC-SHA256 sealed approval decision receipt.
@@ -350,7 +365,7 @@ pub fn is_safe_inline_screenshot(src: &str) -> bool {
 }
 
 fn compute_payload_hash(receipt: &SealedApprovalReceipt) -> String {
-    let canonical = json!({
+    let mut canonical = json!({
         "schemaVersion": receipt.schema_version,
         "receiptId": receipt.receipt_id,
         "sourceId": receipt.source_id,
@@ -362,9 +377,16 @@ fn compute_payload_hash(receipt: &SealedApprovalReceipt) -> String {
         "decidedAtMs": receipt.decided_at_ms,
         "nonce": receipt.nonce,
         "prevHash": receipt.prev_hash,
-        "contentHash": receipt.content_hash,
         "externalSendPerformed": receipt.external_send_performed,
     });
+    // Preserve backward compatibility with legacy receipts created before `contentHash` existed:
+    // only include `"contentHash"` in the canonical payload when non-empty.
+    if !receipt.content_hash.is_empty() {
+        canonical
+            .as_object_mut()
+            .expect("canonical payload is an object")
+            .insert("contentHash".into(), json!(receipt.content_hash));
+    }
     hex_encode(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
@@ -1004,9 +1026,21 @@ pub fn project_external_approvals(
     chain_valid: bool,
     remote_only: bool,
 ) -> ExternalApprovalsSnapshot {
-    let mut latest_by_key: HashMap<(&str, &str), &SealedApprovalReceipt> = HashMap::new();
+    let mut latest_by_rev: HashMap<(&str, &str, &str), &SealedApprovalReceipt> = HashMap::new();
+    let mut latest_legacy: HashMap<(&str, &str), &SealedApprovalReceipt> = HashMap::new();
     for r in receipts {
-        latest_by_key.insert((r.source_id.as_str(), r.card_id.as_str()), r);
+        if r.content_hash.is_empty() {
+            latest_legacy.insert((r.source_id.as_str(), r.card_id.as_str()), r);
+        } else {
+            latest_by_rev.insert(
+                (
+                    r.source_id.as_str(),
+                    r.card_id.as_str(),
+                    r.content_hash.as_str(),
+                ),
+                r,
+            );
+        }
     }
 
     let mut cards = Vec::new();
@@ -1109,15 +1143,15 @@ pub fn project_external_approvals(
         .collect();
     for (card, hash) in snapshot.cards.iter_mut().zip(hashes) {
         card.content_hash = hash;
-        if let Some(&receipt) = latest_by_key.get(&(card.source_id.as_str(), card.id.as_str())) {
-            if receipt.content_hash.is_empty()
-                || ct_eq(
-                    receipt.content_hash.as_bytes(),
-                    card.content_hash.as_bytes(),
-                )
-            {
-                card.sealed_receipt = Some(receipt.clone());
-            }
+        if let Some(&receipt) = latest_by_rev
+            .get(&(
+                card.source_id.as_str(),
+                card.id.as_str(),
+                card.content_hash.as_str(),
+            ))
+            .or_else(|| latest_legacy.get(&(card.source_id.as_str(), card.id.as_str())))
+        {
+            card.sealed_receipt = Some(receipt.clone());
         }
     }
     snapshot
@@ -1199,6 +1233,7 @@ pub fn build_verified_input_from_snapshot(
         reviewed_summary: None,
         reviewed_estimated_spend_usd: None,
         reviewed_dry_run_summary: None,
+        reviewed_children: None,
     })
 }
 
@@ -1269,6 +1304,41 @@ fn verify_reviewed_card_unchanged(
                 "approval refused: card dry-run preview changed since review; refresh and review again"
                     .into(),
             );
+        }
+    }
+    if let Some(ref reviewed_children) = submitted.reviewed_children {
+        if reviewed_children.len() != card.child_ids.len() {
+            return Err(
+                "approval refused: reviewed child count mismatch; refresh and review again".into(),
+            );
+        }
+        for (expected_cid, rev_child) in card.child_ids.iter().zip(reviewed_children.iter()) {
+            if &rev_child.card_id != expected_cid {
+                return Err(
+                    "approval refused: reviewed child IDs changed; refresh and review again".into(),
+                );
+            }
+            let Some(live_child) = snapshot
+                .cards
+                .iter()
+                .find(|c| c.source_id == card.source_id && c.id == *expected_cid)
+            else {
+                return Err(
+                    "approval refused: reviewed child card is missing; refresh and review again"
+                        .into(),
+                );
+            };
+            if rev_child.title != live_child.title
+                || rev_child.summary != live_child.summary
+                || !rev_child.estimated_spend_usd.is_finite()
+                || (rev_child.estimated_spend_usd - live_child.estimated_spend_usd).abs() > 1e-9
+                || rev_child.dry_run_summary != live_child.dry_run_summary
+            {
+                return Err(
+                    "approval refused: child card contents changed since review; refresh and review again"
+                        .into(),
+                );
+            }
         }
     }
     Ok(())
@@ -1468,6 +1538,7 @@ mod tests {
             reviewed_summary: None,
             reviewed_estimated_spend_usd: None,
             reviewed_dry_run_summary: None,
+            reviewed_children: None,
         }
     }
 
@@ -2119,6 +2190,130 @@ mod tests {
             ApprovalActor::DesktopOwner,
         )
         .is_err());
+        let mut stale_parent_by_children = sample_input("p-batch", ApprovalDecisionKind::Approve);
+        stale_parent_by_children.child_ids = vec!["c-clean".into()];
+        stale_parent_by_children.reviewed_children = Some(vec![ReviewedChildSnapshot {
+            card_id: "c-clean".into(),
+            title: "Clean child".into(),
+            summary: "Child cost".into(),
+            estimated_spend_usd: 0.0,
+            dry_run_summary: None,
+        }]);
+        assert!(decide_against_snapshot(
+            &engine,
+            &snap_v2,
+            stale_parent_by_children,
+            ApprovalActor::DesktopOwner,
+        )
+        .is_err());
+
+        // 5c. A-to-B-to-A revision match: reject revision B ($250), then revert feed back to A ($0)
+        // -> project_external_approvals MUST recover revision A's original approval receipt.
+        let mut reject_v2 = sample_input("c-clean", ApprovalDecisionKind::Reject);
+        reject_v2.child_ids = vec![];
+        reject_v2.expected_content_hash = Some(
+            snap_v2
+                .cards
+                .iter()
+                .find(|c| c.id == "c-clean")
+                .unwrap()
+                .content_hash
+                .clone(),
+        );
+        decide_against_snapshot(&engine, &snap_v2, reject_v2, ApprovalActor::DesktopOwner).unwrap();
+        let all_receipts_ab = engine.list_receipts().unwrap();
+        let snap_back_to_v1 = project_external_approvals(
+            &[make_read(crate::external_sources::Feed {
+                source_id: "desk-queue".into(),
+                source_name: "Desk".into(),
+                updated_at: "2026-12-25T00:00:00Z".into(),
+                updated_ms: 3,
+                skipped: 0,
+                over_limit: 0,
+                items: vec![crate::external_sources::FeedItem {
+                    id: "c-clean".into(),
+                    kind: "work",
+                    title: "Clean child".into(),
+                    status: "waiting".into(),
+                    detail: Some("Child cost".into()),
+                    approval: Some(json!({
+                        "kind": "desk_batch_bundle",
+                        "priority": "P1",
+                        "estimatedSpendUsd": 0.0,
+                        "childIds": [],
+                        "promptInjectionFlags": [],
+                        "killSwitchLevel": 0
+                    })),
+                    updated_at: "2026-12-25T00:00:00Z".into(),
+                    updated_ms: 3,
+                    project: None,
+                    session: None,
+                    graph: None,
+                    link: None,
+                }],
+            })],
+            &all_receipts_ab,
+            true,
+            false,
+        );
+        assert_eq!(
+            snap_back_to_v1
+                .cards
+                .iter()
+                .find(|c| c.id == "c-clean")
+                .unwrap()
+                .sealed_receipt
+                .as_ref()
+                .map(|r| r.decision),
+            Some(ApprovalDecisionKind::Approve)
+        );
+
+        // 6. Legacy receipt backward compatibility: a receipt persisted WITHOUT `contentHash`
+        // (payloadHash computed over canonical JSON omitting `contentHash`) still passes verify_chain.
+        let legacy_dir = temp_dir("legacy_receipt");
+        let legacy_keys = Arc::new(MemoryKeyStore::default());
+        let raw_key = [0x42u8; 32];
+        legacy_keys
+            .set(SEAL_KEY_ID, &Secret::new(hex_encode(&raw_key)))
+            .unwrap();
+        let legacy_engine = ApprovalSealEngine::new(legacy_dir.clone(), legacy_keys);
+        let legacy_canonical = json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "receiptId": "appr_legacy_1",
+            "sourceId": "desk-queue",
+            "cardId": "legacy-card",
+            "decision": "approve",
+            "note": "ok",
+            "childIds": [],
+            "actor": { "kind": "desktopOwner" },
+            "decidedAtMs": 1_700_000_000_000i64,
+            "nonce": "legacy_nonce_1",
+            "prevHash": GENESIS_HASH,
+            "externalSendPerformed": false,
+        });
+        let legacy_payload_hash =
+            hex_encode(&Sha256::digest(legacy_canonical.to_string().as_bytes()));
+        let legacy_mac = compute_receipt_mac(&raw_key, GENESIS_HASH, &legacy_payload_hash);
+        let legacy_line = json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "receiptId": "appr_legacy_1",
+            "sourceId": "desk-queue",
+            "cardId": "legacy-card",
+            "decision": "approve",
+            "note": "ok",
+            "childIds": [],
+            "actor": { "kind": "desktopOwner" },
+            "decidedAtMs": 1_700_000_000_000i64,
+            "nonce": "legacy_nonce_1",
+            "prevHash": GENESIS_HASH,
+            "payloadHash": legacy_payload_hash,
+            "mac": legacy_mac,
+            "externalSendPerformed": false,
+        });
+        std::fs::write(legacy_engine.ledger_path(), format!("{legacy_line}\n")).unwrap();
+        assert!(legacy_engine.verify_chain().valid);
+        assert_eq!(legacy_engine.list_receipts().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&legacy_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

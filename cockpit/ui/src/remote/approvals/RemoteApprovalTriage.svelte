@@ -81,6 +81,26 @@
     return null;
   }
 
+  // Permanently prune selections whose card disappeared or changed contentHash on refresh so an
+  // A -> B -> A revert can never silently resurrect an invalidated selection.
+  $effect(() => {
+    const liveHashes = new Map(pendingCards.map(c => [cardKey(c), c.contentHash ?? '']));
+    let dirty = false;
+    for (const [key, hash] of Object.entries(selectedHashes)) {
+      if (!liveHashes.has(key) || liveHashes.get(key) !== hash) {
+        dirty = true;
+        break;
+      }
+    }
+    if (dirty) {
+      const next: Record<string, string> = {};
+      for (const [key, hash] of Object.entries(selectedHashes)) {
+        if (liveHashes.get(key) === hash) next[key] = hash;
+      }
+      selectedHashes = next;
+    }
+  });
+
   function isCardSelected(card: PendingExternalApprovalCard): boolean {
     const key = cardKey(card);
     return (

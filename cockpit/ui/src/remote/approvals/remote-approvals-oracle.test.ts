@@ -260,6 +260,19 @@ describe('A3 Remote Control PWA external approval triage', () => {
     expect(cbsAfter[0].checked).toBe(true);
     expect(cbsAfter[1].checked).toBe(false);
     expect(queryByTestId('ext-batch-bar')).toBeNull();
+
+    // Reverting c2 back to its original revision (A -> B -> A) must NOT resurrect its selection.
+    await rerender({
+      snapshot: initial,
+      onDecide: vi.fn(),
+      onBatchDecide,
+    });
+    const cbsReverted = getAllByTestId('ext-triage-card').map(
+      el => el.querySelector('input[type="checkbox"]') as HTMLInputElement,
+    );
+    expect(cbsReverted[0].checked).toBe(true);
+    expect(cbsReverted[1].checked).toBe(false);
+    expect(queryByTestId('ext-batch-bar')).toBeNull();
     unmount();
 
     // 64 vs 65 batch size boundary: 64 enabled, 65 disables both batch approve and batch reject.

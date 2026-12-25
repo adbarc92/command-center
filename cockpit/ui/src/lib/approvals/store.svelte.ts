@@ -36,6 +36,14 @@ export interface SealedApprovalReceipt {
   externalSendPerformed: boolean;
 }
 
+export interface ReviewedChildSnapshot {
+  cardId: string;
+  title: string;
+  summary: string;
+  estimatedSpendUsd: number;
+  dryRunSummary: string | null;
+}
+
 export interface ApprovalDecisionInput {
   sourceId: string;
   cardId: string;
@@ -50,6 +58,7 @@ export interface ApprovalDecisionInput {
   reviewedSummary?: string;
   reviewedEstimatedSpendUsd?: number;
   reviewedDryRunSummary?: string | null;
+  reviewedChildren?: ReviewedChildSnapshot[];
 }
 
 export interface ApprovalSealTransport {
@@ -87,37 +96,61 @@ export function createApprovalQueueStore(
   let preview = $state.raw<{ src: string; title: string } | null>(null);
 
   function hydrateCardMeta(
-    entries: Array<{ id: string; sourceId: string; contentHash?: string; sealedReceipt?: SealedApprovalReceipt | null }>,
+    entries: Array<{
+      id: string;
+      sourceId: string;
+      title?: string;
+      summary?: string;
+      estimatedSpendUsd?: number;
+      dryRunSummary?: string | null;
+      childIds?: string[];
+      contentHash?: string;
+      sealedReceipt?: SealedApprovalReceipt | null;
+    }>,
   ) {
     if (!entries.length) return;
-    const nextHashes = new Map(contentHashes);
+    const byEntryId = new Map(entries.map(e => [`${e.sourceId}\0${e.id}`, e]));
     const nextSealed = new Map(sealed);
-    let hashChanged = false;
     let sealedChanged = false;
     for (const entry of entries) {
       const card = byId.get(entry.id);
       if (!card) continue;
       const expectedSource = card.sourceId ?? defaultSourceId;
       if (entry.sourceId !== expectedSource) continue;
-      if (entry.contentHash && nextHashes.get(card.id) !== entry.contentHash) {
-        nextHashes.set(card.id, entry.contentHash);
-        hashChanged = true;
-      }
+      // Only hydrate sealed status when the backend snapshot matches the exact displayed card
+      // and its children, never blindly overwriting reviewed hashes from a newer async poll.
+      const cardMatches =
+        (entry.title === undefined || entry.title === card.title) &&
+        (entry.summary === undefined || entry.summary === card.summary) &&
+        (entry.estimatedSpendUsd === undefined ||
+          Math.abs(entry.estimatedSpendUsd - card.estimatedSpendUsd) <= 1e-9) &&
+        (entry.dryRunSummary === undefined ||
+          (entry.dryRunSummary ?? null) === (card.dryRunSummary ?? null)) &&
+        (entry.childIds === undefined ||
+          (entry.childIds.length === card.childIds.length &&
+            entry.childIds.every((cid, idx) => cid === card.childIds[idx]))) &&
+        card.childIds.every(cid => {
+          const dispChild = byId.get(cid);
+          const snapChild = byEntryId.get(`${expectedSource}\0${cid}`);
+          if (!dispChild || !snapChild) return false;
+          return (
+            (snapChild.title === undefined || snapChild.title === dispChild.title) &&
+            (snapChild.summary === undefined || snapChild.summary === dispChild.summary) &&
+            (snapChild.estimatedSpendUsd === undefined ||
+              Math.abs(snapChild.estimatedSpendUsd - dispChild.estimatedSpendUsd) <= 1e-9) &&
+            (snapChild.dryRunSummary === undefined ||
+              (snapChild.dryRunSummary ?? null) === (dispChild.dryRunSummary ?? null))
+          );
+        });
+      if (!cardMatches) continue;
       const r = entry.sealedReceipt;
       if (r && r.decision !== 'defer') {
         if (nextSealed.get(card.id)?.receiptId !== r.receiptId) {
           nextSealed.set(card.id, r);
           sealedChanged = true;
         }
-      } else if (entry.contentHash) {
-        const cur = nextSealed.get(card.id);
-        if (cur?.contentHash && cur.contentHash !== entry.contentHash) {
-          nextSealed.delete(card.id);
-          sealedChanged = true;
-        }
       }
     }
-    if (hashChanged) contentHashes = nextHashes;
     if (sealedChanged) sealed = nextSealed;
   }
 
@@ -178,6 +211,19 @@ export function createApprovalQueueStore(
   }
 
   function toInput(card: ExternalApprovalCard, action: ApprovalAction, note: string): ApprovalDecisionInput {
+    const reviewedChildren: ReviewedChildSnapshot[] = [];
+    for (const cid of card.childIds) {
+      const child = byId.get(cid);
+      if (child) {
+        reviewedChildren.push({
+          cardId: child.id,
+          title: child.title,
+          summary: child.summary,
+          estimatedSpendUsd: child.estimatedSpendUsd,
+          dryRunSummary: child.dryRunSummary,
+        });
+      }
+    }
     return {
       sourceId: card.sourceId ?? defaultSourceId,
       cardId: card.id,
@@ -192,6 +238,7 @@ export function createApprovalQueueStore(
       reviewedSummary: card.summary,
       reviewedEstimatedSpendUsd: card.estimatedSpendUsd,
       reviewedDryRunSummary: card.dryRunSummary,
+      reviewedChildren,
     };
   }
 
