@@ -207,9 +207,26 @@ export function lmStudioProfileTemplate(model = ''): LaunchProfile {
   };
 }
 
-/** Reads any default model pinned on a profile (`--model`/`-m` or `ANTHROPIC_MODEL`). */
+/**
+ * The profile's own value for the plain variable `name`, trimmed, or null. As in the backend
+ * (`same_name` in providers.rs), names compare without regard to case on Windows only. There one
+ * variable can be written in more than one case; when those copies differ, which one the agent gets
+ * is not known, so neither is the value.
+ */
+function plainValue(env: LaunchProfile['env'], name: string, userAgent: string): string | null {
+  const windows = /\bWindows\b/.test(userAgent);
+  const values = new Set(
+    Object.entries(env ?? {})
+      .filter(([key]) => key === name || (windows && key.toUpperCase() === name))
+      .map(([, value]) => value.trim()),
+  );
+  return values.size === 1 ? [...values][0] || null : null;
+}
+
+/** Reads any default model pinned on a profile (`--model`/`-m`, or else `ANTHROPIC_MODEL`). */
 export function modelFromProfile(
   profile: Pick<LaunchProfile, 'newArgs' | 'env' | 'source'> | null | undefined,
+  userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent,
 ): string | null {
   if (!profile) return null;
   const args = profile.newArgs;
@@ -218,7 +235,7 @@ export function modelFromProfile(
     if ((arg === '--model' || arg === '-m') && args[i + 1]) return args[i + 1];
     if (arg.startsWith('--model=')) return arg.slice('--model='.length) || null;
   }
-  const envModel = profile.env?.ANTHROPIC_MODEL?.trim();
+  const envModel = plainValue(profile.env, 'ANTHROPIC_MODEL', userAgent);
   if (envModel) return envModel;
   return providerMeta(profile.source)?.defaultModel ?? null;
 }

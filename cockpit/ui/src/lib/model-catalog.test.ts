@@ -46,6 +46,26 @@ describe('model-catalog', () => {
     expect(modelFromProfile({ newArgs: [], source: 'claude-code' })).toBeNull();
   });
 
+  it('reads the model variable in any case on Windows, and only as spelled elsewhere', () => {
+    const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+    const linux = 'Mozilla/5.0 (X11; Linux x86_64)';
+    const model = (env: Record<string, string>, userAgent: string, newArgs: string[] = []) =>
+      modelFromProfile({ newArgs, env, source: 'claude-code' }, userAgent);
+
+    expect(model({ Anthropic_Model: ' sonnet ' }, windows)).toBe('sonnet');
+    expect(model({ Anthropic_Model: 'sonnet' }, linux)).toBeNull();
+    // The argument still goes first.
+    expect(model({ Anthropic_Model: 'sonnet' }, windows, ['--model', 'opus'])).toBe('opus');
+
+    // Two copies on Windows are one variable: known only when they agree.
+    expect(model({ ANTHROPIC_MODEL: 'sonnet', Anthropic_Model: 'sonnet' }, windows)).toBe('sonnet');
+    for (const other of ['opus', '']) {
+      const both = { ANTHROPIC_MODEL: 'sonnet', Anthropic_Model: other };
+      expect(model(both, windows)).toBeNull();
+      expect(model(both, linux)).toBe('sonnet');
+    }
+  });
+
   it('resolves provider-appropriate agent display names', () => {
     expect(agentDisplayName(null, 'claude-code')).toBe('Claude');
     expect(agentDisplayName(null, 'antigravity')).toBe('Neon');

@@ -370,6 +370,23 @@ describe('DailyBriefStore', () => {
         expect(holdOf(pinned('--model', 'opusplan'), usageOf(10, 20, 5, 100))).toBe('Claude plan Week (Sonnet): limit reached');
       });
 
+      it('reads the model variable in any case on Windows', () => {
+        const userAgent = vi.spyOn(navigator, 'userAgent', 'get');
+        try {
+          const withEnv = (env: Record<string, string>): LaunchProfile => ({ ...claude, env });
+          userAgent.mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+          expect(holdOf(withEnv({ Anthropic_Model: 'sonnet' }), opusSpent)).toBeNull();
+          expect(holdOf(withEnv({ Anthropic_Model: 'opus' }), opusSpent)).toBe(opusHeld);
+          // Either copy may be the one the agent gets.
+          expect(holdOf(withEnv({ ANTHROPIC_MODEL: 'sonnet', Anthropic_Model: 'opus' }), opusSpent)).toBe(opusHeld);
+          // Elsewhere it is another variable, which Claude Code does not read.
+          userAgent.mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)');
+          expect(holdOf(withEnv({ Anthropic_Model: 'sonnet' }), opusSpent)).toBe(opusHeld);
+        } finally {
+          userAgent.mockRestore();
+        }
+      });
+
       it('holds back a profile whose model is not known: it may be that one', () => {
         for (const unknown of [claude, pinned('--model', 'default'), pinned('--model', 'my-alias')]) {
           expect(holdOf(unknown, opusSpent)).toBe(opusHeld);
