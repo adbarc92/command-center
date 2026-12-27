@@ -1,8 +1,10 @@
 //! MODEL PROVIDERS: the keys a launch profile gives an agent, and how a profile that holds one
 //! starts. Design: `docs/superpowers/specs/model-providers-design.md`.
 //!
-//! Vantage never talks to a provider; it only starts agents. A provider takes effect through the
-//! environment a profile gives the agent. Three rules keep a key where the operator put it:
+//! Vantage never sends a provider a prompt or a key; it only starts agents. (It asks a local server
+//! what it runs: [`local_endpoint_health`], `agents::local_endpoint_models`.) A provider takes
+//! effect through the environment a profile gives the agent. Three rules keep a key where the
+//! operator put it:
 //!
 //! - **Keys live in the operating system's credential store**, written and read only here.
 //!   `config.json` holds a reference per variable (`secretEnv`), never a value.
@@ -24,11 +26,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
+use crate::agents::{ask_endpoint, endpoint_url, AskError, MODELS_PATH};
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
 
 /// Claude Code's switch that strips credentials from the commands, hooks and MCP servers the
@@ -1584,6 +1589,128 @@ pub async fn provider_models(provider: String) -> Result<Vec<ProviderModel>, Str
 }
 
 // ---------------------------------------------------------------------------------------------
+// Whether a local server is ready
+// ---------------------------------------------------------------------------------------------
+
+/// How long a local server has to say how it is, all requests together.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+/// Where LM Studio lists its models with their state. Other servers have nothing there.
+const LM_STUDIO_MODELS_PATH: &str = "/api/v0/models";
+
+/// A model a local server runs or lists.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointModel {
+    pub id: String,
+    /// The context it is served with, when the server says. Never the most the model could take.
+    pub n_ctx: Option<u64>,
+}
+
+/// Whether a local server is up, and what it runs: `EndpointHealth` in `local-health.ts`.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointHealth {
+    /// Something answered, whatever it said: a gateway that wants a key is up too.
+    pub online: bool,
+    /// `models` are those in memory. Else they are all the server lists, loaded or not.
+    pub reports_loaded: bool,
+    pub models: Vec<EndpointModel>,
+    /// Why there is no list of models, if there is none.
+    pub detail: Option<String>,
+}
+
+/// `local_endpoint_health { baseUrl } -> EndpointHealth`: asked as `agents::local_endpoint_models`
+/// asks, with its limits. A server that is down is an answer; only a bad address is an error.
+#[tauri::command]
+pub async fn local_endpoint_health(base_url: String) -> Result<EndpointHealth, String> {
+    let states = endpoint_url(&base_url, LM_STUDIO_MODELS_PATH)?;
+    let list = endpoint_url(&base_url, MODELS_PATH)?;
+    let health = |online, reports_loaded, models, detail| EndpointHealth {
+        online,
+        reports_loaded,
+        models,
+        detail,
+    };
+    let began = Instant::now();
+    match ask_endpoint(states, HEALTH_TIMEOUT).await {
+        Ok(body) => {
+            if let Some(models) = loaded_models(&body) {
+                return Ok(health(true, true, models, None));
+            }
+        }
+        Err(e @ (AskError::TimedOut | AskError::Unreachable)) => {
+            return Ok(health(false, false, Vec::new(), Some(e.to_string())));
+        }
+        Err(AskError::Status(_) | AskError::TooLong) => {}
+    }
+    // It is up: it has just answered.
+    let left = HEALTH_TIMEOUT.saturating_sub(began.elapsed());
+    Ok(match ask_endpoint(list, left).await {
+        Ok(body) => match listed_models(&body) {
+            Some(models) => health(true, false, models, None),
+            None => {
+                let why = "The local server did not answer with a list of models.";
+                health(true, false, Vec::new(), Some(why.to_owned()))
+            }
+        },
+        Err(e) => health(true, false, Vec::new(), Some(e.to_string())),
+    })
+}
+
+/// The `data` of a list of models.
+fn model_list(body: &[u8]) -> Option<Vec<Value>> {
+    match serde_json::from_slice::<Value>(body)
+        .ok()?
+        .get_mut("data")?
+    {
+        Value::Array(models) => Some(std::mem::take(models)),
+        _ => None,
+    }
+}
+
+fn endpoint_model(model: &Value, n_ctx: Option<u64>) -> Option<EndpointModel> {
+    let id = model.get("id")?.as_str()?;
+    (!id.trim().is_empty()).then(|| EndpointModel {
+        id: id.to_owned(),
+        n_ctx: n_ctx.filter(|n| *n > 0),
+    })
+}
+
+/// The models LM Studio has in memory that can chat. `None` when the answer gives no states, and so
+/// is not LM Studio's. Its `max_context_length` is what a model could take, not what it was given.
+fn loaded_models(body: &[u8]) -> Option<Vec<EndpointModel>> {
+    let models = model_list(body)?;
+    if !models.iter().all(|m| m["state"].is_string()) {
+        return None;
+    }
+    let chats = models
+        .iter()
+        .filter(|m| m["state"] == "loaded" && m["type"] != "embeddings");
+    Some(
+        chats
+            .filter_map(|m| endpoint_model(m, m["loaded_context_length"].as_u64()))
+            .collect(),
+    )
+}
+
+/// The models of an OpenAI-compatible list, with the context llama.cpp (`meta.n_ctx`) and vLLM
+/// (`max_model_len`) add to it.
+fn listed_models(body: &[u8]) -> Option<Vec<EndpointModel>> {
+    let models = model_list(body)?;
+    let n_ctx = |m: &Value| {
+        [&m["n_ctx"], &m["meta"]["n_ctx"], &m["max_model_len"]]
+            .into_iter()
+            .find_map(Value::as_u64)
+    };
+    Some(
+        models
+            .iter()
+            .filter_map(|m| endpoint_model(m, n_ctx(m)))
+            .collect(),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
 
@@ -2657,6 +2784,123 @@ mod tests {
                 store: "the test store".into()
             }
         );
+    }
+
+    /// A server that answers each request, by its path, until the test ends.
+    async fn local_server(answer: fn(&str) -> (&'static str, String)) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0; 4096];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let (status, body) = answer(path);
+                let length = body.len();
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn lm_studio_s_health_is_the_chat_models_in_memory_and_the_context_they_were_given() {
+        let base = local_server(|path| match path {
+            "/api/v0/models" => (
+                "200 OK",
+                r#"{"data":[
+                    {"id":"qwen/qwen3-coder","type":"llm","state":"loaded","max_context_length":262144,"loaded_context_length":32768},
+                    {"id":"older-build","type":"vlm","state":"loaded","max_context_length":8192},
+                    {"id":"gpt-oss-20b","type":"llm","state":"not-loaded","max_context_length":131072},
+                    {"id":"nomic-embed","type":"embeddings","state":"loaded","loaded_context_length":2048}
+                ]}"#
+                .to_owned(),
+            ),
+            _ => ("500 Not asked", String::new()),
+        })
+        .await;
+        let health = local_endpoint_health(base).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(health).unwrap(),
+            serde_json::json!({
+                "online": true, "reportsLoaded": true, "detail": null,
+                "models": [
+                    { "id": "qwen/qwen3-coder", "nCtx": 32768 },
+                    // The most it could take is not what it was given.
+                    { "id": "older-build", "nCtx": null },
+                ],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn another_server_s_health_is_the_list_it_gives_which_says_nothing_of_what_is_loaded() {
+        let base = local_server(|path| match path {
+            "/v1/models" => (
+                "200 OK",
+                r#"{"data":[{"id":"llama","meta":{"n_ctx":8192,"n_ctx_train":131072}},
+                    {"id":"vllm","max_model_len":4096},{"id":"ollama"},{"id":" "}]}"#
+                    .to_owned(),
+            ),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let health = local_endpoint_health(base).await.unwrap();
+        assert!(health.online && !health.reports_loaded);
+        let models: Vec<_> = health
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.n_ctx))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                ("llama", Some(8192)),
+                ("vllm", Some(4096)),
+                ("ollama", None)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_without_a_list_is_online_and_one_that_is_gone_is_not() {
+        for (answer, why) in [
+            (
+                (|_| ("401 Unauthorized", String::new())) as fn(&str) -> (&'static str, String),
+                "HTTP 401",
+            ),
+            // Where it leads is not asked.
+            (
+                |_| ("302 Found\r\nLocation: /elsewhere", String::new()),
+                "HTTP 302",
+            ),
+            (|_| ("200 OK", "<html>".to_owned()), "a list of models"),
+            (|_| ("200 OK", "x".repeat(1024 * 1024 + 1)), "too long"),
+        ] {
+            let base = local_server(answer).await;
+            let health = local_endpoint_health(base).await.unwrap();
+            assert!(health.online && health.models.is_empty(), "{why}");
+            let detail = health.detail.unwrap();
+            assert!(detail.contains(why), "{detail}");
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let health = local_endpoint_health(base).await.unwrap();
+        assert!(!health.online && health.detail.is_some());
+
+        for refused in ["", "localhost:1234", "file:///C:/models", "http://a?b=c"] {
+            assert!(
+                local_endpoint_health(refused.into()).await.is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

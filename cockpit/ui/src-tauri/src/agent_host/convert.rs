@@ -53,6 +53,10 @@ pub enum Converted {
         block_index: usize,
         text: String,
     },
+    /// The main agent's model has begun to answer one request, and how long that took.
+    Responding {
+        ttft_ms: Option<u64>,
+    },
     Status(SdkStatus),
     /// A turn ended well.
     Usage(Usage),
@@ -165,12 +169,17 @@ fn message(msg: &Value) -> Converted {
 }
 
 /// Only the main agent's text is drawn as it arrives; thinking and tool input wait for the whole
-/// message.
+/// message. That a message has begun is told too: until then the model reads the prompt.
 fn partial(msg: &Value) -> Converted {
     let from_subagent = msg
         .get("parent_tool_use_id")
         .is_some_and(|id| !id.is_null());
     let event = &msg["event"];
+    if !from_subagent && event["type"] == "message_start" {
+        return Converted::Responding {
+            ttft_ms: msg.get("ttft_ms").and_then(Value::as_u64),
+        };
+    }
     let delta = &event["delta"];
     let part = (|| {
         if from_subagent
@@ -554,6 +563,23 @@ mod tests {
             .find(|msg| msg["event"]["delta"]["type"] == "thinking_delta")
             .unwrap();
         assert_eq!(convert(&thinking), Converted::Ignore);
+    }
+
+    #[test]
+    fn a_message_s_start_says_how_long_the_first_token_took() {
+        let mut start = out_of(P08, "stream_event")
+            .into_iter()
+            .find(|msg| msg["event"]["type"] == "message_start")
+            .expect("p08 streams a message's start");
+        let ttft_ms = start["ttft_ms"].as_u64();
+        assert!(ttft_ms.is_some());
+        assert_eq!(convert(&start), Converted::Responding { ttft_ms });
+        // A subagent's says nothing of the main agent's turn.
+        start["parent_tool_use_id"] = json!("toolu_parent");
+        assert_eq!(convert(&start), Converted::Ignore);
+        start["parent_tool_use_id"] = json!(null);
+        start["ttft_ms"] = json!("soon");
+        assert_eq!(convert(&start), Converted::Responding { ttft_ms: None });
     }
 
     #[test]

@@ -139,6 +139,10 @@ pub enum ChatEvent {
         block_index: usize,
         text: String,
     },
+    /// The model has begun its answer to one request of the turn: the prompt is read.
+    Responding {
+        ttft_ms: Option<u64>,
+    },
     Permission {
         request: PendingRequest,
     },
@@ -703,6 +707,9 @@ impl Channel {
     fn on_sdk(&mut self, out: &mut Outbox, msg: &Value) -> Vec<String> {
         let mut cancel_uuids = Vec::new();
         if msg.get("type").and_then(Value::as_str) == Some("result") {
+            // The SDK never takes back what it said it was doing, and the turn that did it is over:
+            // left standing, the next turn would seem to be `requesting` before it has begun.
+            self.sdk_status = None;
             // The messages a turn has answered are done, whatever frames came or did not.
             // So are those it read, the frames that would say so aside.
             let answered = msg.get("user_message_uuids").and_then(Value::as_array);
@@ -762,6 +769,10 @@ impl Channel {
                         text,
                     },
                 );
+            }
+            Converted::Responding { ttft_ms } => {
+                self.running = true;
+                self.emit(out, ChatEvent::Responding { ttft_ms });
             }
             Converted::Status(sdk) => {
                 self.sdk_status = sdk.status;
@@ -2440,6 +2451,40 @@ mod tests {
             }]
         );
         assert_eq!(chats.attach("a").unwrap().mode, PermissionMode::Plan);
+    }
+
+    #[test]
+    fn a_turn_tells_when_its_model_responds_and_leaves_no_sdk_status_behind() {
+        let (chats, fake) = host();
+        chats.open(open_req("a", "s")).unwrap();
+        replay(&chats, &fake, &part(P12, "next"), "a");
+        let events = fake.events("a");
+        let responding: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::Responding { .. }))
+            .collect();
+        assert_eq!(responding.len(), 2, "one for each request of the turn");
+        assert!(matches!(
+            responding[0],
+            ChatEvent::Responding {
+                ttft_ms: Some(1228)
+            }
+        ));
+        assert_eq!(
+            serde_json::to_value(responding[0]).unwrap(),
+            json!({"type": "responding", "ttftMs": 1228})
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Status { sdk: Some(sdk), .. } if sdk == "requesting")));
+        assert!(matches!(
+            events.last(),
+            Some(ChatEvent::Status {
+                status: ChatStatus::Idle,
+                sdk: None,
+                ..
+            })
+        ));
     }
 
     #[test]

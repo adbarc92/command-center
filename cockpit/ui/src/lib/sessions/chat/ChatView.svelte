@@ -174,8 +174,16 @@
           profileId: profile?.id,
         })}
     />
-    {#if channel}
-      <StatusLine usage={channel.usage} onmodel={() => composer?.openPanel('/model')} />
+    {#if channel || localBaseUrl}
+      <StatusLine
+        usage={channel?.usage ?? null}
+        turn={channel?.status === 'waiting' ? null : channel?.turn}
+        ttftMs={channel?.ttftMs}
+        {localBaseUrl}
+        model={channel?.activeModel ?? activeModel}
+        draft={text}
+        onmodel={channel ? () => composer?.openPanel('/model') : undefined}
+      />
     {/if}
   </div>
 {/snippet}

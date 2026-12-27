@@ -448,46 +448,79 @@ pub struct ModelInfo {
 /// at `base_url` lists. The server is all that is asked: no model folder is read, no CLI is run.
 #[tauri::command]
 pub async fn local_endpoint_models(base_url: String) -> Result<Vec<ModelInfo>, String> {
-    let url = models_url(&base_url)?;
+    let url = endpoint_url(&base_url, MODELS_PATH)?;
+    let body = ask_endpoint(url, MODELS_TIMEOUT)
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_models(&body)
+}
+
+/// Where an OpenAI-compatible server lists its models.
+pub(crate) const MODELS_PATH: &str = "/v1/models";
+
+/// Why a local server gave no body.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AskError {
+    /// Nothing answered in time.
+    TimedOut,
+    /// Nothing answered, or the answer broke off.
+    Unreachable,
+    /// It answered, and not with a success. A redirect is one of these: it is not followed.
+    Status(u16),
+    TooLong,
+}
+
+impl std::fmt::Display for AskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AskError::TimedOut => f.write_str("The local server did not answer in time."),
+            AskError::Unreachable => f.write_str("The local server could not be reached."),
+            AskError::Status(status) => write!(f, "The local server answered HTTP {status}."),
+            AskError::TooLong => f.write_str("The local server's list of models is too long."),
+        }
+    }
+}
+
+/// What a local server answers a GET with, of at most [`MODELS_MAX_BYTES`]. It is sent nothing but
+/// the address. Straight to that address: not through a proxy, and not on to wherever it redirects.
+pub(crate) async fn ask_endpoint(
+    url: reqwest::Url,
+    timeout: Duration,
+) -> Result<Vec<u8>, AskError> {
     let failed = |e: reqwest::Error| {
         if e.is_timeout() {
-            format!(
-                "The local server did not answer within {} s.",
-                MODELS_TIMEOUT.as_secs()
-            )
+            AskError::TimedOut
         } else {
-            "The local server could not be reached.".to_owned()
+            AskError::Unreachable
         }
     };
-    // Straight to the address given: not through a proxy, and not on to wherever it redirects.
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(MODELS_TIMEOUT)
+        .timeout(timeout)
         .build()
         .map_err(failed)?;
     let mut response = client.get(url).send().await.map_err(failed)?;
     if !response.status().is_success() {
-        let status = response.status().as_u16();
-        return Err(format!("The local server answered HTTP {status}."));
+        return Err(AskError::Status(response.status().as_u16()));
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
         if body.len() + chunk.len() > MODELS_MAX_BYTES {
-            return Err("The local server's list of models is too long.".into());
+            return Err(AskError::TooLong);
         }
         body.extend_from_slice(&chunk);
     }
-    parse_models(&body)
+    Ok(body)
 }
 
-/// Where a server lists its models, if `base_url` is the address of one.
-fn models_url(base_url: &str) -> Result<reqwest::Url, String> {
+/// `path` on the server at `base_url`, if that is the address of one.
+pub(crate) fn endpoint_url(base_url: &str, path: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(base_url.trim()).ok().filter(|url| {
         matches!(url.scheme(), "http" | "https") && url.query().or(url.fragment()).is_none()
     });
     let mut url = url.ok_or("The local server's address is not an http or https address.")?;
-    let path = format!("{}/v1/models", url.path().trim_end_matches('/'));
+    let path = format!("{}{path}", url.path().trim_end_matches('/'));
     url.set_path(&path);
     Ok(url)
 }
@@ -1162,7 +1195,7 @@ mod tests {
             ("http://localhost:1234/", "http://localhost:1234/v1/models"),
             (" https://desk.lan/llm/ ", "https://desk.lan/llm/v1/models"),
         ] {
-            assert_eq!(models_url(base).unwrap().as_str(), asked);
+            assert_eq!(endpoint_url(base, MODELS_PATH).unwrap().as_str(), asked);
         }
         for refused in [
             "",
@@ -1174,7 +1207,7 @@ mod tests {
             "http://localhost:1234?to=elsewhere",
             "http://localhost:1234#models",
         ] {
-            assert!(models_url(refused).is_err(), "{refused}");
+            assert!(endpoint_url(refused, MODELS_PATH).is_err(), "{refused}");
         }
     }
 

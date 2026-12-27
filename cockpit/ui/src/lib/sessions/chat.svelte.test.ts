@@ -205,6 +205,109 @@ describe('ChatChannel', () => {
     expect(chat.live.find((e) => e.key === '477db77d-a9eb-4417-a244-5046730d18a8')?.userKind).toBe('operator');
   });
 
+  describe('the turn under way', () => {
+    const status = (sdk?: string, now: ChatSnapshot['status'] = 'running'): ChatEvent => ({ type: 'status', status: now, mode: 'auto', sdk });
+    const says = (id: string, ...blocks: KeyedEntry['blocks']): ChatEvent => ({
+      type: 'message',
+      entries: [{ uuid: id, key: id, timestampMs: 1, role: 'assistant', model: null, blocks }],
+      parentToolUseId: null,
+      messageId: null,
+    });
+    const call = (id: string, name: string): KeyedEntry['blocks'][number] => ({ kind: 'tool_use', name, inputPreview: '', id });
+    const result = (id: string): ChatEvent => ({
+      type: 'message',
+      entries: [{ uuid: id, key: id, timestampMs: 1, role: 'user', model: null, userKind: 'other', blocks: [{ kind: 'tool_result', toolUseId: id, preview: '', isError: false }] }],
+      parentToolUseId: null,
+      messageId: null,
+    });
+    const usage: ChatEvent = { type: 'usage', model: null, contextUsed: null, contextMax: null };
+    const T0 = 1_800_000_000_000;
+
+    it('goes from starting to reading, thinking and the tool, and back to reading with its results', async () => {
+      vi.useFakeTimers({ now: T0 });
+      const { chat, play } = await attached();
+      expect(chat.turn).toBeNull();
+      await chat.send('go');
+      expect(chat.turn).toEqual({ phase: 'starting', tool: null, startedMs: T0 });
+      vi.setSystemTime(T0 + 5000);
+      const phases: unknown[] = [];
+      for (const event of [
+        status(),
+        status('requesting'),
+        { type: 'responding', ttftMs: 907 } as ChatEvent,
+        says('m1', call('t1', 'Bash'), call('t2', 'Read')),
+        result('t2'),
+        result('t1'),
+        { type: 'responding', ttftMs: 100 } as ChatEvent,
+        says('m2', { kind: 'text', text: 'Done.' }),
+      ]) {
+        play([event]);
+        phases.push(chat.turn!.tool ?? chat.turn!.phase);
+      }
+      expect(phases).toEqual(['starting', 'reading', 'thinking', 'Read', 'Bash', 'reading', 'thinking', 'thinking']);
+      // The turn's first request, not its last; and one clock throughout.
+      expect(chat.ttftMs).toBe(907);
+      expect(chat.turn!.startedMs).toBe(T0);
+      play([usage, status(undefined, 'idle')]);
+      expect(chat.turn).toBeNull();
+      expect(chat.ttftMs).toBe(907);
+    });
+
+    it('measures the first token itself when the agent does not say', async () => {
+      vi.useFakeTimers({ now: T0 });
+      const { chat, play } = await attached({ adapter: 'acp' });
+      uuids('u1');
+      await chat.send('go');
+      play([status(), { type: 'delivery', uuid: 'u1', state: 'started' }]);
+      expect(chat.turn!.phase).toBe('reading');
+      vi.setSystemTime(T0 + 1500);
+      play([{ type: 'partial', messageId: 'm', blockIndex: 0, text: 'a' }]);
+      vi.setSystemTime(T0 + 9000);
+      play([{ type: 'partial', messageId: 'm', blockIndex: 0, text: 'b' }]);
+      expect([chat.turn!.phase, chat.ttftMs]).toEqual(['thinking', 1500]);
+    });
+
+    it('a queued message begins a turn with a clock of its own, though the chat was never idle', async () => {
+      vi.useFakeTimers({ now: T0 });
+      const { chat, play } = await attached();
+      await chat.send('one');
+      play([status('requesting')]);
+      uuids('q1');
+      await chat.send('two', 'queue');
+      vi.setSystemTime(T0 + 8000);
+      play([usage]);
+      expect(chat.turn).toBeNull();
+      play([{ type: 'delivery', uuid: 'q1', state: 'started' }]);
+      expect(chat.turn).toEqual({ phase: 'starting', tool: null, startedMs: T0 + 8000 });
+    });
+
+    it('one joined midway has no beginning, and no first token of its own', async () => {
+      const { chat, play } = await attached({ status: 'running' });
+      expect(chat.turn).toBeNull();
+      play([{ type: 'responding', ttftMs: 100 }]);
+      expect(chat.turn).toEqual({ phase: 'thinking', tool: null, startedMs: null });
+      expect(chat.ttftMs).toBeNull();
+    });
+
+    it('ends when the send fails, the turn fails or the process goes, and no subagent moves it', async () => {
+      const { api, chat, play } = await attached();
+      await chat.send('go');
+      play([status('requesting'), { ...says('s', call('x', 'Grep')), parentToolUseId: 'toolu_x' } as ChatEvent]);
+      expect(chat.turn!.phase).toBe('reading');
+      play([{ type: 'turnFailed', text: 'Broke', subtype: 'x' }, status(undefined, 'idle')]);
+      expect(chat.turn).toBeNull();
+      await chat.send('again');
+      play([status(), { type: 'closed', reason: 'error' }]);
+      expect(chat.turn).toBeNull();
+      play([status(undefined, 'idle')]);
+      api.chatSendImpl = async () => {
+        throw new Error('The chat helper has stopped.');
+      };
+      await expect(chat.send('hi')).rejects.toThrow('stopped');
+      expect(chat.turn).toBeNull();
+    });
+  });
+
   it('the running tool is of the current turn only', () => {
     const call = (id: string, name: string): KeyedEntry => ({ uuid: id, key: id, timestampMs: 1, role: 'assistant', model: null, blocks: [{ kind: 'tool_use', name, inputPreview: '', id }] });
     expect(runningTool([call('t1', 'Bash'), line('k2', 'next')])).toBeNull();

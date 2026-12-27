@@ -68,6 +68,8 @@ export interface ChatUsage {
 export type ChatEvent =
   | { type: 'message'; entries: KeyedEntry[]; parentToolUseId: string | null; messageId: string | null }
   | { type: 'partial'; messageId: string; blockIndex: number; text: string }
+  /** The model has begun its answer to one request of the turn: the prompt is read. */
+  | { type: 'responding'; ttftMs: number | null }
   | { type: 'permission' | 'question'; request: PendingRequest }
   | { type: 'withdrawn'; requestId: string; why: 'aborted' | 'helperRestarted' }
   | { type: 'status'; status: ChatStatus; mode: PermissionMode; sdk?: string }

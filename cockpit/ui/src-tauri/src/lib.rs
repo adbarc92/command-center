@@ -247,6 +247,7 @@ pub fn run() {
             providers::profile_keyed_set,
             providers::providers_discover,
             providers::provider_models,
+            providers::local_endpoint_health,
             agents::local_endpoint_models,
             external::open_external,
             external_sources::external_sources_list,

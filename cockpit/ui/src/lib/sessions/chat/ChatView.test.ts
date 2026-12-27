@@ -246,6 +246,21 @@ describe('the chat view', () => {
     expect(api.callsTo('chatQuery').some((c) => c[1] === 'supportedModels')).toBe(true);
   });
 
+  it('the status line follows the turn, and is silent about it while a card waits', async () => {
+    const { channel, play } = await mount([operator('Hi')]);
+    expect(screen.queryByTestId('turn-phase')).toBeNull();
+    await channel.send('Ping');
+    await flush();
+    expect(screen.getByTestId('turn-phase').textContent).toContain('Starting');
+    await play({ type: 'status', status: 'running', mode: 'auto', sdk: 'requesting' }, { type: 'responding', ttftMs: 640 }, message(calls({ id: 't1', name: 'Bash', tool: 'command' })));
+    expect(screen.getByTestId('turn-phase').textContent).toContain('Running Bash');
+    expect(screen.getByTestId('ttft').textContent).toContain('640 ms');
+    await play({ type: 'permission', request }, { type: 'status', status: 'waiting', mode: 'auto' });
+    expect(screen.queryByTestId('turn-phase')).toBeNull();
+    await play({ type: 'withdrawn', requestId: 'r1', why: 'aborted' }, { type: 'status', status: 'running', mode: 'auto' });
+    expect(screen.getByTestId('turn-phase').textContent).toContain('Running Bash');
+  });
+
   it('a new session with no transcript yet shows the live chat, and reads once the scan finds the file', async () => {
     const api = fakeApi({ sessions: [] });
     api.attachImpl = async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] });

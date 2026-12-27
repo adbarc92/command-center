@@ -712,6 +712,8 @@ export class VantageHarness {
         const source = String(args.provider ?? args.source ?? 'claude-code');
         return ok(structuredClone(this.state.providerModels[source] ?? []));
       }
+      case 'local_endpoint_health':
+        return ok({ online: false, reportsLoaded: false, models: [], detail: 'The local server could not be reached.' });
       case 'provider_key_status': {
         const key = `${args.profileId}:${args.variable}`;
         return ok({ saved: Boolean(this.state.savedKeys[key]), store: 'mock-keystore' });
