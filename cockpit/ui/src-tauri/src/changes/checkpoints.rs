@@ -223,6 +223,7 @@ pub(crate) fn start(folder: &Path) -> Option<String> {
 }
 
 enum Job {
+    Begin,
     Complete(String),
     Flush(mpsc::Sender<()>),
 }
@@ -231,6 +232,11 @@ enum Job {
 pub(crate) struct Queue(mpsc::Sender<Job>);
 
 impl Queue {
+    /// The chat goes on in a new session, as after `/clear`: what is there now is where it starts.
+    pub(crate) fn begin(&self) {
+        let _ = self.0.send(Job::Begin);
+    }
+
     pub(crate) fn finish(&self, session: String) {
         let _ = self.0.send(Job::Complete(session));
     }
@@ -246,20 +252,25 @@ impl Queue {
 
 /// One FIFO per open chat, dropped with the channel. Never block the shared
 /// helper event reader on Git. The SDK can assign the real session id at init.
-/// `saved` is called once for every completed turn, when its snapshot is taken
-/// or could not be: the next turn is held back until then.
+/// `saved` is called once for every completed turn and every new session, when
+/// its snapshot is taken or could not be: changes are held back until then.
 pub(crate) fn watch(folder: String, saved: impl Fn() + Send + 'static) -> Option<Queue> {
     let folder = PathBuf::from(folder);
     if !folder.is_dir() {
         return None;
     }
-    let initial = start(&folder);
+    let mut initial = start(&folder);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("turn-checkpoints".into())
         .spawn(move || {
             for job in rx {
                 match job {
+                    Job::Begin => {
+                        // Without a snapshot it has no start: the last session's is not its own.
+                        initial = catch_unwind(|| start(&folder)).unwrap_or_default();
+                        saved();
+                    }
                     Job::Complete(session) => {
                         // Even a panic must not leave the next turn waiting for good.
                         let save = || complete(&folder, &session, initial.as_deref());
@@ -328,7 +339,7 @@ impl History {
     }
 }
 
-pub(super) fn list(folder: &Path, session: &str) -> Result<Vec<u32>, String> {
+pub(crate) fn list(folder: &Path, session: &str) -> Result<Vec<u32>, String> {
     prefix(session)?;
     match repo_root(folder)? {
         Some(root) => Ok(History::read(&root, session)?.until(u32::MAX)),
@@ -430,7 +441,7 @@ fn root(folder: &Path) -> Result<PathBuf, String> {
     repo_root(folder)?.ok_or_else(|| "This folder isn't in a git repository.".into())
 }
 
-pub(super) fn scoped_changes(folder: &Path, scope: &Scope) -> Result<GitChanges, String> {
+pub(crate) fn scoped_changes(folder: &Path, scope: &Scope) -> Result<GitChanges, String> {
     let root = root(folder)?;
     let pair = comparison(&root, scope)?;
     let listing = |flag: &str| {
@@ -473,7 +484,7 @@ pub(super) fn scoped_changes(folder: &Path, scope: &Scope) -> Result<GitChanges,
     })
 }
 
-pub(super) fn scoped_diff(folder: &Path, scope: &Scope, path: &str) -> Result<FileDiff, String> {
+pub(crate) fn scoped_diff(folder: &Path, scope: &Scope, path: &str) -> Result<FileDiff, String> {
     checked(path)?;
     let root = root(folder)?;
     let mut cmd = command(&root);
@@ -489,7 +500,7 @@ pub(super) fn scoped_diff(folder: &Path, scope: &Scope, path: &str) -> Result<Fi
     Ok(file_diff(path, ran))
 }
 
-pub(super) fn revert(folder: &Path, session: &str, turn: u32, latest: u32) -> Result<(), String> {
+pub(crate) fn revert(folder: &Path, session: &str, turn: u32, latest: u32) -> Result<(), String> {
     let prefix = prefix(session)?;
     let root = root(folder)?;
     let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());

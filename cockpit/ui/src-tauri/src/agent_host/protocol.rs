@@ -131,8 +131,8 @@ pub enum HostCommand {
         method: QueryMethod,
         args: Vec<Value>,
     },
-    /// Once for each turn that ended in a chat opened with `checkpoints`: its checkpoint is saved,
-    /// or could not be.
+    /// Once for each turn that ended in a chat opened with `checkpoints`, and for each new session
+    /// that took over from another there: its checkpoint is saved, or could not be.
     Checkpointed {
         channel_id: String,
     },

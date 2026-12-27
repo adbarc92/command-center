@@ -90,7 +90,7 @@ export class AcpChannel implements AgentChannel {
 
   private queue: QueuedPrompt[] = [];
   private activePrompt: QueuedPrompt | null = null;
-  /** The checkpoint of the turn that ended last is not saved yet: the next prompt waits for it. */
+  /** The checkpoint of the turn that ended last, or of a new session, is not saved yet: the next prompt waits for it. */
   private unsaved = false;
 
   // Per-turn streaming accumulation so partials and finalized assistant blocks stay clean.
@@ -213,6 +213,8 @@ export class AcpChannel implements AgentChannel {
         }
       }
 
+      // Resumed as another session, which starts from a checkpoint of its own.
+      this.unsaved = this.cmd.checkpoints === true && this.cmd.resume && this.acpSessionId !== this.cmd.sessionId;
       this.isReady = true;
       this.emit({
         type: 'sdk',

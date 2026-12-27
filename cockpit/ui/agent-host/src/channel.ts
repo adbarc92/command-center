@@ -18,16 +18,20 @@ export class Channel implements AgentChannel {
   private requestedClose = false;
   /** Counts `setMode` calls: only the latest one's answer is the mode. */
   private modeAsks = 0;
-  /** Turns that have ended whose checkpoints are not saved yet, and the tools that wait for them. */
+  /** Turns ended and sessions begun whose checkpoints are not saved yet, and the tools that wait for them. */
   private unsaved = 0;
   private held: Array<() => void> = [];
+  /** The session the chat is on. None until a new chat's is named, which is no change of session. */
+  private session: string | null;
 
   constructor(
     private cmd: OpenCommand,
     private emit: Emit,
     private queryFn: typeof query,
     private spawnFn: typeof nodeSpawn = nodeSpawn,
-  ) {}
+  ) {
+    this.session = cmd.resume ? cmd.sessionId : null;
+  }
 
   get id(): string { return this.cmd.channelId; }
 
@@ -66,7 +70,7 @@ export class Channel implements AgentChannel {
   private async pump(): Promise<void> {
     try {
       for await (const message of this.q) {
-        if (this.cmd.checkpoints && message?.type === 'result') this.unsaved += 1;
+        if (this.cmd.checkpoints && (message?.type === 'result' || this.changesSession(message))) this.unsaved += 1;
         this.emit({ type: 'sdk', channelId: this.id, message });
       }
       this.emitClosed(this.requestedClose ? 'requested' : 'ended');
@@ -74,6 +78,14 @@ export class Channel implements AgentChannel {
       if (this.requestedClose) this.emitClosed('requested');
       else this.emitClosed('error', err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** Whether the chat goes on in another session from here, as after `/clear`. */
+  private changesSession(message: any): boolean {
+    if (message?.type !== 'system' || message.subtype !== 'init' || typeof message.session_id !== 'string') return false;
+    const before = this.session;
+    this.session = message.session_id;
+    return before !== null && before !== this.session;
   }
 
   private emitClosed(reason: 'requested' | 'ended' | 'error', error?: string): void {

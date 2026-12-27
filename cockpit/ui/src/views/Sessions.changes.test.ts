@@ -389,4 +389,33 @@ describe('while the Changes view is open', () => {
       Object.defineProperty(navigator, 'userAgent', { configurable: true, value: prevUa });
     }
   });
+
+  it('docked beside a chat, offers only the new session’s checkpoints after /clear', async () => {
+    const prevUa = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+    try {
+      const { api } = await mountWithChanges();
+      const saved: Record<string, number[]> = { past: [0, 1, 2], fresh: [] };
+      api.gitCheckpoints = async (_folder, sessionId) => saved[sessionId];
+      await openKept('past');
+      const store = workbench.store!;
+      await store.sendFromChat('past', '/clear');
+      await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+      await fireEvent.click(await screen.findByTestId('changes-dock'));
+      await screen.findByLabelText('Revert to');
+
+      api.emitChat(store.chatFor('past')!.channelId, 1, { type: 'sessionChanged', sessionId: 'fresh' });
+      await waitFor(() => expect(screen.queryByLabelText('Revert to')).toBeNull());
+      const select = await screen.findByLabelText<HTMLSelectElement>('Diff scope');
+      expect(screen.getByTestId('changes-dock-pane')).toBeTruthy();
+      expect([...select.options].filter((o) => o.disabled).map((o) => o.value)).toEqual(['turn', 'session']);
+
+      saved.fresh = [0, 1];
+      await fireEvent.click(within(screen.getByTestId('changes-dock-pane')).getByRole('button', { name: /Refresh/ }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Revert' }));
+      expect(api.callsTo('gitRevertCheckpoint')).toEqual([['C:/work/alpha', 'fresh', 0, 1]]);
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: prevUa });
+    }
+  });
 });

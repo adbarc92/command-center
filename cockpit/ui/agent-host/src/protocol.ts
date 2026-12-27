@@ -28,7 +28,9 @@ export type OpenCommand = {
   /**
    * The app saves a checkpoint of the files after each turn (each `result`), and says so with one
    * `checkpointed`. Until then the next turn must not touch them, or its changes would be in the
-   * checkpoint of the turn before it.
+   * checkpoint of the turn before it. The same goes for an `init` that names another session than
+   * the chat had (after `/clear`): the new session starts from a checkpoint of its own. The first id
+   * of a chat that resumes nothing is not another session.
    */
   checkpoints?: boolean;
 };

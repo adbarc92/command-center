@@ -344,6 +344,28 @@ describe('Channel', () => {
       expect(asked.may).toBe(true);
     });
 
+    it.each([
+      ['a new chat', false, 'assigned'],
+      ['a resumed chat', true, 's1'],
+    ])('lets no tool of the session after /clear run until its start is saved, in %s', async (_which, resume, first) => {
+      const init = (session_id: string) => ({ type: 'system', subtype: 'init', session_id });
+      // The first id is the session's own, and every turn names it again: neither is waited for.
+      const same = setup([init(first), init(first)], openCmd({ checkpoints: true, resume }));
+      await tick();
+      const free = tool(same.params);
+      await tick();
+      expect(free.may).toBe(true);
+
+      const { params, ch } = setup([init(first), init('s2'), init('s2')], openCmd({ checkpoints: true, resume }));
+      await tick();
+      const asked = tool(params);
+      await tick();
+      expect(asked.may).toBe(false);
+      ch.checkpointed();
+      await tick();
+      expect(asked.may).toBe(true);
+    });
+
     it('asks nothing of the SDK when the app takes no checkpoints', () => {
       expect('hooks' in setup().params.options).toBe(false);
     });

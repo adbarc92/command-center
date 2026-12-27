@@ -19,7 +19,9 @@
 //!   their `claude` and MCP servers end. The next send reopens them.
 //! - **Checkpoints** ([`crate::changes::checkpoints`]) are saved after each turn, on a thread of
 //!   their own. A message may be waiting in the helper or the agent for that turn's end, so the
-//!   helper holds the next turn back until it is told [`HostCommand::Checkpointed`].
+//!   helper holds the next turn back until it is told [`HostCommand::Checkpointed`]. A session that
+//!   takes over from another in the same chat (`/clear`) starts from a snapshot of its own, for
+//!   which the helper waits in the same way.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -810,7 +812,8 @@ impl Channel {
                     self.running = true;
                 }
                 self.awaiting_init = false;
-                self.started = true;
+                // The first id of a new chat only names the session that began when it was opened.
+                let had_session = std::mem::replace(&mut self.started, true);
                 if let Some(m) = msg
                     .get("model")
                     .and_then(Value::as_str)
@@ -821,6 +824,9 @@ impl Channel {
                     }
                 }
                 if session_id != self.session_id {
+                    if let Some(queue) = self.checkpoints.as_ref().filter(|_| had_session) {
+                        queue.begin();
+                    }
                     self.session_id = session_id.clone();
                     self.emit(out, ChatEvent::SessionChanged { session_id });
                 }
@@ -1060,8 +1066,8 @@ impl Channels {
         self.send_inner(channel_id, uuid, text, delivery, Some(device_name))
     }
 
-    /// The checkpoint of a turn that ended is saved, or could not be: the helper may let the next
-    /// one go on. A chat that is not open there any more has none waiting.
+    /// The checkpoint of a turn that ended, or the start of a new session, is saved or could not
+    /// be: the helper may let the chat go on. A chat that is not open there any more has none waiting.
     fn checkpointed(&self, channel_id: &str) {
         let state = self.lock();
         let open = |channel: &Channel| !channel.reopen_on_send;
@@ -3695,6 +3701,65 @@ mod tests {
         assert_eq!(saved(2), "turn 2\n");
         assert_eq!(saved(3), "turn 3\n");
         chats.close("a");
+    }
+
+    /// `/clear` goes on in a new session, which starts from the files as they are then.
+    #[test]
+    fn a_session_after_clear_neither_shows_nor_reverts_the_edits_of_the_one_before() {
+        use crate::changes::checkpoints::{list, revert, scoped_changes, scoped_diff, Scope};
+        let result = || json!({"type": "result", "subtype": "success"});
+        // The new id comes with the turn that is `/clear`, or only with the one after it.
+        for named_by_clear in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path();
+            let (a, b) = (path.join("a.txt"), path.join("b.txt"));
+            git(path, &["init", "-q"]);
+            git(path, &["config", "core.autocrlf", "false"]);
+            std::fs::write(&a, "start\n").unwrap();
+            std::fs::write(&b, "start\n").unwrap();
+            let (chats, fake) = host();
+            let mut req = open_req("a", "s-temp");
+            req.cwd = path.to_string_lossy().into_owned();
+            chats.open(req).unwrap();
+
+            // The first id the SDK gives names the session that is open: it keeps its start, and
+            // nothing waits for a snapshot.
+            std::fs::write(&a, "session A\n").unwrap();
+            fake.feed(&chats, [init("a", "s-a"), sdk("a", result())]);
+            chats.flush_checkpoints("s-a");
+            assert_eq!(checkpointed(&fake), 1);
+            assert_eq!(list(path, "s-a").unwrap(), [0, 1]);
+            let start = "refs/vantage/checkpoints/s-a/0:a.txt";
+            assert_eq!(git(path, &["cat-file", "blob", start]), "start\n");
+
+            if named_by_clear {
+                fake.feed(&chats, [init("a", "s-b"), sdk("a", result())]);
+            } else {
+                fake.feed(&chats, [sdk("a", result()), init("a", "s-b")]);
+            }
+            chats.flush_checkpoints("s-b");
+            assert_eq!(checkpointed(&fake), 3, "one for the turn, one for the start");
+            // Every turn names its session again: that is no new one.
+            std::fs::write(&b, "session B\n").unwrap();
+            fake.feed(&chats, [init("a", "s-b"), sdk("a", result())]);
+            chats.flush_checkpoints("s-b");
+            assert_eq!(checkpointed(&fake), 4);
+
+            let turn = *list(path, "s-b").unwrap().last().unwrap();
+            let session = Scope::Session {
+                session_id: "s-b".into(),
+                turn,
+            };
+            let files = scoped_changes(path, &session).unwrap().files;
+            let changed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(changed, ["b.txt"]);
+            assert_eq!(scoped_diff(path, &session, "a.txt").unwrap().text, "");
+
+            revert(path, "s-b", 0, turn).unwrap();
+            assert_eq!(std::fs::read_to_string(&a).unwrap(), "session A\n");
+            assert_eq!(std::fs::read_to_string(&b).unwrap(), "start\n");
+            chats.close("a");
+        }
     }
 
     #[test]

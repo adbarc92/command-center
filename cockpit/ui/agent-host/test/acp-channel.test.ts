@@ -284,13 +284,14 @@ describe('AcpChannel', () => {
 
   describe('when the app saves a checkpoint after each turn', () => {
     /** A chat whose turns end when the test says so. */
-    function chat(over: Partial<OpenCommand> = { checkpoints: true }) {
+    function chat(over: Partial<OpenCommand> = { checkpoints: true }, handlers: Parameters<typeof makeFakeAcpChild>[0] = {}) {
       const running: Array<(outcome: { result: unknown } | { error: unknown }) => void> = [];
       const fake = makeFakeAcpChild({
         'session/prompt': (_params, push, id) => {
           running.push((outcome) => push({ jsonrpc: '2.0', id, ...outcome }));
           return undefined;
         },
+        ...handlers,
       });
       const events: HostEvent[] = [];
       const ch = new AcpChannel(acpOpenCmd(over), (e) => events.push(e), (() => fake.child) as any);
@@ -375,6 +376,17 @@ describe('AcpChannel', () => {
       await tick();
       expect(c.prompts()).toEqual(['first', 'next']);
       expect(c.states('u4')).toEqual(['started']);
+      await c.ch.close();
+    });
+
+    it('waits for the start of a session that was resumed as another one', async () => {
+      const c = chat({ checkpoints: true, resume: true }, { 'session/resume': () => ({ sessionId: 'other' }) });
+      c.ch.send('u1', 'first');
+      await tick();
+      expect(c.prompts()).toEqual([]);
+      c.ch.checkpointed();
+      await tick();
+      expect(c.prompts()).toEqual(['first']);
       await c.ch.close();
     });
 

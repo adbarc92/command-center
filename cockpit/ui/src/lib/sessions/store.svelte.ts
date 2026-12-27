@@ -2749,6 +2749,9 @@ export class SessionsStore {
     this.#recent = renameRecent(this.#recent, moves);
     if (this.cycling) this.cycling = renameCycle(this.cycling, moves);
     if (this.detailsFor !== null) this.detailsFor = moves.get(this.detailsFor) ?? this.detailsFor;
+    // Else it would show, and revert, the turns of the session that was left.
+    const changesTo = this.changes && moves.get(this.changes.key);
+    if (this.changes && changesTo && changesTo !== this.changes.key) this.changes = { ...this.changes, key: changesTo };
     for (const from of [...moves.keys()]) if (!this.tabs.includes(from)) moves.delete(from);
     if (moves.size === 0) return;
     this.#arrange(renameTabs(this.layout, moves));
