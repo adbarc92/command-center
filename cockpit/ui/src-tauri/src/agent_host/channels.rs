@@ -311,9 +311,10 @@ pub struct OpenRequest {
 }
 
 /// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, built again from the
-/// saved profile for `(profile_id, cwd)`, keys resolved.
-pub type KeyedReopen =
-    dyn Fn(&str, &str) -> Result<(String, RedactedEnv, Vec<String>), String> + Send + Sync;
+/// saved profile for `(profile_id, cwd, model)`, keys resolved.
+pub type KeyedReopen = dyn Fn(&str, &str, Option<&str>) -> Result<(String, RedactedEnv, Vec<String>), String>
+    + Send
+    + Sync;
 
 /// Events buffered while `Channels::state` is locked, dispatched once the lock is released.
 #[derive(Default)]
@@ -1084,7 +1085,7 @@ impl Channels {
         let mut out = Outbox::default();
         loop {
             let mut state = self.lock();
-            let (reopen_on_send, keyed, profile_id, cwd) = {
+            let (reopen_on_send, keyed, profile_id, cwd, model) = {
                 let channel = state
                     .channels
                     .get(channel_id)
@@ -1094,6 +1095,7 @@ impl Channels {
                     channel.keyed,
                     channel.profile_id.clone(),
                     channel.cwd.clone(),
+                    channel.model.clone(),
                 )
             };
             if reopen_on_send {
@@ -1107,7 +1109,7 @@ impl Channels {
                             .keyed_reopen
                             .get()
                             .ok_or("This chat's keys cannot be read here.")?;
-                        keyed_resolved = Some(reopen(&profile_id, &cwd)?);
+                        keyed_resolved = Some(reopen(&profile_id, &cwd, model.as_deref())?);
                     }
                     if need_helper {
                         self.ensure_helper()?;
@@ -2853,8 +2855,8 @@ mod tests {
         let (chats, fake) = host();
         let key = Arc::new(Mutex::new("sk-FAKE-first".to_owned()));
         let now = Arc::clone(&key);
-        chats.set_keyed_reopen(Box::new(move |profile, cwd| {
-            assert_eq!((profile, cwd), ("claude", "C:/work"));
+        chats.set_keyed_reopen(Box::new(move |profile, cwd, model| {
+            assert_eq!((profile, cwd, model), ("claude", "C:/work", Some("picked")));
             let mut env = RedactedEnv::default();
             env.insert("ANTHROPIC_AUTH_TOKEN", now.lock().unwrap().clone());
             Ok((
@@ -2888,6 +2890,7 @@ mod tests {
             assert!(state.channels["a"].remove_env.is_empty());
         }
         fake.feed(&chats, [init("a", "s-a")]);
+        chats.set_model("a", "picked").unwrap();
         fake.feed(&chats, [HelperEvent::Exited]);
         *key.lock().unwrap() = "sk-FAKE-second".into();
         chats.send("a", "u2", "again", Delivery::Steer).unwrap();
@@ -3399,7 +3402,7 @@ mod tests {
         let _ = chats_cell.set(Arc::clone(&chats));
 
         let reopen_chats = Arc::clone(&chats);
-        chats.set_keyed_reopen(Box::new(move |_, _| {
+        chats.set_keyed_reopen(Box::new(move |_, _, _| {
             // Re-acquiring `state` inside `keyed_reopen` would deadlock if held!
             let _ = reopen_chats.list();
             Ok(("C:/claude.exe".into(), RedactedEnv::default(), Vec::new()))
