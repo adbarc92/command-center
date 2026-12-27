@@ -16,11 +16,15 @@
 //!   guessed number.
 //! - **`rate_limit_event`** (seen by an open chat) is passed on as a nudge to read again, and marks
 //!   a window that refuses requests. It carries no figures.
+//! - **One at a time, and never past its welcome.** [`PlanUsageGate`] lets one reading run; a
+//!   second asked for meanwhile is given the first's answer. A reading under way is stopped, and
+//!   its helper ended, when the setting goes off and when the app closes.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -44,6 +48,16 @@ const READ_DEADLINE: Duration = Duration::from_secs(60);
 /// How long the helper is given to exit by itself once it has answered.
 #[cfg(any(windows, unix))]
 const EXIT_GRACE: Duration = Duration::from_secs(3);
+/// How often a reading under way looks at whether it has been told to stop.
+#[cfg(any(windows, unix))]
+const STOP_POLL: Duration = Duration::from_millis(100);
+/// How often a reading under way looks at whether the setting is still on.
+const SETTING_POLL: Duration = Duration::from_secs(1);
+/// How long a second reading waits for the answer of the one under way: a little longer than
+/// that one can take.
+const SHARE_DEADLINE: Duration = Duration::from_secs(75);
+/// How long the app, closing, waits for a reading under way to end its helper.
+pub const QUIT_GRACE: Duration = Duration::from_millis(1500);
 /// The helper's line is a few hundred bytes.
 #[cfg(any(windows, unix))]
 const MAX_LINE_BYTES: u64 = 64 * 1024;
@@ -55,6 +69,8 @@ const REASON_MAX_CHARS: usize = 200;
 
 const NOT_UNDERSTOOD: &str = "The agent helper's answer was not understood.";
 const NO_PROFILE: &str = "There is no Claude Code launch profile to ask.";
+const STOPPED: &str = "The reading was stopped.";
+const CLOSING: &str = "Vantage is closing.";
 
 /// Which window a row is for.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,28 +230,66 @@ fn usage_profile(config: &AppConfig) -> Option<&LaunchProfile> {
 /// One reading. With the setting off, or every Claude Code profile on a local or custom endpoint,
 /// `start` is never called: no process, no network. Otherwise `start` runs the helper for the
 /// profile's `claude` and returns its line, or why it could not.
+/// `now_ms` is asked once the line is in: a reading is as old as its answer, not as its question.
 pub fn read_plan_usage(
     config: &AppConfig,
     start: impl FnOnce(&LaunchProfile) -> Result<String, String>,
-    now_ms: u64,
+    now_ms: impl FnOnce() -> u64,
 ) -> PlanUsageReading {
     if !plan_usage_enabled(config) {
         return PlanUsageReading::Off;
     }
     let Some(profile) = usage_profile(config) else {
         if config.profiles.iter().any(is_claude) {
-            return PlanUsageReading::NoPlanLimits { read_at_ms: now_ms };
+            return PlanUsageReading::NoPlanLimits {
+                read_at_ms: now_ms(),
+            };
         }
         return PlanUsageReading::unavailable(NO_PROFILE);
     };
     match start(profile) {
-        Ok(line) => reading_from_line(&line, now_ms),
+        Ok(line) => reading_from_line(&line, now_ms()),
         Err(reason) => PlanUsageReading::unavailable(reason),
     }
 }
 
+/// Ends what is left of the helper's process group, and reaps the helper.
+///
+/// The group is signalled while the helper is not yet reaped: until then its id, which is the
+/// group's, cannot have been given to another process. After that the helper is reaped as soon as
+/// it has exited, so that it does not count, as a zombie, among the processes still to end.
+#[cfg(unix)]
+fn end_group(group: super::UnixProcessGroup, child: &mut std::process::Child) {
+    /// What the group is given to exit on SIGTERM before SIGKILL.
+    const TERM_GRACE: Duration = Duration::from_millis(200);
+    const POLL: Duration = Duration::from_millis(10);
+
+    group.signal(libc::SIGTERM);
+    let deadline = Instant::now() + TERM_GRACE;
+    let mut reaped = false;
+    loop {
+        reaped = reaped || !matches!(child.try_wait(), Ok(None));
+        if reaped && !group.group_exists() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            // Still held by the helper, unreaped, or by a process that was there a moment ago.
+            group.signal(libc::SIGKILL);
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    if !reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // Ended above: its drop would signal the group's id once more, when it may no longer be ours.
+    std::mem::forget(group);
+}
+
 /// Starts `node <helper_dir>/dist/main.js --usage`, hands it the request, and returns the one line
 /// it prints. The helper and everything under it are ended before this returns, whatever happened.
+/// While it waits for the line it asks `stopped` every [`STOP_POLL`], and gives up when that says so.
 #[cfg(any(windows, unix))]
 pub fn run_helper(
     helper_dir: &Path,
@@ -243,11 +297,11 @@ pub fn run_helper(
     claude: &Path,
     cwd: &Path,
     deadline: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    use std::time::Instant;
 
     let script = helper_dir.join("dist").join("main.js");
     if !script.is_file() {
@@ -315,30 +369,49 @@ pub fn run_helper(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
-        let read = stdout.map(|out| BufReader::new(out.take(MAX_LINE_BYTES)).read_line(&mut line));
+        let mut out = stdout.map(|out| BufReader::new(out.take(MAX_LINE_BYTES)));
+        let read = out.as_mut().map(|out| out.read_line(&mut line));
         let _ = tx.send(matches!(read, Some(Ok(n)) if n > 0).then_some(line));
+        // Then to the end of what it prints, which is when it exits: `tx` is dropped there.
+        if let Some(mut out) = out {
+            let _ = std::io::copy(&mut out, &mut std::io::sink());
+        }
     });
+    let asked = Instant::now();
     let answer = match sent {
         Err(e) => Err(format!("The agent helper could not be asked: {e}")),
-        Ok(()) => match rx.recv_timeout(deadline) {
-            Ok(Some(line)) if !line.trim().is_empty() => Ok(line),
-            Ok(_) => Err("The agent helper ended without an answer.".to_owned()),
-            Err(_) => Err(format!(
-                "Claude Code did not answer within {} s.",
-                deadline.as_secs()
-            )),
+        Ok(()) => loop {
+            let left = deadline.saturating_sub(asked.elapsed());
+            match rx.recv_timeout(left.min(STOP_POLL)) {
+                Ok(Some(line)) if !line.trim().is_empty() => break Ok(line),
+                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err("The agent helper ended without an answer.".to_owned())
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if stopped() => break Err(STOPPED.to_owned()),
+                Err(mpsc::RecvTimeoutError::Timeout) if left.is_zero() => {
+                    break Err(format!(
+                        "Claude Code did not answer within {} s.",
+                        deadline.as_secs()
+                    ))
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
         },
     };
-    // It has closed its query and is on its way out: let it go by itself, briefly.
+    // It has closed its query and is on its way out: let it go by itself, briefly. That it has
+    // gone is seen by its output ending, not by waiting on it: it is not reaped before its group
+    // has been signalled (see `end_group`).
     if answer.is_ok() {
-        let until = Instant::now() + EXIT_GRACE;
-        while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let _ = rx.recv_timeout(EXIT_GRACE);
     }
     // Whatever is left of the helper's tree ends here.
-    drop(tree);
-    end(child);
+    #[cfg(windows)]
+    {
+        drop(tree);
+        end(child);
+    }
+    #[cfg(unix)]
+    end_group(tree, &mut child);
     answer
 }
 
@@ -349,16 +422,18 @@ pub fn run_helper(
     claude: &Path,
     cwd: &Path,
     deadline: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let _ = (helper_dir, node, claude, cwd, deadline);
+    let _ = (helper_dir, node, claude, cwd, deadline, stopped);
     Err("Plan usage is not supported on this platform.".into())
 }
 
-/// A reading asked of the real helper, in `data_dir`.
+/// A reading asked of the real helper, in `data_dir`. It is given up once `stopped` says so.
 fn read_with_helper(
     config: &AppConfig,
     data_dir: Result<PathBuf, String>,
     helper_dir: &Path,
+    stopped: &dyn Fn() -> bool,
 ) -> PlanUsageReading {
     let start = |profile: &LaunchProfile| {
         let dir = data_dir?;
@@ -366,9 +441,9 @@ fn read_with_helper(
             .map_err(|e| format!("The plan usage folder could not be made: {e}"))?;
         let claude = super::commands::find_claude(profile, &dir)?;
         let node = super::find_node().ok_or("Node.js was not found on PATH.")?;
-        run_helper(helper_dir, &node, &claude, &dir, READ_DEADLINE)
+        run_helper(helper_dir, &node, &claude, &dir, READ_DEADLINE, stopped)
     };
-    read_plan_usage(config, start, now_ms())
+    read_plan_usage(config, start, now_ms)
 }
 
 fn now_ms() -> u64 {
@@ -377,21 +452,140 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// One reading at a time: a second is refused while the first runs.
-#[derive(Default)]
-pub struct PlanUsageGate(AtomicBool);
-
-struct Reading(Arc<PlanUsageGate>);
-
-impl Reading {
-    fn begin(gate: &Arc<PlanUsageGate>) -> Option<Reading> {
-        (!gate.0.swap(true, Ordering::SeqCst)).then(|| Reading(Arc::clone(gate)))
+/// Whether a reading under way is to stop: `stop` is set, or the setting has gone off since it
+/// began. `setting_on` is asked no more often than `every`; once it says off, `stop` is set.
+fn stop_watch<'a>(
+    stop: &'a AtomicBool,
+    every: Duration,
+    setting_on: impl Fn() -> bool + 'a,
+) -> impl Fn() -> bool + 'a {
+    let looked = Cell::new(Instant::now());
+    move || {
+        if !stop.load(Ordering::SeqCst) && looked.get().elapsed() >= every {
+            looked.set(Instant::now());
+            if !setting_on() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+        stop.load(Ordering::SeqCst)
     }
 }
 
-impl Drop for Reading {
+/// One reading at a time. A second asked for while the first runs waits for the first and is
+/// given its answer: the helper is not run twice, and nobody is refused. The reading under way
+/// can be told to stop, and once the gate is closed (the app is closing) none is started.
+#[derive(Default)]
+pub struct PlanUsageGate {
+    state: Mutex<GateState>,
+    /// The reading under way has ended.
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    under_way: Option<Arc<Flight>>,
+    closed: bool,
+}
+
+/// One reading under way.
+#[derive(Default)]
+struct Flight {
+    /// It has been told to stop. Its answer is then nobody else's.
+    stop: AtomicBool,
+    /// Its answer, from when it has one.
+    answer: Mutex<Option<PlanUsageReading>>,
+}
+
+/// Takes the reading out of the gate when it is over, however it ended.
+struct Landing<'a>(&'a PlanUsageGate, &'a Arc<Flight>);
+
+impl Drop for Landing<'_> {
     fn drop(&mut self) {
-        self.0 .0.store(false, Ordering::SeqCst);
+        let mut state = self.0.lock();
+        if state
+            .under_way
+            .as_ref()
+            .is_some_and(|flight| Arc::ptr_eq(flight, self.1))
+        {
+            state.under_way = None;
+        }
+        drop(state);
+        self.0.ended.notify_all();
+    }
+}
+
+impl PlanUsageGate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One reading, made by `read`, unless one is under way: then the answer of that one, once it
+    /// has it. `read` is handed the flag that tells it to stop. This waits; call it off the
+    /// event loop.
+    pub fn read(&self, read: impl FnOnce(&AtomicBool) -> PlanUsageReading) -> PlanUsageReading {
+        let mut state = self.lock();
+        let flight = loop {
+            if state.closed {
+                return PlanUsageReading::unavailable(CLOSING);
+            }
+            let Some(first) = state.under_way.clone() else {
+                let flight = Arc::new(Flight::default());
+                state.under_way = Some(Arc::clone(&flight));
+                break flight;
+            };
+            let (next, wait) = self
+                .ended
+                .wait_timeout_while(state, SHARE_DEADLINE, |state| {
+                    state
+                        .under_way
+                        .as_ref()
+                        .is_some_and(|flight| Arc::ptr_eq(flight, &first))
+                })
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            if wait.timed_out() {
+                return PlanUsageReading::unavailable(format!(
+                    "Claude Code did not answer within {} s.",
+                    SHARE_DEADLINE.as_secs()
+                ));
+            }
+            // One that was stopped has no answer to share: this reading is made anew.
+            if !first.stop.load(Ordering::SeqCst) {
+                let answer = first.answer.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(answer) = answer.clone() {
+                    return answer;
+                }
+            }
+        };
+        drop(state);
+        let landing = Landing(self, &flight);
+        let answer = read(&flight.stop);
+        *flight.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer.clone());
+        drop(landing);
+        answer
+    }
+
+    /// Tells the reading under way, if there is one, to stop. Does not wait for it.
+    pub fn stop(&self) {
+        if let Some(flight) = &self.lock().under_way {
+            flight.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The app is closing: the reading under way is told to stop, and none is started after it.
+    pub fn close(&self) {
+        self.lock().closed = true;
+        self.stop();
+    }
+
+    /// Waits up to `grace` for the reading under way to end, its helper with it. Says whether
+    /// there is none left.
+    pub fn idle_within(&self, grace: Duration) -> bool {
+        let (state, _) = self
+            .ended
+            .wait_timeout_while(self.lock(), grace, |state| state.under_way.is_some())
+            .unwrap_or_else(|e| e.into_inner());
+        state.under_way.is_none()
     }
 }
 
@@ -407,19 +601,24 @@ pub async fn plan_usage_read(
     if !plan_usage_enabled(&config) {
         return Ok(PlanUsageReading::Off);
     }
-    let Some(reading) = Reading::begin(gate.inner()) else {
-        return Err("A plan usage reading is already under way.".into());
-    };
+    let gate = Arc::clone(gate.inner());
     let data_dir = app
         .path()
         .app_data_dir()
         .map(|dir| dir.join(DATA_FOLDER))
         .map_err(|e| format!("The app's data folder could not be found: {e}"));
     let helper_dir = super::helper_dir(app.path().resource_dir().ok().as_deref());
-    // It starts a process and waits for it.
+    // It starts a process and waits for it, or waits for the reading that is under way.
     let read = tauri::async_runtime::spawn_blocking(move || {
-        let _reading = reading;
-        read_with_helper(&config, data_dir, &helper_dir)
+        gate.read(|stop| {
+            // Turned off while it runs: nothing more is asked on the operator's account.
+            let setting_on = || {
+                config::load(&app, &app.state::<ConfigStore>())
+                    .is_ok_and(|saved| plan_usage_enabled(&saved))
+            };
+            let stopped = stop_watch(stop, SETTING_POLL, setting_on);
+            read_with_helper(&config, data_dir, &helper_dir, &stopped)
+        })
     })
     .await;
     Ok(read.unwrap_or_else(|e| PlanUsageReading::unavailable(format!("The reading failed: {e}"))))
@@ -523,14 +722,14 @@ mod tests {
             started.set(started.get() + 1);
             Ok(windows_line())
         };
-        let reading = read_plan_usage(&config(json!({ "planUsage": false })), start, NOW_MS);
+        let reading = read_plan_usage(&config(json!({ "planUsage": false })), start, || NOW_MS);
         assert_eq!(reading, PlanUsageReading::Off);
         assert_eq!(started.get(), 0);
-        let reading = read_plan_usage(&AppConfig::default(), start, NOW_MS);
+        let reading = read_plan_usage(&AppConfig::default(), start, || NOW_MS);
         assert_eq!(reading, PlanUsageReading::Off);
         assert_eq!(started.get(), 0);
         // On, it is started once.
-        let reading = read_plan_usage(&on(), start, NOW_MS);
+        let reading = read_plan_usage(&on(), start, || NOW_MS);
         assert!(matches!(reading, PlanUsageReading::Windows { .. }));
         assert_eq!(started.get(), 1);
     }
@@ -648,7 +847,7 @@ mod tests {
                 asked.set(profile.id.clone());
                 Err("Node.js was not found on PATH.".into())
             },
-            NOW_MS,
+            || NOW_MS,
         );
         assert_eq!(asked.take(), "claude");
         assert_eq!(
@@ -658,7 +857,7 @@ mod tests {
             }
         );
         config.profiles.retain(|p| p.id == "shell");
-        let reading = read_plan_usage(&config, |_| unreachable!("nothing to ask"), NOW_MS);
+        let reading = read_plan_usage(&config, |_| unreachable!("nothing to ask"), || NOW_MS);
         assert_eq!(
             reading,
             PlanUsageReading::Unavailable {
@@ -692,7 +891,7 @@ mod tests {
             asked.set(profile.id.clone());
             Ok(windows_line())
         };
-        let reading = read_plan_usage(&config, start, NOW_MS);
+        let reading = read_plan_usage(&config, start, || NOW_MS);
         assert!(matches!(reading, PlanUsageReading::Windows { .. }));
         assert_eq!(asked.take(), "claude");
 
@@ -700,19 +899,163 @@ mod tests {
             config.default_profile_id = only.id.clone();
             config.profiles = vec![only];
             assert_eq!(
-                read_plan_usage(&config, |_| unreachable!("a local profile"), NOW_MS),
+                read_plan_usage(&config, |_| unreachable!("a local profile"), || NOW_MS),
                 PlanUsageReading::NoPlanLimits { read_at_ms: NOW_MS }
             );
         }
     }
 
     #[test]
-    fn only_one_reading_runs_at_a_time() {
+    fn a_reading_is_stamped_when_its_answer_comes_not_when_it_was_asked_for() {
+        // A clock the helper's run moves on: it takes its time to answer.
+        let clock = Cell::new(NOW_MS);
+        let start = |_: &LaunchProfile| {
+            clock.set(clock.get() + 9_000);
+            Ok(windows_line())
+        };
+        let reading = read_plan_usage(&on(), start, || clock.get());
+        let PlanUsageReading::Windows { read_at_ms, .. } = reading else {
+            panic!("{reading:?}");
+        };
+        assert_eq!(read_at_ms, NOW_MS + 9_000);
+    }
+
+    fn windows_reading() -> PlanUsageReading {
+        reading_from_line(&windows_line(), NOW_MS)
+    }
+
+    const NO_LIMITS: PlanUsageReading = PlanUsageReading::NoPlanLimits { read_at_ms: NOW_MS };
+
+    #[test]
+    fn a_second_reading_waits_for_the_one_under_way_and_is_given_its_answer() {
+        use std::sync::mpsc;
         let gate = Arc::new(PlanUsageGate::default());
-        let first = Reading::begin(&gate).expect("free");
-        assert!(Reading::begin(&gate).is_none());
-        drop(first);
-        assert!(Reading::begin(&gate).is_some());
+        let (began_tx, began) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let first_gate = Arc::clone(&gate);
+        let first = std::thread::spawn(move || {
+            first_gate.read(|_| {
+                began_tx.send(()).unwrap();
+                held.recv().unwrap();
+                windows_reading()
+            })
+        });
+        began.recv().unwrap();
+        // The first is let go well after the second has begun to wait for it.
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            release.send(()).unwrap();
+        });
+        // The second starts no helper of its own, and is refused nothing.
+        let runs = Cell::new(0);
+        let second = gate.read(|_| {
+            runs.set(runs.get() + 1);
+            NO_LIMITS
+        });
+        assert_eq!(runs.get(), 0, "the second reading was made on its own");
+        assert_eq!(second, windows_reading());
+        assert_eq!(first.join().unwrap(), windows_reading());
+        releaser.join().unwrap();
+        // With none under way, the next is made.
+        assert!(gate.idle_within(Duration::ZERO));
+        assert_eq!(gate.read(|_| NO_LIMITS), NO_LIMITS);
+    }
+
+    /// A reading that runs until it is told to stop, as one waiting on its helper does.
+    fn until_stopped(stop: &AtomicBool) -> PlanUsageReading {
+        let began = Instant::now();
+        while !stop.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "never stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        PlanUsageReading::unavailable(STOPPED)
+    }
+
+    #[test]
+    fn a_reading_that_was_stopped_is_not_shared_the_next_is_made_anew() {
+        let gate = Arc::new(PlanUsageGate::default());
+        let (began_tx, began) = std::sync::mpsc::channel();
+        let first_gate = Arc::clone(&gate);
+        let first = std::thread::spawn(move || {
+            first_gate.read(|stop| {
+                began_tx.send(()).unwrap();
+                until_stopped(stop)
+            })
+        });
+        began.recv().unwrap();
+        // The setting went off, and is on again before the first has ended.
+        gate.stop();
+        assert_eq!(gate.read(|_| windows_reading()), windows_reading());
+        assert_eq!(
+            first.join().unwrap(),
+            PlanUsageReading::Unavailable {
+                reason: STOPPED.into()
+            }
+        );
+    }
+
+    #[test]
+    fn closing_stops_the_reading_under_way_waits_for_it_and_starts_no_other() {
+        let gate = Arc::new(PlanUsageGate::default());
+        // With nothing under way there is nothing to wait for.
+        assert!(gate.idle_within(Duration::ZERO));
+        let (began_tx, began) = std::sync::mpsc::channel();
+        let first_gate = Arc::clone(&gate);
+        let first = std::thread::spawn(move || {
+            first_gate.read(|stop| {
+                began_tx.send(()).unwrap();
+                let answer = until_stopped(stop);
+                // Ending the helper takes a moment: the app waits for that too.
+                std::thread::sleep(Duration::from_millis(100));
+                answer
+            })
+        });
+        began.recv().unwrap();
+        assert!(!gate.idle_within(Duration::from_millis(50)));
+        gate.close();
+        assert!(gate.idle_within(Duration::from_secs(10)));
+        assert!(first.is_finished() || gate.idle_within(Duration::ZERO));
+        first.join().unwrap();
+        assert_eq!(
+            gate.read(|_| unreachable!("the app is closing")),
+            PlanUsageReading::Unavailable {
+                reason: CLOSING.into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_reading_stops_when_told_to_and_when_the_setting_goes_off() {
+        let stop = AtomicBool::new(false);
+        let on = Cell::new(true);
+        let asked = Cell::new(0);
+        let stopped = stop_watch(&stop, Duration::ZERO, || {
+            asked.set(asked.get() + 1);
+            on.get()
+        });
+        assert!(!stopped());
+        assert!(!stopped());
+        assert_eq!(asked.get(), 2);
+        // The setting is turned off while the reading runs: it stops, and stays stopped.
+        on.set(false);
+        assert!(stopped());
+        assert!(stop.load(Ordering::SeqCst));
+        on.set(true);
+        assert!(stopped());
+        assert_eq!(
+            asked.get(),
+            3,
+            "once stopped, the setting is not asked again"
+        );
+
+        // Told to stop (the app is closing): at once, whatever the setting says.
+        let stop = AtomicBool::new(false);
+        let stopped = stop_watch(&stop, Duration::from_secs(3600), || {
+            unreachable!("not asked so soon")
+        });
+        assert!(!stopped());
+        stop.store(true, Ordering::SeqCst);
+        assert!(stopped());
     }
 
     #[test]
@@ -777,6 +1120,7 @@ mod tests {
             Path::new("claude-here"),
             Path::new("data-here"),
             Duration::from_secs(30),
+            &|| false,
         )
         .expect("an answer");
         assert_eq!(
@@ -788,6 +1132,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A helper that never answers. From when it is asked, it and a process it starts each write
+    /// a rising count to a file of their own, many times a second, for as long as they live.
+    #[cfg(any(windows, unix))]
+    const BEATING: &str = r#"
+        const fs = require('fs'), path = require('path');
+        const { spawn } = require('child_process');
+        const file = (name) => path.join(__dirname, '..', name);
+        const under = "let n = 0; setInterval(() => require('fs').writeFileSync(process.argv[1], String(++n)), 25);";
+        require('readline').createInterface({ input: process.stdin }).once('line', () => {
+          spawn(process.execPath, ['-e', under, file('under.beat')], { stdio: 'ignore', windowsHide: true });
+          let n = 0;
+          setInterval(() => fs.writeFileSync(file('helper.beat'), String(++n)), 25);
+        });
+    "#;
+
+    /// The counts last written by the helper and by the process it started; empty before the first.
+    #[cfg(any(windows, unix))]
+    fn beats(dir: &Path) -> [String; 2] {
+        ["helper.beat", "under.beat"]
+            .map(|name| std::fs::read_to_string(dir.join(name)).unwrap_or_default())
+    }
+
+    /// The helper in `dir` ran, with what it started, and neither is running any more.
+    #[cfg(any(windows, unix))]
+    fn assert_ended(dir: &Path) {
+        let last = beats(dir);
+        assert!(
+            last.iter().all(|count| !count.is_empty()),
+            "the helper and what it started should have run first: {last:?}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            beats(dir),
+            last,
+            "the helper, or what it started, outlived the reading"
+        );
+    }
+
     #[cfg(any(windows, unix))]
     #[test]
     fn a_helper_that_never_answers_or_ends_silent_is_ended_and_said_so() {
@@ -795,18 +1177,21 @@ mod tests {
             eprintln!("node is not on PATH; skipped");
             return;
         };
-        let silent = fake_helper("silent", "setInterval(() => {}, 1000);");
+        let silent = fake_helper("silent", BEATING);
         let started = std::time::Instant::now();
         let err = run_helper(
             &silent,
             &node,
             Path::new("c"),
             Path::new("d"),
-            Duration::from_millis(400),
+            Duration::from_secs(3),
+            &|| false,
         )
         .unwrap_err();
         assert!(err.contains("did not answer"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(20));
+        // Not only said: the helper and the process it started are gone.
+        assert_ended(&silent);
         let _ = std::fs::remove_dir_all(&silent);
 
         let gone = fake_helper("gone", "process.exit(3);");
@@ -816,6 +1201,7 @@ mod tests {
             Path::new("c"),
             Path::new("d"),
             Duration::from_secs(30),
+            &|| false,
         )
         .unwrap_err();
         // Which of these depends on how far it got before it was gone.
@@ -838,8 +1224,42 @@ mod tests {
             Path::new("c"),
             Path::new("d"),
             Duration::from_secs(1),
+            &|| false,
         )
         .unwrap_err();
         assert!(err.contains("not built"), "{err}");
+    }
+
+    /// What ends a reading when the setting goes off or the app closes (on macOS and Linux no
+    /// job object would end the helper with the app).
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn a_reading_told_to_stop_ends_its_helper_and_what_that_started_at_once() {
+        let Some(node) = super::super::find_node() else {
+            eprintln!("node is not on PATH; skipped");
+            return;
+        };
+        let dir = fake_helper("stopped", BEATING);
+        let started = std::time::Instant::now();
+        // Told to stop once the helper and the process it started are both seen to run.
+        let running = || beats(&dir).iter().all(|count| !count.is_empty());
+        let err = run_helper(
+            &dir,
+            &node,
+            Path::new("c"),
+            Path::new("d"),
+            Duration::from_secs(60),
+            &running,
+        )
+        .unwrap_err();
+        assert_eq!(err, STOPPED);
+        // Long before the minute it would have been given to answer.
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_ended(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

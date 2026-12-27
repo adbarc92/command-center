@@ -67,10 +67,20 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 const unavailable = (error: string): PlanUsageLine => ({ type: 'planUsage', ok: false, error: oneLine(error) });
 
-/** Without control characters, and no longer than a sentence. */
-function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, ERROR_MAX_CHARS);
+// Control characters (C0, DEL and C1: what Rust's `char::is_control` refuses) and halves of a
+// surrogate pair on their own (which JSON would carry as an escape that Rust refuses).
+const NOT_TEXT = /[\u0000-\u001f\u007f-\u009f]+|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** On one line, without control characters, and no longer than `max` characters (not half of one). */
+function oneLine(text: string, max: number = ERROR_MAX_CHARS): string {
+  return Array.from(text.replace(NOT_TEXT, ' ').trim()).slice(0, max).join('').trim();
 }
+
+/** An ISO 8601 date and time with its zone, which is what `resets_at` holds. Nothing looser. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+/** A percentage, allowing for one over the limit. */
+const isPercent = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_PERCENT;
 
 type Figures = Pick<PlanWindow, 'utilization' | 'utilizationPrecise' | 'resetsAtMs'>;
 
@@ -79,20 +89,21 @@ function figuresOf(raw: unknown): Figures | null | string {
   if (!isObject(raw)) return 'is not an object';
   const used = raw.utilization;
   if (used === null) return null;
-  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > MAX_PERCENT) return 'utilization is not a percentage';
+  if (!isPercent(used)) return 'utilization is not a percentage';
   const precise = raw.utilization_precise;
   let utilizationPrecise: number | null = null;
   if (precise !== undefined && precise !== null) {
-    if (typeof precise !== 'number' || !Number.isFinite(precise)) return 'utilization_precise is not a number';
+    if (!isPercent(precise)) return 'utilization_precise is not a percentage';
     if (Math.abs(precise - used) > PRECISE_TOLERANCE) return 'utilization_precise disagrees with utilization';
     utilizationPrecise = precise;
   }
   const resets = raw.resets_at;
   let resetsAtMs: number | null = null;
   if (resets !== null) {
-    if (typeof resets !== 'string') return 'resets_at is not a time';
+    // `Date.parse` alone reads "1" and "2030" as dates, and a time with no zone as a local one.
+    if (typeof resets !== 'string' || !ISO_TIME.test(resets)) return 'resets_at is not a time';
     resetsAtMs = Date.parse(resets);
-    if (!Number.isFinite(resetsAtMs)) return 'resets_at is not a time';
+    if (!Number.isFinite(resetsAtMs) || resetsAtMs < 0) return 'resets_at is not a time';
   }
   return { utilization: used, utilizationPrecise, resetsAtMs };
 }
@@ -124,7 +135,7 @@ export function adaptUsage(raw: unknown): PlanUsageLine {
   if (scoped !== undefined) {
     if (!Array.isArray(scoped)) return odd('model_scoped');
     for (const row of scoped) {
-      const name = isObject(row) && typeof row.display_name === 'string' ? oneLine(row.display_name).slice(0, LABEL_MAX_CHARS) : '';
+      const name = isObject(row) && typeof row.display_name === 'string' ? oneLine(row.display_name, LABEL_MAX_CHARS) : '';
       if (!name) return odd('model_scoped display_name');
       const figures = figuresOf(row);
       if (typeof figures === 'string') return odd(`model_scoped ${figures}`);
@@ -170,12 +181,16 @@ export async function readPlanUsage(
     } as any) as any;
     // Read and dropped: a full pipe would block the CLI, and what it says is not kept.
     child.stderr?.resume?.();
-    if (typeof child.once === 'function') exited = new Promise((resolve) => child.once('exit', () => resolve()));
+    // A program that could not be started never exits: it fails ('error'), and that is the end of it.
+    if (typeof child.once === 'function') {
+      exited = new Promise((resolve) => { for (const gone of ['exit', 'error', 'close']) child.once(gone, () => resolve()); });
+    }
     return child as SpawnedProcess;
   };
 
   let q: any;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let grace: ReturnType<typeof setTimeout> | undefined;
   try {
     q = queryFn({ prompt: input, options: usageOptions(req, spawn) } as any);
     const call = q?.[USAGE_METHOD];
@@ -185,13 +200,15 @@ export async function readPlanUsage(
       for await (const _ of q) { /* nothing */ }
       throw new Error('Claude Code stopped before it answered.');
     })();
+    // Whichever loses the race still settles, after the query is closed: that is not an error.
+    // Said now, before anything below can throw and leave it with nobody listening.
+    ended.catch(() => undefined);
     const timeoutMs = req.timeoutMs ?? USAGE_TIMEOUT_MS;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`Claude Code did not answer within ${Math.round(timeoutMs / 1000)} s.`)), timeoutMs);
     });
     const answer: Promise<unknown> = Promise.resolve(call.call(q, { skipBehaviors: true }));
-    // Whichever loses the race still settles, after the query is closed: that is not an error.
-    for (const p of [ended, answer]) p.catch(() => undefined);
+    answer.catch(() => undefined);
     const raw = await Promise.race([answer, late, ended]);
     return adaptUsage(raw);
   } catch (err) {
@@ -200,7 +217,8 @@ export async function readPlanUsage(
     clearTimeout(timer);
     input.close();
     try { q?.close?.(); } catch { /* already closed */ }
-    await Promise.race([exited, new Promise((r) => setTimeout(r, EXIT_GRACE_MS))]);
+    await Promise.race([exited, new Promise((r) => { grace = setTimeout(r, EXIT_GRACE_MS); })]);
+    clearTimeout(grace);
   }
 }
 

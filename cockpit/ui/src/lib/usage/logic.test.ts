@@ -6,6 +6,7 @@ import {
   clockTime,
   crossingAlert,
   crossings,
+  dropRolledMarks,
   highestRow,
   levelOf,
   liveRejections,
@@ -13,10 +14,12 @@ import {
   resetsIn,
   rowsOf,
   samePeriod,
+  settleMarks,
   WARN_AT_PERCENT,
   windowId,
   windowLabel,
   windowModel,
+  type RejectionMark,
   type UsageSample,
 } from './logic';
 import type { PlanWindow } from './types';
@@ -129,6 +132,15 @@ describe('rows', () => {
     expect(week).toMatchObject({ level: 'neutral', rejected: false });
   });
 
+  it('does not say when a window that refuses requests would be full: it is at its limit', () => {
+    // 64% used, rising 12% an hour, four hours to its reset: by its figure, "full in 3 h".
+    const at = new Date(2030, 0, 1, 16, 0).getTime();
+    const [open] = rows([win('fiveHour', 64, at)], [], { fiveHour: 12 });
+    expect([open.note, open.burn]).toEqual(['resets in 4 h', 'using 12% an hour, full in 3 h']);
+    const [refusing] = rows([win('fiveHour', 64, at)], ['fiveHour'], { fiveHour: 12 });
+    expect([refusing.note, refusing.burn]).toEqual(['limit reached, resets at 16:00', 'using 12% an hour']);
+  });
+
   it('says what it can of a window with no reset time, and keeps the bar within the track', () => {
     const [over, plain] = rows([win('fiveHour', 104, null), win('sevenDay', 12, null)]);
     expect(over).toMatchObject({ level: 'limit', note: 'limit reached', title: '', fill: 100, percentText: '104%' });
@@ -153,20 +165,57 @@ describe('rows', () => {
 
 describe('rejected windows', () => {
   const windows = [win('fiveHour', 64, NOW + HOUR), win('sevenDay', 20, null)];
+  const marked = (id: string, untilMs: number | null, atMs: number) => new Map<string, RejectionMark>([[id, { untilMs, atMs }]]);
 
   it('stay marked until the reset time the event gave, or else the window\'s own', () => {
-    const marks = new Map([['fiveHour', { untilMs: NOW + 30 * MIN, atMs: NOW - MIN }]]);
-    expect([...liveRejections(marks, windows, NOW, NOW)]).toEqual(['fiveHour']);
-    expect([...liveRejections(marks, windows, NOW + 31 * MIN, NOW)]).toEqual([]);
-    const noTime = new Map([['fiveHour', { untilMs: null, atMs: NOW - MIN }]]);
-    expect([...liveRejections(noTime, windows, NOW + 59 * MIN, NOW)]).toEqual(['fiveHour']);
-    expect([...liveRejections(noTime, windows, NOW + 61 * MIN, NOW)]).toEqual([]);
+    const marks = marked('fiveHour', NOW + 30 * MIN, NOW - MIN);
+    // A mark with its end is left as it is.
+    expect(settleMarks(marks, windows, NOW)).toBe(marks);
+    expect([...liveRejections(marks, NOW, NOW)]).toEqual(['fiveHour']);
+    expect([...liveRejections(marks, NOW + 31 * MIN, NOW)]).toEqual([]);
+    const noTime = settleMarks(marked('fiveHour', null, NOW - MIN), windows, NOW);
+    expect(noTime.get('fiveHour')).toEqual({ untilMs: NOW + HOUR, atMs: NOW - MIN });
+    expect([...liveRejections(noTime, NOW + 59 * MIN, NOW)]).toEqual(['fiveHour']);
+    expect([...liveRejections(noTime, NOW + 61 * MIN, NOW)]).toEqual([]);
+  });
+
+  it('do not stay marked past the reset when the event gave no reset time', () => {
+    // Marked in a period that resets in an hour.
+    const marks = settleMarks(marked('fiveHour', null, NOW - MIN), windows, NOW);
+    // The window has reset: its reading is of the next period, which resets five hours on.
+    const later = NOW + HOUR + MIN;
+    const next = [win('fiveHour', 1, later + 5 * HOUR), win('sevenDay', 20, null)];
+    const after = settleMarks(marks, next, later);
+    expect(after.get('fiveHour')!.untilMs).toBe(NOW + HOUR);
+    expect([...liveRejections(after, later, later)]).toEqual([]);
+    // So the new period is nothing to tell of, and its row is not at the limit.
+    const before = crossings(null, windows, new Set(['fiveHour'])).announced;
+    expect(crossings(before, next, liveRejections(after, later, later)).told).toEqual([]);
+    expect(rowsOf(next, { nowMs: later, rejected: liveRejections(after, later, later), burn: new Map() })[0]).toMatchObject({ level: 'neutral', rejected: false });
+  });
+
+  it('are unmarked once a reading is of a later reset period, even before their end by the clock', () => {
+    const marks = marked('fiveHour', NOW + HOUR, NOW - MIN);
+    const reset = (at: number | null) => [win('fiveHour', 1, at), win('sevenDay', 20, null)];
+    expect([...dropRolledMarks(marks, reset(NOW + 6 * HOUR)).keys()]).toEqual([]);
+    // The same period, give or take a little; an earlier one; none known; no row: still marked.
+    for (const at of [NOW + HOUR, NOW + HOUR + 30 * MIN, NOW - 4 * HOUR, null]) expect(dropRolledMarks(marks, reset(at))).toBe(marks);
+    expect(dropRolledMarks(marks, [])).toBe(marks);
+    // A mark with no end is not of a period that is known to be over.
+    const noEnd = marked('fiveHour', null, NOW);
+    expect(dropRolledMarks(noEnd, reset(NOW + 6 * HOUR))).toBe(noEnd);
   });
 
   it('with no reset time known anywhere, stay marked only until the next reading', () => {
-    const marks = new Map([['sevenDay', { untilMs: null, atMs: NOW }]]);
-    expect([...liveRejections(marks, windows, NOW + MIN, NOW - MIN)]).toEqual(['sevenDay']);
-    expect([...liveRejections(marks, windows, NOW + MIN, NOW + 1)]).toEqual([]);
+    const marks = settleMarks(marked('sevenDay', null, NOW), windows, NOW);
+    expect(marks.get('sevenDay')!.untilMs).toBeNull();
+    expect([...liveRejections(marks, NOW + MIN, NOW - MIN)]).toEqual(['sevenDay']);
+    expect([...liveRejections(marks, NOW + MIN, NOW + 1)]).toEqual([]);
+    // A reset time that has passed is not known either: the reading it is from is of the last period.
+    const stale = settleMarks(marked('fiveHour', null, NOW + 2 * HOUR), windows, NOW + 2 * HOUR);
+    expect(stale.get('fiveHour')!.untilMs).toBeNull();
+    // Nor is one for a window with no row.
+    expect(settleMarks(marked('sevenDayOpus', null, NOW), windows, NOW).get('sevenDayOpus')!.untilMs).toBeNull();
   });
 });
 
@@ -216,6 +265,7 @@ describe('burn: how fast a window is being used', () => {
     // It resets before it fills: nothing to add.
     expect(burnText(5, opts)).toBe('using 5% an hour');
     expect(burnText(12, { ...opts, utilization: 100 })).toBe('using 12% an hour');
+    expect(burnText(12, { ...opts, atLimit: true })).toBe('using 12% an hour');
     expect(burnText(12, { ...opts, resetsAtMs: null })).toBe('using 12% an hour');
   });
 

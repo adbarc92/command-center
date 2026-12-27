@@ -26,23 +26,26 @@
       // The button in the status bar closes it itself.
       if (!box.contains(at) && !at.closest?.('[data-plan-usage-button]')) onclose();
     };
+    // Escape closes it wherever the focus is: nothing keeps the focus in the panel, and with it
+    // open over Settings an Escape left to that view would go back to Sessions under it.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onclose();
+    };
     window.addEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', escape, true);
     return () => {
       window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('keydown', escape, true);
       const lost = document.activeElement === null || document.activeElement === document.body;
       if (lost && previous?.isConnected) previous.focus({ preventScroll: true });
     };
   });
-
-  function onkeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    event.stopPropagation();
-    onclose();
-  }
 </script>
 
-<div class="panel ui-pop" role="dialog" aria-label="Plan usage" tabindex="-1" data-testid="plan-usage-panel" bind:this={box} {onkeydown}>
+<div class="panel ui-pop" role="dialog" aria-label="Plan usage" tabindex="-1" data-testid="plan-usage-panel" bind:this={box}>
   <div class="head">
     <h2>Plan usage</h2>
     {#if usage.running}

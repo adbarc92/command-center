@@ -14,10 +14,12 @@ import {
   addSample,
   burnPerHour,
   crossings,
+  dropRolledMarks,
   highestRow,
   liveRejections,
   nudgeWindowId,
   rowsOf,
+  settleMarks,
   windowId,
   type Announced,
   type RejectionMark,
@@ -57,7 +59,7 @@ export class PlanUsageStore {
   readonly rows: UsageRow[] = $derived.by(() =>
     rowsOf(this.windows, {
       nowMs: this.nowMs,
-      rejected: liveRejections(this.#marks, this.windows, this.nowMs, this.#readAtMs),
+      rejected: liveRejections(this.#marks, this.nowMs, this.#readAtMs),
       burn: this.#burn,
     }),
   );
@@ -179,8 +181,12 @@ export class PlanUsageStore {
     }
     for (const id of [...this.#samples.keys()]) if (!seen.has(id)) this.#samples.delete(id);
     this.#burn = burn;
-    const rejected = liveRejections(this.#marks, reading.windows, now, startedMs);
-    if (rejected.size !== this.#marks.size) this.#marks = new Map([...this.#marks].filter(([id]) => rejected.has(id)));
+    // A mark whose event gave no reset time ends at its window's own, as first read: never at
+    // that of a later reset period, which would keep it past the reset. And a reading of a later
+    // period ends it at once, or the refusal would be told of again as the new period's.
+    const marks = dropRolledMarks(settleMarks(this.#marks, reading.windows, now), reading.windows);
+    const rejected = liveRejections(marks, now, startedMs);
+    if (marks !== this.#marks || rejected.size !== marks.size) this.#marks = new Map([...marks].filter(([id]) => rejected.has(id)));
     const { announced, told } = crossings(this.#announced, reading.windows, rejected);
     this.#announced = announced;
     if (told.length > 0) this.#onCrossing?.(this.rows.filter((row) => told.includes(row.id)));
@@ -194,7 +200,7 @@ export class PlanUsageStore {
       const marks = new Map(this.#marks);
       if (nudge.rejected) marks.set(id, { untilMs: nudge.resetsAtMs, atMs: now });
       else marks.delete(id);
-      this.#marks = marks;
+      this.#marks = dropRolledMarks(settleMarks(marks, this.windows, now), this.windows);
       this.nowMs = now;
     }
     if (this.#inFlight) this.#again = true;

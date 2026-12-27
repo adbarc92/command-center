@@ -131,14 +131,20 @@
   });
   // Plan usage (C7b) is read only while its setting is on, which it is not unless the operator
   // turned it on; off, nothing is asked and what was read is forgotten at once. The backend goes by
-  // the saved setting, so the first reading waits for the save.
+  // the saved setting, so the first reading waits for the save. Waiting for it reads the whole
+  // config, which this must not come to depend on: only the setting starts and stops the readings.
   $effect(() => {
     if (!(appConfig.loaded && prefs.planUsage)) return;
     let on = true;
-    void appConfig.settled().then(() => {
+    void untrack(() => appConfig.settled()).then(() => {
       if (!on) return;
       planUsage.start((rows) =>
-        tellOfCrossing(rows, alertPort, { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground }, document.hasFocus()),
+        tellOfCrossing(
+          rows,
+          { notify: alertPort.notify, flash: () => alerts.flash() },
+          { enabled: prefs.notifications, onlyInBackground: prefs.notifyOnlyInBackground },
+          document.hasFocus(),
+        ),
       );
     });
     return () => {
