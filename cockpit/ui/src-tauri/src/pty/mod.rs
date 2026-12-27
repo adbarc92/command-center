@@ -109,8 +109,10 @@ fn resolve_from(
             env: req.env.clone(),
             ..saved.cloned().unwrap_or_default()
         };
+        crate::providers::check_local_endpoint(&asked)?;
         return Ok(crate::providers::local_terminal_here(&asked).map(|secrets| (secrets, None)));
     };
+    crate::providers::check_local_endpoint(profile)?;
     let keyed = crate::providers::keyed_terminal_here(
         profile,
         &crate::providers::TerminalAsk {
@@ -211,4 +213,102 @@ pub async fn pty_snapshot(host: Host<'_>, pty_id: String) -> Result<PtySnapshot,
         Ok(PtySnapshot::new(&bytes, end_offset))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::{FakeKeyStore, KeyRef, Secret};
+    use std::collections::HashMap;
+
+    type Env = Option<HashMap<String, String>>;
+
+    fn address(url: &str) -> Env {
+        Some([("ANTHROPIC_BASE_URL".to_owned(), url.to_owned())].into())
+    }
+
+    /// The default config, its Claude Code profile made from `preset` with this environment.
+    fn config(preset: &str, env: Env, keyed: bool) -> AppConfig {
+        let mut config = AppConfig::default();
+        let profile = config
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "claude")
+            .unwrap();
+        profile.provider = Some(preset.into());
+        profile.env = env;
+        let key = KeyRef {
+            keychain: "k1".into(),
+        };
+        profile.secret_env = keyed.then(|| [("ANTHROPIC_AUTH_TOKEN".to_owned(), key)].into());
+        config
+    }
+
+    fn request(env: Env) -> PtySpawnRequest {
+        PtySpawnRequest {
+            pty_id: "t1".into(),
+            cwd: "C:/w".into(),
+            program: "claude".into(),
+            args: Vec::new(),
+            env,
+            cols: 80.0,
+            rows: 24.0,
+            session_id: Some("3c65e413-4448-41b2-bec4-d6b28ee32e1d".into()),
+            profile_id: Some("claude".into()),
+            title: None,
+            resume: false,
+            prompt: None,
+        }
+    }
+
+    fn keys() -> FakeKeyStore {
+        let keys = FakeKeyStore::default();
+        keys.set("k1", &Secret::new("sk-FAKE-terminal".into()))
+            .unwrap();
+        keys
+    }
+
+    /// MODEL PROVIDERS: with no address Claude Code would go to Anthropic's cloud, key and all.
+    #[test]
+    fn a_network_terminal_without_an_address_does_not_start() {
+        for keyed in [false, true] {
+            for env in [None, address(""), address(" ")] {
+                let config = config("network", env.clone(), keyed);
+                let err = resolve_from(&config, &keys(), &mut request(env))
+                    .map(|_| ())
+                    .unwrap_err();
+                assert!(err.contains("without an ANTHROPIC_BASE_URL"), "{err}");
+            }
+            let env = address("http://192.168.1.20:8080");
+            let config = config("network", env.clone(), keyed);
+            let (_, holds) = resolve_from(&config, &keys(), &mut request(env))
+                .unwrap()
+                .expect("isolated");
+            assert_eq!(holds.is_some(), keyed);
+        }
+    }
+
+    /// A start without a key runs with the request's variables: they are what is checked.
+    #[test]
+    fn a_terminal_without_a_key_is_checked_by_what_it_starts_with() {
+        let url = "http://192.168.1.20:8080";
+        let saved = config("network", address(url), false);
+        assert!(resolve_from(&saved, &keys(), &mut request(None)).is_err());
+        let blank = config("network", None, false);
+        assert!(resolve_from(&blank, &keys(), &mut request(address(url))).is_ok());
+    }
+
+    #[test]
+    fn a_local_terminal_with_a_blank_address_gets_the_default() {
+        for keyed in [false, true] {
+            let config = config("lmstudio", address(" "), keyed);
+            let (secrets, _) = resolve_from(&config, &keys(), &mut request(address(" ")))
+                .unwrap()
+                .expect("isolated");
+            assert_eq!(
+                secrets.set.get("ANTHROPIC_BASE_URL"),
+                Some("http://localhost:1234")
+            );
+        }
+    }
 }

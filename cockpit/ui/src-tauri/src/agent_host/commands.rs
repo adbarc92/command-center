@@ -205,6 +205,8 @@ pub fn plan_keyed_reopen(
         ));
     }
     chat_args(profile)?;
+    // The profile can have lost its address since the chat opened.
+    providers::check_local_endpoint(profile)?;
     let claude = find_claude(profile, &check_cwd(cwd)?)?;
     let (mut env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
     providers::isolate_local(profile, None, &mut env);
@@ -761,6 +763,16 @@ mod tests {
         for opened in [&planned.env, &env] {
             assert_eq!(opened.get("ANTHROPIC_API_KEY"), Some(""));
             assert_eq!(opened.get("DISABLE_TELEMETRY"), Some("1"));
+        }
+
+        // A network profile that lost its address since does not reopen: it would go to Anthropic.
+        config.profiles[0].provider = Some("network".into());
+        assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_ok());
+        for lost in [None, Some(""), Some(" ")] {
+            config.profiles[0].env =
+                lost.map(|url| [("ANTHROPIC_BASE_URL".to_owned(), url.to_owned())].into());
+            let err = plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap_err();
+            assert!(err.contains("without an ANTHROPIC_BASE_URL"), "{err}");
         }
 
         // A profile that no longer holds a key does not reopen as a keyed chat.

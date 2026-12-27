@@ -55,6 +55,31 @@ const allowReadOnly = async (name: string, input: Record<string, unknown>) => {
   return { behavior: 'deny' as const, message: `Probe p15 only allows read-only tools (got ${name}).` };
 };
 
+/** True when the last thing the main agent's turn did was stream content: its message has not ended, nor has the turn. */
+export function isGenerating(turn: any[]): boolean {
+  let generating = false;
+  for (const m of turn) {
+    if (isResult(m)) return false;
+    if (m.type !== 'stream_event' || m.parent_tool_use_id) continue;
+    if (m.event?.type === 'content_block_delta') generating = true;
+    else if (m.event?.type === 'message_delta' || m.event?.type === 'message_stop') generating = false;
+  }
+  return generating;
+}
+
+/**
+ * Whether `interrupt()` is what ended the turn: it was called while the model was generating, did
+ * not fail, and the turn's result says it was cut off mid-stream. A turn that completed by itself
+ * (`completed`), or failed for another reason (`api_error`, …), is no evidence.
+ */
+export function interruptStoppedGeneration(
+  generatingAtInterrupt: boolean,
+  interruptError: string | null,
+  result: any,
+): boolean {
+  return generatingAtInterrupt && !interruptError && result?.terminal_reason === 'aborted_streaming';
+}
+
 export const run: CaseFn = async ({ rec }) => {
   const baseUrl = (process.env.LMSTUDIO_BASE_URL || 'http://localhost:1234').trim();
   const model = (process.env.LMSTUDIO_MODEL || '').trim();
@@ -117,11 +142,13 @@ export const run: CaseFn = async ({ rec }) => {
     // 3. Interrupt check
     const before3 = s.messages.length;
     s.send('Write a detailed 400-word essay about prime numbers, starting from 2.');
+    // Content, not just the message's start; or the turn's end, when none came.
     await s.waitFor(
-      (m) => s.messages.indexOf(m) >= before3 && (m.type === 'stream_event' || m.type === 'assistant'),
+      (m) => s.messages.indexOf(m) >= before3 && (isResult(m) || isGenerating([m])),
       60_000,
     );
     await sleep(300);
+    const generatingAtInterrupt = isGenerating(s.messages.slice(before3));
     let interruptError: string | null = null;
     try {
       await s.q.interrupt();
@@ -129,7 +156,7 @@ export const run: CaseFn = async ({ rec }) => {
       interruptError = String(e);
     }
     const res3 = await s.waitFor((m) => s.messages.indexOf(m) >= before3 && isResult(m), 30_000).catch(() => null);
-    const interruptStopped = Boolean(res3) && !interruptError;
+    const interruptStopped = interruptStoppedGeneration(generatingAtInterrupt, interruptError, res3);
 
     const passed =
       sawStream1 &&
@@ -138,7 +165,7 @@ export const run: CaseFn = async ({ rec }) => {
       res1?.subtype === 'success' &&
       res2?.subtype === 'success';
     return {
-      answer: `${passed ? 'PASS' : 'CHECK'} local LM Studio (${model} @ ${baseUrl}): stream=${sawStream1}, readTool=${sawToolResult}, interruptStopped=${interruptStopped}, interruptErr=${interruptError ?? 'none'}`,
+      answer: `${passed ? 'PASS' : 'CHECK'} local LM Studio (${model} @ ${baseUrl}): stream=${sawStream1}, readTool=${sawToolResult}, interruptStopped=${interruptStopped} (generating=${generatingAtInterrupt}, ended=${res3?.terminal_reason ?? res3?.subtype ?? 'no result'}), interruptErr=${interruptError ?? 'none'}`,
       details: {
         baseUrl,
         model,
@@ -147,8 +174,10 @@ export const run: CaseFn = async ({ rec }) => {
         readToolId,
         sawToolResult,
         result2: res2?.subtype ?? null,
+        generatingAtInterrupt,
         interruptError,
         result3: res3?.subtype ?? null,
+        terminalReason3: res3?.terminal_reason ?? null,
         stderrTail: s.stderr.slice(-10).join(''),
       },
     };

@@ -509,17 +509,35 @@ pub fn check_local_endpoint(profile: &LaunchProfile) -> Result<(), String> {
 
 /// Adds to `env`, what a start of the profile sets, the variables that cut it off from Anthropic
 /// ([`LOCAL_ISOLATION`]), and has every model Claude Code asks for be the one it runs: `model`,
-/// else the profile's `ANTHROPIC_MODEL`. What the profile sets itself stays as it is. Adds nothing
-/// for a profile that is not [`is_isolated`].
+/// else the profile's `ANTHROPIC_MODEL`. What the profile sets itself stays as it is, but for a
+/// blank `ANTHROPIC_BASE_URL`, which counts as unset. Adds nothing for a profile that is not
+/// [`is_isolated`].
 pub fn isolate_local(profile: &LaunchProfile, model: Option<&str>, env: &mut RedactedEnv) {
     if !is_isolated(profile) {
         return;
     }
-    if !sets(profile, "ANTHROPIC_BASE_URL") {
-        match profile.provider.as_deref() {
-            Some("lmstudio") => env.insert("ANTHROPIC_BASE_URL", "http://localhost:1234"),
-            Some("ollama") => env.insert("ANTHROPIC_BASE_URL", "http://localhost:11434"),
-            _ => {}
+    // A blank address is no address: Claude Code would take it as unset and go to Anthropic.
+    let blank = |url: &str| url.trim().is_empty();
+    if !sets(profile, "ANTHROPIC_BASE_URL")
+        || plain_values(profile, "ANTHROPIC_BASE_URL").any(blank)
+    {
+        let default = match profile.provider.as_deref() {
+            Some("lmstudio") => Some("http://localhost:1234"),
+            Some("ollama") => Some("http://localhost:11434"),
+            _ => None,
+        };
+        let own = plain_values(profile, "ANTHROPIC_BASE_URL").find(|url| !blank(url));
+        if let Some(url) = own.or(default) {
+            // On Windows a blank copy can be in `env` under the name in another case.
+            let copies: Vec<String> = env
+                .iter()
+                .map(|(name, _)| name.clone())
+                .filter(|name| same_name(name, "ANTHROPIC_BASE_URL"))
+                .collect();
+            for copy in copies {
+                env.insert(copy, url);
+            }
+            env.insert("ANTHROPIC_BASE_URL", url);
         }
     }
     let model = model
@@ -2202,6 +2220,52 @@ mod tests {
         // Nothing for a start that goes to Anthropic.
         assert!(added(&made_from("login", &[]), Some("claude-x")).is_empty());
         assert!(local_terminal_here(&made_from("login", &[])).is_none());
+    }
+
+    /// Claude Code takes a blank address as none and goes to Anthropic: a local preset replaces it
+    /// with its own server's, and a network one, which has no default, does not start.
+    #[test]
+    fn a_blank_address_counts_as_unset() {
+        for blank in ["", " ", "\t \n"] {
+            for (preset, default) in [
+                ("lmstudio", "http://localhost:1234"),
+                ("ollama", "http://localhost:11434"),
+            ] {
+                let profile = made_from(preset, &[("ANTHROPIC_BASE_URL", blank)]);
+                assert!(check_local_endpoint(&profile).is_ok(), "{preset}");
+                // As a terminal has it, set over the profile's variables.
+                let secrets = local_terminal_here(&profile).expect("isolated");
+                assert_eq!(secrets.set.get("ANTHROPIC_BASE_URL"), Some(default));
+                // As a chat has it, the profile's variables already in place.
+                let mut env = RedactedEnv::default();
+                env.insert("ANTHROPIC_BASE_URL", blank);
+                isolate_local(&profile, None, &mut env);
+                assert_eq!(env.get("ANTHROPIC_BASE_URL"), Some(default));
+            }
+            let network = made_from("network", &[("ANTHROPIC_BASE_URL", blank)]);
+            let err = check_local_endpoint(&network).unwrap_err();
+            assert!(err.contains("ANTHROPIC_BASE_URL"), "{err}");
+        }
+    }
+
+    /// On Windows both names are one variable: every copy gets the address, so whichever the child
+    /// is given, it is not the blank one.
+    #[cfg(windows)]
+    #[test]
+    fn a_blank_copy_of_the_address_in_another_case_is_replaced() {
+        for (own, expected) in [
+            ("http://localhost:9999", "http://localhost:9999"),
+            ("", "http://localhost:1234"),
+        ] {
+            let vars = [("ANTHROPIC_BASE_URL", own), ("Anthropic_Base_Url", " ")];
+            let mut env = RedactedEnv::default();
+            for (name, value) in vars {
+                env.insert(name, value);
+            }
+            isolate_local(&made_from("lmstudio", &vars), None, &mut env);
+            assert_eq!(env.get("ANTHROPIC_BASE_URL"), Some(expected));
+            assert_eq!(env.get("Anthropic_Base_Url"), Some(expected));
+        }
     }
 
     /// The presets write the same variables, which leaves nothing to set: what outranks the address

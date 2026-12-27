@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { closing } from '../src/probe/lib.js';
 import { laterVerdict } from '../src/probe/cases/p12-priority.js';
+import { interruptStoppedGeneration, isGenerating } from '../src/probe/cases/p15-local-lmstudio.js';
 
 describe('closing', () => {
   // As a real session's: the pump ends only once close() has ended the input.
@@ -55,5 +56,36 @@ describe("p12 'later' verdict", () => {
   it('does not confirm when the message was read in the same turn, or ran no turn of its own', () => {
     expect(laterVerdict(true, 'done', 2)).toMatch(/^NOT as documented/);
     expect(laterVerdict(false, 'done', 1)).toMatch(/^NOT as documented/);
+  });
+});
+
+describe('p15 interrupt evidence', () => {
+  const event = (type: string, extra = {}) => ({ type: 'stream_event', parent_tool_use_id: null, event: { type }, ...extra });
+  const delta = event('content_block_delta');
+
+  it('is generating from the first content until the message or the turn ends', () => {
+    expect(isGenerating([])).toBe(false);
+    expect(isGenerating([event('message_start')])).toBe(false);
+    expect(isGenerating([event('message_start'), delta])).toBe(true);
+    expect(isGenerating([delta, { type: 'assistant' }, delta])).toBe(true);
+    expect(isGenerating([delta, event('message_delta')])).toBe(false);
+    expect(isGenerating([delta, event('message_stop')])).toBe(false);
+    expect(isGenerating([delta, { type: 'result', subtype: 'success' }])).toBe(false);
+    expect(isGenerating([event('content_block_delta', { parent_tool_use_id: 'toolu_1' })])).toBe(false);
+  });
+
+  it('counts only a turn cut off mid-stream', () => {
+    const aborted = { type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming' };
+    expect(interruptStoppedGeneration(true, null, aborted)).toBe(true);
+    expect(interruptStoppedGeneration(false, null, aborted)).toBe(false);
+    expect(interruptStoppedGeneration(true, 'Error: closed', aborted)).toBe(false);
+    expect(interruptStoppedGeneration(true, null, null)).toBe(false);
+    for (const other of [
+      { type: 'result', subtype: 'success', terminal_reason: 'completed' },
+      { type: 'result', subtype: 'success' },
+      { type: 'result', subtype: 'error_during_execution', terminal_reason: 'api_error' },
+    ]) {
+      expect(interruptStoppedGeneration(true, null, other)).toBe(false);
+    }
   });
 });
