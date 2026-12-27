@@ -1,5 +1,7 @@
 // Deterministic E2E fixtures mirroring the real Rust backend wire shapes (src/lib/sessions/types.ts).
 
+import type { Checkpoint, GitRepo, Tree } from './git';
+
 export const PROJECT_ALPHA = '/work/alpha-repo';
 export const PROJECT_BETA = '/work/beta-tools';
 export const PROJECT_SCRATCH = '/work/scratch-plain';
@@ -486,58 +488,54 @@ export function defaultWorkGraph() {
   };
 }
 
-export function defaultGitChanges() {
-  return {
-    repo: true,
-    root: PROJECT_ALPHA,
-    branch: 'feat/e2e-demo',
-    unborn: false,
-    more: false,
-    files: [
-      { path: 'src/auth.ts', status: 'modified', staged: false, unstaged: true, added: 8, removed: 2, binary: false },
-      { path: 'src/new-helper.ts', status: 'untracked', staged: false, unstaged: true, added: 14, removed: 0, binary: false },
-      { path: 'assets/logo.png', status: 'modified', staged: true, unstaged: false, added: null, removed: null, binary: true },
-    ],
-  };
-}
+const lines = (...all: string[]) => all.map((line) => `${line}\n`).join('');
 
-export function defaultGitDiffs(): Record<string, { path: string; text: string; binary: boolean; truncated: boolean }> {
+/**
+ * The alpha repository, and what two turns of `sess-past-alpha` did in it. No two of the Changes view's
+ * comparisons come out the same:
+ * - since the last commit: what the operator had staged before, both turns, and a note made since;
+ * - this turn: the second one alone; this session: both of them;
+ * - against the base: what the branch has committed as well.
+ */
+export function defaultGit(): { repos: Record<string, GitRepo>; checkpoints: Record<string, Checkpoint[]> } {
+  const base: Tree = {
+    'src/auth.ts': lines('export async function refreshToken(id: string) {', '  return fetchToken(id);', '}'),
+    'assets/logo.png': '\0logo, first version',
+  };
+  const head: Tree = { ...base, 'docs/plan.md': lines('# Plan', 'Refresh each token once.') };
+  const start: Tree = { ...head, 'assets/logo.png': '\0logo, second version' };
+  const first: Tree = {
+    ...start,
+    'src/auth.ts': lines(
+      'export async function refreshToken(id: string) {',
+      '  const pending = inflight.get(id);',
+      '  if (pending) return pending;',
+      '  return fetchToken(id);',
+      '}',
+    ),
+    'src/inflight.ts': lines('export const inflight = new Map<string, Promise<string>>();'),
+  };
+  const second: Tree = {
+    ...first,
+    'src/auth.ts': first['src/auth.ts'].replace('fetchToken(id)', 'trackInflight(id, fetchToken(id))'),
+    'src/new-helper.ts': lines('export function safeJoin(a: string, b: string) {', '  return `${a}/${b}`;', '}'),
+  };
   return {
-    'src/auth.ts': {
-      path: 'src/auth.ts',
-      binary: false,
-      truncated: false,
-      text: [
-        'diff --git a/src/auth.ts b/src/auth.ts',
-        '--- a/src/auth.ts',
-        '+++ b/src/auth.ts',
-        '@@ -10,4 +10,6 @@ export async function refreshToken(id: string) {',
-        '-  return fetchToken(id);',
-        '+  const pending = inflight.get(id);',
-        '+  if (pending) return pending;',
-        '+  return trackInflight(id, fetchToken(id));',
-        ' }',
-      ].join('\n'),
+    repos: {
+      [PROJECT_ALPHA]: {
+        branch: 'feat/e2e-demo',
+        base,
+        head,
+        worktree: { ...second, 'notes.txt': lines('Ask about the retry cap.') },
+        staged: ['assets/logo.png'],
+      },
     },
-    'src/new-helper.ts': {
-      path: 'src/new-helper.ts',
-      binary: false,
-      truncated: false,
-      text: [
-        'diff --git a/src/new-helper.ts b/src/new-helper.ts',
-        'new file mode 100644',
-        '+++ b/src/new-helper.ts',
-        '@@ -0,0 +1,4 @@',
-        '+export function safeJoin(a: string, b: string) {',
-        '+  return `${a}/${b}`;',
-        '+}',
-      ].join('\n'),
-    },
-    'assets/logo.png': {
-      path: 'assets/logo.png',
-      binary: true,
-      truncated: false,
-      text: '',
+    checkpoints: {
+      'sess-past-alpha': [
+        { turn: 0, files: start },
+        { turn: 1, files: first },
+        { turn: 2, files: second },
+      ],
     },
   };
 }

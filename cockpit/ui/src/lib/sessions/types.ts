@@ -35,6 +35,12 @@
 //   handoff_create     { req: CreateHandoffRequest }                -> Handoff (writes docs/handoffs/spinoff-<slug>.md)
 //   handoff_close      { folder: string, file: string }             -> void (sets status: closed in front matter)
 //   handoff_set_priority { folder: string, file: string, priority: HandoffPriority | null } -> void (updates priority in front matter)
+//   git_checkpoints    { folder, sessionId }                      -> number[] (0 is session start; a turn
+//                      that a revert undid is left out once another has run, so numbers can be missing)
+//   git_scoped_changes { folder, scope }                          -> GitChanges
+//   git_scoped_diff    { folder, scope, path }                    -> FileDiff
+//   git_revert_checkpoint { folder, sessionId, turn, latest }      -> void (refused, with nothing changed,
+//                      when a file is newer than the last checkpoint and would be lost)
 //   git_changes        { folder: string }                           -> GitChanges (since the last commit)
 //   git_diff           { folder: string, path: string, untracked: boolean } -> FileDiff (one file's unified diff)
 //   tray_set_waiting   { count: number }                            -> void   (sessions waiting on you, for the tray)
@@ -379,8 +385,12 @@ export interface CreateHandoffRequest {
   priority?: HandoffPriority | null;
 }
 
+/** Historical scopes pin both sides to the chosen completed turn. */
+export type DiffScope = { kind: 'base'; trees?: [string, string] } | { kind: 'turn' | 'session'; sessionId: string; turn: number };
+
 /** What has changed in a folder's git repository since its last commit (`git_changes`). */
 export interface GitChanges {
+  trees?: [string, string];
   /** False when the folder is not in a git repository; then nothing else is filled in. */
   repo: boolean;
   /** The top of the repository, as git writes it. */

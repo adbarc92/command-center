@@ -18,13 +18,20 @@ export class Channel implements AgentChannel {
   private requestedClose = false;
   /** Counts `setMode` calls: only the latest one's answer is the mode. */
   private modeAsks = 0;
+  /** Turns ended and sessions begun whose checkpoints are not saved yet, and the tools that wait for them. */
+  private unsaved = 0;
+  private held: Array<() => void> = [];
+  /** The session the chat is on. None until a new chat's is named, which is no change of session. */
+  private session: string | null;
 
   constructor(
     private cmd: OpenCommand,
     private emit: Emit,
     private queryFn: typeof query,
     private spawnFn: typeof nodeSpawn = nodeSpawn,
-  ) {}
+  ) {
+    this.session = cmd.resume ? cmd.sessionId : null;
+  }
 
   get id(): string { return this.cmd.channelId; }
 
@@ -43,6 +50,9 @@ export class Channel implements AgentChannel {
       spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
     };
     if (c.model) options.model = c.model;
+    if (c.checkpoints) {
+      options.hooks = { PreToolUse: [{ hooks: [() => this.untilCheckpointed()] }] } satisfies Options['hooks'];
+    }
     const settings: Exclude<Options['settings'], string | undefined> = {};
     if (c.disableRemoteControl) settings.disableRemoteControl = true;
     if (c.leanContext) {
@@ -59,12 +69,23 @@ export class Channel implements AgentChannel {
 
   private async pump(): Promise<void> {
     try {
-      for await (const message of this.q) this.emit({ type: 'sdk', channelId: this.id, message });
+      for await (const message of this.q) {
+        if (this.cmd.checkpoints && (message?.type === 'result' || this.changesSession(message))) this.unsaved += 1;
+        this.emit({ type: 'sdk', channelId: this.id, message });
+      }
       this.emitClosed(this.requestedClose ? 'requested' : 'ended');
     } catch (err) {
       if (this.requestedClose) this.emitClosed('requested');
       else this.emitClosed('error', err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** Whether the chat goes on in another session from here, as after `/clear`. */
+  private changesSession(message: any): boolean {
+    if (message?.type !== 'system' || message.subtype !== 'init' || typeof message.session_id !== 'string') return false;
+    const before = this.session;
+    this.session = message.session_id;
+    return before !== null && before !== this.session;
   }
 
   private emitClosed(reason: 'requested' | 'ended' | 'error', error?: string): void {
@@ -73,6 +94,21 @@ export class Channel implements AgentChannel {
     this.emit(error === undefined
       ? { type: 'closed', channelId: this.id, reason }
       : { type: 'closed', channelId: this.id, reason, error });
+  }
+
+  checkpointed(): void {
+    if (this.unsaved > 0) this.unsaved -= 1;
+    if (this.unsaved === 0) for (const go of this.held.splice(0)) go();
+  }
+
+  /**
+   * Runs before every tool. Claude Code keeps the messages waiting for the end of the turn itself, and
+   * starts the next turn at once, so the prompt cannot be held back. What changes files can: no tool
+   * runs while a checkpoint is being saved. Returns no say in whether the tool is allowed.
+   */
+  private async untilCheckpointed(): Promise<Record<string, never>> {
+    if (this.unsaved > 0) await new Promise<void>((go) => this.held.push(go));
+    return {};
   }
 
   /** Wraps the spawn the SDK would do, so each `claude` child's pid can be reported. */

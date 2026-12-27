@@ -12,6 +12,8 @@ export interface AgentChannel {
   setModel(model: string): Promise<void>;
   answer(requestId: string, result: PermissionResult): boolean;
   runQuery(callId: string, method: string, args: unknown[]): Promise<void>;
+  /** The checkpoint of a turn that ended is saved, or could not be: the next turn may go on. */
+  checkpointed(): void;
   close(): Promise<void>;
 }
 

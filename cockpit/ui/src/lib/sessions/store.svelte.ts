@@ -114,6 +114,7 @@ import { buildTree, groupProjects, type ProjectGroup, type ProjectTree } from '.
 import type {
   AppConfig,
   ChangedFile,
+  DiffScope,
   FileDiff,
   GitChanges,
   Handoff,
@@ -2536,14 +2537,24 @@ export class SessionsStore {
   }
 
   /** What git says has changed in `folder`. Never asks: a network folder must have been agreed to. */
-  readChanges(folder: string): Promise<GitChanges> {
-    return this.#mayLookIn(folder) ? this.api.gitChanges(folder) : Promise.reject(new Error(NOT_AGREED));
+  readChanges(folder: string, scope?: DiffScope): Promise<GitChanges> {
+    return this.#mayLookIn(folder) ? this.api.gitChanges(folder, scope) : Promise.reject(new Error(NOT_AGREED));
   }
 
   /** One file's diff in `folder`, as `readChanges` listed it. */
-  readDiff(folder: string, file: Pick<ChangedFile, 'path' | 'status'>): Promise<FileDiff> {
+  readDiff(folder: string, file: Pick<ChangedFile, 'path' | 'status'>, scope?: DiffScope): Promise<FileDiff> {
     if (!this.#mayLookIn(folder)) return Promise.reject(new Error(NOT_AGREED));
-    return this.api.gitDiff(folder, file.path, file.status === 'untracked');
+    return this.api.gitDiff(folder, file.path, file.status === 'untracked', scope);
+  }
+
+  checkpoints(folder: string, sessionId: string): Promise<number[]> {
+    if (!this.#mayLookIn(folder)) return Promise.reject(new Error(NOT_AGREED));
+    return this.api.gitCheckpoints(folder, sessionId);
+  }
+
+  revertCheckpoint(folder: string, sessionId: string, turn: number, latest: number): Promise<void> {
+    if (!this.#mayLookIn(folder)) return Promise.reject(new Error(NOT_AGREED));
+    return this.api.gitRevertCheckpoint(folder, sessionId, turn, latest);
   }
 
   #mayLookIn(folder: string): boolean {
@@ -2738,6 +2749,9 @@ export class SessionsStore {
     this.#recent = renameRecent(this.#recent, moves);
     if (this.cycling) this.cycling = renameCycle(this.cycling, moves);
     if (this.detailsFor !== null) this.detailsFor = moves.get(this.detailsFor) ?? this.detailsFor;
+    // Else it would show, and revert, the turns of the session that was left.
+    const changesTo = this.changes && moves.get(this.changes.key);
+    if (this.changes && changesTo && changesTo !== this.changes.key) this.changes = { ...this.changes, key: changesTo };
     for (const from of [...moves.keys()]) if (!this.tabs.includes(from)) moves.delete(from);
     if (moves.size === 0) return;
     this.#arrange(renameTabs(this.layout, moves));

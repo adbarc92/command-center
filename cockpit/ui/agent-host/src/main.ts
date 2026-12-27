@@ -26,7 +26,7 @@ export interface MainDeps {
   shutdownMs?: number;
 }
 
-const KNOWN = new Set(['go', 'open', 'send', 'cancel', 'interrupt', 'setMode', 'setModel', 'answer', 'query', 'close']);
+const KNOWN = new Set(['go', 'open', 'send', 'cancel', 'interrupt', 'setMode', 'setModel', 'answer', 'query', 'checkpointed', 'close']);
 
 const SDK_NAME = '@anthropic-ai/claude-agent-sdk';
 
@@ -104,6 +104,8 @@ export async function main(deps: MainDeps = {}): Promise<void> {
     }
     const ch = channels.get(cmd.channelId);
     if (!ch) {
+      // The chat ended while its last checkpoint was being saved. Nothing waits for it.
+      if (cmd.type === 'checkpointed') return;
       const message = `no such channel for ${cmd.type}`;
       // A query is answered as one: its caller waits for it, and it may have been asked by the app itself.
       if (cmd.type === 'query') emit({ type: 'queryResult', channelId: cmd.channelId, callId: cmd.callId, ok: false, error: message });
@@ -118,6 +120,7 @@ export async function main(deps: MainDeps = {}): Promise<void> {
       case 'setModel': await ch.setModel(cmd.model); break;
       case 'answer': ch.answer(cmd.requestId, cmd.result); break;
       case 'query': await ch.runQuery(cmd.callId, cmd.method, cmd.args ?? []); break;
+      case 'checkpointed': ch.checkpointed(); break;
       case 'close': await ch.close(); break;
     }
   };

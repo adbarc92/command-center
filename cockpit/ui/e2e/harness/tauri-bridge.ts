@@ -4,8 +4,7 @@
 
 import { test as base, expect, type Page } from '@playwright/test';
 import {
-  defaultGitChanges,
-  defaultGitDiffs,
+  defaultGit,
   defaultHandoffs,
   defaultSeedConfig,
   defaultSeedSessions,
@@ -17,6 +16,7 @@ import {
   type SeedSession,
   type SeedTranscriptEntry,
 } from './fixtures';
+import { changedFiles, fileDiff, restored, treeId, worktreeChanges, type Checkpoint, type GitRepo, type Tree } from './git';
 
 export interface RecordedCall {
   cmd: string;
@@ -61,8 +61,12 @@ export interface BackendState {
   agents: Record<string, Array<Record<string, unknown>>>;
   metrics: Record<string, Record<string, unknown>>;
   workGraphs: Record<string, unknown>;
-  gitChanges: Record<string, unknown>;
-  gitDiffs: Record<string, Record<string, unknown>>;
+  /** Repositories by folder. Any other folder is in none. */
+  git: Record<string, GitRepo>;
+  /** The checkpoints of the turns that count, oldest first, by session id (Slice V-B). */
+  gitCheckpoints: Record<string, Checkpoint[]>;
+  /** The turn whose checkpoint a revert last put the worktree back to, by session id. */
+  gitRevertedTo: Record<string, number>;
   handoffs: Array<Record<string, unknown>>;
   handoffBodies: Record<string, string>;
   hooksHealth: { settingsPath: string; checkedHooks: number; issues: Array<Record<string, string>> };
@@ -114,6 +118,7 @@ export interface BackendState {
 
 export function createInitialBackendState(now = Date.now()): BackendState {
   const { sessions, live, transcripts } = defaultSeedSessions(now);
+  const { repos, checkpoints } = defaultGit();
   const nowSec = Math.floor(now / 1000);
   return {
     config: defaultSeedConfig(),
@@ -141,13 +146,9 @@ export function createInitialBackendState(now = Date.now()): BackendState {
       [PROJECT_BETA]: null,
       [PROJECT_SCRATCH]: null,
     },
-    gitChanges: {
-      [PROJECT_ALPHA]: defaultGitChanges(),
-      [PROJECT_SCRATCH]: { repo: false, root: PROJECT_SCRATCH, branch: null, files: [] },
-    },
-    gitDiffs: {
-      [PROJECT_ALPHA]: defaultGitDiffs(),
-    },
+    git: repos,
+    gitCheckpoints: checkpoints,
+    gitRevertedTo: {},
     handoffs: defaultHandoffs(now),
     handoffBodies: {
       'docs/handoffs/e2e-handoff.md':
@@ -356,6 +357,16 @@ export function createInitialBackendState(now = Date.now()): BackendState {
   };
 }
 
+/** `DiffScope` as it comes over the wire (src/lib/sessions/types.ts). */
+interface DiffScope {
+  kind?: string;
+  sessionId?: string;
+  turn?: number;
+  trees?: string[];
+}
+
+const NOT_A_REPO = "This folder isn't in a git repository.";
+
 function norm(p: unknown): string {
   return String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
 }
@@ -366,6 +377,8 @@ export class VantageHarness {
   private pageErrors: string[] = [];
   private consoleErrors: string[] = [];
   private allowConsoleErrors = false;
+  /** The trees that base comparisons were made of, by id: a file is then read from the same two. */
+  private pinned = new Map<string, Tree>();
 
   constructor(page: Page, state: BackendState) {
     this.page = page;
@@ -674,17 +687,52 @@ export class VantageHarness {
       // Git Changes & Worktrees
       case 'git_changes': {
         const folder = norm(args.folder);
-        return ok(
-          structuredClone(
-            this.state.gitChanges[folder] ?? { repo: false, root: folder, branch: null, unborn: false, more: false, files: [] },
-          ),
-        );
+        const repo = this.state.git[folder];
+        const files = repo ? worktreeChanges(repo) : [];
+        return ok({ repo: Boolean(repo), root: folder, branch: repo?.branch ?? null, unborn: false, more: false, files });
       }
       case 'git_diff': {
+        const repo = this.state.git[norm(args.folder)];
+        if (!repo) return { ok: false, error: NOT_A_REPO };
+        return ok(fileDiff(repo.head, repo.worktree, String(args.path ?? '')));
+      }
+      // Turn checkpoints & diff scopes (Slice V-B), refusing what the backend refuses.
+      case 'git_checkpoints':
+        return ok((this.state.gitCheckpoints[String(args.sessionId ?? '')] ?? []).map((c) => c.turn));
+      case 'git_scoped_changes':
+      case 'git_scoped_diff': {
         const folder = norm(args.folder);
-        const filePath = String(args.path ?? '');
-        const diff = this.state.gitDiffs[folder]?.[filePath] ?? { path: filePath, text: '', binary: false, truncated: false };
-        return ok(structuredClone(diff));
+        const repo = this.state.git[folder];
+        if (!repo) return { ok: false, error: NOT_A_REPO };
+        const scope = (args.scope ?? {}) as DiffScope;
+        const pair = this.compared(repo, scope);
+        if (typeof pair === 'string') return { ok: false, error: pair };
+        if (cmd === 'git_scoped_diff') return ok(fileDiff(...pair, String(args.path ?? '')));
+        const files = changedFiles(...pair);
+        const found = { repo: true, root: folder, branch: repo.branch, unborn: false, more: false, files };
+        if (scope.kind !== 'base') return ok(found);
+        const trees = pair.map(treeId);
+        trees.forEach((id, side) => this.pinned.set(id, { ...pair[side] }));
+        return ok({ ...found, trees });
+      }
+      case 'git_revert_checkpoint': {
+        const repo = this.state.git[norm(args.folder)];
+        const sessionId = String(args.sessionId ?? '');
+        const saved = this.state.gitCheckpoints[sessionId] ?? [];
+        const latest = saved.at(-1);
+        const to = saved.slice(0, -1).find((c) => c.turn === args.turn);
+        if (!repo || !to || latest?.turn !== args.latest) {
+          return { ok: false, error: 'Refresh and choose an earlier checkpoint.' };
+        }
+        // A second revert starts where the last one left the worktree.
+        const from = saved.find((c) => c.turn === this.state.gitRevertedTo[sessionId]) ?? latest!;
+        try {
+          repo.worktree = restored(repo.worktree, from.files, to.files);
+        } catch (err) {
+          return { ok: false, error: (err as Error).message };
+        }
+        this.state.gitRevertedTo[sessionId] = to.turn;
+        return ok(null);
       }
       case 'git_worktree_create': {
         const folder = norm(args.folder);
@@ -1335,6 +1383,19 @@ export class VantageHarness {
         this.state.unhandledCommands.push(cmd);
         return { ok: false, error: `Unhandled Tauri command in E2E harness: ${cmd}` };
     }
+  }
+
+  /** The two trees that a scope compares, or why the backend would not. */
+  private compared(repo: GitRepo, scope: DiffScope): [Tree, Tree] | string {
+    if (scope.kind === 'base') {
+      const [base, worktree] = scope.trees?.map((id) => this.pinned.get(id)) ?? [repo.base, repo.worktree];
+      return base && worktree ? [base, worktree] : 'Invalid comparison.';
+    }
+    const saved = this.state.gitCheckpoints[scope.sessionId ?? ''] ?? [];
+    const at = saved.findIndex((c) => c.turn === scope.turn);
+    // A turn began at the checkpoint before it in the list, whatever its number.
+    const from = scope.kind === 'turn' ? saved[at - 1] : saved.find((c) => c.turn === 0);
+    return at > 0 && from ? [from.files, saved[at].files] : 'Select a completed turn.';
   }
 
   async boot(url = '/') {

@@ -282,6 +282,125 @@ describe('AcpChannel', () => {
     await ch.close();
   });
 
+  describe('when the app saves a checkpoint after each turn', () => {
+    /** A chat whose turns end when the test says so. */
+    function chat(over: Partial<OpenCommand> = { checkpoints: true }, handlers: Parameters<typeof makeFakeAcpChild>[0] = {}) {
+      const running: Array<(outcome: { result: unknown } | { error: unknown }) => void> = [];
+      const fake = makeFakeAcpChild({
+        'session/prompt': (_params, push, id) => {
+          running.push((outcome) => push({ jsonrpc: '2.0', id, ...outcome }));
+          return undefined;
+        },
+        ...handlers,
+      });
+      const events: HostEvent[] = [];
+      const ch = new AcpChannel(acpOpenCmd(over), (e) => events.push(e), (() => fake.child) as any);
+      ch.start();
+      const messages = () => events.filter((e) => e.type === 'sdk').map((e) => (e as any).message);
+      return {
+        ch,
+        events,
+        /** The prompts the agent was given. */
+        prompts: () => fake.received.filter((m) => m.method === 'session/prompt').map((m) => m.params.prompt[0].text),
+        results: () => messages().filter((m) => m.type === 'result').length,
+        states: (uuid: string) => messages().filter((m) => m.command_uuid === uuid).map((m) => m.state),
+        endTurn: async (outcome: { result: unknown } | { error: unknown } = { result: { stopReason: 'end_turn' } }) => {
+          running.shift()!(outcome);
+          await tick();
+        },
+      };
+    }
+
+    it('starts a queued prompt only once the checkpoint of the turn before it is saved', async () => {
+      const c = chat();
+      c.ch.send('u1', 'first');
+      c.ch.send('u2', 'second', 'queue');
+      c.ch.send('u3', 'third', 'queue');
+      await tick();
+      expect(c.prompts()).toEqual(['first']);
+
+      await c.endTurn();
+      expect(c.results()).toBe(1);
+      expect(c.prompts()).toEqual(['first']);
+      expect(c.states('u2')).toEqual(['queued']);
+
+      c.ch.checkpointed();
+      await tick();
+      expect(c.prompts()).toEqual(['first', 'second']);
+      expect(c.states('u2')).toEqual(['queued', 'started']);
+
+      // Each turn waits for the one before it, not only the first.
+      await c.endTurn();
+      expect(c.prompts()).toEqual(['first', 'second']);
+      c.ch.checkpointed();
+      await tick();
+      expect(c.prompts()).toEqual(['first', 'second', 'third']);
+      await c.ch.close();
+    });
+
+    it.each([
+      ['was interrupted', { result: { stopReason: 'cancelled' } }],
+      ['failed', { error: { code: -32000, message: 'boom' } }],
+    ])('waits after a turn that %s, which may have changed files too', async (_how, outcome) => {
+      const c = chat();
+      c.ch.send('u1', 'first');
+      c.ch.send('u2', 'second', 'queue');
+      await tick();
+      await c.endTurn(outcome);
+      expect(c.results()).toBe(1);
+      expect(c.prompts()).toEqual(['first']);
+      c.ch.checkpointed();
+      await tick();
+      expect(c.prompts()).toEqual(['first', 'second']);
+      await c.ch.close();
+    });
+
+    it('says that a prompt sent meanwhile is queued, and can take it back', async () => {
+      const c = chat();
+      c.ch.send('u1', 'first');
+      await tick();
+      await c.endTurn();
+      c.ch.send('u2', 'taken back');
+      expect(c.states('u2')).toEqual(['queued']);
+      await c.ch.cancel('u2');
+      expect(c.events).toContainEqual({ type: 'stillQueued', channelId: 'acp-1', uuids: ['u2'] });
+      c.ch.send('u3', 'stopped');
+      await c.ch.interrupt();
+      expect(c.events).toContainEqual({ type: 'stillQueued', channelId: 'acp-1', uuids: ['u3'] });
+
+      c.ch.checkpointed();
+      await tick();
+      expect(c.prompts()).toEqual(['first']);
+      // Nothing is waited for now, so the next one starts at once.
+      c.ch.send('u4', 'next');
+      await tick();
+      expect(c.prompts()).toEqual(['first', 'next']);
+      expect(c.states('u4')).toEqual(['started']);
+      await c.ch.close();
+    });
+
+    it('waits for the start of a session that was resumed as another one', async () => {
+      const c = chat({ checkpoints: true, resume: true }, { 'session/resume': () => ({ sessionId: 'other' }) });
+      c.ch.send('u1', 'first');
+      await tick();
+      expect(c.prompts()).toEqual([]);
+      c.ch.checkpointed();
+      await tick();
+      expect(c.prompts()).toEqual(['first']);
+      await c.ch.close();
+    });
+
+    it('waits for nothing when the app takes no checkpoints', async () => {
+      const c = chat({});
+      c.ch.send('u1', 'first');
+      c.ch.send('u2', 'second', 'queue');
+      await tick();
+      await c.endTurn();
+      expect(c.prompts()).toEqual(['first', 'second']);
+      await c.ch.close();
+    });
+  });
+
   it('start removes inherited env vars listed in removeEnv when spawning ACP child', async () => {
     const prev = process.env.VANTAGE_ACP_REMOVE_ME;
     process.env.VANTAGE_ACP_REMOVE_ME = 'stale';

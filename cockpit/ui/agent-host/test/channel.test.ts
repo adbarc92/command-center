@@ -291,6 +291,86 @@ describe('Channel', () => {
     expect(events).toEqual([]);
   });
 
+  // Claude Code keeps its own queue and starts the next turn within milliseconds of a `result`
+  // (samples/p12-priority.ndjson), so what is held back is that turn's first tool.
+  describe('when the app saves a checkpoint after each turn', () => {
+    const result = { type: 'result', subtype: 'success' };
+    /** Asks as the SDK does before a tool runs. True once the tool may. */
+    function tool(params: any) {
+      const asked = { may: false };
+      const { PreToolUse } = params.options.hooks;
+      expect(PreToolUse).toHaveLength(1);
+      expect(PreToolUse[0].matcher, 'every tool').toBeUndefined();
+      void PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse' }, 't1', { signal: new AbortController().signal })
+        .then((said: unknown) => {
+          expect(said, 'no say in whether the tool is allowed').toEqual({});
+          asked.may = true;
+        });
+      return asked;
+    }
+
+    it('lets no tool of the next turn run until the checkpoint is saved', async () => {
+      const { params, ch, events } = setup([result], openCmd({ checkpoints: true }));
+      await tick();
+      expect(events).toContainEqual({ type: 'sdk', channelId: 'c1', message: result });
+      const [first, second] = [tool(params), tool(params)];
+      await tick();
+      expect([first.may, second.may]).toEqual([false, false]);
+      ch.checkpointed();
+      await tick();
+      expect([first.may, second.may]).toEqual([true, true]);
+
+      const later = tool(params);
+      await tick();
+      expect(later.may).toBe(true);
+    });
+
+    it('waits for each turn that ended, since one without tools ends without waiting', async () => {
+      const { params, ch } = setup([result, { type: 'assistant' }, result], openCmd({ checkpoints: true }));
+      await tick();
+      const asked = tool(params);
+      ch.checkpointed();
+      await tick();
+      expect(asked.may).toBe(false);
+      ch.checkpointed();
+      await tick();
+      expect(asked.may).toBe(true);
+    });
+
+    it('does not hold up the first turn', async () => {
+      const { params } = setup([{ type: 'assistant' }], openCmd({ checkpoints: true }));
+      const asked = tool(params);
+      await tick();
+      expect(asked.may).toBe(true);
+    });
+
+    it.each([
+      ['a new chat', false, 'assigned'],
+      ['a resumed chat', true, 's1'],
+    ])('lets no tool of the session after /clear run until its start is saved, in %s', async (_which, resume, first) => {
+      const init = (session_id: string) => ({ type: 'system', subtype: 'init', session_id });
+      // The first id is the session's own, and every turn names it again: neither is waited for.
+      const same = setup([init(first), init(first)], openCmd({ checkpoints: true, resume }));
+      await tick();
+      const free = tool(same.params);
+      await tick();
+      expect(free.may).toBe(true);
+
+      const { params, ch } = setup([init(first), init('s2'), init('s2')], openCmd({ checkpoints: true, resume }));
+      await tick();
+      const asked = tool(params);
+      await tick();
+      expect(asked.may).toBe(false);
+      ch.checkpointed();
+      await tick();
+      expect(asked.may).toBe(true);
+    });
+
+    it('asks nothing of the SDK when the app takes no checkpoints', () => {
+      expect('hooks' in setup().params.options).toBe(false);
+    });
+  });
+
   describe('lean context', () => {
     let root: string;
     let cwd: string;

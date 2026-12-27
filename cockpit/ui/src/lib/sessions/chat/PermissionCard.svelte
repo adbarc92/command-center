@@ -4,6 +4,8 @@
   import type { PendingRequest, PermissionResult } from '../chat-types';
   import { displayText } from '../display';
   import { allowAlways, allowOnce, allowSession, deny } from './answers';
+  import DiffLines from '../DiffLines.svelte';
+  import { approvalDiff } from './approvalDiff';
   import CardFrame from './CardFrame.svelte';
 
   interface Props {
@@ -30,6 +32,7 @@
   /** Line by line, so that nothing hides in it and it keeps its shape. */
   const shown = (text: string) => text.split('\n').map(displayText).join('\n');
 
+  const rows = $derived(approvalDiff(request.toolName, request.input));
   const stale = $derived(request.answeredElsewhere === true);
   const suggestions = $derived((request.suggestions ?? []) as Suggestion[]);
   /** Either keeps the suggested rules; when the SDK says no rule may be kept, there is neither. */
@@ -81,6 +84,9 @@
 >
   <h3>{displayText(request.title ?? `Allow ${request.toolName ?? 'this tool'}?`)}</h3>
   <pre>{wanted}</pre>
+  {#if rows.length}
+    <div class="preview"><DiffLines {rows} label="Proposed changes" /></div>
+  {/if}
   {#if request.reason}<p>{shown(request.reason)}</p>{/if}
   {#if canSession}
     <p class="saves">Allow for this session keeps these rules until it ends; Always allow saves each where it says:</p>
@@ -98,6 +104,13 @@
 </CardFrame>
 
 <style>
+  .preview {
+    display: flex;
+    min-width: 0;
+    max-height: 18em;
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
   pre {
     max-height: 16em;
     overflow: auto;

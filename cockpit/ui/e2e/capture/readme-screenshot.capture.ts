@@ -319,8 +319,7 @@ test('renders the README screenshot from synthetic sessions', async ({ page, van
   state.transcripts = transcripts;
   state.metrics = {};
   state.workGraphs = { [API]: workGraph, [DOCS]: null, [APP]: null };
-  state.gitChanges = {};
-  state.gitDiffs = {};
+  state.git = {};
   state.handoffs = [];
   state.handoffBodies = {};
   state.discoveredFolders = [];

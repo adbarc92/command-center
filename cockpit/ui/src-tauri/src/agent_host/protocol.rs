@@ -92,6 +92,10 @@ pub enum HostCommand {
         /// fill a local model's context.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lean_context: bool,
+        /// A checkpoint is saved after each turn: the helper lets the next one change no file until
+        /// it is told [`HostCommand::Checkpointed`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        checkpoints: bool,
     },
     Send {
         channel_id: String,
@@ -126,6 +130,11 @@ pub enum HostCommand {
         call_id: String,
         method: QueryMethod,
         args: Vec<Value>,
+    },
+    /// Once for each turn that ended in a chat opened with `checkpoints`, and for each new session
+    /// that took over from another there: its checkpoint is saved, or could not be.
+    Checkpointed {
+        channel_id: String,
     },
     Close {
         channel_id: String,
@@ -250,6 +259,7 @@ mod tests {
             args: Vec::new(),
             disable_remote_control: false,
             lean_context: false,
+            checkpoints: false,
         };
         assert_eq!(
             serde_json::to_value(open).unwrap(),
@@ -270,11 +280,20 @@ mod tests {
             args: Vec::new(),
             disable_remote_control: true,
             lean_context: true,
+            checkpoints: true,
         };
         let open_remove_val = serde_json::to_value(open_remove).unwrap();
         assert_eq!(open_remove_val["removeEnv"], json!(["ANTHROPIC_API_KEY"]));
         assert_eq!(open_remove_val["disableRemoteControl"], json!(true));
         assert_eq!(open_remove_val["leanContext"], json!(true));
+        assert_eq!(open_remove_val["checkpoints"], json!(true));
+        let checkpointed = HostCommand::Checkpointed {
+            channel_id: "c1".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(checkpointed).unwrap(),
+            json!({"type": "checkpointed", "channelId": "c1"})
+        );
         let send = HostCommand::Send {
             channel_id: "c1".into(),
             uuid: "u1".into(),

@@ -2713,6 +2713,24 @@ describe('chats', () => {
     expect(store.showsChat('s:c')).toBe(true);
   });
 
+  it('the Changes open beside a chat go with it to the new session, and those of another tab stay', async () => {
+    const { store, api } = await chatWorld();
+    store.openSession('a');
+    await store.sendFromChat('a', '/clear');
+    await store.openChanges('s:a');
+    const opened = store.changes!;
+    expect(opened.key).toBe('s:a');
+    api.emitChat('id-1', 1, { type: 'sessionChanged', sessionId: 'c' });
+    await settle();
+    expect(store.changes).toEqual({ ...opened, key: 's:c' });
+    // Another chat's /clear is nothing to them: they are not even read again.
+    const other = { ...opened, key: 's:other' };
+    store.changes = other;
+    api.emitChat('id-1', 2, { type: 'sessionChanged', sessionId: 'd' });
+    await settle();
+    expect(store.changes).toBe(other);
+  });
+
   it('the session a chat left with /clear does not seem to run elsewhere for having just been written', async () => {
     const { store, api, poll } = await chatWorld({ sessions: [summary({ id: 'a', fileMtimeMs: T0 - 1000, lastActivityMs: T0 - 1000 })] });
     store.openSession('a');

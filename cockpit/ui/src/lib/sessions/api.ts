@@ -18,6 +18,7 @@ import type {
 } from './chat-types';
 import type {
   CreateHandoffRequest,
+  DiffScope,
   FileDiff,
   GitChanges,
   Handoff,
@@ -65,9 +66,11 @@ export interface SessionsApi {
   /** The `docs/work-graph.json` of the repository `folder` is in, read now; null when it has none. Never writes it. */
   workGraphRead(folder: string): Promise<WorkGraphFile | null>;
   /** What has changed in the repository `folder` is in, since its last commit. */
-  gitChanges(folder: string): Promise<GitChanges>;
+  gitChanges(folder: string, scope?: DiffScope): Promise<GitChanges>;
+  gitCheckpoints(folder: string, sessionId: string): Promise<number[]>;
+  gitRevertCheckpoint(folder: string, sessionId: string, turn: number, latest: number): Promise<void>;
   /** One file's diff; `path` as `gitChanges` lists it. */
-  gitDiff(folder: string, path: string, untracked: boolean): Promise<FileDiff>;
+  gitDiff(folder: string, path: string, untracked: boolean, scope?: DiffScope): Promise<FileDiff>;
   /** Creates a new sibling git worktree outside the repository on a new `feat/` branch. */
   createWorktree?(folder: string, name: string): Promise<{ path: string; branch: string }>;
   /** Opens a file in the operator's editor. A relative `path` is found in `cwd`. Rejects with a sentence. */
@@ -143,8 +146,15 @@ export function createTauriApi(): SessionsApi {
     handoffClose: (folder, file) => invoke<void>('handoff_close', { folder, file }),
     handoffSetPriority: (folder, file, priority) => invoke<void>('handoff_set_priority', { folder, file, priority }),
     workGraphRead: (folder) => invoke<WorkGraphFile | null>('work_graph_read', { folder }),
-    gitChanges: (folder) => invoke<GitChanges>('git_changes', { folder }),
-    gitDiff: (folder, path, untracked) => invoke<FileDiff>('git_diff', { folder, path, untracked }),
+    gitChanges: (folder, scope) => scope
+      ? invoke<GitChanges>('git_scoped_changes', { folder, scope })
+      : invoke<GitChanges>('git_changes', { folder }),
+    gitDiff: (folder, path, untracked, scope) => scope
+      ? invoke<FileDiff>('git_scoped_diff', { folder, path, scope })
+      : invoke<FileDiff>('git_diff', { folder, path, untracked }),
+    gitCheckpoints: (folder, sessionId) => invoke<number[]>('git_checkpoints', { folder, sessionId }),
+    gitRevertCheckpoint: (folder, sessionId, turn, latest) =>
+      invoke<void>('git_revert_checkpoint', { folder, sessionId, turn, latest }),
     createWorktree: (folder, name) => invoke<{ path: string; branch: string }>('git_worktree_create', { folder, name }),
     openInEditor: (path, line, col, cwd) => invoke<OpenedFile>('open_in_editor', { path, line, col, cwd }),
     onPtyData: (handler) => subscribe<PtyDataEvent>('pty://data', handler),

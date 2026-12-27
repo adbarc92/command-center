@@ -47,6 +47,51 @@ const fileButton = (path: string) => document.querySelector<HTMLButtonElement>(`
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-testid="changes-diff"] [data-kind]')];
 
 describe('the Changes view', () => {
+  it('pins the list and file to one scope, then reverts and refreshes the worktree', async () => {
+    const { api } = await mountWithChanges();
+    api.gitCheckpoints = async () => [0, 1, 2];
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    const select = await screen.findByLabelText('Diff scope');
+    await screen.findByLabelText('Revert to');
+    for (const kind of ['turn', 'session', 'base']) {
+      await fireEvent.change(select, { target: { value: kind } });
+      const scope = kind === 'base' ? { kind } : { kind, sessionId: 'live', turn: 2 };
+      await waitFor(() => expect(api.callsTo('gitDiff').at(-1)).toEqual(['C:/work/alpha', 'docs/notes.md', scope]));
+      expect(api.callsTo('gitChanges').at(-1)).toEqual(['C:/work/alpha', scope]);
+    }
+    await fireEvent.change(screen.getByLabelText('Revert to'), { target: { value: '0' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+    expect(api.callsTo('gitRevertCheckpoint')).toEqual([['C:/work/alpha', 'live', 0, 2]]);
+    await waitFor(() => expect(api.callsTo('gitChanges').at(-1)).toEqual(['C:/work/alpha']));
+  });
+
+  it('leaves out the turns undone before the last one, which can still be shown and undone', async () => {
+    const { api } = await mountWithChanges();
+    // Turns 1 and 2 were undone, and then a third one ran: no checkpoint 2 to compare it with.
+    api.gitCheckpoints = async () => [0, 3];
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    const select = await screen.findByLabelText<HTMLSelectElement>('Diff scope');
+    const revertTo = await screen.findByLabelText<HTMLSelectElement>('Revert to');
+    expect([...revertTo.options].map((o) => o.text)).toEqual(['Session start']);
+    expect([...select.options].filter((o) => o.disabled)).toEqual([]);
+    await fireEvent.change(select, { target: { value: 'turn' } });
+    const scope = { kind: 'turn', sessionId: 'live', turn: 3 };
+    await waitFor(() => expect(api.callsTo('gitDiff').at(-1)).toEqual(['C:/work/alpha', 'docs/notes.md', scope]));
+    expect(select.value).toBe('turn');
+    await fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+    expect(api.callsTo('gitRevertCheckpoint')).toEqual([['C:/work/alpha', 'live', 0, 3]]);
+  });
+
+  it('keeps changes visible when a checkpoint conflicts', async () => {
+    const { api } = await mountWithChanges();
+    api.gitCheckpoints = async () => [0, 1];
+    api.gitRevertCheckpoint = async () => { throw new Error('Newer edits'); };
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Revert' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Newer edits');
+    expect(fileButton('docs/notes.md')).toBeTruthy();
+  });
+
   it('opens from the strip, lists the files with their counts, and shows the first one’s diff', async () => {
     const { api } = await mountWithChanges();
     await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
@@ -340,6 +385,35 @@ describe('while the Changes view is open', () => {
       expect(composer.value).toContain('`src/server.ts`');
       expect(composer.value).toContain("+res.end('fine')");
       expect(w.api.callsTo('gitChanges')).toHaveLength(1);
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: prevUa });
+    }
+  });
+
+  it('docked beside a chat, offers only the new session’s checkpoints after /clear', async () => {
+    const prevUa = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+    try {
+      const { api } = await mountWithChanges();
+      const saved: Record<string, number[]> = { past: [0, 1, 2], fresh: [] };
+      api.gitCheckpoints = async (_folder, sessionId) => saved[sessionId];
+      await openKept('past');
+      const store = workbench.store!;
+      await store.sendFromChat('past', '/clear');
+      await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+      await fireEvent.click(await screen.findByTestId('changes-dock'));
+      await screen.findByLabelText('Revert to');
+
+      api.emitChat(store.chatFor('past')!.channelId, 1, { type: 'sessionChanged', sessionId: 'fresh' });
+      await waitFor(() => expect(screen.queryByLabelText('Revert to')).toBeNull());
+      const select = await screen.findByLabelText<HTMLSelectElement>('Diff scope');
+      expect(screen.getByTestId('changes-dock-pane')).toBeTruthy();
+      expect([...select.options].filter((o) => o.disabled).map((o) => o.value)).toEqual(['turn', 'session']);
+
+      saved.fresh = [0, 1];
+      await fireEvent.click(within(screen.getByTestId('changes-dock-pane')).getByRole('button', { name: /Refresh/ }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Revert' }));
+      expect(api.callsTo('gitRevertCheckpoint')).toEqual([['C:/work/alpha', 'fresh', 0, 1]]);
     } finally {
       Object.defineProperty(navigator, 'userAgent', { configurable: true, value: prevUa });
     }

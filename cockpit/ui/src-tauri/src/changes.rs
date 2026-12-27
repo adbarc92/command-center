@@ -19,6 +19,8 @@
 //! The view decides whether a folder may be looked at: a folder on another computer is only
 //! passed here once the operator has agreed to connect to that computer.
 
+pub(crate) mod checkpoints;
+
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -85,6 +87,9 @@ pub struct GitChanges {
     pub files: Vec<ChangedFile>,
     /// There were more than `MAX_FILES`; the first ones are listed.
     pub more: bool,
+    /// Pin a base comparison so selecting files doesn't restage a moving worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trees: Option<[String; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -517,6 +522,7 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
             unborn: false,
             files: Vec::new(),
             more: false,
+            trees: None,
         });
     };
 
@@ -589,6 +595,7 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
         unborn,
         files,
         more,
+        trees: None,
     })
 }
 
@@ -628,14 +635,18 @@ pub fn diff(folder: &Path, path: &str, untracked: bool) -> Result<FileDiff, Stri
     if !ok && !ran.cut {
         return Err(failure(&ran));
     }
+    Ok(file_diff(path, ran))
+}
+
+fn file_diff(path: &str, ran: Run) -> FileDiff {
     let (text, many) = cut_lines(whole_lines(ran.stdout, ran.cut));
     let binary = is_binary_diff(&text);
-    Ok(FileDiff {
+    FileDiff {
         path: path.to_string(),
         text: if binary { String::new() } else { text },
         binary,
         truncated: !binary && (ran.cut || many),
-    })
+    }
 }
 
 fn sanitize_worktree_slug(name: &str) -> String {
@@ -829,6 +840,426 @@ mod tests {
 
     fn file<'a>(c: &'a GitChanges, path: &str) -> &'a ChangedFile {
         c.files.iter().find(|f| f.path == path).unwrap()
+    }
+
+    #[test]
+    fn checkpoints_are_optional_and_session_local() {
+        let dir = tmp();
+        assert!(checkpoints::start(&dir).is_none());
+        checkpoints::complete(&dir, "chat", None).unwrap();
+        assert!(!dir.join(".git").exists());
+        fs::remove_dir_all(dir).unwrap();
+        let Some(dir) = repo() else { return };
+        assert!(checkpoints::complete(&dir, "../heads/main", None).is_err());
+        checkpoints::complete(&dir, "chat", None).unwrap();
+        sh(
+            &dir,
+            &["show-ref", "--verify", "refs/vantage/checkpoints/chat/1"],
+        );
+        assert!(checkpoints::list(&dir, "other").unwrap().is_empty());
+        assert!(checkpoints::revert(&dir, "other", 0, 1).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn queued_checkpoint_is_visible_before_the_next_send() {
+        let Some(dir) = repo() else { return };
+        let queue = checkpoints::watch(dir.to_string_lossy().into_owned(), || {}).unwrap();
+        fs::write(dir.join("a.txt"), "first\n").unwrap();
+        queue.finish("assigned-id".into());
+        queue.flush();
+        assert_eq!(checkpoints::list(&dir, "assigned-id").unwrap(), [0, 1]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scoped_diffs_compare_frozen_turns_including_new_files() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let a = dir.join("a.txt");
+        fs::write(&a, "before\n").unwrap();
+        let initial = start(&dir).unwrap();
+        fs::write(dir.join("first.txt"), "first\n").unwrap();
+        fs::write(&a, "middle\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        fs::write(&a, "after\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        fs::write(&a, "later\n").unwrap();
+        assert_eq!(list(&dir, "chat").unwrap(), [0, 1, 2]);
+        let turn = Scope::Turn {
+            session_id: "chat".into(),
+            turn: 2,
+        };
+        let session = Scope::Session {
+            session_id: "chat".into(),
+            turn: 2,
+        };
+        assert_eq!(scoped_changes(&dir, &turn).unwrap().files.len(), 1);
+        assert!(scoped_diff(&dir, &turn, "a.txt")
+            .unwrap()
+            .text
+            .contains("-middle\n+after"));
+        assert!(scoped_diff(&dir, &session, "a.txt")
+            .unwrap()
+            .text
+            .contains("-before\n+after"));
+        let changes = scoped_changes(&dir, &session).unwrap();
+        assert_eq!(file(&changes, "first.txt").added, Some(1));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn base_includes_commits_and_worktree_since_divergence() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        sh(&dir, &["branch", "feature"]);
+        sh(&dir, &["rm", "gone.txt"]);
+        sh(&dir, &["commit", "-qm", "on main"]);
+        sh(&dir, &["checkout", "-q", "feature"]);
+        fs::write(dir.join("a.txt"), "branch\n").unwrap();
+        sh(&dir, &["commit", "-qam", "on feature"]);
+        fs::write(dir.join("local.txt"), "local\n").unwrap();
+        let changes = scoped_changes(&dir, &Scope::Base { trees: None }).unwrap();
+        assert_eq!(changes.files.len(), 2);
+        fs::remove_file(dir.join("local.txt")).unwrap();
+        for path in ["a.txt", "local.txt"] {
+            assert_eq!(file(&changes, path).added, Some(1));
+            assert!(scoped_diff(
+                &dir,
+                &Scope::Base {
+                    trees: changes.trees.clone()
+                },
+                path
+            )
+            .unwrap()
+            .text
+            .contains("@@"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn revert_checks_overlaps_and_preserves_head_index_and_unrelated_files() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let a = dir.join("a.txt");
+        let new = dir.join("new.bin");
+        let gone = dir.join("gone.txt");
+        let index = dir.join(".git/index");
+        let head = dir.join(".git/refs/heads/main");
+        fs::write(&a, "staged\n").unwrap();
+        sh(&dir, &["add", "a.txt"]);
+        let staged = fs::read(&index).unwrap();
+        let tip = fs::read(&head).unwrap();
+        let initial = start(&dir).unwrap();
+        fs::write(&a, "first\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        fs::write(&a, "second\n").unwrap();
+        fs::write(&new, [0, 1, 2]).unwrap();
+        fs::remove_file(&gone).unwrap();
+        complete(&dir, "chat", None).unwrap();
+        assert!(revert(&dir, "chat", 0, 1).is_err());
+        fs::write(&a, "manual\n").unwrap();
+        assert!(revert(&dir, "chat", 1, 2).is_err());
+        assert!(new.exists() && !gone.exists());
+        fs::write(&a, "second\n").unwrap();
+        fs::write(dir.join("keep"), "mine").unwrap();
+        revert(&dir, "chat", 1, 2).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "first\n");
+        assert_eq!(fs::read_to_string(gone).unwrap(), "bye\n");
+        assert!(!new.exists());
+        assert_eq!(fs::read_to_string(dir.join("keep")).unwrap(), "mine");
+        revert(&dir, "chat", 0, 2).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "staged\n");
+        assert_eq!(fs::read(index).unwrap(), staged);
+        assert_eq!(fs::read(head).unwrap(), tip);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Git takes an ignored file for expendable: left to itself it writes over one, and says it
+    /// went well.
+    #[test]
+    fn revert_never_writes_over_a_newer_ignored_file() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let (a, made) = (dir.join("a.txt"), dir.join("made.txt"));
+        let initial = start(&dir).unwrap();
+        fs::write(&made, "first\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        // The second turn ignores the file, so only the first checkpoint holds it.
+        fs::write(dir.join(".gitignore"), "made.txt\n").unwrap();
+        fs::write(&a, "second\n").unwrap();
+        complete(&dir, "chat", None).unwrap();
+
+        for name in ["made.txt", "Made.txt"] {
+            fs::remove_file(&made).unwrap();
+            fs::write(dir.join(name), "newer\n").unwrap();
+            if !made.exists() {
+                // Case counts on this system, so this is another file.
+                fs::remove_file(dir.join(name)).unwrap();
+                continue;
+            }
+            let err = revert(&dir, "chat", 1, 2).unwrap_err();
+            assert!(err.contains("made.txt"), "{err}");
+            assert_eq!(fs::read_to_string(&made).unwrap(), "newer\n");
+            // All of the turn or none of it.
+            assert_eq!(fs::read_to_string(&a).unwrap(), "second\n");
+            assert!(dir.join(".gitignore").exists());
+        }
+
+        // The same as in the checkpoint, there is nothing to lose.
+        fs::write(&made, "first\n").unwrap();
+        revert(&dir, "chat", 1, 2).unwrap();
+        assert_eq!(fs::read_to_string(&made).unwrap(), "first\n");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "one\ntwo\nthree\n");
+        assert!(!dir.join(".gitignore").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Nor does git say so when a newer file has to make way for a folder, or a folder and all that
+    /// is in it for a file. It takes those that are not ignored as well.
+    #[test]
+    fn revert_never_removes_newer_files_to_make_way() {
+        use checkpoints::*;
+        for ignored in [true, false] {
+            let Some(dir) = repo() else { return };
+            let (folder, plain) = (dir.join("folder"), dir.join("plain"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("in.txt"), "in\n").unwrap();
+            fs::write(&plain, "plain\n").unwrap();
+            let initial = start(&dir).unwrap();
+            fs::remove_dir_all(&folder).unwrap();
+            fs::remove_file(&plain).unwrap();
+            if ignored {
+                fs::write(dir.join(".gitignore"), "folder\nplain\n").unwrap();
+            }
+            complete(&dir, "chat", Some(&initial)).unwrap();
+
+            fs::write(&folder, "mine\n").unwrap();
+            let err = revert(&dir, "chat", 0, 1).unwrap_err();
+            assert!(err.contains("folder"), "{err}");
+            assert_eq!(fs::read_to_string(&folder).unwrap(), "mine\n");
+            assert!(!plain.exists());
+            fs::remove_file(&folder).unwrap();
+
+            fs::create_dir(&plain).unwrap();
+            fs::write(plain.join("mine.txt"), "mine\n").unwrap();
+            let err = revert(&dir, "chat", 0, 1).unwrap_err();
+            assert!(err.contains("plain"), "{err}");
+            assert_eq!(
+                fs::read_to_string(plain.join("mine.txt")).unwrap(),
+                "mine\n"
+            );
+            assert!(!folder.exists());
+            fs::remove_file(plain.join("mine.txt")).unwrap();
+
+            // An empty folder holds nothing to lose.
+            revert(&dir, "chat", 0, 1).unwrap();
+            assert_eq!(fs::read_to_string(folder.join("in.txt")).unwrap(), "in\n");
+            assert_eq!(fs::read_to_string(plain).unwrap(), "plain\n");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// What a turn itself put in the way is known, so it does make way.
+    #[test]
+    fn revert_undoes_a_turn_that_swapped_a_folder_and_a_file_or_changed_a_names_case() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let (folder, plain) = (dir.join("folder"), dir.join("plain"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("in.txt"), "in\n").unwrap();
+        fs::write(&plain, "plain\n").unwrap();
+        fs::write(dir.join("name.txt"), "name\n").unwrap();
+        let initial = start(&dir).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        fs::write(&folder, "a file now\n").unwrap();
+        fs::remove_file(&plain).unwrap();
+        fs::create_dir(&plain).unwrap();
+        fs::write(plain.join("in.txt"), "a folder now\n").unwrap();
+        // Through another name: a system that ignores case may leave a plain rename undone.
+        fs::rename(dir.join("name.txt"), dir.join("other")).unwrap();
+        fs::rename(dir.join("other"), dir.join("Name.txt")).unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+
+        // Not once they have been edited, though.
+        for (at, turns) in [
+            (folder.clone(), "a file now\n"),
+            (plain.join("in.txt"), "a folder now\n"),
+        ] {
+            fs::write(&at, "edited\n").unwrap();
+            revert(&dir, "chat", 0, 1).unwrap_err();
+            assert_eq!(fs::read_to_string(&at).unwrap(), "edited\n");
+            fs::write(&at, turns).unwrap();
+        }
+        revert(&dir, "chat", 0, 1).unwrap();
+        assert_eq!(fs::read_to_string(folder.join("in.txt")).unwrap(), "in\n");
+        assert_eq!(fs::read_to_string(plain).unwrap(), "plain\n");
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.contains(&"name.txt".into()), "{names:?}");
+        assert!(!names.contains(&"Name.txt".into()), "{names:?}");
+        assert_eq!(fs::read_to_string(dir.join("name.txt")).unwrap(), "name\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Where case is ignored, a newer file may be there under another name than the checkpoint's.
+    #[test]
+    fn revert_never_writes_over_a_newer_file_whose_name_differs_in_case() {
+        use checkpoints::*;
+        for (old, newer) in [("made.txt", "Made.txt"), ("sub/made.txt", "Sub/made.txt")] {
+            let Some(dir) = repo() else { return };
+            let (old, newer) = (dir.join(old), dir.join(newer));
+            fs::create_dir_all(old.parent().unwrap()).unwrap();
+            fs::write(&old, "first\n").unwrap();
+            let initial = start(&dir).unwrap();
+            fs::remove_file(&old).unwrap();
+            if old.parent() != Some(&*dir) {
+                fs::remove_dir(old.parent().unwrap()).unwrap();
+            }
+            complete(&dir, "chat", Some(&initial)).unwrap();
+
+            fs::create_dir_all(newer.parent().unwrap()).unwrap();
+            fs::write(&newer, "mine\n").unwrap();
+            if old.exists() {
+                let err = revert(&dir, "chat", 0, 1).unwrap_err();
+                assert!(err.contains("ade.txt"), "{err}");
+            } else {
+                // Case counts on this system, so this is another file.
+                revert(&dir, "chat", 0, 1).unwrap();
+            }
+            assert_eq!(fs::read_to_string(&newer).unwrap(), "mine\n");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// A checkpoint holds only which commit a nested repository is at, not what is in it.
+    #[test]
+    fn revert_never_removes_a_nested_repository_to_make_way() {
+        use checkpoints::*;
+        for by_turn in [true, false] {
+            let Some(dir) = repo() else { return };
+            let plain = dir.join("plain");
+            fs::write(&plain, "plain\n").unwrap();
+            let initial = start(&dir).unwrap();
+            fs::remove_file(&plain).unwrap();
+            if !by_turn {
+                complete(&dir, "chat", Some(&initial)).unwrap();
+            }
+            fs::create_dir(&plain).unwrap();
+            sh(&plain, &["init", "-q"]);
+            fs::write(plain.join("mine.txt"), "mine\n").unwrap();
+            sh(&plain, &["add", "."]);
+            sh(&plain, &["commit", "-q", "-m", "mine"]);
+            if by_turn {
+                complete(&dir, "chat", Some(&initial)).unwrap();
+            }
+
+            let err = revert(&dir, "chat", 0, 1).unwrap_err();
+            assert!(err.contains("plain"), "{err}");
+            assert_eq!(
+                fs::read_to_string(plain.join("mine.txt")).unwrap(),
+                "mine\n"
+            );
+            assert!(plain.join(".git").exists());
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// One completed turn, which makes `name`.
+    fn turn(dir: &Path, name: &str, start: Option<&str>) {
+        fs::write(dir.join(name), format!("{name}\n")).unwrap();
+        checkpoints::complete(dir, "chat", start).unwrap();
+    }
+
+    /// The files the turns made that are there now.
+    fn made(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("turn-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn undone_turns_stay_undone_when_a_later_turn_is_undone() {
+        use checkpoints::*;
+        // Undone to the checkpoint listed before the last one, or to the number before its own.
+        for listed in [true, false] {
+            let Some(dir) = repo() else { return };
+            let initial = start(&dir).unwrap();
+            turn(&dir, "turn-1", Some(&initial));
+            turn(&dir, "turn-2", None);
+            revert(&dir, "chat", 0, 2).unwrap();
+            assert!(made(&dir).is_empty());
+            turn(&dir, "turn-3", None);
+
+            let turns = list(&dir, "chat").unwrap();
+            let before = if listed { turns[turns.len() - 2] } else { 2 };
+            revert(&dir, "chat", before, 3).unwrap();
+            assert!(made(&dir).is_empty(), "{:?} came back", made(&dir));
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_turn_after_a_revert_begins_where_the_revert_left_the_worktree() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let initial = start(&dir).unwrap();
+        turn(&dir, "turn-1", Some(&initial));
+        turn(&dir, "turn-2", None);
+        revert(&dir, "chat", 0, 2).unwrap();
+        turn(&dir, "turn-3", None);
+        assert_eq!(list(&dir, "chat").unwrap(), [0, 3]);
+        // Only its own work is its own: it did not remove what the revert had.
+        let session_id = "chat".to_owned();
+        let changes = scoped_changes(
+            &dir,
+            &Scope::Turn {
+                session_id,
+                turn: 3,
+            },
+        )
+        .unwrap();
+        let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["turn-3"]);
+        assert_eq!(file(&changes, "turn-3").status, FileStatus::Added);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_turn_is_undone_to_where_it_began_however_often_that_moved() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let initial = start(&dir).unwrap();
+        turn(&dir, "turn-1", Some(&initial));
+        turn(&dir, "turn-2", None);
+        // Back and forth before the next turn: only where it ended up counts.
+        revert(&dir, "chat", 0, 2).unwrap();
+        revert(&dir, "chat", 1, 2).unwrap();
+        assert_eq!(made(&dir), ["turn-1"]);
+        assert_eq!(list(&dir, "chat").unwrap(), [0, 1, 2]);
+        turn(&dir, "turn-3", None);
+        assert_eq!(list(&dir, "chat").unwrap(), [0, 1, 3]);
+        turn(&dir, "turn-4", None);
+        revert(&dir, "chat", 3, 4).unwrap();
+        turn(&dir, "turn-5", None);
+        assert_eq!(list(&dir, "chat").unwrap(), [0, 1, 3, 5]);
+        assert_eq!(made(&dir), ["turn-1", "turn-3", "turn-5"]);
+
+        // One after the other, back to the start.
+        revert(&dir, "chat", 3, 5).unwrap();
+        assert_eq!(made(&dir), ["turn-1", "turn-3"]);
+        revert(&dir, "chat", 1, 5).unwrap();
+        assert_eq!(made(&dir), ["turn-1"]);
+        revert(&dir, "chat", 0, 5).unwrap();
+        assert!(made(&dir).is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1133,15 +1564,20 @@ mod tests {
         fs::remove_file(dir.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
         fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
 
-        // Git left to itself runs it.
-        let _ = Command::new("git")
+        // Git left to itself runs it. This machine's own settings are set aside, as they may forbid
+        // ssh (a list of protocols overrides the config's), forbid fetching, or name another command.
+        let alone = Command::new("git")
             .current_dir(&dir)
             .args(["diff", "--numstat", "HEAD"])
+            .env("GIT_ALLOW_PROTOCOL", "ssh")
+            .env_remove("GIT_NO_LAZY_FETCH")
+            .env_remove("GIT_SSH_COMMAND")
             .output()
             .unwrap();
         assert!(
             marker.exists(),
-            "the command never ran, so this test shows nothing"
+            "the command never ran, so this test shows nothing: {}",
+            String::from_utf8_lossy(&alone.stderr)
         );
         fs::remove_file(&marker).unwrap();
 
