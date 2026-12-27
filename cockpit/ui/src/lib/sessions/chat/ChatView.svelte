@@ -129,7 +129,7 @@
             <li data-testid="unread" data-delivery={message.delivery}>
               <span class="ui-truncate">{message.text}</span>
               <span class="tag">
-                {message.delivery === 'queue'
+                {message.delivery === 'queue' || from.adapter === 'acp'
                   ? 'Queued · runs after this turn'
                   : tool
                     ? `Steer · waiting for ${tool} to finish`

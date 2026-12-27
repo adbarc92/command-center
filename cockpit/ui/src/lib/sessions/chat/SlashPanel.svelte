@@ -1,10 +1,4 @@
 <script lang="ts" module>
-  interface Model {
-    value: string;
-    resolvedModel?: string;
-    displayName: string;
-    description: string;
-  }
   interface Context {
     totalTokens: number;
     maxTokens: number;
@@ -25,8 +19,10 @@
 <script lang="ts">
   import { Button } from '../../ui';
   // The built-ins drawn here instead of in a terminal: /model, /context, /mcp and /agents. Each asks
-  // the channel when it opens. Give it a new key to show another one.
+  // the channel when it opens; the models of a local server are asked of the server itself. Give it a
+  // new key to show another one.
   import { onMount } from 'svelte';
+  import { fetchLocalModels, type ModelOption } from '../../model-catalog';
   import type { ChatChannel } from '../chat.svelte';
   import type { QueryMethod } from '../chat-types';
   import type { PanelName } from './slash';
@@ -34,9 +30,11 @@
   interface Props {
     panel: PanelName;
     channel: ChatChannel;
+    /** Base URL of the local model server the chat runs on, if it runs on one. */
+    localBaseUrl?: string | null;
     onclose: () => void;
   }
-  let { panel, channel, onclose }: Props = $props();
+  let { panel, channel, localBaseUrl = null, onclose }: Props = $props();
 
   const ASKS: Record<PanelName, QueryMethod> = {
     model: 'supportedModels',
@@ -49,13 +47,13 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
 
-  const models = $derived(panel === 'model' ? (answer as Model[] | null) : null);
+  const models = $derived(panel === 'model' ? (answer as ModelOption[] | null) : null);
   const context = $derived(panel === 'context' ? (answer as Context | null) : null);
   const servers = $derived(panel === 'mcp' ? (answer as Server[] | null) : null);
   const agents = $derived(panel === 'agents' ? (answer as Agent[] | null) : null);
 
   const count = (n: number) => n.toLocaleString('en');
-  const inUse = (model: Model) => !!channel.usage?.model && [model.value, model.resolvedModel].includes(channel.usage.model);
+  const inUse = (model: ModelOption) => !!channel.usage?.model && [model.value, model.resolvedModel].includes(channel.usage.model);
 
   async function attempt(work: () => Promise<void>) {
     busy = true;
@@ -68,7 +66,10 @@
       busy = false;
     }
   }
-  const load = async () => void (answer = await channel.query(ASKS[panel]));
+  async function load() {
+    const server = panel === 'model' ? localBaseUrl?.trim() : null;
+    answer = server ? await fetchLocalModels(server) : await channel.query(ASKS[panel]);
+  }
 
   const pick = (model: string) =>
     attempt(async () => {
@@ -108,9 +109,11 @@
         <li>
           <button type="button" class="pick" aria-current={inUse(model)} disabled={busy} onclick={() => pick(model.value)}>
             <span>{model.displayName}</span>
-            <span class="muted">{model.description}</span>
+            {#if model.description}<span class="muted">{model.description}</span>{/if}
           </button>
         </li>
+      {:else}
+        <li class="muted">No models.</li>
       {/each}
     </ul>
   {:else if context}

@@ -332,6 +332,13 @@ export function fetchProviderModels(source: string | null | undefined): Promise<
   return pending;
 }
 
+/** The models a local or custom endpoint serves now. Rejects when it cannot be reached. */
+export async function fetchLocalModels(baseUrl: string): Promise<ModelOption[]> {
+  if (!inTauri()) return [];
+  const models = await invoke<ModelOption[]>('local_endpoint_models', { baseUrl });
+  return Array.isArray(models) ? models : [];
+}
+
 /** Clears cached discovery/model promises (for tests). */
 export function resetModelCatalogCache(): void {
   discoveredCache = null;
