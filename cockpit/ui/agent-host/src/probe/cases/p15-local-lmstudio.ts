@@ -13,7 +13,14 @@ const STRIPPED_VARS = new Set([
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'ANTHROPIC_DEFAULT_SONNET_MODEL',
   'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_BEDROCK_BASE_URL',
+  'ANTHROPIC_VERTEX_BASE_URL',
+  'ANTHROPIC_FOUNDRY_BASE_URL',
+  'CLAUDE_CODE_API_BASE_URL',
   'CLAUDE_CODE_SUBAGENT_MODEL',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
 ]);
 
 function buildIsolatedEnv(baseUrl: string, model: string): Record<string, string | undefined> {
@@ -73,31 +80,38 @@ export const run: CaseFn = async ({ rec }) => {
   });
 
   try {
-    // 1. Streaming response check
+    // 1. Streaming response check (allow 180s for cold first-turn prefill of Claude Code's system prompt on local hardware)
     const before1 = s.messages.length;
     s.send('Reply with the single word PONG.');
-    const res1 = await s.waitFor((m) => s.messages.indexOf(m) >= before1 && isResult(m), 90_000);
+    const res1 = await s.waitFor((m) => s.messages.indexOf(m) >= before1 && isResult(m), 180_000);
     const sawStream1 = s.messages.slice(before1).some((m: any) => m.type === 'stream_event');
 
     // 2. Read-only tool call check
     const before2 = s.messages.length;
     s.send('Use the Read tool to read README.md in this directory, then reply with its first line.');
-    await s.waitFor(
+    const readToolMsg = await s.waitFor(
       (m) =>
         s.messages.indexOf(m) >= before2 &&
         m.type === 'assistant' &&
         Array.isArray(m.message?.content) &&
         m.message.content.some((b: any) => b.type === 'tool_use' && b.name === 'Read'),
-      90_000,
+      120_000,
     );
-    const res2 = await s.waitFor((m) => s.messages.indexOf(m) >= before2 && isResult(m), 90_000);
+    const readBlock = readToolMsg?.message?.content?.find((b: any) => b.type === 'tool_use' && b.name === 'Read');
+    const readToolId = readBlock?.id ?? null;
+    const res2 = await s.waitFor((m) => s.messages.indexOf(m) >= before2 && isResult(m), 120_000);
     const sawToolResult = s.messages
       .slice(before2)
       .some(
         (m: any) =>
           m.type === 'user' &&
           Array.isArray(m.message?.content) &&
-          m.message.content.some((b: any) => b.type === 'tool_result'),
+          m.message.content.some(
+            (b: any) =>
+              b.type === 'tool_result' &&
+              b.is_error !== true &&
+              (!readToolId || b.tool_use_id === readToolId),
+          ),
       );
 
     // 3. Interrupt check
@@ -115,21 +129,33 @@ export const run: CaseFn = async ({ rec }) => {
       interruptError = String(e);
     }
     const res3 = await s.waitFor((m) => s.messages.indexOf(m) >= before3 && isResult(m), 30_000).catch(() => null);
+    const interruptStopped = Boolean(res3) && !interruptError;
 
-    const passed = sawStream1 && sawToolResult && !interruptError && res1?.subtype === 'success' && res2?.subtype === 'success';
+    const passed =
+      sawStream1 &&
+      sawToolResult &&
+      interruptStopped &&
+      res1?.subtype === 'success' &&
+      res2?.subtype === 'success';
     return {
-      answer: `${passed ? 'PASS' : 'CHECK'} local LM Studio (${model} @ ${baseUrl}): stream=${sawStream1}, readTool=${sawToolResult}, interruptErr=${interruptError ?? 'none'}`,
+      answer: `${passed ? 'PASS' : 'CHECK'} local LM Studio (${model} @ ${baseUrl}): stream=${sawStream1}, readTool=${sawToolResult}, interruptStopped=${interruptStopped}, interruptErr=${interruptError ?? 'none'}`,
       details: {
         baseUrl,
         model,
         sawStream1,
         result1: res1?.subtype ?? null,
+        readToolId,
         sawToolResult,
         result2: res2?.subtype ?? null,
         interruptError,
         result3: res3?.subtype ?? null,
+        stderrTail: s.stderr.slice(-10).join(''),
       },
     };
+  } catch (err) {
+    const tail = s.stderr.slice(-15).join('').trim();
+    const seen = s.messages.slice(-5).map((m: any) => m.type).join(',');
+    throw new Error(`${err instanceof Error ? err.message : String(err)} (seen=[${seen}] stderr=${tail.slice(-400)})`);
   } finally {
     s.close();
     await s.pump;
@@ -144,9 +170,11 @@ if (isMain) {
       rec.rec('out', { __probe_answer: r.answer, details: r.details ?? null });
       await rec.save();
       console.log(`p15-local-lmstudio: ${r.answer}`);
-      process.exit(0);
+      process.exit(r.answer.startsWith('PASS') || r.answer.startsWith('SKIP') ? 0 : 1);
     })
-    .catch((e) => {
+    .catch(async (e) => {
+      rec.rec('out', { __probe_error: String(e) });
+      await rec.save().catch(() => {});
       console.error(e);
       process.exit(1);
     });

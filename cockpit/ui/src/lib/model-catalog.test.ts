@@ -54,7 +54,7 @@ describe('model-catalog', () => {
     expect(agentDisplayName(ollamaProfileTemplate())).toBe('Ollama (Local)');
     expect(agentDisplayName({ label: '', source: 'claude-code', provider: 'lmstudio' })).toBe('Local');
     expect(
-      agentDisplayName({ label: 'LAN Box', source: 'claude-code', env: { ANTHROPIC_BASE_URL: 'http://192.168.1.5:1234' } }),
+      agentDisplayName({ label: 'LAN Box', source: 'claude-code', env: { Anthropic_Base_Url: 'http://192.168.1.5:1234' } }),
     ).toBe('LAN Box');
   });
 

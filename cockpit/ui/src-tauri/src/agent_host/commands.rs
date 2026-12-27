@@ -124,6 +124,7 @@ pub fn plan_open(
         .filter(|m| !m.is_empty())
         .or(profile_model);
     let is_local = providers::is_local_or_custom_endpoint(profile);
+    providers::check_local_endpoint(profile)?;
     providers::isolate_local(profile, chosen_model.as_deref(), &mut env);
     // Auto leaves what to allow to a classifier in Anthropic's cloud: here, the operator is asked.
     let permission_mode = match permission_mode {

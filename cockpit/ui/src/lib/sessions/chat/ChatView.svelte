@@ -3,7 +3,7 @@
   // not hold yet; under it what failed, the cards that wait, the composer and the status line. It
   // opens no channel: `onsend` does, where there is none.
   import X from '@lucide/svelte/icons/x';
-  import { agentDisplayName, isLocalProfile } from '../../model-catalog';
+  import { agentDisplayName, isLocalProfile, localEndpointUrl } from '../../model-catalog';
   import { remoteDesk } from '../../remote/state.svelte';
   import { workbench } from '../../shell/workbench.svelte';
   import { runningTool, type ChatChannel } from '../chat.svelte';
@@ -46,7 +46,7 @@
 
   const profile = $derived(store.profileOf(summary.id));
   const providerSource = $derived(profile?.source ?? summary.source ?? null);
-  const localBaseUrl = $derived(isLocalProfile(profile) ? (profile?.env?.ANTHROPIC_BASE_URL?.trim() || null) : null);
+  const localBaseUrl = $derived(isLocalProfile(profile) ? localEndpointUrl(profile) : null);
   const agentName = $derived(agentDisplayName(profile, providerSource));
   const activeModel = $derived(store.activeModelOf(summary.id));
   const lastRemoteAction = $derived(channel ? remoteDesk.lastActionByChannel.get(channel.channelId) ?? null : null);

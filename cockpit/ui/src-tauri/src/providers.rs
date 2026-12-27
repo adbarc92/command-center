@@ -42,7 +42,7 @@ const KEY_MAX_BYTES: usize = 2_560;
 
 /// Inherited variables that would outrank a profile's key or send it to another address, removed
 /// from a keyed start unless the profile sets them itself. Any `CLAUDE_CODE_USE_*` too.
-const OUTRANKING: [&str; 10] = [
+const OUTRANKING: [&str; 13] = [
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
@@ -54,6 +54,10 @@ const OUTRANKING: [&str; 10] = [
     "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
     // Read by Claude Code beside ANTHROPIC_BASE_URL.
     "CLAUDE_CODE_API_BASE_URL",
+    // Named unconditionally so a session daemon older than this process also strips cloud selectors.
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
 ];
 const OUTRANKING_PREFIX: &str = "CLAUDE_CODE_USE_";
 
@@ -486,6 +490,23 @@ fn is_isolated(profile: &LaunchProfile) -> bool {
         && is_local_or_custom_endpoint(profile)
 }
 
+/// Ensures a local/custom-endpoint Claude Code profile has a reachable endpoint before launch:
+/// `lmstudio` and `ollama` have well-known defaults supplied by [`isolate_local`], while `network`
+/// requires an explicit `ANTHROPIC_BASE_URL` so Claude Code can never fall back to Anthropic's cloud.
+pub fn check_local_endpoint(profile: &LaunchProfile) -> Result<(), String> {
+    if !is_isolated(profile) {
+        return Ok(());
+    }
+    let has_url = plain_values(profile, "ANTHROPIC_BASE_URL").any(|u| !u.trim().is_empty());
+    if has_url || matches!(profile.provider.as_deref(), Some("lmstudio" | "ollama")) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is configured as a local/network provider without an ANTHROPIC_BASE_URL. Set the server address in Settings before starting.",
+        profile.label
+    ))
+}
+
 /// Adds to `env`, what a start of the profile sets, the variables that cut it off from Anthropic
 /// ([`LOCAL_ISOLATION`]), and has every model Claude Code asks for be the one it runs: `model`,
 /// else the profile's `ANTHROPIC_MODEL`. What the profile sets itself stays as it is. Adds nothing
@@ -493,6 +514,13 @@ fn is_isolated(profile: &LaunchProfile) -> bool {
 pub fn isolate_local(profile: &LaunchProfile, model: Option<&str>, env: &mut RedactedEnv) {
     if !is_isolated(profile) {
         return;
+    }
+    if !sets(profile, "ANTHROPIC_BASE_URL") {
+        match profile.provider.as_deref() {
+            Some("lmstudio") => env.insert("ANTHROPIC_BASE_URL", "http://localhost:1234"),
+            Some("ollama") => env.insert("ANTHROPIC_BASE_URL", "http://localhost:11434"),
+            _ => {}
+        }
     }
     let model = model
         .into_iter()
@@ -2079,8 +2107,15 @@ mod tests {
                 "ANTHROPIC_VERTEX_BASE_URL",
                 "CLAUDE_CODE_API_BASE_URL",
                 "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_FOUNDRY",
+                "CLAUDE_CODE_USE_VERTEX",
             ]
         );
+        // Network provider without an explicit ANTHROPIC_BASE_URL fails closed.
+        let bare_network = made_from("network", &[]);
+        assert!(check_local_endpoint(&bare_network).is_err());
+        let bare_lm = made_from("lmstudio", &[]);
+        assert!(check_local_endpoint(&bare_lm).is_ok());
         // A server that takes no token is not sent an inherited one. What the profile sets stays.
         let network = made_from(
             "network",
