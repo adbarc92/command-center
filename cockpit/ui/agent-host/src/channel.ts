@@ -18,6 +18,9 @@ export class Channel implements AgentChannel {
   private requestedClose = false;
   /** Counts `setMode` calls: only the latest one's answer is the mode. */
   private modeAsks = 0;
+  /** Turns that have ended whose checkpoints are not saved yet, and the tools that wait for them. */
+  private unsaved = 0;
+  private held: Array<() => void> = [];
 
   constructor(
     private cmd: OpenCommand,
@@ -43,6 +46,9 @@ export class Channel implements AgentChannel {
       spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
     };
     if (c.model) options.model = c.model;
+    if (c.checkpoints) {
+      options.hooks = { PreToolUse: [{ hooks: [() => this.untilCheckpointed()] }] } satisfies Options['hooks'];
+    }
     const settings: Exclude<Options['settings'], string | undefined> = {};
     if (c.disableRemoteControl) settings.disableRemoteControl = true;
     if (c.leanContext) {
@@ -59,7 +65,10 @@ export class Channel implements AgentChannel {
 
   private async pump(): Promise<void> {
     try {
-      for await (const message of this.q) this.emit({ type: 'sdk', channelId: this.id, message });
+      for await (const message of this.q) {
+        if (this.cmd.checkpoints && message?.type === 'result') this.unsaved += 1;
+        this.emit({ type: 'sdk', channelId: this.id, message });
+      }
       this.emitClosed(this.requestedClose ? 'requested' : 'ended');
     } catch (err) {
       if (this.requestedClose) this.emitClosed('requested');
@@ -73,6 +82,21 @@ export class Channel implements AgentChannel {
     this.emit(error === undefined
       ? { type: 'closed', channelId: this.id, reason }
       : { type: 'closed', channelId: this.id, reason, error });
+  }
+
+  checkpointed(): void {
+    if (this.unsaved > 0) this.unsaved -= 1;
+    if (this.unsaved === 0) for (const go of this.held.splice(0)) go();
+  }
+
+  /**
+   * Runs before every tool. Claude Code keeps the messages waiting for the end of the turn itself, and
+   * starts the next turn at once, so the prompt cannot be held back. What changes files can: no tool
+   * runs while a checkpoint is being saved. Returns no say in whether the tool is allowed.
+   */
+  private async untilCheckpointed(): Promise<Record<string, never>> {
+    if (this.unsaved > 0) await new Promise<void>((go) => this.held.push(go));
+    return {};
   }
 
   /** Wraps the spawn the SDK would do, so each `claude` child's pid can be reported. */

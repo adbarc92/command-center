@@ -47,6 +47,7 @@ fn main() {
         model: None,
         disable_remote_control: false,
         lean_context: false,
+        checkpoints: false,
     });
     send(HostCommand::Send {
         channel_id: CHANNEL.into(),

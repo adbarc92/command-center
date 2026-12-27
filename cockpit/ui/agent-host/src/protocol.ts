@@ -25,6 +25,12 @@ export type OpenCommand = {
   disableRemoteControl?: boolean;
   /** Open with the lean profile (`lean.ts`), so a local model's context is not filled by the user's plugins, MCP servers and extra tools. */
   leanContext?: boolean;
+  /**
+   * The app saves a checkpoint of the files after each turn (each `result`), and says so with one
+   * `checkpointed`. Until then the next turn must not touch them, or its changes would be in the
+   * checkpoint of the turn before it.
+   */
+  checkpoints?: boolean;
 };
 
 /**
@@ -43,6 +49,7 @@ export type HostCommand =
   | { type: 'setModel'; channelId: string; model: string }
   | { type: 'answer'; channelId: string; requestId: string; result: PermissionResult }
   | { type: 'query'; channelId: string; callId: string; method: QueryMethod; args: unknown[] }
+  | { type: 'checkpointed'; channelId: string }
   | { type: 'close'; channelId: string };
 
 export type HostEvent =

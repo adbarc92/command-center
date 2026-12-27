@@ -94,6 +94,26 @@ describe('main', () => {
     await h.done;
   });
 
+  it('routes checkpointed to the channel, and lets it be for one that has ended meanwhile', async () => {
+    const fake = makeFake([{ type: 'result', subtype: 'success' }]);
+    const h = harness({ queryFn: fake.queryFn });
+    h.send({ type: 'go' });
+    h.send({ type: 'checkpointed', channelId: 'gone' });
+    h.send(openCmd({ checkpoints: true }));
+    await tick();
+    let may = false;
+    void fake.calls[0].params.options.hooks.PreToolUse[0].hooks[0]().then(() => (may = true));
+    await tick();
+    expect(may).toBe(false);
+    h.send({ type: 'checkpointed', channelId: 'c1' });
+    await tick();
+    expect(may).toBe(true);
+    // The chat is shown every `error`: a checkpoint saved after the chat ended is not one.
+    expect(h.lines.filter((l) => l.type === 'error')).toEqual([]);
+    h.stdin.end();
+    await h.done;
+  });
+
   it('main survives non-object JSON lines', async () => {
     const h = harness();
     h.stdin.write('null\n42\n"x"\n{"noType":1}\n');

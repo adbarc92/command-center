@@ -17,6 +17,9 @@
 //!   send.
 //! - **Idle channels close** after [`IDLE_CLOSE_MS`] with no turn running and no card pending, so
 //!   their `claude` and MCP servers end. The next send reopens them.
+//! - **Checkpoints** ([`crate::changes::checkpoints`]) are saved after each turn, on a thread of
+//!   their own. A message may be waiting in the helper or the agent for that turn's end, so the
+//!   helper holds the next turn back until it is told [`HostCommand::Checkpointed`].
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -512,6 +515,7 @@ impl Channel {
             args: self.args.clone(),
             disable_remote_control: self.keyed,
             lean_context: self.lean_context,
+            checkpoints: self.checkpoints.is_some(),
         }
     }
 
@@ -991,7 +995,12 @@ impl Channels {
         let checkpoints = if crate::benchmark::is_benchmark_channel(&req.channel_id) {
             None
         } else {
-            crate::changes::checkpoints::watch(req.cwd.clone())
+            let (chats, channel_id) = (Arc::downgrade(self), req.channel_id.clone());
+            crate::changes::checkpoints::watch(req.cwd.clone(), move || {
+                if let Some(chats) = chats.upgrade() {
+                    chats.checkpointed(&channel_id);
+                }
+            })
         };
         let mut out = Outbox::default();
         {
@@ -1049,6 +1058,18 @@ impl Channels {
         device_name: String,
     ) -> Result<(), String> {
         self.send_inner(channel_id, uuid, text, delivery, Some(device_name))
+    }
+
+    /// The checkpoint of a turn that ended is saved, or could not be: the helper may let the next
+    /// one go on. A chat that is not open there any more has none waiting.
+    fn checkpointed(&self, channel_id: &str) {
+        let state = self.lock();
+        let open = |channel: &Channel| !channel.reopen_on_send;
+        if state.channels.get(channel_id).is_some_and(open) {
+            let channel_id = channel_id.to_owned();
+            // Failing, the helper has stopped, and what it held back with it.
+            let _ = send_to(&state.helper, &HostCommand::Checkpointed { channel_id });
+        }
     }
 
     pub(crate) fn flush_checkpoints(&self, session_id: &str) {
@@ -2220,6 +2241,7 @@ mod tests {
                 model: None,
                 disable_remote_control: false,
                 lean_context: false,
+                checkpoints: false,
             }
         );
         assert_eq!(chats.attach("a").unwrap().session_id, "s-a");
@@ -2951,6 +2973,7 @@ mod tests {
                     model: Some("opus".into()),
                     disable_remote_control: false,
                     lean_context: false,
+                    checkpoints: false,
                 },
                 HostCommand::Send {
                     channel_id: "a".into(),
@@ -3566,6 +3589,133 @@ mod tests {
                 resets_at_s: Some(1_893_474_000),
             }]
         );
+    }
+
+    /// Runs git in `dir`, and gives what it says.
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "core.autocrlf=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Chats whose helper has a message waiting for each turn's end. As the real one does, it lets
+    /// the next turn go on when it is told of the checkpoint, and that turn writes `file` at once.
+    fn host_with_queued_turns(file: std::path::PathBuf) -> (Arc<Channels>, Arc<Fake>) {
+        struct Eager {
+            link: FakeLink,
+            file: std::path::PathBuf,
+        }
+        impl HelperLink for Eager {
+            fn send(&self, cmd: &HostCommand) -> io::Result<()> {
+                if matches!(cmd, HostCommand::Checkpointed { .. }) {
+                    let turn = checkpointed(&self.link.fake) + 2;
+                    std::fs::write(&self.file, format!("turn {turn}\n")).unwrap();
+                }
+                self.link.send(cmd)
+            }
+            fn pid(&self) -> u32 {
+                self.link.pid()
+            }
+            fn shutdown(self: Box<Self>, _grace: Duration) {}
+        }
+        let fake = Arc::new(Fake::default());
+        let spawned = Arc::clone(&fake);
+        let chats = Channels::new(
+            Box::new(move || {
+                let (tx, rx) = mpsc::channel();
+                spawned.sent.lock().unwrap().push(Vec::new());
+                spawned.feeds.lock().unwrap().push(tx);
+                let fake = Arc::clone(&spawned);
+                let (link, file) = (FakeLink { fake, n: 0 }, file.clone());
+                Ok((Box::new(Eager { link, file }) as Box<dyn HelperLink>, rx))
+            }),
+            Box::new(|_| {}),
+        );
+        (chats, fake)
+    }
+
+    /// How often the helper was told that a checkpoint is saved.
+    fn checkpointed(fake: &Fake) -> usize {
+        let sent = fake.sent(0);
+        let told = |c: &&HostCommand| matches!(c, HostCommand::Checkpointed { .. });
+        sent.iter().filter(told).count()
+    }
+
+    /// The next turn starts as soon as the helper lets it, so it must not before the checkpoint of
+    /// the turn before it is saved: its changes would be in there.
+    #[test]
+    fn a_queued_turn_goes_on_only_once_the_checkpoint_before_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        git(dir.path(), &["init", "-q"]);
+        std::fs::write(&file, "start\n").unwrap();
+        let (chats, fake) = host_with_queued_turns(file.clone());
+        let mut req = open_req("a", "s-a");
+        req.cwd = dir.path().to_string_lossy().into_owned();
+        chats.open(req).unwrap();
+        assert!(
+            matches!(
+                fake.sent(0)[..],
+                [HostCommand::Open {
+                    checkpoints: true,
+                    ..
+                }]
+            ),
+            "the helper is not told to wait: {:?}",
+            fake.sent(0)
+        );
+        chats.send("a", "u1", "first", Delivery::Steer).unwrap();
+        chats.send("a", "u2", "second", Delivery::Queue).unwrap();
+        std::fs::write(&file, "turn 1\n").unwrap();
+        // Ended well, interrupted or failed: each turn is saved, and each lets one more go on.
+        for (told, result) in [
+            json!({"type": "result", "subtype": "success"}),
+            json!({"type": "result", "terminal_reason": "aborted_tools", "is_error": true}),
+            json!({"type": "result", "subtype": "error_max_turns", "is_error": true}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fake.feed(&chats, [sdk("a", result)]);
+            chats.flush_checkpoints("s-a");
+            assert_eq!(checkpointed(&fake), told + 1);
+        }
+        let saved = |turn: u32| {
+            let at = format!("refs/vantage/checkpoints/s-a/{turn}:a.txt");
+            git(dir.path(), &["cat-file", "blob", &at])
+        };
+        assert_eq!(saved(0), "start\n");
+        assert_eq!(saved(1), "turn 1\n");
+        assert_eq!(saved(2), "turn 2\n");
+        assert_eq!(saved(3), "turn 3\n");
+        chats.close("a");
+    }
+
+    #[test]
+    fn a_checkpoint_that_cannot_be_saved_does_not_hold_the_next_turn_back_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chats, fake) = host();
+        let mut req = open_req("a", "s-a");
+        let cwd = dir.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        req.cwd = cwd.to_string_lossy().into_owned();
+        chats.open(req).unwrap();
+        std::fs::remove_dir(&cwd).unwrap();
+        let result = json!({"type": "result", "subtype": "success"});
+        fake.feed(&chats, [sdk("a", result)]);
+        chats.flush_checkpoints("s-a");
+        assert_eq!(checkpointed(&fake), 1);
+
+        // One saved after the chat ended is not told: the helper has nothing waiting for it.
+        fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
+        chats.checkpointed("a");
+        assert_eq!(checkpointed(&fake), 1);
     }
 
     #[test]

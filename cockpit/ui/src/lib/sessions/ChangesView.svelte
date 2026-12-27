@@ -35,8 +35,11 @@
     const tab = store.viewOf(target.key);
     return tab?.kind === 'session' ? tab.sessionId : null;
   });
+  /** The turns that still count: those undone before another ran are not listed, so numbers can be missing. */
   let turns = $state.raw<number[]>([]);
   const latest = $derived(turns.at(-1) ?? 0);
+  /** A turn is compared with the checkpoint listed before it, and the session with its start. */
+  const canShow = $derived({ turn: turns.length > 1, session: latest > 0 && turns.includes(0) });
   let restoreTo = $state(0);
   let reverting = $state(false);
   let notice = $state('');
@@ -108,9 +111,7 @@
         turns = checkpoints;
         restoreTo = checkpoints.at(-2) ?? 0;
       }
-      if ((kind === 'turn' || kind === 'session') && (!latest || !turns.includes(kind === 'turn' ? latest - 1 : 0))) {
-        kind = 'worktree';
-      }
+      if ((kind === 'turn' || kind === 'session') && !canShow[kind]) kind = 'worktree';
       scope = kind === 'base' ? { kind } : kind !== 'worktree' && sessionId ? { kind, sessionId, turn: latest } : undefined;
       const found = await store.readChanges(target.folder, scope);
       if (at !== round) return;
@@ -245,8 +246,8 @@
       <select class="ui-input" aria-label="Diff scope" bind:value={kind} disabled={reading || reverting}
         onchange={() => { notice = problem = ''; void tick().then(read); }}>
         <option value="worktree">Since last commit</option>
-        <option value="turn" disabled={!latest || !turns.includes(latest - 1)}>This turn</option>
-        <option value="session" disabled={!latest || !turns.includes(0)}>This session</option>
+        <option value="turn" disabled={!canShow.turn}>This turn</option>
+        <option value="session" disabled={!canShow.session}>This session</option>
         <option value="base">Vs base</option>
       </select>
       {#if turns.length > 1}

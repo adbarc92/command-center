@@ -90,6 +90,8 @@ export class AcpChannel implements AgentChannel {
 
   private queue: QueuedPrompt[] = [];
   private activePrompt: QueuedPrompt | null = null;
+  /** The checkpoint of the turn that ended last is not saved yet: the next prompt waits for it. */
+  private unsaved = false;
 
   // Per-turn streaming accumulation so partials and finalized assistant blocks stay clean.
   private msgSeq = 0;
@@ -565,7 +567,7 @@ export class AcpChannel implements AgentChannel {
   send(uuid: string, text: string, delivery: Delivery = 'steer'): void {
     const item: QueuedPrompt = { uuid, text, delivery };
     this.queue.push(item);
-    if (this.activePrompt || !this.isReady) {
+    if (this.activePrompt || this.unsaved || !this.isReady) {
       this.emit({
         type: 'sdk',
         channelId: this.id,
@@ -575,11 +577,22 @@ export class AcpChannel implements AgentChannel {
     this.drainQueue();
   }
 
+  checkpointed(): void {
+    this.unsaved = false;
+    this.drainQueue();
+  }
+
   private drainQueue(): void {
-    if (!this.isReady || this.activePrompt || this.queue.length === 0 || this.closedEmitted) return;
+    if (!this.isReady || this.activePrompt || this.unsaved || this.queue.length === 0 || this.closedEmitted) return;
     const item = this.queue.shift()!;
     this.activePrompt = item;
     void this.runPrompt(item);
+  }
+
+  /** Every turn ends here, however it went: the app saves its checkpoint when it is told the result. */
+  private endTurn(result: Record<string, unknown>): void {
+    this.unsaved = this.cmd.checkpoints === true;
+    this.emit({ type: 'sdk', channelId: this.id, message: { type: 'result', ...result } });
   }
 
   private async runPrompt(item: QueuedPrompt): Promise<void> {
@@ -608,16 +621,11 @@ export class AcpChannel implements AgentChannel {
           channelId: this.id,
           message: { type: 'command_lifecycle', command_uuid: item.uuid, state: 'completed' },
         });
-        this.emit({
-          type: 'sdk',
-          channelId: this.id,
-          message: {
-            type: 'result',
-            subtype: 'error_during_execution',
-            terminal_reason: 'aborted_tools',
-            is_error: true,
-            user_message_uuids: [item.uuid],
-          },
+        this.endTurn({
+          subtype: 'error_during_execution',
+          terminal_reason: 'aborted_tools',
+          is_error: true,
+          user_message_uuids: [item.uuid],
         });
       } else {
         this.flushText(stopReason);
@@ -638,37 +646,27 @@ export class AcpChannel implements AgentChannel {
         if (this.currentModelId) {
           modelUsage[this.currentModelId] = { contextWindow: this.contextMax ?? 1048576 };
         }
-        this.emit({
-          type: 'sdk',
-          channelId: this.id,
-          message: {
-            type: 'result',
-            subtype: 'success',
-            is_error: false,
-            user_message_uuids: [item.uuid],
-            usage: {
-              input_tokens: inputTokens,
-              output_tokens: outputTokens,
-              cache_read_input_tokens: cacheRead,
-              cache_creation_input_tokens: cacheWrite,
-            },
-            modelUsage,
+        this.endTurn({
+          subtype: 'success',
+          is_error: false,
+          user_message_uuids: [item.uuid],
+          usage: {
+            input_tokens: inputTokens,
+            output_tokens: outputTokens,
+            cache_read_input_tokens: cacheRead,
+            cache_creation_input_tokens: cacheWrite,
           },
+          modelUsage,
         });
       }
     } catch (err) {
       this.flushText(null);
       if (!this.requestedClose) {
-        this.emit({
-          type: 'sdk',
-          channelId: this.id,
-          message: {
-            type: 'result',
-            subtype: 'error_during_execution',
-            is_error: true,
-            result: err instanceof Error ? err.message : String(err),
-            user_message_uuids: [item.uuid],
-          },
+        this.endTurn({
+          subtype: 'error_during_execution',
+          is_error: true,
+          result: err instanceof Error ? err.message : String(err),
+          user_message_uuids: [item.uuid],
         });
       }
     } finally {

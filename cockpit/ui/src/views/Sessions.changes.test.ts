@@ -65,6 +65,23 @@ describe('the Changes view', () => {
     await waitFor(() => expect(api.callsTo('gitChanges').at(-1)).toEqual(['C:/work/alpha']));
   });
 
+  it('leaves out the turns undone before the last one, which can still be shown and undone', async () => {
+    const { api } = await mountWithChanges();
+    // Turns 1 and 2 were undone, and then a third one ran: no checkpoint 2 to compare it with.
+    api.gitCheckpoints = async () => [0, 3];
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    const select = await screen.findByLabelText<HTMLSelectElement>('Diff scope');
+    const revertTo = await screen.findByLabelText<HTMLSelectElement>('Revert to');
+    expect([...revertTo.options].map((o) => o.text)).toEqual(['Session start']);
+    expect([...select.options].filter((o) => o.disabled)).toEqual([]);
+    await fireEvent.change(select, { target: { value: 'turn' } });
+    const scope = { kind: 'turn', sessionId: 'live', turn: 3 };
+    await waitFor(() => expect(api.callsTo('gitDiff').at(-1)).toEqual(['C:/work/alpha', 'docs/notes.md', scope]));
+    expect(select.value).toBe('turn');
+    await fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+    expect(api.callsTo('gitRevertCheckpoint')).toEqual([['C:/work/alpha', 'live', 0, 3]]);
+  });
+
   it('keeps changes visible when a checkpoint conflicts', async () => {
     const { api } = await mountWithChanges();
     api.gitCheckpoints = async () => [0, 1];
