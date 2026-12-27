@@ -349,6 +349,7 @@ struct Sent {
 
 struct Channel {
     id: String,
+    checkpoints: Option<crate::changes::checkpoints::Queue>,
     seq: u64,
     session_id: String,
     cwd: String,
@@ -445,6 +446,7 @@ impl Channel {
     fn new(req: OpenRequest) -> Channel {
         Channel {
             id: req.channel_id,
+            checkpoints: None,
             seq: 0,
             session_id: req.session_id,
             cwd: req.cwd,
@@ -700,6 +702,16 @@ impl Channel {
         self.sync_status(out);
     }
 
+    fn turn_completed(&self, out: &mut Outbox) {
+        if let Some(queue) = &self.checkpoints {
+            queue.finish(self.session_id.clone());
+        }
+        out.bus.push(RuntimeEvent::TurnCompleted {
+            channel_id: self.id.clone(),
+            session_id: self.session_id.clone(),
+        });
+    }
+
     fn on_sdk(&mut self, out: &mut Outbox, msg: &Value) -> Vec<String> {
         let mut cancel_uuids = Vec::new();
         if msg.get("type").and_then(Value::as_str) == Some("result") {
@@ -775,25 +787,16 @@ impl Channel {
                 self.running = false;
                 let event = self.usage_event(&usage, msg);
                 self.emit(out, event);
-                out.bus.push(RuntimeEvent::TurnCompleted {
-                    channel_id: self.id.clone(),
-                    session_id: self.session_id.clone(),
-                });
+                self.turn_completed(out);
             }
             Converted::TurnFailed { text, subtype } => {
                 self.running = false;
                 self.emit(out, ChatEvent::TurnFailed { text, subtype });
-                out.bus.push(RuntimeEvent::TurnCompleted {
-                    channel_id: self.id.clone(),
-                    session_id: self.session_id.clone(),
-                });
+                self.turn_completed(out);
             }
             Converted::TurnEnded => {
                 self.running = false;
-                out.bus.push(RuntimeEvent::TurnCompleted {
-                    channel_id: self.id.clone(),
-                    session_id: self.session_id.clone(),
-                });
+                self.turn_completed(out);
             }
             Converted::Task(task) => self.emit(out, ChatEvent::Task { task }),
             // Every turn starts with one (for ACP, emitted once on session boot as well).
@@ -983,6 +986,12 @@ impl Channels {
             return Ok(());
         }
         self.ensure_helper()?;
+        // Take the baseline before the helper can change files, outside the state lock.
+        let checkpoints = if crate::benchmark::is_benchmark_channel(&req.channel_id) {
+            None
+        } else {
+            crate::changes::checkpoints::watch(req.cwd.clone())
+        };
         let mut out = Outbox::default();
         {
             let mut state = self.lock();
@@ -999,6 +1008,7 @@ impl Channels {
                 (req.env.clone(), req.remove_env.clone())
             };
             let mut channel = Channel::new(req);
+            channel.checkpoints = checkpoints;
             send_to(
                 &state.helper,
                 &channel.open_command(resume, open_env, open_remove_env),
@@ -1040,6 +1050,18 @@ impl Channels {
         self.send_inner(channel_id, uuid, text, delivery, Some(device_name))
     }
 
+    pub(crate) fn flush_checkpoints(&self, session_id: &str) {
+        let queue = self
+            .lock()
+            .channels
+            .values()
+            .find(|c| c.session_id == session_id)
+            .and_then(|c| c.checkpoints.clone());
+        if let Some(queue) = queue {
+            queue.flush();
+        }
+    }
+
     fn send_inner(
         self: &Arc<Self>,
         channel_id: &str,
@@ -1048,6 +1070,15 @@ impl Channels {
         delivery: Delivery,
         from_remote: Option<String>,
     ) -> Result<(), String> {
+        // An immediately following send must not race the previous snapshot.
+        let queue = self
+            .lock()
+            .channels
+            .get(channel_id)
+            .and_then(|c| c.checkpoints.clone());
+        if let Some(queue) = queue {
+            queue.flush();
+        }
         let mut ensured_helper = false;
         let mut keyed_resolved: Option<(String, RedactedEnv, Vec<String>)> = None;
         let mut out = Outbox::default();

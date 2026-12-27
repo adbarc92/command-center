@@ -216,3 +216,34 @@ describe('plan card', () => {
     expect(screen.getAllByRole('button').every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
   });
 });
+
+describe('inline permission diffs', () => {
+  it('keeps file boundaries visible and marks truncated patches', () => {
+    const patch = 'diff --git a/a b/a\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b b/b\n@@ -0,0 +1,600 @@\n' + '+z\n'.repeat(600);
+    const request = { ...permission, toolName: 'Patch', input: { patch } };
+    render(PermissionCard, { props: { request, ...handlers() } });
+    const preview = screen.getByLabelText('Proposed changes');
+    expect(preview.textContent).toContain('diff --git a/b b/b');
+    expect(preview.textContent).toContain('Preview truncated');
+    expect(preview.querySelectorAll('[role=row]')).toHaveLength(501);
+  });
+
+  it('leaves non-edit approvals alone', () => {
+    render(PermissionCard, { props: { request: permission, ...handlers() } });
+    expect(screen.queryByLabelText('Proposed changes')).toBeNull();
+  });
+
+  it.each([
+    ['Edit', { old_string: 'before', new_string: '<b>after</b>' }, ['before', '<b>after</b>']],
+    ['Write', { content: 'first\nsecond\n' }, ['first', 'second', '2']],
+    ['MultiEdit', { edits: [{ old_string: 'gone', new_string: '' }, { old_string: '', new_string: 'next' }] }, ['gone', 'next']],
+    ['Patch', { patch: '@@ -42 +53 @@\n-old\n+new' }, ['42', '53', 'old', 'new']],
+  ] as const)('shows numbered %s changes as text', (toolName, input, expected) => {
+    const request = { ...permission, toolName, input: { file_path: 'test.ts', ...input } };
+    render(PermissionCard, { props: { request, ...handlers() } });
+    const preview = screen.getByLabelText('Proposed changes');
+    for (const part of expected) expect(preview.textContent).toContain(part);
+    expect(preview.querySelector('b')).toBeNull();
+    expect(card().textContent).toContain('test.ts');
+  });
+});

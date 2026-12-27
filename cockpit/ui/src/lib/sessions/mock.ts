@@ -737,6 +737,8 @@ export function createMockApi(options: MockOptions = {}): SessionsApi {
       return { path: `${folder}/docs/work-graph.json`, text };
     },
 
+    async gitCheckpoints() { return []; },
+    async gitRevertCheckpoint() { throw new Error('No checkpoints in the demo.'); },
     async gitChanges(folder) {
       return mockChanges(folder);
     },

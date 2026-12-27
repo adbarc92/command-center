@@ -47,6 +47,34 @@ const fileButton = (path: string) => document.querySelector<HTMLButtonElement>(`
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-testid="changes-diff"] [data-kind]')];
 
 describe('the Changes view', () => {
+  it('pins the list and file to one scope, then reverts and refreshes the worktree', async () => {
+    const { api } = await mountWithChanges();
+    api.gitCheckpoints = async () => [0, 1, 2];
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    const select = await screen.findByLabelText('Diff scope');
+    await screen.findByLabelText('Revert to');
+    for (const kind of ['turn', 'session', 'base']) {
+      await fireEvent.change(select, { target: { value: kind } });
+      const scope = kind === 'base' ? { kind } : { kind, sessionId: 'live', turn: 2 };
+      await waitFor(() => expect(api.callsTo('gitDiff').at(-1)).toEqual(['C:/work/alpha', 'docs/notes.md', scope]));
+      expect(api.callsTo('gitChanges').at(-1)).toEqual(['C:/work/alpha', scope]);
+    }
+    await fireEvent.change(screen.getByLabelText('Revert to'), { target: { value: '0' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
+    expect(api.callsTo('gitRevertCheckpoint')).toEqual([['C:/work/alpha', 'live', 0, 2]]);
+    await waitFor(() => expect(api.callsTo('gitChanges').at(-1)).toEqual(['C:/work/alpha']));
+  });
+
+  it('keeps changes visible when a checkpoint conflicts', async () => {
+    const { api } = await mountWithChanges();
+    api.gitCheckpoints = async () => [0, 1];
+    api.gitRevertCheckpoint = async () => { throw new Error('Newer edits'); };
+    await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Revert' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Newer edits');
+    expect(fileButton('docs/notes.md')).toBeTruthy();
+  });
+
   it('opens from the strip, lists the files with their counts, and shows the first one’s diff', async () => {
     const { api } = await mountWithChanges();
     await fireEvent.click(strip().getByRole('button', { name: /Changes/ }));

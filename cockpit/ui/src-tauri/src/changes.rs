@@ -19,6 +19,8 @@
 //! The view decides whether a folder may be looked at: a folder on another computer is only
 //! passed here once the operator has agreed to connect to that computer.
 
+pub(crate) mod checkpoints;
+
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -85,6 +87,9 @@ pub struct GitChanges {
     pub files: Vec<ChangedFile>,
     /// There were more than `MAX_FILES`; the first ones are listed.
     pub more: bool,
+    /// Pin a base comparison so selecting files doesn't restage a moving worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trees: Option<[String; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -517,6 +522,7 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
             unborn: false,
             files: Vec::new(),
             more: false,
+            trees: None,
         });
     };
 
@@ -589,6 +595,7 @@ pub fn changes(folder: &Path) -> Result<GitChanges, String> {
         unborn,
         files,
         more,
+        trees: None,
     })
 }
 
@@ -628,14 +635,18 @@ pub fn diff(folder: &Path, path: &str, untracked: bool) -> Result<FileDiff, Stri
     if !ok && !ran.cut {
         return Err(failure(&ran));
     }
+    Ok(file_diff(path, ran))
+}
+
+fn file_diff(path: &str, ran: Run) -> FileDiff {
     let (text, many) = cut_lines(whole_lines(ran.stdout, ran.cut));
     let binary = is_binary_diff(&text);
-    Ok(FileDiff {
+    FileDiff {
         path: path.to_string(),
         text: if binary { String::new() } else { text },
         binary,
         truncated: !binary && (ran.cut || many),
-    })
+    }
 }
 
 fn sanitize_worktree_slug(name: &str) -> String {
@@ -829,6 +840,140 @@ mod tests {
 
     fn file<'a>(c: &'a GitChanges, path: &str) -> &'a ChangedFile {
         c.files.iter().find(|f| f.path == path).unwrap()
+    }
+
+    #[test]
+    fn checkpoints_are_optional_and_session_local() {
+        let dir = tmp();
+        assert!(checkpoints::start(&dir).is_none());
+        checkpoints::complete(&dir, "chat", None).unwrap();
+        assert!(!dir.join(".git").exists());
+        fs::remove_dir_all(dir).unwrap();
+        let Some(dir) = repo() else { return };
+        assert!(checkpoints::complete(&dir, "../heads/main", None).is_err());
+        checkpoints::complete(&dir, "chat", None).unwrap();
+        sh(
+            &dir,
+            &["show-ref", "--verify", "refs/vantage/checkpoints/chat/1"],
+        );
+        assert!(checkpoints::list(&dir, "other").unwrap().is_empty());
+        assert!(checkpoints::revert(&dir, "other", 0, 1).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn queued_checkpoint_is_visible_before_the_next_send() {
+        let Some(dir) = repo() else { return };
+        let queue = checkpoints::watch(dir.to_string_lossy().into_owned()).unwrap();
+        fs::write(dir.join("a.txt"), "first\n").unwrap();
+        queue.finish("assigned-id".into());
+        queue.flush();
+        assert_eq!(checkpoints::list(&dir, "assigned-id").unwrap(), [0, 1]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scoped_diffs_compare_frozen_turns_including_new_files() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let a = dir.join("a.txt");
+        fs::write(&a, "before\n").unwrap();
+        let initial = start(&dir).unwrap();
+        fs::write(dir.join("first.txt"), "first\n").unwrap();
+        fs::write(&a, "middle\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        fs::write(&a, "after\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        fs::write(&a, "later\n").unwrap();
+        assert_eq!(list(&dir, "chat").unwrap(), [0, 1, 2]);
+        let turn = Scope::Turn {
+            session_id: "chat".into(),
+            turn: 2,
+        };
+        let session = Scope::Session {
+            session_id: "chat".into(),
+            turn: 2,
+        };
+        assert_eq!(scoped_changes(&dir, &turn).unwrap().files.len(), 1);
+        assert!(scoped_diff(&dir, &turn, "a.txt")
+            .unwrap()
+            .text
+            .contains("-middle\n+after"));
+        assert!(scoped_diff(&dir, &session, "a.txt")
+            .unwrap()
+            .text
+            .contains("-before\n+after"));
+        let changes = scoped_changes(&dir, &session).unwrap();
+        assert_eq!(file(&changes, "first.txt").added, Some(1));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn base_includes_commits_and_worktree_since_divergence() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        sh(&dir, &["branch", "feature"]);
+        sh(&dir, &["rm", "gone.txt"]);
+        sh(&dir, &["commit", "-qm", "on main"]);
+        sh(&dir, &["checkout", "-q", "feature"]);
+        fs::write(dir.join("a.txt"), "branch\n").unwrap();
+        sh(&dir, &["commit", "-qam", "on feature"]);
+        fs::write(dir.join("local.txt"), "local\n").unwrap();
+        let changes = scoped_changes(&dir, &Scope::Base { trees: None }).unwrap();
+        assert_eq!(changes.files.len(), 2);
+        fs::remove_file(dir.join("local.txt")).unwrap();
+        for path in ["a.txt", "local.txt"] {
+            assert_eq!(file(&changes, path).added, Some(1));
+            assert!(scoped_diff(
+                &dir,
+                &Scope::Base {
+                    trees: changes.trees.clone()
+                },
+                path
+            )
+            .unwrap()
+            .text
+            .contains("@@"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn revert_checks_overlaps_and_preserves_head_index_and_unrelated_files() {
+        use checkpoints::*;
+        let Some(dir) = repo() else { return };
+        let a = dir.join("a.txt");
+        let new = dir.join("new.bin");
+        let gone = dir.join("gone.txt");
+        let index = dir.join(".git/index");
+        let head = dir.join(".git/refs/heads/main");
+        fs::write(&a, "staged\n").unwrap();
+        sh(&dir, &["add", "a.txt"]);
+        let staged = fs::read(&index).unwrap();
+        let tip = fs::read(&head).unwrap();
+        let initial = start(&dir).unwrap();
+        fs::write(&a, "first\n").unwrap();
+        complete(&dir, "chat", Some(&initial)).unwrap();
+        fs::write(&a, "second\n").unwrap();
+        fs::write(&new, [0, 1, 2]).unwrap();
+        fs::remove_file(&gone).unwrap();
+        complete(&dir, "chat", None).unwrap();
+        assert!(revert(&dir, "chat", 0, 1).is_err());
+        fs::write(&a, "manual\n").unwrap();
+        assert!(revert(&dir, "chat", 1, 2).is_err());
+        assert!(new.exists() && !gone.exists());
+        fs::write(&a, "second\n").unwrap();
+        fs::write(dir.join("keep"), "mine").unwrap();
+        revert(&dir, "chat", 1, 2).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "first\n");
+        assert_eq!(fs::read_to_string(gone).unwrap(), "bye\n");
+        assert!(!new.exists());
+        assert_eq!(fs::read_to_string(dir.join("keep")).unwrap(), "mine");
+        revert(&dir, "chat", 0, 2).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "staged\n");
+        assert_eq!(fs::read(index).unwrap(), staged);
+        assert_eq!(fs::read(head).unwrap(), tip);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -1,9 +1,7 @@
 <script lang="ts">
   import { Button, Modal } from '../ui';
-  // What has changed since the last commit in the repository a session's folder is in: the files on
-  // the left, the chosen one's diff on the right. Read-only. It is read when it opens and when Refresh
-  // is pressed, never by itself: git in a big repository takes a moment, and the list must not move
-  // while it is read.
+  // Keep the list and file on the same completed turn until the operator refreshes.
+  import DiffLines from './DiffLines.svelte';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { onDestroy, tick, untrack } from 'svelte';
@@ -11,7 +9,7 @@
   import { displayText, errorText, projectKey } from './format';
   import { sessionTab } from './store.svelte';
   import type { ChangesTarget, SessionsStore } from './store.svelte';
-  import type { ChangedFile, FileDiff, GitChanges } from './types';
+  import type { ChangedFile, DiffScope, FileDiff, GitChanges } from './types';
 
   interface Props {
     store: SessionsStore;
@@ -31,6 +29,18 @@
   let changes = $state.raw<GitChanges | null>(null);
   let error = $state<string | null>(null);
   let reading = $state(false);
+  let kind = $state<'worktree' | DiffScope['kind']>('worktree');
+  let scope = $state.raw<DiffScope | undefined>();
+  const sessionId = $derived.by(() => {
+    const tab = store.viewOf(target.key);
+    return tab?.kind === 'session' ? tab.sessionId : null;
+  });
+  let turns = $state.raw<number[]>([]);
+  const latest = $derived(turns.at(-1) ?? 0);
+  let restoreTo = $state(0);
+  let reverting = $state(false);
+  let notice = $state('');
+  let problem = $state('');
   let chosen = $state<string | null>(null);
   let diffs = $state.raw<ReadonlyMap<string, Shown>>(new Map());
   let list = $state<HTMLElement | null>(null);
@@ -64,14 +74,47 @@
     waiting = null;
   }
 
+  async function revert() {
+    if (!sessionId || reverting || reading) return;
+    const at = ++round;
+    reverting = true;
+    problem = notice = '';
+    try {
+      await store.revertCheckpoint(target.folder, sessionId, restoreTo, latest);
+      if (at !== round) return;
+      notice = restoreTo ? `Reverted to turn ${restoreTo}.` : 'Reverted to session start.';
+      kind = 'worktree';
+      await read();
+    } catch (err) {
+      if (at === round) problem = `Could not revert: ${errorText(err)}`;
+    } finally {
+      reverting = false;
+    }
+  }
+
   async function read() {
     stopWaiting();
     const at = ++round;
     reading = true;
     error = null;
+    problem = '';
     try {
-      const found = await store.readChanges(target.folder);
+      if (sessionId) {
+        const checkpoints = await store.checkpoints(target.folder, sessionId).catch((err) => {
+          if (at === round) problem = `Could not list checkpoints: ${errorText(err)}`;
+          return [];
+        });
+        if (at !== round) return;
+        turns = checkpoints;
+        restoreTo = checkpoints.at(-2) ?? 0;
+      }
+      if ((kind === 'turn' || kind === 'session') && (!latest || !turns.includes(kind === 'turn' ? latest - 1 : 0))) {
+        kind = 'worktree';
+      }
+      scope = kind === 'base' ? { kind } : kind !== 'worktree' && sessionId ? { kind, sessionId, turn: latest } : undefined;
+      const found = await store.readChanges(target.folder, scope);
       if (at !== round) return;
+      if (kind === 'base' && found.trees) scope = { kind, trees: found.trees };
       changes = found;
       diffs = new Map();
       const keep = found.files.find((f) => f.path === chosen) ?? found.files[0] ?? null;
@@ -87,7 +130,7 @@
   async function readDiff(f: ChangedFile) {
     const at = round;
     try {
-      const diff = await store.readDiff(target.folder, f);
+      const diff = await store.readDiff(target.folder, f, scope);
       if (at === round) diffs = new Map(diffs).set(f.path, { diff, error: null });
     } catch (err) {
       if (at === round) diffs = new Map(diffs).set(f.path, { diff: null, error: `Could not show this file's changes: ${errorText(err)}` });
@@ -95,6 +138,7 @@
   }
 
   function choose(f: ChangedFile, { soon = false } = {}) {
+    if (reading || reverting) return;
     if (chosen !== f.path) openNote = null;
     chosen = f.path;
     stopWaiting();
@@ -118,7 +162,14 @@
 
   $effect(() => {
     void target.folder;
-    untrack(() => void read());
+    void sessionId;
+    untrack(() => {
+      kind = 'worktree';
+      turns = [];
+      changes = null;
+      notice = problem = '';
+      void read();
+    });
   });
 
   /** The arrow keys move through the files, as in a list. */
@@ -177,7 +228,7 @@
         {displayText(store.titleOf(waiter.id))} is waiting for you{alsoWaiting > 0 ? `, and ${alsoWaiting} more` : ''}
       </Button>
     {/if}
-    <Button variant="ghost" small disabled={reading} onclick={() => void read()}>
+    <Button variant="ghost" small disabled={reading || reverting} onclick={() => { notice = ''; void read(); }}>
       <RefreshCw size={14} aria-hidden="true" />
       {reading && changes ? 'Refreshing…' : 'Refresh'}
     </Button>
@@ -188,6 +239,32 @@
     {/if}
     <Button small data-autofocus onclick={onclose}>Close</Button>
   </div>
+
+  {#if changes?.repo}
+    <div class="scopes">
+      <select class="ui-input" aria-label="Diff scope" bind:value={kind} disabled={reading || reverting}
+        onchange={() => { notice = problem = ''; void tick().then(read); }}>
+        <option value="worktree">Since last commit</option>
+        <option value="turn" disabled={!latest || !turns.includes(latest - 1)}>This turn</option>
+        <option value="session" disabled={!latest || !turns.includes(0)}>This session</option>
+        <option value="base">Vs base</option>
+      </select>
+      {#if turns.length > 1}
+        <span>{kind === 'turn' || kind === 'session' ? 'Through turn' : 'Last turn'} {latest}</span>
+        <select class="ui-input" aria-label="Revert to" bind:value={restoreTo} disabled={reading || reverting}>
+          {#each turns.slice(0, -1).reverse() as turn (turn)}
+            <option value={turn}>{turn === 0 ? 'Session start' : `After turn ${turn}`}</option>
+          {/each}
+        </select>
+        <Button small disabled={reading || reverting} onclick={revert}
+          title="Restore worktree changes since the selected checkpoint, keeping the index and branch">
+          {reverting ? 'Reverting…' : 'Revert'}
+        </Button>
+      {/if}
+    </div>
+  {/if}
+  {#if problem}<p role="alert" class="ui-notice" data-tone="error">{problem}</p>{/if}
+  {#if notice}<p role="status" class="ui-notice" data-tone="info">{notice}</p>{/if}
 
   <div class="body" aria-busy={reading}>
     {#if error}
@@ -204,8 +281,12 @@
       </div>
     {:else if files.length === 0}
       <div class="ui-empty" data-testid="changes-empty">
-        <h2>No changes since the last commit</h2>
-        <p>Everything here matches what was last committed{changes.branch ? ` on ${displayText(changes.branch)}` : ''}.</p>
+        {#if scope}
+          <h2>No changes in this comparison</h2>
+        {:else}
+          <h2>No changes since the last commit</h2>
+          <p>Everything here matches what was last committed{changes.branch ? ` on ${displayText(changes.branch)}` : ''}.</p>
+        {/if}
       </div>
     {:else}
       <div class="split">
@@ -291,25 +372,7 @@
                   This file has a lot of changes, so only the first part is shown here.
                 </p>
               {/if}
-              <div class="lines" role="table" aria-label="Diff">
-                {#each rows as r, i (i)}
-                  {#if r.kind === 'hunk'}
-                    <div class="line hunk" role="row" data-kind="hunk"><span class="text" role="cell">{displayText(r.text)}</span></div>
-                  {:else if r.kind === 'note'}
-                    <div class="line note" role="row" data-kind="note"><span class="text" role="cell">{displayText(r.text)}</span></div>
-                  {:else}
-                    <div class="line" role="row" data-kind={r.kind}>
-                      <span class="num" role="cell">{r.old ?? ''}</span>
-                      <span class="num" role="cell">{r.new ?? ''}</span>
-                      <span class="sign" role="cell">
-                        <span aria-hidden="true">{r.kind === 'added' ? '+' : r.kind === 'removed' ? '−' : ''}</span>
-                        <span class="ui-sr">{r.kind === 'added' ? 'added' : r.kind === 'removed' ? 'removed' : ''}</span>
-                      </span>
-                      <span class="text" role="cell">{displayText(r.text)}</span>
-                    </div>
-                  {/if}
-                {/each}
-              </div>
+              <DiffLines {rows} />
             {/if}
           {/if}
         </section>
@@ -376,6 +439,19 @@
     margin: calc(-1 * var(--sp-2)) 0 var(--sp-3);
     font-size: var(--fs-sm);
     color: var(--fg-muted);
+  }
+  .scopes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    align-items: center;
+    color: var(--fg-muted);
+    font-size: var(--fs-sm);
+    margin-bottom: var(--sp-2);
+  }
+  .scopes select {
+    width: auto;
+    font-size: inherit;
   }
   .meta {
     flex: 1;
@@ -517,67 +593,5 @@
   }
   .diff .ui-notice {
     margin: var(--sp-2) var(--sp-3) 0;
-  }
-  .lines {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    padding-bottom: var(--sp-3);
-    font-family: var(--font-mono);
-    font-size: var(--fs-sm);
-    line-height: 1.5;
-    background: var(--code-bg);
-  }
-  .line {
-    display: grid;
-    grid-template-columns: 5ch 5ch 2ch auto;
-    width: max-content;
-    min-width: 100%;
-    white-space: pre;
-    color: var(--fg);
-  }
-  .num {
-    padding-right: 1ch;
-    text-align: right;
-    color: var(--fg-faint);
-    user-select: none;
-  }
-  .sign {
-    text-align: center;
-    user-select: none;
-  }
-  .line[data-kind='added'] {
-    background: var(--st-ok-wash);
-  }
-  .line[data-kind='added'] .sign {
-    color: var(--st-ok);
-  }
-  .line[data-kind='removed'] {
-    background: var(--st-error-wash);
-  }
-  .line[data-kind='removed'] .sign {
-    color: var(--st-error);
-  }
-  .line.hunk,
-  .line.note {
-    grid-template-columns: auto;
-    padding: 2px var(--sp-3);
-    color: var(--fg-subtle);
-  }
-  .line.hunk {
-    margin-top: var(--sp-2);
-    background: var(--accent-wash);
-  }
-  .line.hunk:first-child {
-    margin-top: 0;
-  }
-  .line.note {
-    font-style: italic;
-  }
-  @media (forced-colors: active) {
-    .line[data-kind='added'] .sign,
-    .line[data-kind='removed'] .sign {
-      color: CanvasText;
-    }
   }
 </style>

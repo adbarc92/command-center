@@ -416,12 +416,19 @@ export function fakeApi(init: { sessions?: SessionSummary[]; ptys?: PtyInfo[]; n
       const file = api.graphs[folder];
       return file ? structuredClone(file) : null;
     },
-    gitChanges(folder) {
-      api.calls.push({ name: 'gitChanges', args: [folder] });
+    async gitCheckpoints(folder, sessionId) {
+      api.calls.push({ name: 'gitCheckpoints', args: [folder, sessionId] });
+      return [];
+    },
+    async gitRevertCheckpoint(folder, sessionId, turn, latest) {
+      api.calls.push({ name: 'gitRevertCheckpoint', args: [folder, sessionId, turn, latest] });
+    },
+    gitChanges(folder, scope) {
+      api.calls.push({ name: 'gitChanges', args: scope ? [folder, scope] : [folder] });
       return api.changesImpl(folder);
     },
-    gitDiff(folder, path, untracked) {
-      api.calls.push({ name: 'gitDiff', args: [folder, path, untracked] });
+    gitDiff(folder, path, untracked, scope) {
+      api.calls.push({ name: 'gitDiff', args: scope ? [folder, path, scope] : [folder, path, untracked] });
       return api.diffImpl(folder, path, untracked);
     },
     createWorktree(folder, name) {
