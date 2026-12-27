@@ -362,6 +362,9 @@ export class ChatChannel {
         break;
       case 'permission':
       case 'question':
+        // An ACP agent can ask before it says anything, and the wait for the answer is not its own.
+        // Claude says when it answers: a request before that is a background agent's.
+        if (this.adapter === 'acp') this.#firstToken(null);
         this.#dropRequest(event.request.requestId);
         this.pending.push(event.request);
         break;

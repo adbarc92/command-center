@@ -267,6 +267,27 @@ describe('ChatChannel', () => {
       expect([chat.turn!.phase, chat.ttftMs]).toEqual(['thinking', 1500]);
     });
 
+    it("takes an ACP agent's request for its first output, and does not count the wait for an answer", async () => {
+      const asks: ChatEvent = { type: 'permission', request: { requestId: 'r1', kind: 'permission', toolUseId: 't1' } };
+      vi.useFakeTimers({ now: T0 });
+      const acp = await attached({ adapter: 'acp' });
+      await acp.chat.send('go');
+      vi.setSystemTime(T0 + 1500);
+      acp.play([status(), asks, status(undefined, 'waiting')]);
+      expect(acp.chat.ttftMs).toBe(1500);
+      vi.setSystemTime(T0 + 60_000);
+      acp.play([status(), { type: 'partial', messageId: 'm', blockIndex: 0, text: 'a' }]);
+      expect(acp.chat.ttftMs).toBe(1500);
+
+      // Claude says when it answers. A request before that is of an agent in the background.
+      const claude = await attached();
+      await claude.chat.send('go');
+      claude.play([status('requesting'), asks]);
+      expect(claude.chat.ttftMs).toBeNull();
+      claude.play([{ type: 'responding', ttftMs: 907 }]);
+      expect(claude.chat.ttftMs).toBe(907);
+    });
+
     it('a queued message begins a turn with a clock of its own, though the chat was never idle', async () => {
       vi.useFakeTimers({ now: T0 });
       const { chat, play } = await attached();

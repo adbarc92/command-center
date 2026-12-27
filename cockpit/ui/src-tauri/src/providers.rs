@@ -1642,7 +1642,7 @@ pub async fn local_endpoint_health(base_url: String) -> Result<EndpointHealth, S
         Err(e @ (AskError::TimedOut | AskError::Unreachable)) => {
             return Ok(health(false, false, Vec::new(), Some(e.to_string())));
         }
-        Err(AskError::Status(_) | AskError::TooLong) => {}
+        Err(AskError::Status(_) | AskError::TooLong | AskError::CutShort) => {}
     }
     // It is up: it has just answered.
     let left = HEALTH_TIMEOUT.saturating_sub(began.elapsed());
@@ -2789,7 +2789,9 @@ mod tests {
     }
 
     /// A server that answers each request, by its path, until the test ends.
-    async fn local_server(answer: fn(&str) -> (&'static str, String)) -> String {
+    async fn local_server(
+        answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2800,10 +2802,13 @@ mod tests {
                 let request = String::from_utf8_lossy(&request[..read]).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or_default();
                 let (status, body) = answer(path);
-                let length = body.len();
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
-                );
+                // A length given with the status stands, though fewer bytes come.
+                let length = if status.contains("Content-Length") {
+                    String::new()
+                } else {
+                    format!("Content-Length: {}\r\n", body.len())
+                };
+                let reply = format!("HTTP/1.1 {status}\r\n{length}Connection: close\r\n\r\n{body}");
                 let _ = stream.write_all(reply.as_bytes()).await;
             }
         });
@@ -2902,6 +2907,55 @@ mod tests {
                 local_endpoint_health(refused.into()).await.is_err(),
                 "{refused}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_broken_answer_about_states_is_an_answer_and_the_list_is_asked_for_next() {
+        const CUT_OFF: &str = "200 OK\r\nContent-Length: 999";
+        for states in [
+            (CUT_OFF, r#"{"data":[{"id":"#),
+            ("200 OK", r#"{"data":[{"id":"#),
+            ("200 OK", "<html>"),
+        ] {
+            for (list, models, detail) in [
+                (
+                    ("200 OK", r#"{"data":[{"id":"llama"}]}"#),
+                    vec!["llama"],
+                    None,
+                ),
+                (
+                    ("500 Oops", ""),
+                    vec![],
+                    Some("The local server answered HTTP 500."),
+                ),
+                (
+                    (CUT_OFF, r#"{"data":["#),
+                    vec![],
+                    Some("The local server's answer did not arrive whole."),
+                ),
+            ] {
+                let base = local_server(move |path| {
+                    let (status, body) = match path {
+                        LM_STUDIO_MODELS_PATH => states,
+                        _ => list,
+                    };
+                    (status, body.to_owned())
+                })
+                .await;
+                let health = local_endpoint_health(base).await.unwrap();
+                let ids: Vec<_> = health.models.iter().map(|m| m.id.as_str()).collect();
+                assert_eq!(
+                    (
+                        health.online,
+                        health.reports_loaded,
+                        ids,
+                        health.detail.as_deref()
+                    ),
+                    (true, false, models, detail),
+                    "{states:?}, then {list:?}"
+                );
+            }
         }
     }
 

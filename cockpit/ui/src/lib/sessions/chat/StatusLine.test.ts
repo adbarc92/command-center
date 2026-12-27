@@ -72,6 +72,13 @@ describe('the latency strip', () => {
     await view.rerender({ ttftMs: 12_340 });
     expect(textOf('ttft')).toBe('First token 12.3 s');
   });
+
+  it('keeps the time to the first token while the turn waits on the operator', async () => {
+    const view = render(StatusLine, { usage: null, turn: turn({ phase: 'tool', tool: 'Bash' }), ttftMs: 907 });
+    expect(textOf('status-line')).toBe('Running Bash 0 s First token 907 ms');
+    await view.rerender({ turn: null });
+    expect(textOf('status-line')).toBe('First token 907 ms');
+  });
 });
 
 describe('the local server badge', () => {
