@@ -25,8 +25,12 @@ export function skippedDenyRules(
   env: NodeJS.ProcessEnv,
   onProblem: (message: string) => void,
 ): string[] {
+  // A relative directory is the chat's, whose `claude` runs in `cwd`, and not this process's.
+  const configDir = env.CLAUDE_CONFIG_DIR?.trim()
+    ? path.resolve(cwd, env.CLAUDE_CONFIG_DIR)
+    : path.join(homedir(), '.claude');
   const files = [
-    path.join(env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'), 'settings.json'),
+    path.join(configDir, 'settings.json'),
     path.join(cwd, '.claude', 'settings.local.json'),
   ];
   const rules = new Set<string>();
