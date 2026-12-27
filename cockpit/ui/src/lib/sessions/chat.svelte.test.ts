@@ -288,6 +288,23 @@ describe('ChatChannel', () => {
       expect(claude.chat.ttftMs).toBe(907);
     });
 
+    it.each([
+      ['flagged as an API error', { model: 'claude-opus-5-5', apiError: true }],
+      ['of no model, and not flagged', { model: '<synthetic>', apiError: false }],
+    ])('a line in place of an answer (%s) is not the first token, and the answer after it is', async (_, by) => {
+      vi.useFakeTimers({ now: T0 });
+      const { chat, play } = await attached();
+      await chat.send('go');
+      vi.setSystemTime(T0 + 500);
+      const notice: KeyedEntry = { ...line('e1', 'API Error'), role: 'assistant', userKind: null, ...by };
+      play([status('requesting'), { type: 'message', entries: [notice], parentToolUseId: null, messageId: null }]);
+      expect(chat.live.at(-1)).toEqual(notice);
+      expect([chat.turn!.phase, chat.ttftMs]).toEqual(['reading', null]);
+      vi.setSystemTime(T0 + 1500);
+      play([says('m1', { kind: 'text', text: 'Done.' })]);
+      expect([chat.turn!.phase, chat.ttftMs]).toEqual(['thinking', 1500]);
+    });
+
     it('a queued message begins a turn with a clock of its own, though the chat was never idle', async () => {
       vi.useFakeTimers({ now: T0 });
       const { chat, play } = await attached();
@@ -563,6 +580,8 @@ describe('ChatChannel', () => {
     await chat.send('hello');
     play(P10);
     expect(chat.failure).toMatchObject({ subtype: 'success', text: expect.stringContaining('claude-nonexistent') });
+    // The error came as a line of the agent's, but no model said it: there was no first token.
+    expect(chat.ttftMs).toBeNull();
     await chat.retry();
     expect(chat.failure).toBeNull();
     expect(api.callsTo('chatSend').map((args) => args[2])).toEqual(['hello', 'hello']);

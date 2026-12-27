@@ -26,6 +26,8 @@ export const STOPPED_WAITING_TEXT = 'The turn stopped while waiting for your ans
 export const STALE_SHOWN_MS = 3000;
 /** What the converter ends a text with that it cut short (sessions.rs). */
 const CUT_MARKER = '\n[… truncated]';
+/** The model Claude Code names on a line it wrote itself, such as an API error notice (sessions.rs). */
+const SYNTHETIC_MODEL = '<synthetic>';
 /** How often the session is asked about a model's window before it is left unsaid. */
 export const WINDOW_ASKS = 2;
 
@@ -485,7 +487,7 @@ export class ChatChannel {
 
   /** Where the main agent's newest lines leave the turn. */
   #followStep(entries: readonly KeyedEntry[]): void {
-    const answers = entries.some((entry) => entry.role === 'assistant');
+    const answers = entries.some(isModelOutput);
     if (!answers && !entries.some((entry) => entry.blocks.some((block) => block.kind === 'tool_result'))) return;
     if (answers) this.#firstToken(null);
     const tool = runningTool(this.live);
@@ -586,6 +588,14 @@ function sentEntry(uuid: string, text: string, userKind: 'operator' | 'queued'):
     model: null,
     blocks: [{ kind: 'text', text }],
   };
+}
+
+/**
+ * Whether a model said it. An error notice in place of an answer is the agent's line too, but its
+ * program wrote it. The live stream does not always flag one (`apiError`): the model it names tells.
+ */
+function isModelOutput({ role, model, apiError }: TranscriptEntry): boolean {
+  return role === 'assistant' && model !== SYNTHETIC_MODEL && apiError !== true;
 }
 
 /** The tool call the main agent is running, by name: the newest call of the current turn in `live` with no result yet. */
