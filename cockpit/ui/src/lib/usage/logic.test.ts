@@ -319,6 +319,23 @@ describe('crossing 80%', () => {
     expect(state.told).toEqual(['fiveHour']);
   });
 
+  it('tells of a refusal once, however far the reset time shifts: one period and its mark, or a new one without it', () => {
+    // 30 minutes is as far as a reset time shifts within its period.
+    const at = NOW + HOUR;
+    const marks = new Map<string, RejectionMark>([['fiveHour', { untilMs: at, atMs: NOW }]]);
+    const first = crossings(told(null, [win('fiveHour', 40, at)]).announced, [win('fiveHour', 40, at)], liveRejections(marks, NOW, NOW));
+    expect(first.told).toEqual(['fiveHour']);
+    for (const [shift, same] of [[30 * MIN - 1, true], [30 * MIN, true], [30 * MIN + 1, false]] as const) {
+      const next = [win('fiveHour', 40, at + shift)];
+      const kept = dropRolledMarks(marks, next);
+      expect(samePeriod(at, at + shift), `${shift}`).toBe(same);
+      expect(kept.has('fiveHour'), `${shift}`).toBe(same);
+      expect(crossings(first.announced, next, liveRejections(kept, NOW, NOW)).told, `${shift}`).toEqual([]);
+      // A window over 80% by its own figure is told of again only in a new period.
+      expect(crossings(first.announced, [win('fiveHour', 85, at + shift)], new Set()).told, `${shift}`).toEqual(same ? [] : ['fiveHour']);
+    }
+  });
+
   it('is put in a few words for the alert', () => {
     const [five, week, opus] = rows([win('fiveHour', 84, NOW + 70 * MIN), win('sevenDay', 91), win('sevenDayOpus', 100, new Date(2030, 0, 1, 14, 30).getTime())]);
     expect(crossingAlert([five])).toEqual({ title: '5-hour plan window is 80%+ used', body: '84% used, resets in 1 h 10 m' });

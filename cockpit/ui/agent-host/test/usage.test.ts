@@ -136,6 +136,21 @@ describe('adaptUsage: the shape check', () => {
     expect(at('2030-01-01T10:30:00.5+05:30')).toBe(instant + 500);
   });
 
+  it('refuses a date that is not on the calendar, and does not roll it over', () => {
+    const at = (resets_at: string) => answer({ five_hour: { utilization: 42, resets_at } });
+    for (const day of ['2030-02-29', '2030-02-30', '2030-04-31', '2100-02-29', '2030-00-10', '2030-01-00']) {
+      for (const zone of ['Z', '+05:30', '-05:00']) {
+        expect(reasonOf(at(`${day}T05:00:00${zone}`)), day + zone).toMatch(/resets_at is not a time/);
+      }
+    }
+    const read = (resets_at: string) => windowsOf(at(resets_at))[0].resetsAtMs;
+    expect(read('2028-02-29T05:00:00Z')).toBe(Date.UTC(2028, 1, 29, 5));
+    expect(read('2030-04-30T05:00:00Z')).toBe(Date.UTC(2030, 3, 30, 5));
+    // In UTC these are on another day than the one written, and as good a time for it.
+    expect(read('2028-02-29T22:00:00-05:00')).toBe(Date.UTC(2028, 2, 1, 3));
+    expect(read('2030-03-01T02:00:00+05:30')).toBe(Date.UTC(2030, 1, 28, 20, 30));
+  });
+
   // The app's side (`PlanWindow::is_sound`, and serde_json) refuses a control character in a name,
   // a name over 40 characters, and half of a surrogate pair: none of them is passed on.
   it('leaves no control character, and no half of a character, in a name or in an error', () => {

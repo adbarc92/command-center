@@ -12,7 +12,7 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Two reset times this close are the same reset period: the server's time may shift a little. */
+/** Two reset times no further apart than this are of one period: the server's time may shift a little. */
 const SAME_PERIOD_MS = 30 * MINUTE_MS;
 /** Readings kept for the burn: the last hour of one reset period. */
 const BURN_KEEP_MS = HOUR_MS;
@@ -131,10 +131,10 @@ export interface UsageSample {
   resetsAtMs: number | null;
 }
 
-/** Whether two reset times are of the same reset period. */
+/** Whether two reset times are of the same reset period. The one place that is decided. */
 export function samePeriod(a: number | null, b: number | null): boolean {
   if (a === null || b === null) return a === b;
-  return Math.abs(a - b) < SAME_PERIOD_MS;
+  return Math.abs(a - b) <= SAME_PERIOD_MS;
 }
 
 /**
@@ -287,7 +287,7 @@ export function dropRolledMarks(
   for (const [id, mark] of marks) {
     if (mark.untilMs === null) continue;
     const own = windows.find((w) => windowId(w) === id)?.resetsAtMs ?? null;
-    if (own !== null && own - mark.untilMs > SAME_PERIOD_MS) (kept ??= new Map(marks)).delete(id);
+    if (own !== null && own > mark.untilMs && !samePeriod(own, mark.untilMs)) (kept ??= new Map(marks)).delete(id);
   }
   return kept ?? marks;
 }

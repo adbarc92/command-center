@@ -79,6 +79,17 @@ function oneLine(text: string, max: number = ERROR_MAX_CHARS): string {
 /** An ISO 8601 date and time with its zone, which is what `resets_at` holds. Nothing looser. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 
+/**
+ * Whether the date an ISO time begins with is on the calendar. `Date.parse` rolls one that is not
+ * over into the next month (30 February reads as 2 March). It is checked as written, not in UTC,
+ * where the zone's offset may rightly put the time on another day.
+ */
+function isCalendarDate(iso: string): boolean {
+  const [year, month, day] = iso.slice(0, 10).split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
 /** A percentage, allowing for one over the limit. */
 const isPercent = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_PERCENT;
 
@@ -101,7 +112,7 @@ function figuresOf(raw: unknown): Figures | null | string {
   let resetsAtMs: number | null = null;
   if (resets !== null) {
     // `Date.parse` alone reads "1" and "2030" as dates, and a time with no zone as a local one.
-    if (typeof resets !== 'string' || !ISO_TIME.test(resets)) return 'resets_at is not a time';
+    if (typeof resets !== 'string' || !ISO_TIME.test(resets) || !isCalendarDate(resets)) return 'resets_at is not a time';
     resetsAtMs = Date.parse(resets);
     if (!Number.isFinite(resetsAtMs) || resetsAtMs < 0) return 'resets_at is not a time';
   }
