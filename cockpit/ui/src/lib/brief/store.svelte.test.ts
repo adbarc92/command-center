@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { briefOfLane, DailyBriefStore, LAUNCH_ALL_CAP, WINDOW_KEEP_MS, type BriefSessionHost } from './store.svelte';
+import { briefOfLane, DailyBriefStore, folderOfLane, LAUNCH_ALL_CAP, WINDOW_KEEP_MS, type BriefSessionHost } from './store.svelte';
 import type {
   DailyBriefApi,
   DailyBriefLocal,
@@ -430,6 +430,39 @@ describe('DailyBriefStore', () => {
     await store.refresh(host);
     expect(askedSince()).toBe(now - 24 * HOUR);
   });
+
+  it('keeps a 7-day window whole all morning, though it is longer than 7 days by then', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const DAY = 24 * HOUR;
+    let now = 1_800_000_000_000;
+    const api: DailyBriefApi = {
+      // Cuts a window off where the backend does: `MAX_WINDOW_MS` in daily_brief.rs.
+      local: async (_projects, _handoffs, sinceMs) =>
+        makeLocal({ generatedAtMs: now, windowStartMs: Math.max(sinceMs ?? now - DAY, now - 8 * DAY) }),
+      remote: vi.fn().mockResolvedValue({ status: 'ok', repos: [] }),
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed: vi.fn(),
+    };
+    const host = makeHost();
+    const store = new DailyBriefStore(api, () => now);
+
+    await store.setWindowPreset('7d', host);
+    const start = now - 7 * DAY;
+    expect(store.local?.windowStartMs).toBe(start);
+
+    now += HOUR;
+    await store.refresh(host);
+    expect(store.local?.windowStartMs).toBe(start);
+
+    now += WINDOW_KEEP_MS - HOUR - 1;
+    await store.refresh(host);
+    expect(store.local?.windowStartMs).toBe(start);
+
+    now += 1;
+    await store.refresh(host);
+    expect(store.local?.windowStartMs).toBe(now - 7 * DAY);
+  });
 });
 
 describe('briefOfLane', () => {
@@ -470,5 +503,31 @@ describe('briefOfLane', () => {
 
     const ownByName = { ...own, repo: 'alpha' };
     expect(briefOfLane(lane, [namesake, ownByName])).toBe(ownByName);
+  });
+
+  it('is not that of a repo in another folder that has the same name, when neither name has an owner', () => {
+    const bare = { ...lane, repo: 'alpha', folder: 'C:/work/alpha' };
+    const namesake = makeCard({ handoffId: 'alpha|spinoff-a.md', repo: 'alpha', folder: 'D:/other/alpha' });
+    expect(briefOfLane(bare, [namesake])).toBeNull();
+    expect(briefOfLane({ ...bare, folder: null }, [namesake])).toBeNull();
+
+    const inItsFolder = { ...namesake, folder: 'C:/work/alpha' };
+    expect(briefOfLane(bare, [namesake, inItsFolder])).toBe(inItsFolder);
+  });
+});
+
+describe('folderOfLane', () => {
+  const { projects } = makeLocal();
+
+  it('is its own, or else that of the workspace of its repo', () => {
+    expect(folderOfLane({ repo: 'owner/beta', folder: 'C:/work/beta-wt/lane1' }, projects)).toBe('C:/work/beta-wt/lane1');
+    expect(folderOfLane({ repo: 'Owner/Beta', folder: null }, projects)).toBe('C:/work/beta');
+  });
+
+  it('is none when no workspace is known to be of its repo: a name without the owner does not say so', () => {
+    expect(folderOfLane({ repo: 'owner/gamma', folder: null }, projects)).toBeNull();
+    expect(folderOfLane({ repo: 'other/beta', folder: null }, projects)).toBeNull();
+    expect(folderOfLane({ repo: 'beta', folder: null }, projects)).toBeNull();
+    expect(folderOfLane({ repo: 'beta', folder: null }, [{ ...projects[1], repoKey: 'beta' }])).toBeNull();
   });
 });

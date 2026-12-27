@@ -24,6 +24,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /**
  * How long a window is kept: over a morning's refreshes and visits, but not over the night. The app
  * stays open for days, and the next morning's window starts at the last visit, not at the first.
+ * It has to be under a day, which is what the backend adds to 7 days for it (`MAX_WINDOW_MS`).
  */
 export const WINDOW_KEEP_MS = 8 * HOUR_MS;
 
@@ -55,6 +56,11 @@ function canBeSameRepo(a: string, b: string): boolean {
   return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
 }
 
+/** Whether two names are of one repo in any folder. Without the owner they never are: many can be "alpha". */
+function isSameRepo(a: string, b: string): boolean {
+  return a.includes('/') && a.toLowerCase() === b.toLowerCase();
+}
+
 /**
  * The brief that a parked or failed lane left, if it is still open. It is the one in the lane's own
  * folder, or else in the same repo: only the newest copy of a brief is listed, and that may be in
@@ -69,9 +75,20 @@ export function briefOfLane(
   const named = cards.filter((c) => c.file === file && canBeSameRepo(c.repo, lane.repo));
   return (
     (folder && named.find((c) => projectKey(c.folder) === projectKey(folder))) ||
-    named.find((c) => c.repo.toLowerCase() === lane.repo.toLowerCase()) ||
+    named.find((c) => isSameRepo(c.repo, lane.repo)) ||
     null
   );
+}
+
+/**
+ * Where to go on with what a lane left to do: in its own folder, or else in the workspace of its repo.
+ * Null when neither is known. Then only the operator can say: any other folder is another repo's.
+ */
+export function folderOfLane(
+  lane: Pick<OvernightLane, 'repo' | 'folder'>,
+  projects: readonly ProjectStatusSummary[],
+): string | null {
+  return lane.folder || projects.find((p) => isSameRepo(p.repoKey, lane.repo))?.folder || null;
 }
 
 export type BriefSessionHost = Pick<

@@ -958,6 +958,7 @@
       <SpinoffDialog
         {store}
         folder={workbench.spinoff.folder}
+        repo={workbench.spinoff.repo}
         goal={workbench.spinoff.goal}
         parentSession={workbench.spinoff.parentSession}
         profileId={workbench.spinoff.profileId}

@@ -14,6 +14,7 @@
   import SpinoffDecisionCard from '../lib/brief/SpinoffDecisionCard.svelte';
   import {
     dailyBrief as defaultBriefStore,
+    folderOfLane,
     LAUNCH_ALL_CAP,
     type BriefSessionHost,
     type DailyBriefStore,
@@ -98,11 +99,12 @@
   }
 
   /** Opens the Spinoff dialog, which is over the sessions, with `what` to do about `item` filled in. */
-  function spinOff(item: Pick<OvernightLane, 'folder' | 'pr' | 'summary'>, what: string, why: string | null = null) {
+  function spinOff(item: Pick<OvernightLane, 'repo' | 'folder' | 'pr' | 'summary'>, what: string, why: string | null = null) {
     const prTag = item.pr ? ` (PR #${item.pr})` : '';
+    const folder = folderOfLane(item, brief.local?.projects ?? []);
     workbench.show('sessions');
     workbench.spinoff = {
-      folder: item.folder ?? undefined,
+      ...(folder ? { folder } : { repo: item.repo }),
       goal: `${what}${prTag}: ${item.summary}${why ? ` — ${why}` : ''}`,
     };
   }

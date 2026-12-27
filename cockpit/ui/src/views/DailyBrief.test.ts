@@ -302,6 +302,33 @@ describe('DailyBrief view', () => {
     });
   });
 
+  it('spins off in the workspace of the repo when a run gave no folder, and with none known leaves it to the operator', async () => {
+    const local = fixtureLocal();
+    const [{ lanes }] = local.overnightRuns;
+    Object.assign(lanes[0].provisionalDecisions[0], { repo: 'owner/elsewhere', folder: null });
+    const stopped = { ...lanes[0], folder: null, outcome: 'failed', pr: null, checks: null, provisionalDecisions: [] };
+    lanes.push(
+      { ...stopped, laneId: 'pinned', repo: 'Owner/Docs-Site', summary: 'Broken links' },
+      { ...stopped, laneId: 'elsewhere', repo: 'owner/elsewhere', summary: 'Importer' },
+      // Whose docs-site it was, it does not say.
+      { ...stopped, laneId: 'bare', repo: 'docs-site', summary: 'Search index' },
+    );
+    const { getByTestId, getAllByTestId } = await mounted(local);
+    const [pinned, elsewhere, bare] = getAllByTestId('lane-retry');
+
+    await fireEvent.click(pinned);
+    expect(workbench.spinoff).toEqual({ folder: 'C:/work/docs-site', goal: 'Retry overnight lane: Broken links' });
+    await fireEvent.click(elsewhere);
+    expect(workbench.spinoff).toEqual({ repo: 'owner/elsewhere', goal: 'Retry overnight lane: Importer' });
+    await fireEvent.click(bare);
+    expect(workbench.spinoff).toEqual({ repo: 'docs-site', goal: 'Retry overnight lane: Search index' });
+
+    await fireEvent.click(getByTestId('provisional-audit-toggle'));
+    await fireEvent.click(getByTestId('provisional-spinoff'));
+    expect(workbench.spinoff).toMatchObject({ repo: 'owner/elsewhere', goal: expect.stringContaining('PR #205') });
+    expect(workbench.spinoff).not.toHaveProperty('folder');
+  });
+
   it('says whose PRs could not be read, so that none shown does not pass for none open', async () => {
     const failed = { repoKey: 'Owner/docs-site', folder: 'C:/work/docs-site', prs: [], error: 'gh pr list timed out or failed' };
     const read = { repoKey: 'owner/vantage', folder: 'C:/work/vantage', prs: [], error: null };

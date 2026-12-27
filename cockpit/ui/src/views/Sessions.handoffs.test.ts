@@ -186,6 +186,38 @@ describe('picking up a brief', () => {
   });
 });
 
+describe('the folder of a spinoff', () => {
+  const folderSelect = (dialog: HTMLElement) => within(dialog).getByTestId('spinoff-folder') as HTMLSelectElement;
+  const submit = (dialog: HTMLElement) => within(dialog).getByTestId('spinoff-submit') as HTMLButtonElement;
+
+  it('is the first known one for a new task, which may be of any repo', async () => {
+    await mountView();
+    workbench.spinoff = { goal: 'Tidy up' };
+    const dialog = await screen.findByTestId('spinoff-dialog');
+    expect(folderSelect(dialog).value).toBe('C:/work/alpha');
+    expect(submit(dialog).disabled).toBe(false);
+  });
+
+  it('has to be chosen for a task of a repo that no folder is known of, and nothing is written before that', async () => {
+    const { api } = await mountView();
+    workbench.spinoff = { repo: 'owner/elsewhere', goal: 'Retry overnight lane: Importer' };
+    const dialog = await screen.findByTestId('spinoff-dialog');
+    expect(folderSelect(dialog).value).toBe('');
+    expect(folderSelect(dialog).selectedOptions[0].textContent).toBe('Choose the folder of owner/elsewhere…');
+    expect(submit(dialog).disabled).toBe(true);
+    // As Enter in a field does, whatever the button says.
+    await fireEvent.submit(dialog);
+    await settle();
+    expect(api.callsTo('handoffCreate')).toEqual([]);
+
+    await fireEvent.change(folderSelect(dialog), { target: { value: 'C:/work/beta' } });
+    expect(submit(dialog).disabled).toBe(false);
+    await fireEvent.click(submit(dialog));
+    await waitFor(() => expect(screen.queryByTestId('spinoff-dialog')).toBeNull());
+    expect(api.callsTo('handoffCreate')).toEqual([[expect.objectContaining({ folder: 'C:/work/beta', goal: 'Retry overnight lane: Importer' })]]);
+  });
+});
+
 describe('priority badges, sorting, and editing', () => {
   const rowIds = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="handoff-row"]')).map((el) => el.dataset.handoffId);
 
