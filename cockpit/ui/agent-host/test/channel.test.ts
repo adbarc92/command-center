@@ -422,6 +422,13 @@ describe('Channel', () => {
       expect(events).toEqual([]);
     });
 
+    it('reads a relative config directory from the folder of the chat', () => {
+      userSettings(JSON.stringify({ permissions: { deny: ['Bash(rm *)'] } }));
+      const { params, events } = lean({ env: { CLAUDE_CONFIG_DIR: path.join('..', 'config') } });
+      expect(params.options.settings).toEqual({ permissions: { deny: ['Bash(rm *)'] } });
+      expect(events).toEqual([]);
+    });
+
     it('says so when a settings file cannot be read, and still applies the other', () => {
       userSettings('{ not json');
       localSettings(JSON.stringify({ permissions: { deny: ['Bash(rm *)'] } }));
