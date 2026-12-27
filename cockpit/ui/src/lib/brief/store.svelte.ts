@@ -1,8 +1,13 @@
 // Daily Brief (O24) client store: local-first load, async remote PR enrichment,
 // inline decision editing, disk-ready-only batch launch, and passive/exact attention count.
 
+import { isLocalProfile } from '../model-catalog';
+import { isKeyed } from '../providers';
 import { errorText, projectKey } from '../sessions/format';
+import { isClaudeProgram } from '../sessions/handoffs';
 import type { SessionsStore } from '../sessions/store.svelte';
+import type { LaunchProfile } from '../sessions/types';
+import { planUsage, type PlanUsageStore } from '../usage/store.svelte';
 import { defaultDailyBriefApi } from './api';
 import type {
   DailyBriefApi,
@@ -103,6 +108,26 @@ export type BriefSessionHost = Pick<
   refreshHandoffs?: () => void;
   config?: { defaultProfileId?: string };
 };
+
+/** What Launch all ready has to know of the plan usage. */
+export type LaunchBudget = Pick<PlanUsageStore, 'running' | 'rows'>;
+
+/** Whether a start of `profile` counts against the Claude plan: not on its own key, nor on another server. */
+function usesClaudePlan(profile: LaunchProfile): boolean {
+  const claude = profile.source === 'claude-code' || isClaudeProgram(profile.program);
+  return claude && !isLocalProfile(profile) && !isKeyed(profile);
+}
+
+/**
+ * Why a batch may not be started with `profile`, or null when it may. The plan usage is Claude's, so
+ * it holds back no other provider. Usage that is off, or that could not be read, holds back nothing.
+ */
+function budgetHold(profile: LaunchProfile | undefined, usage: LaunchBudget): string | null {
+  if (!profile || !usage.running || !usesClaudePlan(profile)) return null;
+  const spent = usage.rows.filter((row) => row.level === 'limit');
+  if (spent.length === 0) return null;
+  return `Claude plan ${spent.map((row) => `${row.label}: ${row.note}`).join('; ')}`;
+}
 
 export class DailyBriefStore {
   local = $state.raw<DailyBriefLocal | null>(null);
@@ -458,14 +483,28 @@ export class DailyBriefStore {
     }
   }
 
+  /** Why Launch all ready is held back by the usage budget of the profile it would start, or null. */
+  launchAllHold(
+    host: BriefSessionHost | null,
+    profileId?: string,
+    usage: LaunchBudget = planUsage,
+  ): string | null {
+    const profiles = host?.profiles ?? [];
+    const byId = (id: string | undefined) => (id ? profiles.find((p) => p.id === id) : undefined);
+    // As `pickUp` chooses it.
+    return budgetHold(byId(profileId) ?? byId(host?.config?.defaultProfileId) ?? profiles[0], usage);
+  }
+
   /**
    * Launches open, unclaimed cards that already have `unansweredCount === 0` ON DISK (never
-   * auto-committing unsaved edits or `*(Rec: ...)*` defaults), capped at `LAUNCH_ALL_CAP`.
+   * auto-committing unsaved edits or `*(Rec: ...)*` defaults), capped at `LAUNCH_ALL_CAP` and held
+   * back by the usage budget, also when that runs out between two cards: `held` then says why.
    */
   async launchAllReady(
     host: BriefSessionHost,
     profileId?: string,
-  ): Promise<{ launched: number; failed: number }> {
+    usage: LaunchBudget = planUsage,
+  ): Promise<{ launched: number; failed: number; held?: string }> {
     const eligible = this.diskReadyCardsFor(host).slice(0, LAUNCH_ALL_CAP);
     if (eligible.length === 0) return { launched: 0, failed: 0 };
     this.launchingAll = true;
@@ -473,6 +512,8 @@ export class DailyBriefStore {
     let failed = 0;
     try {
       for (const card of eligible) {
+        const held = this.launchAllHold(host, profileId, usage);
+        if (held) return { launched, failed, held };
         this.launchingCard = { ...this.launchingCard, [card.handoffId]: true };
         this.#clearCardFeedback(card.handoffId);
         try {

@@ -44,21 +44,24 @@
   const cards = $derived(brief.cardsFor(host));
   const readyCount = $derived(brief.diskReadyCardsFor(host).length);
   const launchAllCount = $derived(Math.min(readyCount, LAUNCH_ALL_CAP));
+  const launchAllHeld = $derived(
+    launchAllCount > 0 ? brief.launchAllHold(host, defaultProfileId || undefined, usage) : null,
+  );
   const needsDecisionCount = $derived(
     cards.filter((c) => c.status === 'open' && !c.claimedBy && c.unansweredCount > 0).length,
   );
 
-  /** What is said of the plan usage while there is no figure to show. */
+  /** What is said of the plan usage while there is no figure to show. It is only ever Claude's. */
   const usageSays = $derived.by(() => {
     switch (usage.reading?.state) {
       case undefined:
-        return 'Reading plan usage…';
+        return 'Reading Claude plan usage…';
       case 'noPlanLimits':
-        return 'No plan limits';
+        return 'No Claude plan limits';
       case 'windows':
-        return 'No plan window in use';
+        return 'No Claude plan window in use';
       default:
-        return 'Plan usage unavailable';
+        return 'Claude plan usage unavailable';
     }
   });
 
@@ -128,15 +131,35 @@
     };
   }
 
+  /**
+   * The most a run log may put in a brief, in UTF-8 bytes. A brief over 64 KiB is refused
+   * (`MAX_BODY_BYTES` in handoffs.rs); these leave over 3 KiB of it for what the operator adds.
+   */
+  const MAX_REPO_BYTES = 512;
+  const MAX_SUMMARY_BYTES = 12 * 1024;
+  const MAX_RATIONALE_BYTES = 48 * 1024;
+  const CUT_MARK = '… (cut here: too long for a brief)';
+
+  /** `text` in at most `maxBytes` of UTF-8, cut between two characters and marked when it was longer. */
+  function clip(text: string, maxBytes: number): string {
+    const utf8 = new TextEncoder();
+    const bytes = utf8.encode(text);
+    if (bytes.length <= maxBytes) return text;
+    let end = maxBytes - utf8.encode(CUT_MARK).length;
+    while ((bytes[end] & 0xc0) === 0x80) end--;
+    return new TextDecoder().decode(bytes.subarray(0, end)) + CUT_MARK;
+  }
+
   /** What the agent that is to undo it has to know: it sees the brief, and not the run it came from. */
   function reversalBrief(item: ProvisionalDecision): string {
-    // On one line each: a line of its own could be a heading of the brief.
-    const line = (text: string) => text.replace(/\s+/g, ' ').trim();
+    // On one line each: a line of its own could be a heading of the brief. And each cut by itself,
+    // so that however long they are, what is requested is still there.
+    const line = (text: string, maxBytes: number) => clip(text.replace(/\s+/g, ' ').trim(), maxBytes);
     return [
-      `Made overnight without the operator, in ${line(item.repo)}${item.pr ? ` PR #${item.pr}` : ''}.`,
+      `Made overnight without the operator, in ${line(item.repo, MAX_REPO_BYTES)}${item.pr ? ` PR #${item.pr}` : ''}.`,
       '',
-      `- Decision: ${line(item.summary)}`,
-      ...(item.rationale ? [`- Rationale then: ${line(item.rationale)}`] : []),
+      `- Decision: ${line(item.summary, MAX_SUMMARY_BYTES)}`,
+      ...(item.rationale ? [`- Rationale then: ${line(item.rationale, MAX_RATIONALE_BYTES)}`] : []),
       '',
       'Requested: reverse this decision, and leave the rest of that work as it is.',
     ].join('\n');
@@ -170,7 +193,7 @@
   async function onlaunchAll() {
     if (!host) return;
     batchMessage = null;
-    const { launched, failed } = await brief.launchAllReady(host, defaultProfileId || undefined);
+    const { launched, failed } = await brief.launchAllReady(host, defaultProfileId || undefined, usage);
     if (launched === 0 && failed === 0) return;
     batchMessage =
       failed > 0
@@ -210,12 +233,12 @@
       </div>
 
       <div class="controls">
-        <div class="usage-chips" data-testid="brief-usage-chips">
+        <div class="usage-chips" role="group" aria-label="Claude plan usage" data-testid="brief-usage-chips">
           {#if usage.running}
             {#each usage.rows as row (row.id)}
               <span class="usage-chip ui-num" data-testid="brief-usage-chip" data-level={row.level} title={row.note}>
                 <Gauge size={12} aria-hidden="true" />
-                <span>{row.label} {row.percentText}</span>
+                <span>Claude {row.label} {row.percentText}</span>
               </span>
             {:else}
               <span
@@ -231,7 +254,7 @@
             <Button
               variant="ghost" small
               data-testid="brief-usage-check"
-              title="Read the plan usage again"
+              title="Read the Claude plan usage again"
               disabled={usage.loading}
               onclick={() => void usage.refresh()}
             >
@@ -242,6 +265,7 @@
               type="button"
               class="usage-off"
               data-testid="brief-usage-off"
+              title="Claude plan usage is off. Turn it on in Settings."
               onclick={(e) => workbench.show('settings', { pointer: byPointer(e), tab: 'providers' })}
             >
               <Gauge size={12} aria-hidden="true" />
@@ -343,7 +367,7 @@
           <Button
             variant="primary" small
             data-testid="launch-all-ready"
-            disabled={launchAllCount === 0 || brief.launchingAll || profiles.length === 0}
+            disabled={launchAllCount === 0 || launchAllHeld !== null || brief.launchingAll || profiles.length === 0}
             title={readyCount > LAUNCH_ALL_CAP ? `Launches up to ${LAUNCH_ALL_CAP} disk-ready briefs at once` : 'Launch all disk-ready briefs without unanswered questions'}
             onclick={() => void onlaunchAll()}
           >
@@ -359,6 +383,12 @@
             </span>
           </Button>
         </header>
+
+        {#if launchAllHeld}
+          <p class="batch-note" role="status" data-testid="launch-all-held">
+            Launch all ready is on hold. {launchAllHeld}. Each brief can still be launched by itself.
+          </p>
+        {/if}
 
         {#if batchMessage}
           <p class="batch-note" role="status" data-testid="launch-all-status">{batchMessage}</p>

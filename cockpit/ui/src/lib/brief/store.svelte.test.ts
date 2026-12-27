@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { briefOfLane, DailyBriefStore, folderOfLane, LAUNCH_ALL_CAP, WINDOW_KEEP_MS, type BriefSessionHost } from './store.svelte';
+import type { LaunchProfile } from '../sessions/types';
+import { rowsOf } from '../usage/logic';
+import type { PlanWindow } from '../usage/types';
 import type {
   DailyBriefApi,
   DailyBriefLocal,
@@ -259,6 +262,84 @@ describe('DailyBriefStore', () => {
     expect(recordDecisions).not.toHaveBeenCalled();
     expect(host.pickUp).toHaveBeenCalledTimes(LAUNCH_ALL_CAP);
     expect(host.pickUp).not.toHaveBeenCalledWith('owner/alpha|needs-q.md', expect.anything());
+  });
+
+  describe('the usage budget of Launch all ready', () => {
+    const claude: LaunchProfile = { id: 'claude', label: 'Claude Code', program: 'claude', newArgs: [], resumeArgs: null, source: 'claude-code' };
+    const windowAt = (utilization: number, kind: PlanWindow['kind'] = 'fiveHour'): PlanWindow => ({
+      kind, label: null, utilization, utilizationPrecise: null, resetsAtMs: null,
+    });
+    const usageAt = (windows: PlanWindow[], { running = true, rejected = [] as string[] } = {}) => ({
+      running,
+      rows: rowsOf(windows, { nowMs: 0, rejected: new Set(rejected), burn: new Map() }),
+    });
+    const spent = usageAt([windowAt(100), windowAt(40, 'sevenDay')]);
+
+    async function readyStore(profile: LaunchProfile) {
+      const card = (n: number) =>
+        makeCard({ handoffId: `owner/alpha|ready-${n}.md`, file: `docs/handoffs/ready-${n}.md`, questions: [], unansweredCount: 0 });
+      const host = makeHost({ profiles: [profile], config: { defaultProfileId: profile.id } });
+      const store = new DailyBriefStore({
+        local: vi.fn().mockResolvedValue(makeLocal({ spinoffs: [card(1), card(2)] })),
+        remote: vi.fn().mockResolvedValue({ status: 'ok', repos: [] }),
+        recordDecisions: vi.fn(),
+        ackProvisional: vi.fn(),
+        markViewed: vi.fn(),
+      });
+      await store.load(host);
+      return { store, host };
+    }
+
+    it('starts nothing on a Claude plan with a window at its limit, or one that refuses requests', async () => {
+      for (const usage of [spent, usageAt([windowAt(60)], { rejected: ['fiveHour'] })]) {
+        const { store, host } = await readyStore(claude);
+        // With the profile named, and with the one `pickUp` falls back on.
+        for (const id of ['claude', undefined, 'gone']) {
+          expect(await store.launchAllReady(host, id, usage)).toEqual({
+            launched: 0, failed: 0, held: 'Claude plan 5-hour: limit reached',
+          });
+        }
+        expect(host.pickUp).not.toHaveBeenCalled();
+        expect(store.launchingAll).toBe(false);
+        // The operator can still choose to start one.
+        expect(await store.applyAndLaunch(store.cardsFor(host)[0], host, 'claude')).toBe(true);
+      }
+    });
+
+    it('starts them while there is budget, and while the usage is off or unknown', async () => {
+      const usages = [usageAt([windowAt(99)]), usageAt([]), usageAt([windowAt(100)], { running: false })];
+      for (const usage of usages) {
+        const { store, host } = await readyStore(claude);
+        expect(await store.launchAllReady(host, 'claude', usage)).toEqual({ launched: 2, failed: 0 });
+      }
+    });
+
+    it('does not hold back what the Claude plan does not pay for', async () => {
+      const others: LaunchProfile[] = [
+        makeHost().profiles[0],
+        { ...claude, program: 'codex', source: null },
+        { ...claude, provider: 'ollama' },
+        { ...claude, env: { ANTHROPIC_BASE_URL: 'https://gateway.example' } },
+        { ...claude, provider: 'anthropic-key', secretEnv: { ANTHROPIC_API_KEY: { keychain: 'k' } } },
+      ];
+      for (const profile of others) {
+        const { store, host } = await readyStore(profile);
+        expect(await store.launchAllReady(host, profile.id, spent)).toEqual({ launched: 2, failed: 0 });
+      }
+    });
+
+    it('stops between two cards when the budget runs out', async () => {
+      const { store, host } = await readyStore(claude);
+      const usage = usageAt([windowAt(99)]);
+      vi.mocked(host.pickUp).mockImplementation(async () => {
+        usage.rows = spent.rows;
+      });
+      expect(await store.launchAllReady(host, 'claude', usage)).toEqual({
+        launched: 1, failed: 0, held: 'Claude plan 5-hour: limit reached',
+      });
+      expect(store.diskReadyCardsFor(host)).toHaveLength(1);
+      expect(store.launchingAll).toBe(false);
+    });
   });
 
   it('saves explicit answers before Apply & Launch and clears acknowledged provisionals', async () => {

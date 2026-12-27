@@ -271,7 +271,7 @@ describe('DailyBrief view', () => {
   });
 
   /** The view on `local`, once it is there. */
-  async function mounted(local: DailyBriefLocal, remote: DailyBriefApi['remote'] = async () => ({ status: 'ok', repos: [] }), usage = usageOff()) {
+  async function mounted(local: DailyBriefLocal, remote: DailyBriefApi['remote'] = async () => ({ status: 'ok', repos: [] }), usage = usageOff(), host = makeHost()) {
     const api: DailyBriefApi = {
       local: vi.fn().mockResolvedValue(local),
       remote,
@@ -279,7 +279,7 @@ describe('DailyBrief view', () => {
       ackProvisional: vi.fn(),
       markViewed: vi.fn().mockResolvedValue(undefined),
     };
-    const view = render(DailyBrief, { props: { brief: new DailyBriefStore(api), host: makeHost(), usage } });
+    const view = render(DailyBrief, { props: { brief: new DailyBriefStore(api), host, usage } });
     await waitFor(() => expect(view.getByTestId('brief-overnight-band')).toBeTruthy());
     return view;
   }
@@ -355,16 +355,41 @@ describe('DailyBrief view', () => {
     expect(workbench.spinoff?.body).not.toMatch(/^#/m);
   });
 
+  it('cuts what a run log says to fit a brief of 64 KiB, and never what is requested', async () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const long = 65 * 1024;
+    const cases = [
+      { rationale: 'r'.repeat(long) },
+      // Characters of 2, 3 and 4 bytes, so that a cut can fall within one.
+      ...['é', '✓', '🌙'].flatMap((c) => ['', 'x', 'xx', 'xxx'].map((pad) => ({ rationale: pad + c.repeat(long / 2) }))),
+      { repo: '✓'.repeat(long), summary: '🌙'.repeat(long), rationale: '✓'.repeat(long) },
+    ];
+    for (const over of cases) {
+      const local = fixtureLocal();
+      Object.assign(local.overnightRuns[0].lanes[0].provisionalDecisions[0], over);
+      const view = await mounted(local);
+      await fireEvent.click(view.getByTestId('provisional-audit-toggle'));
+      await fireEvent.click(view.getByTestId('provisional-spinoff'));
+      const body = workbench.spinoff?.body ?? '';
+      expect(bytes(body)).toBeLessThanOrEqual(64 * 1024);
+      expect(bytes(body)).toBeGreaterThan(48 * 1024);
+      expect(body).toContain('(cut here: too long for a brief)');
+      expect(body).not.toContain('�');
+      expect(body.split('\n').at(-1)).toBe('Requested: reverse this decision, and leave the rest of that work as it is.');
+      view.unmount();
+    }
+  });
+
   describe('the plan usage in its header', () => {
     const windowOf = (kind: PlanWindow['kind'], utilization: number): PlanWindow => ({ kind, label: null, utilization, utilizationPrecise: null, resetsAtMs: null });
     const started: PlanUsageStore[] = [];
     afterEach(() => started.splice(0).forEach((usage) => usage.stop()));
 
-    async function withUsage(read: () => Promise<PlanUsageReading>) {
+    async function withUsage(read: () => Promise<PlanUsageReading>, host = makeHost()) {
       const usage = usageOf(read);
       started.push(usage);
       usage.start();
-      return mounted(fixtureLocal(), undefined, usage);
+      return mounted(fixtureLocal(), undefined, usage, host);
     }
 
     it('has every window in use, also a third one at its limit, and is read again only when asked', async () => {
@@ -376,11 +401,12 @@ describe('DailyBrief view', () => {
       const { getAllByTestId, getByTestId } = await withUsage(read);
       await waitFor(() =>
         expect(getAllByTestId('brief-usage-chip').map((c) => [c.textContent?.trim(), c.dataset.level])).toEqual([
-          ['5-hour 12%', 'neutral'],
-          ['Week 85%', 'warning'],
-          ['Week (Opus) 100%', 'limit'],
+          ['Claude 5-hour 12%', 'neutral'],
+          ['Claude Week 85%', 'warning'],
+          ['Claude Week (Opus) 100%', 'limit'],
         ]),
       );
+      expect(getByTestId('brief-usage-chips').getAttribute('aria-label')).toBe('Claude plan usage');
       expect(read).toHaveBeenCalledTimes(1);
       await fireEvent.click(getByTestId('brief-usage-check'));
       expect(read).toHaveBeenCalledTimes(2);
@@ -388,13 +414,51 @@ describe('DailyBrief view', () => {
 
     it('says when it could not be read, and why', async () => {
       const { getByTestId } = await withUsage(async () => ({ state: 'unavailable', reason: 'claude was not found' }));
-      await waitFor(() => expect(getByTestId('brief-usage-state').textContent?.trim()).toBe('Plan usage unavailable'));
+      await waitFor(() => expect(getByTestId('brief-usage-state').textContent?.trim()).toBe('Claude plan usage unavailable'));
       expect(getByTestId('brief-usage-state').title).toBe('claude was not found');
+    });
+
+    it('says whose plan it is that has no limits, or no window in use', async () => {
+      const none = await withUsage(async () => ({ state: 'noPlanLimits', readAtMs: 1 }));
+      await waitFor(() => expect(none.getByTestId('brief-usage-state').textContent?.trim()).toBe('No Claude plan limits'));
+      none.unmount();
+      const unused = await withUsage(async () => ({ state: 'windows', readAtMs: 1, windows: [] }));
+      await waitFor(() => expect(unused.getByTestId('brief-usage-state').textContent?.trim()).toBe('No Claude plan window in use'));
+    });
+
+    it('holds Launch all ready back while the Claude plan it would use is at its limit, and says so', async () => {
+      const host: BriefSessionHost = {
+        ...makeHost(),
+        profiles: [{ id: 'claude', label: 'Claude Code', program: 'claude', newArgs: [], resumeArgs: null, source: 'claude-code' }],
+        config: { defaultProfileId: 'claude' },
+      };
+      let used = 100;
+      const read = async (): Promise<PlanUsageReading> => ({ state: 'windows', readAtMs: 1, windows: [windowOf('fiveHour', used)] });
+
+      const { getByTestId, queryByTestId, unmount } = await withUsage(read, host);
+      await waitFor(() => expect(getByTestId('launch-all-held').textContent).toContain('Claude plan 5-hour: limit reached'));
+      expect((getByTestId('launch-all-ready') as HTMLButtonElement).disabled).toBe(true);
+
+      // The window has reset.
+      used = 3;
+      await fireEvent.click(getByTestId('brief-usage-check'));
+      await waitFor(() => expect(queryByTestId('launch-all-held')).toBeNull());
+      await fireEvent.click(getByTestId('launch-all-ready'));
+      await waitFor(() => expect(getByTestId('launch-all-status').textContent).toContain('Launched 1 ready spinoff'));
+      expect(host.pickUp).toHaveBeenCalledTimes(1);
+      unmount();
+
+      // Another provider's agents do not use it.
+      used = 100;
+      const neon = await withUsage(read);
+      await waitFor(() => expect(neon.getByTestId('brief-usage-chip').dataset.level).toBe('limit'));
+      expect((neon.getByTestId('launch-all-ready') as HTMLButtonElement).disabled).toBe(false);
+      expect(neon.queryByTestId('launch-all-held')).toBeNull();
     });
 
     it('does not hold up the brief while it is being read', async () => {
       const { getByTestId } = await withUsage(() => new Promise(() => {}));
-      expect(getByTestId('brief-usage-state').textContent?.trim()).toBe('Reading plan usage…');
+      expect(getByTestId('brief-usage-state').textContent?.trim()).toBe('Reading Claude plan usage…');
       expect((getByTestId('brief-usage-check') as HTMLButtonElement).disabled).toBe(true);
     });
 
