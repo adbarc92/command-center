@@ -306,6 +306,8 @@ pub struct OpenRequest {
     pub args: Vec<String>,
     /// Optional model selected before the first turn.
     pub model: Option<String>,
+    /// Load only project settings so user plugins/MCPs do not bloat local model context.
+    pub lean_context: bool,
 }
 
 /// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, built again from the
@@ -356,6 +358,7 @@ struct Channel {
     /// Inherited variables to remove on reopen (empty for keyed profiles, rebuilt on reopen).
     remove_env: Vec<String>,
     keyed: bool,
+    lean_context: bool,
     profile_id: String,
     adapter: AdapterKind,
     args: Vec<String>,
@@ -457,6 +460,7 @@ impl Channel {
                 req.remove_env
             },
             keyed: req.keyed,
+            lean_context: req.lean_context,
             profile_id: req.profile_id,
             adapter: req.adapter,
             args: req.args,
@@ -504,6 +508,7 @@ impl Channel {
             adapter: self.adapter,
             args: self.args.clone(),
             disable_remote_control: self.keyed,
+            lean_context: self.lean_context,
         }
     }
 
@@ -2073,6 +2078,7 @@ mod tests {
             adapter: AdapterKind::Claude,
             args: Vec::new(),
             model: None,
+            lean_context: false,
         }
     }
 
@@ -2175,6 +2181,7 @@ mod tests {
                 remove_env: Vec::new(),
                 model: None,
                 disable_remote_control: false,
+                lean_context: false,
             }
         );
         assert_eq!(chats.attach("a").unwrap().session_id, "s-a");
@@ -2904,6 +2911,7 @@ mod tests {
                     remove_env: Vec::new(),
                     model: Some("opus".into()),
                     disable_remote_control: false,
+                    lean_context: false,
                 },
                 HostCommand::Send {
                     channel_id: "a".into(),

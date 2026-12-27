@@ -138,6 +138,7 @@ impl FakeHost {
                 adapter: AdapterKind::Claude,
                 args: Vec::new(),
                 model: None,
+                lean_context: false,
             })
             .unwrap();
     }

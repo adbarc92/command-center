@@ -123,12 +123,11 @@ pub fn plan_open(
         .map(|m| m.trim().to_owned())
         .filter(|m| !m.is_empty())
         .or(profile_model);
+    let is_local = providers::is_local_or_custom_endpoint(profile);
     providers::isolate_local(profile, chosen_model.as_deref(), &mut env);
     // Auto leaves what to allow to a classifier in Anthropic's cloud: here, the operator is asked.
     let permission_mode = match permission_mode {
-        PermissionMode::Auto if providers::is_local_or_custom_endpoint(profile) => {
-            PermissionMode::Default
-        }
+        PermissionMode::Auto if is_local => PermissionMode::Default,
         asked => asked,
     };
 
@@ -146,6 +145,7 @@ pub fn plan_open(
         adapter,
         args: adapter_args,
         model: chosen_model,
+        lean_context: is_local,
     })
 }
 
@@ -677,6 +677,7 @@ mod tests {
                 adapter: AdapterKind::Claude,
                 args: Vec::new(),
                 model: None,
+                lean_context: false,
             }
         );
 
@@ -789,6 +790,7 @@ mod tests {
         picked.model = Some(" picked ".into());
         let planned = plan_open(&config, picked, &claude_at, &no_keys()).unwrap();
         assert!(!planned.keyed);
+        assert!(planned.lean_context);
         assert_eq!(planned.permission_mode, PermissionMode::Default);
         assert_eq!(planned.model.as_deref(), Some("picked"));
         assert_eq!(
