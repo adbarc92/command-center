@@ -185,11 +185,12 @@ fn acp_profile_model(profile: &LaunchProfile) -> Result<Option<String>, String> 
 }
 
 /// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, from the saved profile
-/// now.
+/// now. On a local endpoint every model Claude Code asks for is `chosen_model`, the chat's own.
 pub fn plan_keyed_reopen(
     config: &AppConfig,
     profile_id: &str,
     cwd: &str,
+    chosen_model: Option<&str>,
     find_claude: &dyn Fn(&LaunchProfile, &Path) -> Result<PathBuf, String>,
     keys: &dyn KeyStore,
 ) -> Result<(String, RedactedEnv, Vec<String>), String> {
@@ -209,7 +210,7 @@ pub fn plan_keyed_reopen(
     providers::check_local_endpoint(profile)?;
     let claude = find_claude(profile, &check_cwd(cwd)?)?;
     let (mut env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
-    providers::isolate_local(profile, None, &mut env);
+    providers::isolate_local(profile, chosen_model, &mut env);
     Ok((claude.to_string_lossy().into_owned(), env, remove_env))
 }
 
@@ -365,11 +366,18 @@ pub fn manage(app: &AppHandle) -> Arc<Channels> {
         chats.set_bus(Arc::clone(bus.inner()));
     }
     let reopener = app.clone();
-    chats.set_keyed_reopen(Box::new(move |profile_id, cwd| {
+    chats.set_keyed_reopen(Box::new(move |profile_id, cwd, model| {
         let store = reopener.state::<ConfigStore>();
         let config = config::load(&reopener, &store)?;
         let providers = reopener.state::<Arc<providers::Providers>>();
-        plan_keyed_reopen(&config, profile_id, cwd, &find_claude, &*providers.keys)
+        plan_keyed_reopen(
+            &config,
+            profile_id,
+            cwd,
+            model,
+            &find_claude,
+            &*providers.keys,
+        )
     }));
     chats
 }
@@ -755,7 +763,7 @@ mod tests {
         assert_eq!(planned.env.get(SCRUB), Some("1"));
         assert!(!format!("{planned:?}").contains(CANARY));
         let (path, env, _remove_env) =
-            plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap();
+            plan_keyed_reopen(&config, "claude", &cwd, None, &claude_at, &keys).unwrap();
         assert_eq!(path, "C:/tools/claude.exe");
         assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
         // Its endpoint is a custom one: cut off from Anthropic when it opens, and each time after.
@@ -764,20 +772,32 @@ mod tests {
             assert_eq!(opened.get("ANTHROPIC_API_KEY"), Some(""));
             assert_eq!(opened.get("DISABLE_TELEMETRY"), Some("1"));
         }
+        // The model picked for the chat is still the one every request asks for.
+        assert_eq!(env.get("ANTHROPIC_DEFAULT_FABLE_MODEL"), None);
+        let (_, env, _) =
+            plan_keyed_reopen(&config, "claude", &cwd, Some("picked"), &claude_at, &keys).unwrap();
+        for pin in [
+            "ANTHROPIC_DEFAULT_FABLE_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+        ] {
+            assert_eq!(env.get(pin), Some("picked"), "{pin}");
+        }
 
         // A network profile that lost its address since does not reopen: it would go to Anthropic.
         config.profiles[0].provider = Some("network".into());
-        assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_ok());
+        assert!(plan_keyed_reopen(&config, "claude", &cwd, None, &claude_at, &keys).is_ok());
         for lost in [None, Some(""), Some(" ")] {
             config.profiles[0].env =
                 lost.map(|url| [("ANTHROPIC_BASE_URL".to_owned(), url.to_owned())].into());
-            let err = plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap_err();
+            let err =
+                plan_keyed_reopen(&config, "claude", &cwd, None, &claude_at, &keys).unwrap_err();
             assert!(err.contains("without an ANTHROPIC_BASE_URL"), "{err}");
         }
 
         // A profile that no longer holds a key does not reopen as a keyed chat.
         config.profiles[0].secret_env = None;
-        assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_err());
+        assert!(plan_keyed_reopen(&config, "claude", &cwd, None, &claude_at, &keys).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -818,6 +838,7 @@ mod tests {
                     ("DISABLE_TELEMETRY", "1"),
                     ("DISABLE_ERROR_REPORTING", "1"),
                     ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
+                    ("ANTHROPIC_DEFAULT_FABLE_MODEL", "picked"),
                     ("ANTHROPIC_DEFAULT_OPUS_MODEL", "picked"),
                     ("ANTHROPIC_DEFAULT_SONNET_MODEL", "picked"),
                     ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "small"),

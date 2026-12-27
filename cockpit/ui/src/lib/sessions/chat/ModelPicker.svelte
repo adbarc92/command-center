@@ -6,9 +6,8 @@
   import Check from '@lucide/svelte/icons/check';
   import Cpu from '@lucide/svelte/icons/cpu';
   import { tick, untrack } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
-  import { inTauri } from '../../config.svelte';
   import {
+    fetchLocalModels,
     fetchProviderModels,
     mergeModelOptions,
     prettyModelName,
@@ -82,13 +81,7 @@
     try {
       const baseUrl = localBaseUrl?.trim();
       if (baseUrl) {
-        if (inTauri()) {
-          const local = await invoke<ModelOption[]>('local_endpoint_models', { baseUrl });
-          if (Array.isArray(local)) {
-            liveModels = local;
-            return;
-          }
-        }
+        liveModels = await fetchLocalModels(baseUrl);
         return;
       }
       if (channel) {

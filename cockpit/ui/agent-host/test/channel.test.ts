@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { buildChildEnv } from '../src/adapter.js';
 import { Channel } from '../src/channel.js';
 import { makeFake, openCmd, sampleMessages } from './fake.js';
@@ -243,19 +244,112 @@ describe('Channel', () => {
 
   it('cancel forwards uuid to cancelAsyncMessage and emits stillQueued when cancelled', async () => {
     const { events, ch, q } = setup();
-    q.cancelResult = { cancelled: true };
+    q.cancelResult = true;
     await ch.cancel('u-cancel');
     expect(q.cancelArgs).toEqual(['u-cancel']);
     expect(events).toContainEqual({ type: 'stillQueued', channelId: 'c1', uuids: ['u-cancel'] });
 
     // No-op when SDK reports not cancelled (already started).
     const before = events.length;
-    q.cancelResult = { cancelled: false };
-    await ch.cancel('u-started');
+    for (const no of [false, { cancelled: false }, undefined, null]) {
+      q.cancelResult = no;
+      await ch.cancel('u-started');
+    }
     expect(events.length).toBe(before);
+
+    // An SDK that answers with an object is understood too.
+    q.cancelResult = { cancelled: true };
+    await ch.cancel('u-object');
+    expect(events.at(-1)).toEqual({ type: 'stillQueued', channelId: 'c1', uuids: ['u-object'] });
 
     // Safe no-op when SDK query object lacks cancelAsyncMessage.
     delete (q as any).cancelAsyncMessage;
     await expect(ch.cancel('u-none')).resolves.toBeUndefined();
+  });
+
+  it('setMode tells of the mode the SDK resolved to, when it is not the one asked for', async () => {
+    const { events, ch, q } = setup();
+    await ch.setMode('plan');
+    q.modeResults = [undefined];
+    await ch.setMode('acceptEdits');
+    expect(events).toEqual([]);
+
+    q.modeResults = [{ mode: 'default' }];
+    await ch.setMode('auto');
+    expect(events).toEqual([{ type: 'sdk', channelId: 'c1',
+      message: { type: 'system', subtype: 'status', status: null, permissionMode: 'default' } }]);
+  });
+
+  it('a late answer to an earlier setMode does not replace a later one', async () => {
+    const { events, ch, q } = setup();
+    let answer!: (r: any) => void;
+    q.modeResults = [new Promise((r) => (answer = r)), { mode: 'plan' }];
+    const first = ch.setMode('auto');
+    await ch.setMode('plan');
+    answer({ mode: 'default' });
+    await first;
+    expect(events).toEqual([]);
+  });
+
+  describe('lean context', () => {
+    let root: string;
+    let cwd: string;
+    let configDir: string;
+    beforeEach(() => {
+      root = mkdtempSync(path.join(tmpdir(), 'vantage-lean-'));
+      cwd = path.join(root, 'project');
+      configDir = path.join(root, 'config');
+      mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+      mkdirSync(configDir);
+    });
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+    const lean = (over: Record<string, unknown> = {}) =>
+      setup([], openCmd({ leanContext: true, cwd, env: { CLAUDE_CONFIG_DIR: configDir }, ...over }));
+    const userSettings = (text: string) => writeFileSync(path.join(configDir, 'settings.json'), text);
+    const localSettings = (text: string) => writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), text);
+
+    it('opens with six tools, no MCP servers, project settings and no dynamic prompt sections', () => {
+      const { params, events } = lean();
+      expect(params.options).toMatchObject({
+        tools: ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'],
+        strictMcpConfig: true,
+        settingSources: ['project'],
+        systemPrompt: { type: 'preset', preset: 'claude_code', excludeDynamicSections: true },
+      });
+      expect(params.options.settings).toBeUndefined();
+      expect(typeof params.options.canUseTool).toBe('function');
+      expect(events).toEqual([]);
+    });
+
+    it('any other chat keeps every tool, its MCP servers and the whole prompt', () => {
+      const { params } = setup();
+      expect('tools' in params.options).toBe(false);
+      expect('strictMcpConfig' in params.options).toBe(false);
+      expect(params.options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' });
+    });
+
+    it('keeps the deny rules of the settings it does not load, and nothing else of them', () => {
+      userSettings('\uFEFF' + JSON.stringify({
+        permissions: { deny: ['Read(~/.ssh/**)', 'Bash(rm *)'], allow: ['Bash(ls)'] }, enabledPlugins: { a: true },
+      }));
+      localSettings(JSON.stringify({ permissions: { deny: ['Bash(rm *)', 'Bash(git push *)'] } }));
+      const { params, events } = lean({ disableRemoteControl: true });
+      expect(params.options.settings).toEqual({
+        disableRemoteControl: true,
+        permissions: { deny: ['Read(~/.ssh/**)', 'Bash(rm *)', 'Bash(git push *)'] },
+      });
+      expect(events).toEqual([]);
+    });
+
+    it('says so when a settings file cannot be read, and still applies the other', () => {
+      userSettings('{ not json');
+      localSettings(JSON.stringify({ permissions: { deny: ['Bash(rm *)'] } }));
+      const { params, events } = lean();
+      expect(params.options.settings).toEqual({ permissions: { deny: ['Bash(rm *)'] } });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: 'error', channelId: 'c1' });
+      expect(events[0].message).toContain(path.join(configDir, 'settings.json'));
+    });
   });
 });

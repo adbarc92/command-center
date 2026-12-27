@@ -193,6 +193,15 @@ describe('the chat view', () => {
     expect(screen.getByText('steer this')).toBeTruthy();
   });
 
+  it('an ACP agent reads no message mid-turn, so a steer is tagged as queued', async () => {
+    const { channel, play } = await mount([operator('Hi')], { status: 'running', adapter: 'acp' });
+    await play(message(calls({ id: 'tu-1' })));
+    await channel.send('steer this');
+    await flush();
+    const line = screen.getByTestId('unread').textContent?.replace(/\s+/g, ' ').trim();
+    expect(line).toBe('steer this Queued · runs after this turn');
+  });
+
   it('a message queued from the composer goes to the running channel with its delivery, even with onsend', async () => {
     const { api, rerender } = await mount([operator('Hi')], { status: 'running' });
     const sent: string[] = [];
