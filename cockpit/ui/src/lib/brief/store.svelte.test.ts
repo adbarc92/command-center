@@ -530,4 +530,24 @@ describe('folderOfLane', () => {
     expect(folderOfLane({ repo: 'beta', folder: null }, projects)).toBeNull();
     expect(folderOfLane({ repo: 'beta', folder: null }, [{ ...projects[1], repoKey: 'beta' }])).toBeNull();
   });
+
+  // The run was in this folder when it was a worktree of alpha. The scan now finds beta in it.
+  const betaFolder = 'c:\\work\\Beta\\';
+  const reassigned = { repo: 'owner/alpha', folder: betaFolder };
+
+  it('is the workspace of its repo when its own folder has gone to another repo', () => {
+    expect(folderOfLane(reassigned, projects)).toBe('C:/work/alpha');
+  });
+
+  it('is none when its own folder has gone to another repo and its repo has no workspace', () => {
+    expect(folderOfLane(reassigned, [projects[1]])).toBeNull();
+    expect(folderOfLane({ ...reassigned, repo: 'other/beta' }, projects)).toBeNull();
+    expect(folderOfLane({ ...reassigned, repo: 'alpha' }, projects)).toBeNull();
+  });
+
+  it('is still its own when the scan finds its repo there, even if a name lacks the owner', () => {
+    expect(folderOfLane({ repo: 'Owner/Beta', folder: betaFolder }, projects)).toBe(betaFolder);
+    expect(folderOfLane({ repo: 'beta', folder: betaFolder }, projects)).toBe(betaFolder);
+    expect(folderOfLane({ repo: 'owner/beta', folder: betaFolder }, [{ ...projects[1], repoKey: 'beta' }])).toBe(betaFolder);
+  });
 });

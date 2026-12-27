@@ -83,12 +83,16 @@ export function briefOfLane(
 /**
  * Where to go on with what a lane left to do: in its own folder, or else in the workspace of its repo.
  * Null when neither is known. Then only the operator can say: any other folder is another repo's.
+ * Its own folder can be too, by now: it is passed over when the scan found another repo in it.
  */
 export function folderOfLane(
   lane: Pick<OvernightLane, 'repo' | 'folder'>,
   projects: readonly ProjectStatusSummary[],
 ): string | null {
-  return lane.folder || projects.find((p) => isSameRepo(p.repoKey, lane.repo))?.folder || null;
+  const { folder } = lane;
+  const inFolder = folder ? projects.find((p) => projectKey(p.folder) === projectKey(folder)) : undefined;
+  if (folder && (!inFolder || canBeSameRepo(inFolder.repoKey, lane.repo))) return folder;
+  return projects.find((p) => isSameRepo(p.repoKey, lane.repo))?.folder || null;
 }
 
 export type BriefSessionHost = Pick<
