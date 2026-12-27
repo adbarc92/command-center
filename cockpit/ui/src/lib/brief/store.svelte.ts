@@ -2,7 +2,7 @@
 // inline decision editing, disk-ready-only batch launch, and passive/exact attention count.
 
 import { isLocalProfile, modelFromProfile } from '../model-catalog';
-import { isKeyed } from '../providers';
+import { isKeyed, usesCloudProvider } from '../providers';
 import { errorText, projectKey } from '../sessions/format';
 import { isClaudeProgram } from '../sessions/handoffs';
 import type { SessionsStore } from '../sessions/store.svelte';
@@ -113,10 +113,13 @@ export type BriefSessionHost = Pick<
 /** What Launch all ready has to know of the plan usage. */
 export type LaunchBudget = Pick<PlanUsageStore, 'running' | 'rows'>;
 
-/** Whether a start of `profile` counts against the Claude plan: not on its own key, nor on another server. */
+/**
+ * Whether a start of `profile` counts against the Claude plan: not on its own key, nor on another
+ * server, nor on a cloud provider.
+ */
 function usesClaudePlan(profile: LaunchProfile): boolean {
   const claude = profile.source === 'claude-code' || isClaudeProgram(profile.program);
-  return claude && !isLocalProfile(profile) && !isKeyed(profile);
+  return claude && !isLocalProfile(profile) && !usesCloudProvider(profile) && !isKeyed(profile);
 }
 
 const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'];

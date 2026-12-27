@@ -6,7 +6,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from './config.svelte';
-import { LOCAL_ISOLATION_ENV } from './providers';
+import { currentUserAgent, LOCAL_ISOLATION_ENV, plainValues } from './providers';
 import type { LaunchProfile } from './sessions/types';
 
 export interface DiscoveredProvider {
@@ -88,18 +88,14 @@ export function providerMeta(source: string | null | undefined): ProviderMeta | 
   return source ? (PROVIDERS[source] ?? null) : null;
 }
 
-/** Reads `ANTHROPIC_BASE_URL` case-insensitively (Windows env keys may use mixed case), or preset defaults. */
+/** The profile's own `ANTHROPIC_BASE_URL` (its name in any case on Windows only), or its preset's default. */
 export function localEndpointUrl(
   profile: Pick<LaunchProfile, 'provider' | 'env'> | null | undefined,
+  userAgent: string = currentUserAgent(),
 ): string | null {
   if (!profile) return null;
-  if (profile.env) {
-    for (const [k, v] of Object.entries(profile.env)) {
-      if (k.toUpperCase() === 'ANTHROPIC_BASE_URL' && v.trim()) {
-        return v.trim();
-      }
-    }
-  }
+  const own = plainValues(profile.env, 'ANTHROPIC_BASE_URL', userAgent).find((url) => url);
+  if (own) return own;
   if (profile.provider === 'lmstudio') return 'http://localhost:1234';
   if (profile.provider === 'ollama') return 'http://localhost:11434';
   return null;
@@ -108,12 +104,13 @@ export function localEndpointUrl(
 /** True when a profile targets a local model server or custom Anthropic-compatible endpoint. */
 export function isLocalProfile(
   profile: Pick<LaunchProfile, 'provider' | 'env'> | null | undefined,
+  userAgent: string = currentUserAgent(),
 ): boolean {
   if (!profile) return false;
   if (profile.provider === 'lmstudio' || profile.provider === 'ollama' || profile.provider === 'network') {
     return true;
   }
-  return Boolean(localEndpointUrl(profile));
+  return Boolean(localEndpointUrl(profile, userAgent));
 }
 
 /** Short agent name shown in composer hints and steering tags ("Claude", "Neon", or the profile label). */
@@ -208,25 +205,18 @@ export function lmStudioProfileTemplate(model = ''): LaunchProfile {
 }
 
 /**
- * The profile's own value for the plain variable `name`, trimmed, or null. As in the backend
- * (`same_name` in providers.rs), names compare without regard to case on Windows only. There one
- * variable can be written in more than one case; when those copies differ, which one the agent gets
- * is not known, so neither is the value.
+ * The profile's own value for the plain variable `name`, trimmed, or null. When the copies of it
+ * that `plainValues` finds differ, which one the agent gets is not known, so neither is the value.
  */
 function plainValue(env: LaunchProfile['env'], name: string, userAgent: string): string | null {
-  const windows = /\bWindows\b/.test(userAgent);
-  const values = new Set(
-    Object.entries(env ?? {})
-      .filter(([key]) => key === name || (windows && key.toUpperCase() === name))
-      .map(([, value]) => value.trim()),
-  );
+  const values = new Set(plainValues(env, name, userAgent));
   return values.size === 1 ? [...values][0] || null : null;
 }
 
 /** Reads any default model pinned on a profile (`--model`/`-m`, or else `ANTHROPIC_MODEL`). */
 export function modelFromProfile(
   profile: Pick<LaunchProfile, 'newArgs' | 'env' | 'source'> | null | undefined,
-  userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+  userAgent: string = currentUserAgent(),
 ): string | null {
   if (!profile) return null;
   const args = profile.newArgs;

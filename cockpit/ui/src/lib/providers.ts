@@ -268,6 +268,41 @@ export function plainHttpWarning(baseUrl: string): string | null {
   return 'Prompts, code and any token go over the network unencrypted.';
 }
 
+/** The window's user agent, or '' outside a browser. */
+export function currentUserAgent(): string {
+  return typeof navigator === 'undefined' ? '' : navigator.userAgent;
+}
+
+/**
+ * The profile's own values for the plain variable `name`, trimmed. As in the backend (`same_name`
+ * and `plain_values` in providers.rs), names compare without regard to case on Windows only, where
+ * one variable can be written in more than one case.
+ */
+export function plainValues(env: LaunchProfile['env'], name: string, userAgent: string): string[] {
+  const windows = /\bWindows\b/.test(userAgent);
+  return Object.entries(env ?? {})
+    .filter(([key]) => key === name || (windows && key.toUpperCase() === name))
+    .map(([, value]) => value.trim());
+}
+
+/** The switches that have Claude Code use a cloud provider, ahead of any other credential. */
+const CLOUD_SWITCHES = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+
+/**
+ * True when the profile has Claude Code use Amazon Bedrock, Google Vertex AI or Microsoft Foundry,
+ * which bill their own account. A switch is on only when every copy of it says so: one that is off
+ * (`0`), or that is not understood, leaves the profile on its login.
+ */
+export function usesCloudProvider(
+  profile: Pick<LaunchProfile, 'env'> | null | undefined,
+  userAgent: string = currentUserAgent(),
+): boolean {
+  return CLOUD_SWITCHES.some((name) => {
+    const values = plainValues(profile?.env, name, userAgent);
+    return values.length > 0 && values.every((value) => /^(1|true|yes|on)$/i.test(value));
+  });
+}
+
 /** True when a profile may hold a key: Claude Code, by its source and its program's name. */
 export function mayHoldKeys(profile: Pick<LaunchProfile, 'program' | 'source'>): boolean {
   // A bare name or an absolute path: a relative one would be found in the session's folder.

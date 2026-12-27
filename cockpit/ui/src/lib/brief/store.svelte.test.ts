@@ -321,10 +321,42 @@ describe('DailyBriefStore', () => {
         { ...claude, provider: 'ollama' },
         { ...claude, env: { ANTHROPIC_BASE_URL: 'https://gateway.example' } },
         { ...claude, provider: 'anthropic-key', secretEnv: { ANTHROPIC_API_KEY: { keychain: 'k' } } },
+        { ...claude, env: { CLAUDE_CODE_USE_BEDROCK: '1' } },
+        { ...claude, env: { CLAUDE_CODE_USE_VERTEX: '1' } },
+        { ...claude, env: { CLAUDE_CODE_USE_FOUNDRY: '1' } },
       ];
       for (const profile of others) {
         const { store, host } = await readyStore(profile);
         expect(await store.launchAllReady(host, profile.id, spent)).toEqual({ launched: 2, failed: 0 });
+      }
+    });
+
+    it('holds back a profile whose cloud provider is switched off', async () => {
+      const { store, host } = await readyStore({ ...claude, env: { CLAUDE_CODE_USE_BEDROCK: '0' } });
+      expect(await store.launchAllReady(host, 'claude', spent)).toEqual({
+        launched: 0, failed: 0, held: 'Claude plan 5-hour: limit reached',
+      });
+      expect(host.pickUp).not.toHaveBeenCalled();
+    });
+
+    it('reads the variables that name another provider in any case on Windows only', async () => {
+      const envs: Record<string, string>[] = [{ Anthropic_Base_Url: 'https://gateway.example' }, { Claude_Code_Use_Vertex: '1' }];
+      const userAgent = vi.spyOn(navigator, 'userAgent', 'get');
+      try {
+        for (const env of envs) {
+          userAgent.mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+          const free = await readyStore({ ...claude, env });
+          expect(await free.store.launchAllReady(free.host, 'claude', spent)).toEqual({ launched: 2, failed: 0 });
+          // Elsewhere it is another variable, which Claude Code does not read.
+          userAgent.mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)');
+          const held = await readyStore({ ...claude, env });
+          expect(await held.store.launchAllReady(held.host, 'claude', spent)).toEqual({
+            launched: 0, failed: 0, held: 'Claude plan 5-hour: limit reached',
+          });
+          expect(held.host.pickUp).not.toHaveBeenCalled();
+        }
+      } finally {
+        userAgent.mockRestore();
       }
     });
 
