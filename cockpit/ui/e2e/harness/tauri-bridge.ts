@@ -63,6 +63,8 @@ export interface BackendState {
   workGraphs: Record<string, unknown>;
   gitChanges: Record<string, unknown>;
   gitDiffs: Record<string, Record<string, unknown>>;
+  /** Turns with a saved checkpoint, by session id; 0 is the session's start (Slice V-B). */
+  gitCheckpoints: Record<string, number[]>;
   handoffs: Array<Record<string, unknown>>;
   handoffBodies: Record<string, string>;
   hooksHealth: { settingsPath: string; checkedHooks: number; issues: Array<Record<string, string>> };
@@ -148,6 +150,7 @@ export function createInitialBackendState(now = Date.now()): BackendState {
     gitDiffs: {
       [PROJECT_ALPHA]: defaultGitDiffs(),
     },
+    gitCheckpoints: {},
     handoffs: defaultHandoffs(now),
     handoffBodies: {
       'docs/handoffs/e2e-handoff.md':
@@ -685,6 +688,46 @@ export class VantageHarness {
         const filePath = String(args.path ?? '');
         const diff = this.state.gitDiffs[folder]?.[filePath] ?? { path: filePath, text: '', binary: false, truncated: false };
         return ok(structuredClone(diff));
+      }
+      // Turn checkpoints & diff scopes (Slice V-B), refusing what the backend refuses.
+      case 'git_checkpoints':
+        return ok([...(this.state.gitCheckpoints[String(args.sessionId ?? '')] ?? [])]);
+      case 'git_scoped_changes':
+      case 'git_scoped_diff': {
+        const folder = norm(args.folder);
+        const scope = (args.scope ?? {}) as { kind?: string; sessionId?: string; turn?: number; trees?: string[] };
+        const found = this.state.gitChanges[folder] as ReturnType<typeof defaultGitChanges> | undefined;
+        if (!found?.repo) return { ok: false, error: "This folder isn't in a git repository." };
+        if (scope.kind !== 'base') {
+          // Both sides of the comparison are looked up, so both must have been saved.
+          const turns = this.state.gitCheckpoints[scope.sessionId ?? ''] ?? [];
+          const to = Number(scope.turn);
+          if (!turns.includes(to) || !turns.includes(scope.kind === 'turn' ? to - 1 : 0)) {
+            return { ok: false, error: 'Git said: Needed a single revision' };
+          }
+        }
+        if (cmd === 'git_scoped_diff') {
+          const filePath = String(args.path ?? '');
+          const diff = this.state.gitDiffs[folder]?.[filePath] ?? { path: filePath, text: '', binary: false, truncated: false };
+          return ok(structuredClone(diff));
+        }
+        // Two trees are compared: a new file is added, not untracked, and nothing is staged or unstaged.
+        const files = found.files.map((f) => ({
+          ...f,
+          status: f.status === 'untracked' ? 'added' : f.status,
+          staged: false,
+          unstaged: false,
+        }));
+        const trees = scope.kind === 'base' ? { trees: scope.trees ?? ['a'.repeat(40), 'b'.repeat(40)] } : {};
+        return ok(structuredClone({ ...found, files, ...trees }));
+      }
+      case 'git_revert_checkpoint': {
+        const turns = this.state.gitCheckpoints[String(args.sessionId ?? '')] ?? [];
+        const latest = Number(args.latest);
+        if (turns.at(-1) !== latest || Number(args.turn) >= latest) {
+          return { ok: false, error: 'Refresh and choose an earlier checkpoint.' };
+        }
+        return ok(null);
       }
       case 'git_worktree_create': {
         const folder = norm(args.folder);

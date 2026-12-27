@@ -1278,15 +1278,20 @@ mod tests {
         fs::remove_file(dir.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
         fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
 
-        // Git left to itself runs it.
-        let _ = Command::new("git")
+        // Git left to itself runs it. This machine's own settings are set aside, as they may forbid
+        // ssh (a list of protocols overrides the config's), forbid fetching, or name another command.
+        let alone = Command::new("git")
             .current_dir(&dir)
             .args(["diff", "--numstat", "HEAD"])
+            .env("GIT_ALLOW_PROTOCOL", "ssh")
+            .env_remove("GIT_NO_LAZY_FETCH")
+            .env_remove("GIT_SSH_COMMAND")
             .output()
             .unwrap();
         assert!(
             marker.exists(),
-            "the command never ran, so this test shows nothing"
+            "the command never ran, so this test shows nothing: {}",
+            String::from_utf8_lossy(&alone.stderr)
         );
         fs::remove_file(&marker).unwrap();
 
