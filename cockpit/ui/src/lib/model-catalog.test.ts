@@ -3,8 +3,10 @@ import {
   agentDisplayName,
   ANTIGRAVITY_MODELS,
   antigravityProfileTemplate,
+  lmStudioProfileTemplate,
   mergeModelOptions,
   modelFromProfile,
+  ollamaProfileTemplate,
   prettyModelName,
 } from './model-catalog';
 
@@ -48,5 +50,24 @@ describe('model-catalog', () => {
     expect(agentDisplayName(null, 'claude-code')).toBe('Claude');
     expect(agentDisplayName(null, 'antigravity')).toBe('Neon');
     expect(agentDisplayName({ label: 'My Agent', source: 'custom' })).toBe('My Agent');
+    expect(agentDisplayName(lmStudioProfileTemplate())).toBe('LM Studio (Local)');
+    expect(agentDisplayName(ollamaProfileTemplate())).toBe('Ollama (Local)');
+    expect(agentDisplayName({ label: '', source: 'claude-code', provider: 'lmstudio' })).toBe('Local');
+    expect(
+      agentDisplayName({ label: 'LAN Box', source: 'claude-code', env: { ANTHROPIC_BASE_URL: 'http://192.168.1.5:1234' } }),
+    ).toBe('LAN Box');
+  });
+
+  it('includes local isolation env vars in local profile templates', () => {
+    for (const tpl of [ollamaProfileTemplate('qwen3'), lmStudioProfileTemplate('qwen3')]) {
+      expect(tpl.env).toMatchObject({
+        ANTHROPIC_API_KEY: '',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        DISABLE_TELEMETRY: '1',
+        DISABLE_ERROR_REPORTING: '1',
+        CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+        ANTHROPIC_MODEL: 'qwen3',
+      });
+    }
   });
 });

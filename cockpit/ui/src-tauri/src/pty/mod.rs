@@ -12,7 +12,8 @@ use std::sync::Arc;
 use base64::Engine;
 use tauri::{AppHandle, Emitter};
 
-use crate::providers::LaunchSecrets;
+use crate::config::{AppConfig, LaunchProfile};
+use crate::providers::{KeyStore, LaunchSecrets};
 
 pub use sessiond::pty::*;
 
@@ -65,16 +66,21 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| format!("pty task failed: {e}"))?
 }
 
+/// What a start removes from its environment and sets in it, last, and the profile whose key that
+/// holds, if it holds one.
+type Resolved = (LaunchSecrets, Option<LaunchProfile>);
+
 /// MODEL PROVIDERS: a request for a profile that holds a key, rebuilt from the saved profile:
-/// its program, arguments and environment, never the request's. `None` for any other start.
-fn keyed_request(
+/// its program, arguments and environment, never the request's. One for Claude Code on a local or
+/// custom endpoint runs as asked, cut off from Anthropic. `None` for any other start.
+fn resolve_request(
     app: &AppHandle,
     req: &mut PtySpawnRequest,
-) -> Result<Option<(LaunchSecrets, crate::config::LaunchProfile)>, String> {
+) -> Result<Option<Resolved>, String> {
     use tauri::Manager;
-    let Some(profile_id) = req.profile_id.as_deref() else {
+    if req.profile_id.is_none() {
         return Ok(None);
-    };
+    }
     // A plain terminal starts with nothing resolved, whatever profile it names.
     if req.program.is_empty() && req.args.is_empty() {
         return Ok(None);
@@ -84,14 +90,30 @@ fn keyed_request(
         "The settings file cannot be read, so Vantage cannot tell which keys this profile needs."
             .to_owned()
     })?;
-    let Some(profile) = config
+    let providers = app.state::<Arc<crate::providers::Providers>>();
+    resolve_from(&config, &*providers.keys, req)
+}
+
+/// [`resolve_request`], from the config as saved.
+fn resolve_from(
+    config: &AppConfig,
+    keys: &dyn KeyStore,
+    req: &mut PtySpawnRequest,
+) -> Result<Option<Resolved>, String> {
+    let saved = config
         .profiles
         .iter()
-        .find(|p| p.id == profile_id && crate::providers::is_keyed(p))
-    else {
-        return Ok(None);
+        .find(|p| Some(p.id.as_str()) == req.profile_id.as_deref());
+    let Some(profile) = saved.filter(|p| crate::providers::is_keyed(p)) else {
+        // By the program and variables it starts with, the request's: a change to the profile that
+        // could not be saved is in them, and not in the config.
+        let asked = LaunchProfile {
+            program: req.program.clone(),
+            env: req.env.clone(),
+            ..saved.cloned().unwrap_or_default()
+        };
+        return Ok(crate::providers::local_terminal_here(&asked).map(|secrets| (secrets, None)));
     };
-    let providers = app.state::<Arc<crate::providers::Providers>>();
     let keyed = crate::providers::keyed_terminal_here(
         profile,
         &crate::providers::TerminalAsk {
@@ -100,12 +122,12 @@ fn keyed_request(
             cwd: &req.cwd,
             prompt: req.prompt.as_deref(),
         },
-        &*providers.keys,
+        keys,
     )?;
     req.program = keyed.program;
     req.args = keyed.args;
     req.env = Some(keyed.env);
-    Ok(Some((keyed.secrets, profile.clone())))
+    Ok(Some((keyed.secrets, Some(profile.clone()))))
 }
 
 /// `pty_spawn { req } -> PtyInfo`
@@ -120,12 +142,12 @@ pub async fn pty_spawn(
     let keys_from = app.clone();
     let spawned = blocking(move || {
         let mut req = req;
-        match keyed_request(&keys_from, &mut req)? {
-            Some((secrets, profile)) => {
+        match resolve_request(&keys_from, &mut req)? {
+            Some((secrets, keyed)) => {
                 let cwd = req.cwd.clone();
                 let info = spawner.spawn_keyed(req, secrets, events)?;
                 // After the start: the folder has been checked and reached by then.
-                if !cwd.is_empty() {
+                if let Some(profile) = keyed.filter(|_| !cwd.is_empty()) {
                     crate::providers::warn_project_redirects(&keys_from, &profile, &cwd);
                 }
                 Ok(info)

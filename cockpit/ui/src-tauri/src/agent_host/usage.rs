@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
+use crate::providers::is_local_or_custom_endpoint;
 use crate::runtime_bus::{RuntimeBus, RuntimeEvent};
 
 /// The Tauri event that carries a [`RateLimitNudge`] to the page.
@@ -113,7 +114,8 @@ impl PlanWindow {
 pub enum PlanUsageReading {
     /// The setting is off: nothing was started and nothing was asked.
     Off,
-    /// The login has no plan limits (an API key, Bedrock, Vertex).
+    /// The login has no plan limits (an API key, Bedrock, Vertex), or no profile uses a login (a
+    /// local or custom endpoint).
     NoPlanLimits { read_at_ms: u64 },
     /// The windows in use now. One that is not in use has no row.
     Windows {
@@ -192,20 +194,26 @@ pub fn reading_from_line(line: &str, now_ms: u64) -> PlanUsageReading {
     }
 }
 
+fn is_claude(profile: &LaunchProfile) -> bool {
+    profile.source.as_deref() == Some(crate::sessions::CLAUDE_CODE)
+}
+
 /// The profile whose `claude` is asked: the default one if it is Claude Code, else the first that
-/// is. Only where the program is comes from it; none of its variables or keys are used.
+/// is. Never one on a local or custom endpoint, which has no plan: asking contacts claude.ai. Only
+/// where the program is comes from it; none of its variables or keys are used.
 fn usage_profile(config: &AppConfig) -> Option<&LaunchProfile> {
-    let claude = |p: &&LaunchProfile| p.source.as_deref() == Some(crate::sessions::CLAUDE_CODE);
+    let asked = |p: &&LaunchProfile| is_claude(p) && !is_local_or_custom_endpoint(p);
     config
         .profiles
         .iter()
         .find(|p| p.id == config.default_profile_id)
-        .filter(claude)
-        .or_else(|| config.profiles.iter().find(claude))
+        .filter(asked)
+        .or_else(|| config.profiles.iter().find(asked))
 }
 
-/// One reading. With the setting off, `start` is never called: no process, no network. Otherwise
-/// `start` runs the helper for the profile's `claude` and returns its line, or why it could not.
+/// One reading. With the setting off, or every Claude Code profile on a local or custom endpoint,
+/// `start` is never called: no process, no network. Otherwise `start` runs the helper for the
+/// profile's `claude` and returns its line, or why it could not.
 pub fn read_plan_usage(
     config: &AppConfig,
     start: impl FnOnce(&LaunchProfile) -> Result<String, String>,
@@ -215,6 +223,9 @@ pub fn read_plan_usage(
         return PlanUsageReading::Off;
     }
     let Some(profile) = usage_profile(config) else {
+        if config.profiles.iter().any(is_claude) {
+            return PlanUsageReading::NoPlanLimits { read_at_ms: now_ms };
+        }
         return PlanUsageReading::unavailable(NO_PROFILE);
     };
     match start(profile) {
@@ -654,6 +665,45 @@ mod tests {
                 reason: NO_PROFILE.into()
             }
         );
+    }
+
+    /// A profile on a local or custom endpoint has no plan, and asking for it would contact
+    /// claude.ai: it is passed over, and where there is no other nothing is started.
+    #[test]
+    fn a_local_profile_is_never_asked_for_plan_usage() {
+        let mut config = on();
+        let hosted = config.profiles[0].clone();
+        let mut local = hosted.clone();
+        local.id = "lmstudio".into();
+        local.provider = Some("lmstudio".into());
+        let mut gateway = hosted.clone();
+        gateway.id = "gateway".into();
+        gateway.env = Some(
+            [(
+                "ANTHROPIC_BASE_URL".to_owned(),
+                "https://gateway.example".to_owned(),
+            )]
+            .into(),
+        );
+        config.default_profile_id = local.id.clone();
+        config.profiles = vec![local.clone(), gateway.clone(), hosted];
+        let asked = Cell::new(String::new());
+        let start = |profile: &LaunchProfile| {
+            asked.set(profile.id.clone());
+            Ok(windows_line())
+        };
+        let reading = read_plan_usage(&config, start, NOW_MS);
+        assert!(matches!(reading, PlanUsageReading::Windows { .. }));
+        assert_eq!(asked.take(), "claude");
+
+        for only in [local, gateway] {
+            config.default_profile_id = only.id.clone();
+            config.profiles = vec![only];
+            assert_eq!(
+                read_plan_usage(&config, |_| unreachable!("a local profile"), NOW_MS),
+                PlanUsageReading::NoPlanLimits { read_at_ms: NOW_MS }
+            );
+        }
     }
 
     #[test]

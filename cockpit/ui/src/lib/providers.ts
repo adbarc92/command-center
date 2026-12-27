@@ -38,6 +38,15 @@ export interface Preset {
   env(fields: PresetFields): Record<string, string>;
 }
 
+/** Environment defaults that isolate local Claude Code profiles from Anthropic cloud traffic. */
+export const LOCAL_ISOLATION_ENV: Readonly<Record<string, string>> = {
+  ANTHROPIC_API_KEY: '',
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  DISABLE_TELEMETRY: '1',
+  DISABLE_ERROR_REPORTING: '1',
+  CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+};
+
 export const PRESETS: readonly Preset[] = [
   { id: 'login', label: 'Own login', agent: 'any', keyVar: null, keyOptional: false, asks: [], env: () => ({}) },
   {
@@ -65,7 +74,12 @@ export const PRESETS: readonly Preset[] = [
     keyVar: null,
     keyOptional: false,
     asks: ['model'],
-    env: (f) => ({ ANTHROPIC_BASE_URL: 'http://localhost:11434', ANTHROPIC_AUTH_TOKEN: 'ollama', ANTHROPIC_API_KEY: '', ...model(f) }),
+    env: (f) => ({
+      ANTHROPIC_BASE_URL: 'http://localhost:11434',
+      ANTHROPIC_AUTH_TOKEN: 'ollama',
+      ...LOCAL_ISOLATION_ENV,
+      ...model(f),
+    }),
   },
   {
     id: 'lmstudio',
@@ -77,7 +91,7 @@ export const PRESETS: readonly Preset[] = [
     env: (f) => ({
       ANTHROPIC_BASE_URL: 'http://localhost:1234',
       ANTHROPIC_AUTH_TOKEN: 'lmstudio',
-      CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+      ...LOCAL_ISOLATION_ENV,
       ...model(f),
     }),
   },
@@ -103,6 +117,9 @@ export const PRESET_VARS: readonly string[] = [
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_MODEL',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+  'DISABLE_TELEMETRY',
+  'DISABLE_ERROR_REPORTING',
   'CLAUDE_CODE_ATTRIBUTION_HEADER',
 ];
 
