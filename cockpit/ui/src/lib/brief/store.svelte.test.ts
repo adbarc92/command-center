@@ -328,6 +328,62 @@ describe('DailyBriefStore', () => {
       }
     });
 
+    describe('with the window of one model at its limit', () => {
+      const pinned = (...newArgs: string[]): LaunchProfile => ({ ...claude, newArgs });
+      const sonnet = pinned('--model', 'claude-sonnet-5-5');
+      const opus = pinned('--model', 'claude-opus-5-5');
+      const usageOf = (five: number, week: number, opusWeek: number, sonnetWeek: number) =>
+        usageAt([windowAt(five), windowAt(week, 'sevenDay'), windowAt(opusWeek, 'sevenDayOpus'), windowAt(sonnetWeek, 'sevenDaySonnet')]);
+      const holdOf = (profile: LaunchProfile, usage: ReturnType<typeof usageAt>) =>
+        new DailyBriefStore().launchAllHold(makeHost({ profiles: [profile], config: { defaultProfileId: profile.id } }), undefined, usage);
+      const opusSpent = usageOf(10, 20, 100, 5);
+      const opusHeld = 'Claude plan Week (Opus): limit reached';
+
+      it('holds back a profile pinned to that model, and not one pinned to another', async () => {
+        const free = await readyStore(sonnet);
+        expect(await free.store.launchAllReady(free.host, 'claude', opusSpent)).toEqual({ launched: 2, failed: 0 });
+        const held = await readyStore(opus);
+        expect(await held.store.launchAllReady(held.host, 'claude', opusSpent)).toEqual({ launched: 0, failed: 0, held: opusHeld });
+        expect(held.host.pickUp).not.toHaveBeenCalled();
+
+        const sonnetSpent = usageOf(10, 20, 5, 100);
+        expect(holdOf(sonnet, sonnetSpent)).toBe('Claude plan Week (Sonnet): limit reached');
+        expect(holdOf(opus, sonnetSpent)).toBeNull();
+      });
+
+      it('holds back both when a window that every model uses is at its limit', () => {
+        for (const profile of [sonnet, opus]) {
+          expect(holdOf(profile, usageOf(100, 20, 10, 5))).toBe('Claude plan 5-hour: limit reached');
+          expect(holdOf(profile, usageOf(10, 100, 10, 5))).toBe('Claude plan Week: limit reached');
+        }
+        // Only what holds it back is named.
+        expect(holdOf(sonnet, usageOf(100, 20, 100, 5))).toBe('Claude plan 5-hour: limit reached');
+      });
+
+      it('reads the pinned model however it is written', () => {
+        for (const free of [pinned('--model=sonnet[1m]'), pinned('--model', 'haiku'), { ...claude, env: { ANTHROPIC_MODEL: 'sonnet' } }]) {
+          expect(holdOf(free, opusSpent)).toBeNull();
+        }
+        for (const held of [pinned('--model=opus'), pinned('--model', 'opusplan'), { ...claude, env: { ANTHROPIC_MODEL: 'claude-opus-5-5' } }]) {
+          expect(holdOf(held, opusSpent)).toBe(opusHeld);
+        }
+        expect(holdOf(pinned('--model', 'opusplan'), usageOf(10, 20, 5, 100))).toBe('Claude plan Week (Sonnet): limit reached');
+      });
+
+      it('holds back a profile whose model is not known: it may be that one', () => {
+        for (const unknown of [claude, pinned('--model', 'default'), pinned('--model', 'my-alias')]) {
+          expect(holdOf(unknown, opusSpent)).toBe(opusHeld);
+        }
+      });
+
+      it('goes by the name the server gives a window', () => {
+        const named = (label: string) => usageAt([{ ...windowAt(100, 'model'), label }]);
+        expect(holdOf(pinned('--model', 'fable'), named('Fable'))).toBe('Claude plan Week (Fable): limit reached');
+        expect(holdOf(opus, named('Claude Opus 5.5'))).toBe('Claude plan Week (Claude Opus 5.5): limit reached');
+        for (const label of ['Fable', 'Claude Opus 5.5', 'Other']) expect(holdOf(sonnet, named(label))).toBeNull();
+      });
+    });
+
     it('stops between two cards when the budget runs out', async () => {
       const { store, host } = await readyStore(claude);
       const usage = usageAt([windowAt(99)]);

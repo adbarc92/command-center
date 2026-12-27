@@ -16,6 +16,7 @@ import {
   WARN_AT_PERCENT,
   windowId,
   windowLabel,
+  windowModel,
   type UsageSample,
 } from './logic';
 import type { PlanWindow } from './types';
@@ -68,6 +69,13 @@ describe('windows', () => {
     expect(named('sevenDayOpus')).toEqual(['sevenDayOpus', 'Week (Opus)']);
     expect(named('sevenDaySonnet')).toEqual(['sevenDaySonnet', 'Week (Sonnet)']);
     expect(named('model', 'Fable')).toEqual(['model:Fable', 'Week (Fable)']);
+  });
+
+  it('are for one model, or for every model', () => {
+    const modelOf = (kind: PlanWindow['kind'], label: string | null = null) => windowModel({ kind, label });
+    expect([modelOf('fiveHour'), modelOf('sevenDay')]).toEqual([null, null]);
+    expect([modelOf('sevenDayOpus'), modelOf('sevenDaySonnet'), modelOf('model', 'Fable'), modelOf('model')]).toEqual(['Opus', 'Sonnet', 'Fable', '']);
+    expect(rows([win('sevenDay', 1), win('sevenDayOpus', 1)]).map((r) => r.model)).toEqual([null, 'Opus']);
   });
 
   it('are named by a rate-limit event as the Agent SDK names them', () => {

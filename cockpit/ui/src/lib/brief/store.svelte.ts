@@ -1,12 +1,13 @@
 // Daily Brief (O24) client store: local-first load, async remote PR enrichment,
 // inline decision editing, disk-ready-only batch launch, and passive/exact attention count.
 
-import { isLocalProfile } from '../model-catalog';
+import { isLocalProfile, modelFromProfile } from '../model-catalog';
 import { isKeyed } from '../providers';
 import { errorText, projectKey } from '../sessions/format';
 import { isClaudeProgram } from '../sessions/handoffs';
 import type { SessionsStore } from '../sessions/store.svelte';
 import type { LaunchProfile } from '../sessions/types';
+import type { UsageRow } from '../usage/logic';
 import { planUsage, type PlanUsageStore } from '../usage/store.svelte';
 import { defaultDailyBriefApi } from './api';
 import type {
@@ -118,13 +119,39 @@ function usesClaudePlan(profile: LaunchProfile): boolean {
   return claude && !isLocalProfile(profile) && !isKeyed(profile);
 }
 
+const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'];
+
+/**
+ * The model families a start of `profile` uses, by the model pinned on it (an id or an alias). Null
+ * when that cannot be told: no model is pinned, or it is not of a family known here.
+ */
+function familiesOf(profile: LaunchProfile): readonly string[] | null {
+  const model = modelFromProfile(profile)?.toLowerCase() ?? '';
+  // Claude Code's alias for Opus while planning, and Sonnet after that.
+  if (model.startsWith('opusplan')) return ['opus', 'sonnet'];
+  const families = CLAUDE_FAMILIES.filter((family) => model.includes(family));
+  return families.length > 0 ? families : null;
+}
+
+/**
+ * Whether a start with a model of `families` counts against the window of `row`. A window of one
+ * model is passed over only when it is certain that another model is used.
+ */
+function countsAgainst(row: UsageRow, families: readonly string[] | null): boolean {
+  if (!row.model || !families) return true;
+  const model = row.model.toLowerCase();
+  return families.some((family) => model.includes(family));
+}
+
 /**
  * Why a batch may not be started with `profile`, or null when it may. The plan usage is Claude's, so
- * it holds back no other provider. Usage that is off, or that could not be read, holds back nothing.
+ * it holds back no other provider, and the window of one model holds back no profile pinned to
+ * another. Usage that is off, or that could not be read, holds back nothing.
  */
 function budgetHold(profile: LaunchProfile | undefined, usage: LaunchBudget): string | null {
   if (!profile || !usage.running || !usesClaudePlan(profile)) return null;
-  const spent = usage.rows.filter((row) => row.level === 'limit');
+  const families = familiesOf(profile);
+  const spent = usage.rows.filter((row) => row.level === 'limit' && countsAgainst(row, families));
   if (spent.length === 0) return null;
   return `Claude plan ${spent.map((row) => `${row.label}: ${row.note}`).join('; ')}`;
 }
