@@ -28,6 +28,8 @@ pub const DEFAULT_WORKER_MODEL: &str = "claude-opus-5-5";
 pub const REPORT_SCHEMA: &str = "claude-worker.report.v1";
 /// Names the `claude-worker` to run, instead of the one on `PATH`.
 pub const WORKER_ENV: &str = "VANTAGE_CLAUDE_WORKER";
+/// Names the `codex-worker` to run, instead of the one on `PATH`.
+pub const CODEX_WORKER_ENV: &str = "VANTAGE_CODEX_WORKER";
 
 /// `claude-worker`'s exit codes.
 pub const EXIT_PASS: i32 = 0;
@@ -38,6 +40,7 @@ pub const EXIT_COULD_NOT_RUN: i32 = 75;
 pub const EXIT_TIMEOUT: i32 = 124;
 
 const WORKER_NAME: &str = "claude-worker";
+const CODEX_WORKER_NAME: &str = "codex-worker";
 /// A report larger than this is not one: it is not parsed, and the run fails closed.
 const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 /// How much of the end of stderr is kept for the operator.
@@ -108,6 +111,46 @@ pub enum QuotaPacing {
     Unknown,
 }
 
+/// Which worker backend runs a dispatched request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorkerProvider {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl WorkerProvider {
+    /// Parses an optional provider name. `None`/blank defaults to `Claude`; unknown values fail closed.
+    pub fn parse(raw: Option<&str>) -> Result<Self, String> {
+        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Self::Claude);
+        };
+        if trimmed.eq_ignore_ascii_case("claude") {
+            Ok(Self::Claude)
+        } else if trimmed.eq_ignore_ascii_case("codex") {
+            Ok(Self::Codex)
+        } else {
+            Err(format!(
+                "unsupported worker provider: {trimmed} (expected \"claude\" or \"codex\")"
+            ))
+        }
+    }
+
+    fn bin_name(self) -> &'static str {
+        match self {
+            Self::Claude => WORKER_NAME,
+            Self::Codex => CODEX_WORKER_NAME,
+        }
+    }
+
+    fn env_var(self) -> &'static str {
+        match self {
+            Self::Claude => WORKER_ENV,
+            Self::Codex => CODEX_WORKER_ENV,
+        }
+    }
+}
+
 /// `worker_dispatch { req }`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +162,9 @@ pub struct WorkerDispatchRequest {
     pub node_id: String,
     pub prompt: String,
     pub mode: WorkerMode,
+    /// Worker provider (`"claude"` default, or `"codex"`). Unknown values fail closed.
+    #[serde(default)]
+    pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -426,17 +472,19 @@ fn quota_from(captured: Captured, stop_at: Option<f64>) -> Result<QuotaStatus, S
     Ok(status)
 }
 
-/// Runs `claude-worker run` for `req` and returns its report, with the verdict decided here.
+/// Runs `claude-worker run` (or `codex-worker run`) for `req` and returns its report, with the verdict decided here.
 pub fn run_worker_dispatch(
     req: WorkerDispatchRequest,
     worker_cmd_override: Option<&str>,
 ) -> Result<WorkerReport, String> {
+    let provider = WorkerProvider::parse(req.provider.as_deref())?;
     let cwd = checked_cwd(&req.cwd)?;
     if req.prompt.trim().is_empty() {
         return Err("the worker prompt is empty".into());
     }
-    let model = worker_model(&req);
-    validate_arg_value("--model", &model)?;
+    if let Some(model) = worker_model_for(&req, provider) {
+        validate_arg_value("--model", &model)?;
+    }
     if let Some(effort) = worker_effort(&req) {
         validate_arg_value("--effort", &effort)?;
     }
@@ -457,11 +505,11 @@ pub fn run_worker_dispatch(
         }
     }
 
-    let invocation = resolve_worker(worker_cmd_override)?;
+    let invocation = resolve_worker_for(provider, worker_cmd_override)?;
     let prompt = PromptFile::create(&req.node_id, &req.prompt)?;
     let mut command = invocation.command();
     command
-        .args(dispatch_args(&req, &cwd, &prompt.path))
+        .args(dispatch_args(&req, provider, &cwd, &prompt.path))
         .current_dir(&cwd);
     let deadline = req
         .timeout_sec
@@ -470,16 +518,20 @@ pub fn run_worker_dispatch(
         .min(WATCHDOG_CEILING);
     let captured = run_captured(command, deadline)?;
     drop(prompt);
-    Ok(report_from(&req, &cwd, captured))
+    Ok(report_from(&req, provider, &cwd, captured))
 }
 
-fn worker_model(req: &WorkerDispatchRequest) -> String {
-    req.model
+fn worker_model_for(req: &WorkerDispatchRequest, provider: WorkerProvider) -> Option<String> {
+    let explicit = req
+        .model
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty())
-        .unwrap_or(DEFAULT_WORKER_MODEL)
-        .to_owned()
+        .map(str::to_owned);
+    match provider {
+        WorkerProvider::Claude => Some(explicit.unwrap_or_else(|| DEFAULT_WORKER_MODEL.to_owned())),
+        WorkerProvider::Codex => explicit,
+    }
 }
 
 fn worker_effort(req: &WorkerDispatchRequest) -> Option<String> {
@@ -490,20 +542,26 @@ fn worker_effort(req: &WorkerDispatchRequest) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn dispatch_args(req: &WorkerDispatchRequest, cwd: &Path, prompt_file: &Path) -> Vec<OsString> {
+fn dispatch_args(
+    req: &WorkerDispatchRequest,
+    provider: WorkerProvider,
+    cwd: &Path,
+    prompt_file: &Path,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
         "run".into(),
         "--cwd".into(),
         cwd.into(),
         "--mode".into(),
         req.mode.as_str().into(),
-        "--model".into(),
-        worker_model(req).into(),
     ];
     let mut pair = |flag: &str, value: OsString| {
         args.push(flag.into());
         args.push(value);
     };
+    if let Some(model) = worker_model_for(req, provider) {
+        pair("--model", model.into());
+    }
     if let Some(effort) = worker_effort(req) {
         pair("--effort", effort.into());
     }
@@ -569,7 +627,12 @@ fn parse_report(stdout: &[u8]) -> Option<WorkerReport> {
     (report.schema == REPORT_SCHEMA).then_some(report)
 }
 
-fn report_from(req: &WorkerDispatchRequest, cwd: &Path, captured: Captured) -> WorkerReport {
+fn report_from(
+    req: &WorkerDispatchRequest,
+    provider: WorkerProvider,
+    cwd: &Path,
+    captured: Captured,
+) -> WorkerReport {
     let stderr_tail = tail_text(&captured.stderr, TAIL_BYTES);
     let parsed = if captured.stdout_cut {
         None
@@ -594,7 +657,7 @@ fn report_from(req: &WorkerDispatchRequest, cwd: &Path, captured: Captured) -> W
                 exit_code,
                 mode: req.mode.as_str().to_owned(),
                 cwd: cwd.to_string_lossy().into_owned(),
-                model: worker_model(req),
+                model: worker_model_for(req, provider).unwrap_or_default(),
                 effort: worker_effort(req).unwrap_or_default(),
                 wall_s: captured.elapsed.as_secs_f64(),
                 timed_out: verdict == WorkerVerdict::Timeout,
@@ -690,26 +753,35 @@ impl Invocation {
 /// `worker_cmd_override`, else `VANTAGE_CLAUDE_WORKER`, else `claude-worker` on `PATH`, else in
 /// `~/.local/bin`.
 fn resolve_worker(worker_cmd_override: Option<&str>) -> Result<Invocation, String> {
+    resolve_worker_for(WorkerProvider::Claude, worker_cmd_override)
+}
+
+fn resolve_worker_for(
+    provider: WorkerProvider,
+    worker_cmd_override: Option<&str>,
+) -> Result<Invocation, String> {
+    let worker_name = provider.bin_name();
+    let worker_env = provider.env_var();
     let named = worker_cmd_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| {
-            std::env::var(WORKER_ENV)
+            std::env::var(worker_env)
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
         });
     let found = match named {
         Some(name) => {
-            locate_named(&name).ok_or_else(|| format!("{WORKER_NAME} was not found at {name}"))?
+            locate_named(&name).ok_or_else(|| format!("{worker_name} was not found at {name}"))?
         }
-        None => search_path(WORKER_NAME)
-            .or_else(in_local_bin)
+        None => search_path(worker_name)
+            .or_else(|| in_local_bin(worker_name))
             .ok_or_else(|| {
                 format!(
-                    "{WORKER_NAME} was not found on PATH or in ~/.local/bin; install it, or set \
-                     {WORKER_ENV} to it"
+                    "{worker_name} was not found on PATH or in ~/.local/bin; install it, or set \
+                     {worker_env} to it"
                 )
             })?,
     };
@@ -762,12 +834,12 @@ fn home_dir() -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
-/// Where `claude-worker` installs itself when `PATH` does not have it.
-fn in_local_bin() -> Option<PathBuf> {
+/// Where a worker installs itself when `PATH` does not have it.
+fn in_local_bin(worker_name: &str) -> Option<PathBuf> {
     let file = if cfg!(windows) {
-        "claude-worker.cmd"
+        format!("{worker_name}.cmd")
     } else {
-        WORKER_NAME
+        worker_name.to_owned()
     };
     let path = PathBuf::from(home_dir()?)
         .join(".local")
@@ -1448,6 +1520,7 @@ mod tests {
             node_id: "N".into(),
             prompt: "p".into(),
             mode: WorkerMode::SandboxShell,
+            provider: None,
             model: Some("  ".into()),
             effort: None,
             timeout_sec: Some(30),
@@ -1456,10 +1529,11 @@ mod tests {
             checks: vec!["npm test".into()],
             report_path: Some("out.json".into()),
         };
-        let args: Vec<String> = dispatch_args(&req, Path::new("/r"), Path::new("/t/p.md"))
-            .into_iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
+        let args: Vec<String> =
+            dispatch_args(&req, WorkerProvider::Claude, Path::new("/r"), Path::new("/t/p.md"))
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
         let expected = [
             "run",
             "--cwd",
@@ -1602,6 +1676,7 @@ mod tests {
             node_id: "N1".into(),
             prompt: "hello".into(),
             mode: WorkerMode::Restricted,
+            provider: None,
             model: Some("--mode".into()),
             effort: None,
             timeout_sec: None,
@@ -1636,5 +1711,72 @@ mod tests {
             let err = run_worker_quota(None, Some(bad), Some("/nonexistent")).unwrap_err();
             assert!(err.contains("between 0 and 1"), "bad={bad}: {err}");
         }
+    }
+
+    #[test]
+    fn provider_defaults_to_claude_accepts_codex_and_fails_closed_on_unknown() {
+        assert_eq!(WorkerProvider::parse(None), Ok(WorkerProvider::Claude));
+        assert_eq!(WorkerProvider::parse(Some("  ")), Ok(WorkerProvider::Claude));
+        assert_eq!(
+            WorkerProvider::parse(Some("claude")),
+            Ok(WorkerProvider::Claude)
+        );
+        assert_eq!(
+            WorkerProvider::parse(Some("Claude")),
+            Ok(WorkerProvider::Claude)
+        );
+        assert_eq!(
+            WorkerProvider::parse(Some("codex")),
+            Ok(WorkerProvider::Codex)
+        );
+        assert_eq!(
+            WorkerProvider::parse(Some(" CODEX ")),
+            Ok(WorkerProvider::Codex)
+        );
+        for bad in ["grok", "local", "openai", "--provider"] {
+            let err = WorkerProvider::parse(Some(bad)).unwrap_err();
+            assert!(err.contains("unsupported worker provider"), "bad={bad}: {err}");
+        }
+
+        let dir = tmp("provider-fail-closed");
+        let bad_req = WorkerDispatchRequest {
+            cwd: dir.to_string_lossy().into_owned(),
+            node_id: "N1".into(),
+            prompt: "hello".into(),
+            mode: WorkerMode::Restricted,
+            provider: Some("unknown-provider".into()),
+            model: None,
+            effort: None,
+            timeout_sec: None,
+            freeze: Vec::new(),
+            allow: Vec::new(),
+            checks: Vec::new(),
+            report_path: None,
+        };
+        let err = run_worker_dispatch(bad_req, Some("/nonexistent")).unwrap_err();
+        assert!(err.contains("unsupported worker provider"), "{err}");
+
+        // Codex without an explicit model does not force Claude's default model.
+        let codex_req = WorkerDispatchRequest {
+            cwd: "/r".into(),
+            node_id: "N2".into(),
+            prompt: "hello".into(),
+            mode: WorkerMode::Audit,
+            provider: Some("codex".into()),
+            model: None,
+            effort: None,
+            timeout_sec: None,
+            freeze: Vec::new(),
+            allow: Vec::new(),
+            checks: Vec::new(),
+            report_path: None,
+        };
+        let args: Vec<String> =
+            dispatch_args(&codex_req, WorkerProvider::Codex, Path::new("/r"), Path::new("/t/p.md"))
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        assert!(!args.iter().any(|a| a == "--model"), "{args:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

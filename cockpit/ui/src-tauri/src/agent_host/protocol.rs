@@ -88,6 +88,10 @@ pub enum HostCommand {
         /// Keyed sessions never get Claude's own Remote Control (R-spec + Probe 2).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         disable_remote_control: bool,
+        /// Only the project's settings are loaded: the operator's own plugins and MCP servers would
+        /// fill a local model's context.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lean_context: bool,
     },
     Send {
         channel_id: String,
@@ -245,6 +249,7 @@ mod tests {
             adapter: AdapterKind::Claude,
             args: Vec::new(),
             disable_remote_control: false,
+            lean_context: false,
         };
         assert_eq!(
             serde_json::to_value(open).unwrap(),
@@ -264,10 +269,12 @@ mod tests {
             adapter: AdapterKind::Claude,
             args: Vec::new(),
             disable_remote_control: true,
+            lean_context: true,
         };
         let open_remove_val = serde_json::to_value(open_remove).unwrap();
         assert_eq!(open_remove_val["removeEnv"], json!(["ANTHROPIC_API_KEY"]));
         assert_eq!(open_remove_val["disableRemoteControl"], json!(true));
+        assert_eq!(open_remove_val["leanContext"], json!(true));
         let send = HostCommand::Send {
             channel_id: "c1".into(),
             uuid: "u1".into(),

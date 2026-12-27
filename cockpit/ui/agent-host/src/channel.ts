@@ -30,7 +30,7 @@ export class Channel implements AgentChannel {
     const options: Record<string, unknown> = {
       cwd: c.cwd,
       permissionMode: c.permissionMode,
-      settingSources: ['user', 'project', 'local'],
+      settingSources: c.leanContext ? ['project'] : ['user', 'project', 'local'],
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
       pathToClaudeCodeExecutable: c.claudePath,
