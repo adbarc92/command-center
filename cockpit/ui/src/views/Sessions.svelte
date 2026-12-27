@@ -960,6 +960,7 @@
         folder={workbench.spinoff.folder}
         repo={workbench.spinoff.repo}
         goal={workbench.spinoff.goal}
+        body={workbench.spinoff.body}
         parentSession={workbench.spinoff.parentSession}
         profileId={workbench.spinoff.profileId}
         onclose={() => (workbench.spinoff = null)}

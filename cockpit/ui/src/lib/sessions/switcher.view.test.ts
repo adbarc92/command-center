@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import { workbench } from '../shell/workbench.svelte';
 import { chord, CYCLING, focusedPane, mountView, rowButton, setupSessionsTests, tabs, typingTerminals } from '../../views/testing/sessions-world';
+import { buildSwitcher } from './switcher';
 import { liveSession, ptyInfo, settle, summary, T0 } from './testkit';
 import type { AppConfig } from './types';
 
@@ -221,6 +222,16 @@ describe('the switcher: with the keyboard', () => {
     await type('> graph');
     await press('Enter');
     await waitFor(() => expect(document.querySelector('.graph-col')?.classList.contains('open')).toBe(true));
+  });
+
+  it('finds the Daily Brief by the name it had in its design as well', async () => {
+    await mount();
+    // App.svelte registers it, which is not mounted here: so the list itself, with every command there.
+    const found = (query: string) =>
+      buildSwitcher(query, workbench.store!, { current: null, inSessions: true, can: () => true }).flatMap((g) => g.items.map((i) => i.id));
+    for (const query of ['> daily brief', '> Work-Day Start Summary', '> start summary']) {
+      expect(found(query)).toEqual(['c:dailyBrief']);
+    }
   });
 
   it('sends nothing for a key held down, nor for one that no terminal could be sent', async () => {

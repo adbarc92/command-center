@@ -17,13 +17,15 @@
     repo?: string;
     /** Optional pre-filled title/goal (e.g. from `/spinoff fix the race`). */
     goal?: string;
+    /** Optional pre-filled context, for the operator to edit before it is written. */
+    body?: string;
     /** Informational provenance only — spinoffs are decoupled from the parent session. */
     parentSession?: string | null;
     /** Pre-selected profile when starting now. */
     profileId?: string;
     onclose: () => void;
   }
-  let { store, folder: initialFolder, repo, goal: initialGoal = '', parentSession = null, profileId: initialProfile, onclose }: Props = $props();
+  let { store, folder: initialFolder, repo, goal: initialGoal = '', body: initialBody = '', parentSession = null, profileId: initialProfile, onclose }: Props = $props();
 
   /** Any folder chosen for the operator would be another repo's, and the brief would be written there. */
   const mustChoose = $derived(!initialFolder && repo !== undefined);
@@ -45,7 +47,7 @@
     untrack(() => (mustChoose ? '' : initialFolder || store.workspaces[0]?.path || store.sessions[0]?.projectDir || '')),
   );
   let goal = $state(untrack(() => initialGoal));
-  let body = $state('');
+  let body = $state(untrack(() => initialBody));
   let mode = $state<'later' | 'now'>('later');
   let overnight = $state(false);
   let priority = $state<HandoffPriority | ''>('');

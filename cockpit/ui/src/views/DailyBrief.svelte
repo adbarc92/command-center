@@ -27,7 +27,7 @@
   interface Props {
     brief?: DailyBriefStore;
     host?: BriefSessionHost | null;
-    usage?: Pick<PlanUsageStore, 'running' | 'rows'>;
+    usage?: Pick<PlanUsageStore, 'running' | 'reading' | 'loading' | 'rows' | 'refresh'>;
   }
   let {
     brief = defaultBriefStore,
@@ -47,6 +47,20 @@
   const needsDecisionCount = $derived(
     cards.filter((c) => c.status === 'open' && !c.claimedBy && c.unansweredCount > 0).length,
   );
+
+  /** What is said of the plan usage while there is no figure to show. */
+  const usageSays = $derived.by(() => {
+    switch (usage.reading?.state) {
+      case undefined:
+        return 'Reading plan usage…';
+      case 'noPlanLimits':
+        return 'No plan limits';
+      case 'windows':
+        return 'No plan window in use';
+      default:
+        return 'Plan usage unavailable';
+    }
+  });
 
   let batchMessage = $state<string | null>(null);
   let markedCaughtUp = $state(false);
@@ -99,18 +113,38 @@
   }
 
   /** Opens the Spinoff dialog, which is over the sessions, with `what` to do about `item` filled in. */
-  function spinOff(item: Pick<OvernightLane, 'repo' | 'folder' | 'pr' | 'summary'>, what: string, why: string | null = null) {
+  function spinOff(
+    item: Pick<OvernightLane, 'repo' | 'folder' | 'pr' | 'summary'>,
+    what: string,
+    { why, body }: { why?: string | null; body?: string } = {},
+  ) {
     const prTag = item.pr ? ` (PR #${item.pr})` : '';
     const folder = folderOfLane(item, brief.local?.projects ?? []);
     workbench.show('sessions');
     workbench.spinoff = {
       ...(folder ? { folder } : { repo: item.repo }),
       goal: `${what}${prTag}: ${item.summary}${why ? ` — ${why}` : ''}`,
+      ...(body ? { body } : {}),
     };
   }
 
-  const onspinoffProvisional = (item: ProvisionalDecision) => spinOff(item, 'Revisit provisional decision');
-  const onretryLane = (lane: OvernightLane) => spinOff(lane, 'Retry overnight lane', lane.blocker);
+  /** What the agent that is to undo it has to know: it sees the brief, and not the run it came from. */
+  function reversalBrief(item: ProvisionalDecision): string {
+    // On one line each: a line of its own could be a heading of the brief.
+    const line = (text: string) => text.replace(/\s+/g, ' ').trim();
+    return [
+      `Made overnight without the operator, in ${line(item.repo)}${item.pr ? ` PR #${item.pr}` : ''}.`,
+      '',
+      `- Decision: ${line(item.summary)}`,
+      ...(item.rationale ? [`- Rationale then: ${line(item.rationale)}`] : []),
+      '',
+      'Requested: reverse this decision, and leave the rest of that work as it is.',
+    ].join('\n');
+  }
+
+  const onspinoffProvisional = (item: ProvisionalDecision) =>
+    spinOff(item, 'Revisit provisional decision', { body: reversalBrief(item) });
+  const onretryLane = (lane: OvernightLane) => spinOff(lane, 'Retry overnight lane', { why: lane.blocker });
 
   /**
    * To the brief that a lane left: its first question without an answer, or else the card. Not its
@@ -177,18 +211,32 @@
 
       <div class="controls">
         <div class="usage-chips" data-testid="brief-usage-chips">
-          {#if usage.running && usage.rows.length > 0}
-            {#each usage.rows.slice(0, 2) as row (row.id)}
-              <span class="usage-chip ui-num" data-level={row.level}>
+          {#if usage.running}
+            {#each usage.rows as row (row.id)}
+              <span class="usage-chip ui-num" data-testid="brief-usage-chip" data-level={row.level} title={row.note}>
                 <Gauge size={12} aria-hidden="true" />
                 <span>{row.label} {row.percentText}</span>
               </span>
+            {:else}
+              <span
+                class="usage-chip"
+                data-testid="brief-usage-state"
+                title={usage.reading?.state === 'unavailable' ? usage.reading.reason : undefined}
+              >
+                <Gauge size={12} aria-hidden="true" />
+                <span>{usageSays}</span>
+              </span>
             {/each}
-          {:else if usage.running}
-            <span class="usage-chip muted">
-              <Gauge size={12} aria-hidden="true" />
-              <span>Plan usage active</span>
-            </span>
+            <!-- Only while the setting is on: while it is off, nothing is asked, not even once. -->
+            <Button
+              variant="ghost" small
+              data-testid="brief-usage-check"
+              title="Read the plan usage again"
+              disabled={usage.loading}
+              onclick={() => void usage.refresh()}
+            >
+              {usage.loading ? 'Checking…' : 'Check now'}
+            </Button>
           {:else}
             <button
               type="button"
@@ -388,8 +436,15 @@
   }
   .usage-chips {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+  .usage-chip[data-level='warning'] {
+    color: var(--fg);
+  }
+  .usage-chip[data-level='limit'] {
+    color: var(--st-error);
   }
   .usage-chip,
   .usage-off {

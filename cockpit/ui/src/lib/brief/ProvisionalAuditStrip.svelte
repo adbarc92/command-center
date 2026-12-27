@@ -112,6 +112,14 @@
     color: var(--fg-muted);
     cursor: pointer;
   }
+  /* Marked until each is accepted, but one line until it is opened: it never holds up the morning. */
+  .toggle .ui-num {
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-wash);
+    color: var(--fg);
+    font-weight: 600;
+  }
   .toggle:hover {
     background: var(--surface-3);
     color: var(--fg);

@@ -39,7 +39,7 @@ const UNLISTED: ReadonlySet<CommandId> = new Set(['switcher', 'commands', 'recen
 
 function commands(store: SessionsStore, words: readonly string[], { can, inSessions }: SwitcherContext): SwitcherItem[] {
   return COMMANDS.filter(
-    (c) => !UNLISTED.has(c.id) && (inSessions || c.scope === 'app') && matchesWords(c.label.toLowerCase(), words) && can(c.id),
+    (c) => !UNLISTED.has(c.id) && (inSessions || c.scope === 'app') && matchesWords(`${c.label}\n${c.alias ?? ''}`.toLowerCase(), words) && can(c.id),
   ).map((c) => ({ kind: 'command', id: `c:${c.id}`, command: c.id, label: c.label, chord: store.prefs.chord(c.id) }));
 }
 

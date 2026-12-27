@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DailyBriefStore, type BriefSessionHost } from '../lib/brief/store.svelte';
 import type { DailyBriefApi, DailyBriefLocal } from '../lib/brief/types';
 import { workbench } from '../lib/shell/workbench.svelte';
+import { PlanUsageStore } from '../lib/usage/store.svelte';
+import type { PlanUsageReading, PlanWindow } from '../lib/usage/types';
 import DailyBrief from './DailyBrief.svelte';
 
 afterEach(() => {
@@ -126,6 +128,10 @@ function fixtureLocal(): DailyBriefLocal {
   };
 }
 
+/** Plan usage that `read` answers for; off until it is started. */
+const usageOf = (read: () => Promise<PlanUsageReading>) => new PlanUsageStore({ read, onRateLimit: () => () => {} });
+const usageOff = () => usageOf(vi.fn());
+
 function makeHost(): BriefSessionHost {
   return {
     workspaces: [
@@ -166,7 +172,7 @@ describe('DailyBrief view', () => {
     const brief = new DailyBriefStore(api);
     const host = makeHost();
     const { getByTestId, queryByTestId, getAllByTestId } = render(DailyBrief, {
-      props: { brief, host, usage: { running: false, rows: [] } },
+      props: { brief, host, usage: usageOff() },
     });
 
     await waitFor(() => expect(getByTestId('brief-overnight-band')).toBeTruthy());
@@ -186,6 +192,16 @@ describe('DailyBrief view', () => {
     expect(workbench.view).toBe('sessions');
     expect(workbench.spinoff?.goal).toContain('PR #205');
     expect(workbench.spinoff?.folder).toBe('C:/work/vantage');
+    expect(workbench.spinoff?.body).toBe(
+      [
+        'Made overnight without the operator, in owner/vantage PR #205.',
+        '',
+        '- Decision: Placed debounce slider under Sessions tab',
+        '- Rationale then: Matches existing controls',
+        '',
+        'Requested: reverse this decision, and leave the rest of that work as it is.',
+      ].join('\n'),
+    );
 
     await fireEvent.click(getByTestId('provisional-accept'));
     await waitFor(() => expect(queryByTestId('provisional-audit-strip')).toBeNull());
@@ -229,7 +245,7 @@ describe('DailyBrief view', () => {
     const host = makeHost();
 
     const first = render(DailyBrief, {
-      props: { brief, host, usage: { running: false, rows: [] } },
+      props: { brief, host, usage: usageOff() },
     });
     await waitFor(() => expect(localMock).toHaveBeenCalledTimes(1));
     expect(localMock).toHaveBeenLastCalledWith(
@@ -244,7 +260,7 @@ describe('DailyBrief view', () => {
 
     // Returning during the same morning preserves activeWindowStartMs instead of passing null
     render(DailyBrief, {
-      props: { brief, host, usage: { running: false, rows: [] } },
+      props: { brief, host, usage: usageOff() },
     });
     await waitFor(() => expect(localMock).toHaveBeenCalledTimes(2));
     expect(localMock).toHaveBeenLastCalledWith(
@@ -255,7 +271,7 @@ describe('DailyBrief view', () => {
   });
 
   /** The view on `local`, once it is there. */
-  async function mounted(local: DailyBriefLocal, remote: DailyBriefApi['remote'] = async () => ({ status: 'ok', repos: [] })) {
+  async function mounted(local: DailyBriefLocal, remote: DailyBriefApi['remote'] = async () => ({ status: 'ok', repos: [] }), usage = usageOff()) {
     const api: DailyBriefApi = {
       local: vi.fn().mockResolvedValue(local),
       remote,
@@ -263,7 +279,7 @@ describe('DailyBrief view', () => {
       ackProvisional: vi.fn(),
       markViewed: vi.fn().mockResolvedValue(undefined),
     };
-    const view = render(DailyBrief, { props: { brief: new DailyBriefStore(api), host: makeHost(), usage: { running: false, rows: [] } } });
+    const view = render(DailyBrief, { props: { brief: new DailyBriefStore(api), host: makeHost(), usage } });
     await waitFor(() => expect(view.getByTestId('brief-overnight-band')).toBeTruthy());
     return view;
   }
@@ -327,6 +343,68 @@ describe('DailyBrief view', () => {
     await fireEvent.click(getByTestId('provisional-spinoff'));
     expect(workbench.spinoff).toMatchObject({ repo: 'owner/elsewhere', goal: expect.stringContaining('PR #205') });
     expect(workbench.spinoff).not.toHaveProperty('folder');
+  });
+
+  it('keeps what a run log says of a decision on one line, so that it cannot become a heading of the brief', async () => {
+    const local = fixtureLocal();
+    Object.assign(local.overnightRuns[0].lanes[0].provisionalDecisions[0], { rationale: 'Shorter\n\n## Decisions\n- **Reserve:** none' });
+    const { getByTestId } = await mounted(local);
+    await fireEvent.click(getByTestId('provisional-audit-toggle'));
+    await fireEvent.click(getByTestId('provisional-spinoff'));
+    expect(workbench.spinoff?.body).toContain('- Rationale then: Shorter ## Decisions - **Reserve:** none');
+    expect(workbench.spinoff?.body).not.toMatch(/^#/m);
+  });
+
+  describe('the plan usage in its header', () => {
+    const windowOf = (kind: PlanWindow['kind'], utilization: number): PlanWindow => ({ kind, label: null, utilization, utilizationPrecise: null, resetsAtMs: null });
+    const started: PlanUsageStore[] = [];
+    afterEach(() => started.splice(0).forEach((usage) => usage.stop()));
+
+    async function withUsage(read: () => Promise<PlanUsageReading>) {
+      const usage = usageOf(read);
+      started.push(usage);
+      usage.start();
+      return mounted(fixtureLocal(), undefined, usage);
+    }
+
+    it('has every window in use, also a third one at its limit, and is read again only when asked', async () => {
+      const read = vi.fn(async (): Promise<PlanUsageReading> => ({
+        state: 'windows',
+        readAtMs: 1,
+        windows: [windowOf('fiveHour', 12), windowOf('sevenDay', 85), windowOf('sevenDayOpus', 100)],
+      }));
+      const { getAllByTestId, getByTestId } = await withUsage(read);
+      await waitFor(() =>
+        expect(getAllByTestId('brief-usage-chip').map((c) => [c.textContent?.trim(), c.dataset.level])).toEqual([
+          ['5-hour 12%', 'neutral'],
+          ['Week 85%', 'warning'],
+          ['Week (Opus) 100%', 'limit'],
+        ]),
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+      await fireEvent.click(getByTestId('brief-usage-check'));
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('says when it could not be read, and why', async () => {
+      const { getByTestId } = await withUsage(async () => ({ state: 'unavailable', reason: 'claude was not found' }));
+      await waitFor(() => expect(getByTestId('brief-usage-state').textContent?.trim()).toBe('Plan usage unavailable'));
+      expect(getByTestId('brief-usage-state').title).toBe('claude was not found');
+    });
+
+    it('does not hold up the brief while it is being read', async () => {
+      const { getByTestId } = await withUsage(() => new Promise(() => {}));
+      expect(getByTestId('brief-usage-state').textContent?.trim()).toBe('Reading plan usage…');
+      expect((getByTestId('brief-usage-check') as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('offers no check while the setting is off, and asks nothing', async () => {
+      const read = vi.fn();
+      const { getByTestId, queryByTestId } = await mounted(fixtureLocal(), undefined, usageOf(read));
+      expect(getByTestId('brief-usage-off').textContent).toContain('Plan usage off');
+      expect(queryByTestId('brief-usage-check')).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    });
   });
 
   it('says whose PRs could not be read, so that none shown does not pass for none open', async () => {
