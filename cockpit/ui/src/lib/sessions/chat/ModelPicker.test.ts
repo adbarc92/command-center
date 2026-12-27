@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -5,9 +6,15 @@ import { ChatChannel } from '../chat.svelte';
 import { fakeApi, settle } from '../testkit';
 import ModelPicker from './ModelPicker.svelte';
 
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(),
+}));
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.mocked(invoke).mockReset();
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
 async function flush() {
@@ -77,5 +84,41 @@ describe('ModelPicker', () => {
     expect(api.callsTo('chatSetModel')).toEqual([['ch-ag', 'gemini-4-neon-xhigh']]);
     expect(channel.activeModel).toBe('gemini-4-neon-xhigh');
     expect(onselect).toHaveBeenCalledWith('gemini-4-neon-xhigh');
+  });
+
+  it('fetches models from local_endpoint_models for local endpoints and allows custom typed model IDs', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValue([
+      { value: 'qwen/qwen3-coder', displayName: 'qwen/qwen3-coder' },
+      { value: 'gpt-oss-20b', displayName: 'gpt-oss-20b' },
+    ]);
+    const onselect = vi.fn();
+
+    render(ModelPicker, {
+      props: {
+        channel: null,
+        providerSource: 'claude-code',
+        localBaseUrl: 'http://localhost:1234',
+        model: null,
+        onselect,
+      },
+    });
+
+    await fireEvent.click(screen.getByTestId('model-picker'));
+    await flush();
+
+    expect(invoke).toHaveBeenCalledWith('local_endpoint_models', { baseUrl: 'http://localhost:1234' });
+    const menu = screen.getByTestId('model-picker-menu');
+    expect(menu.textContent).toContain('qwen/qwen3-coder');
+    expect(menu.textContent).not.toContain('Claude Opus 4.6');
+
+    const input = screen.getByRole('textbox', { name: 'Filter models' });
+    await fireEvent.input(input, { target: { value: 'custom/my-local-model' } });
+    await flush();
+    await fireEvent.click(screen.getByRole('option', { name: /custom\/my-local-model/ }));
+    await flush();
+
+    expect(onselect).toHaveBeenCalledWith('custom/my-local-model');
+    expect(screen.queryByTestId('model-picker-menu')).toBeNull();
   });
 });

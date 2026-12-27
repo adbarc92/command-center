@@ -1,0 +1,153 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openSession, scratchFolder, isResult, sleep, Recorder, type CaseFn } from '../lib.js';
+
+const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
+
+const STRIPPED_VARS = new Set([
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+]);
+
+function buildIsolatedEnv(baseUrl: string, model: string): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    const upper = k.toUpperCase();
+    if (STRIPPED_VARS.has(upper) || upper.startsWith('CLAUDE_CODE_USE_')) continue;
+    env[k] = v;
+  }
+  return {
+    ...env,
+    NoDefaultCurrentDirectoryInExePath: '1',
+    ANTHROPIC_BASE_URL: baseUrl,
+    ANTHROPIC_AUTH_TOKEN: process.env.LMSTUDIO_AUTH_TOKEN || 'lmstudio',
+    ANTHROPIC_API_KEY: '',
+    ANTHROPIC_MODEL: model,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+    CLAUDE_CODE_SUBAGENT_MODEL: model,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    DISABLE_TELEMETRY: '1',
+    DISABLE_ERROR_REPORTING: '1',
+    CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+  };
+}
+
+const allowReadOnly = async (name: string, input: Record<string, unknown>) => {
+  if (READ_ONLY_TOOLS.has(name)) {
+    return { behavior: 'allow' as const, updatedInput: input };
+  }
+  return { behavior: 'deny' as const, message: `Probe p15 only allows read-only tools (got ${name}).` };
+};
+
+export const run: CaseFn = async ({ rec }) => {
+  const baseUrl = (process.env.LMSTUDIO_BASE_URL || 'http://localhost:1234').trim();
+  const model = (process.env.LMSTUDIO_MODEL || '').trim();
+  if (!model) {
+    return {
+      answer: 'SKIP: set LMSTUDIO_MODEL (and optionally LMSTUDIO_BASE_URL, default http://localhost:1234) to run p15',
+      details: { baseUrl, model: null },
+    };
+  }
+
+  const cwd = await scratchFolder('p15');
+  const env = buildIsolatedEnv(baseUrl, model);
+  const s = await openSession({
+    cwd,
+    rec,
+    permissionMode: 'default',
+    canUseTool: allowReadOnly,
+    extra: {
+      model,
+      settingSources: ['project'],
+      env,
+    },
+  });
+
+  try {
+    // 1. Streaming response check
+    const before1 = s.messages.length;
+    s.send('Reply with the single word PONG.');
+    const res1 = await s.waitFor((m) => s.messages.indexOf(m) >= before1 && isResult(m), 90_000);
+    const sawStream1 = s.messages.slice(before1).some((m: any) => m.type === 'stream_event');
+
+    // 2. Read-only tool call check
+    const before2 = s.messages.length;
+    s.send('Use the Read tool to read README.md in this directory, then reply with its first line.');
+    await s.waitFor(
+      (m) =>
+        s.messages.indexOf(m) >= before2 &&
+        m.type === 'assistant' &&
+        Array.isArray(m.message?.content) &&
+        m.message.content.some((b: any) => b.type === 'tool_use' && b.name === 'Read'),
+      90_000,
+    );
+    const res2 = await s.waitFor((m) => s.messages.indexOf(m) >= before2 && isResult(m), 90_000);
+    const sawToolResult = s.messages
+      .slice(before2)
+      .some(
+        (m: any) =>
+          m.type === 'user' &&
+          Array.isArray(m.message?.content) &&
+          m.message.content.some((b: any) => b.type === 'tool_result'),
+      );
+
+    // 3. Interrupt check
+    const before3 = s.messages.length;
+    s.send('Write a detailed 400-word essay about prime numbers, starting from 2.');
+    await s.waitFor(
+      (m) => s.messages.indexOf(m) >= before3 && (m.type === 'stream_event' || m.type === 'assistant'),
+      60_000,
+    );
+    await sleep(300);
+    let interruptError: string | null = null;
+    try {
+      await s.q.interrupt();
+    } catch (e) {
+      interruptError = String(e);
+    }
+    const res3 = await s.waitFor((m) => s.messages.indexOf(m) >= before3 && isResult(m), 30_000).catch(() => null);
+
+    const passed = sawStream1 && sawToolResult && !interruptError && res1?.subtype === 'success' && res2?.subtype === 'success';
+    return {
+      answer: `${passed ? 'PASS' : 'CHECK'} local LM Studio (${model} @ ${baseUrl}): stream=${sawStream1}, readTool=${sawToolResult}, interruptErr=${interruptError ?? 'none'}`,
+      details: {
+        baseUrl,
+        model,
+        sawStream1,
+        result1: res1?.subtype ?? null,
+        sawToolResult,
+        result2: res2?.subtype ?? null,
+        interruptError,
+        result3: res3?.subtype ?? null,
+      },
+    };
+  } finally {
+    s.close();
+    await s.pump;
+  }
+};
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const rec = new Recorder('p15-local-lmstudio');
+  run({ rec })
+    .then(async (r) => {
+      rec.rec('out', { __probe_answer: r.answer, details: r.details ?? null });
+      await rec.save();
+      console.log(`p15-local-lmstudio: ${r.answer}`);
+      process.exit(0);
+    })
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    });
+}
