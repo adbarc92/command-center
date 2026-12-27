@@ -452,4 +452,23 @@ describe('briefOfLane', () => {
     expect(briefOfLane(lane, [sameNameElsewhere])).toBeNull();
     expect(briefOfLane(lane, [makeCard({ folder: 'C:/work/alpha-wt/lane1', file: 'docs/handoffs/spinoff-b.md' })])).toBeNull();
   });
+
+  // Two repos, one folder: a worktree's folder can go to another repo after the run.
+  const sameNameSameFolder = makeCard({ handoffId: 'owner/beta|spinoff-a.md', repo: 'owner/beta', folder: own.folder });
+
+  it('is not that of another repo in the same folder either', () => {
+    expect(briefOfLane(lane, [sameNameSameFolder])).toBeNull();
+    expect(briefOfLane(lane, [sameNameSameFolder, newerCopy])).toBe(newerCopy);
+  });
+
+  it('may have its repo without the owner, but only in the folder of the lane: other repos can have that name', () => {
+    const byName = { ...lane, repo: 'Alpha' };
+    const namesake = makeCard({ handoffId: 'other/alpha|spinoff-a.md', repo: 'other/alpha', folder: 'D:/clones/alpha' });
+    expect(briefOfLane(byName, [namesake, own])).toBe(own);
+    expect(briefOfLane(byName, [namesake])).toBeNull();
+    expect(briefOfLane(byName, [sameNameSameFolder])).toBeNull();
+
+    const ownByName = { ...own, repo: 'alpha' };
+    expect(briefOfLane(lane, [namesake, ownByName])).toBe(ownByName);
+  });
 });

@@ -49,10 +49,16 @@ export function normalizeDecisionLabel(label: string): string {
     .toLowerCase();
 }
 
+/** Whether two names can be of one repo. Either may lack its owner, and then only the folder can tell. */
+function canBeSameRepo(a: string, b: string): boolean {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
+}
+
 /**
  * The brief that a parked or failed lane left, if it is still open. It is the one in the lane's own
  * folder, or else in the same repo: only the newest copy of a brief is listed, and that may be in
- * another worktree.
+ * another worktree. The folder alone is not enough: it can have gone to another repo since the run.
  */
 export function briefOfLane(
   lane: Pick<OvernightLane, 'repo' | 'folder' | 'briefFile'>,
@@ -60,7 +66,7 @@ export function briefOfLane(
 ): SpinoffDecisionCard | null {
   const { folder } = lane;
   const file = lane.briefFile?.replace(/\\/g, '/');
-  const named = cards.filter((c) => c.file === file);
+  const named = cards.filter((c) => c.file === file && canBeSameRepo(c.repo, lane.repo));
   return (
     (folder && named.find((c) => projectKey(c.folder) === projectKey(folder))) ||
     named.find((c) => c.repo.toLowerCase() === lane.repo.toLowerCase()) ||
