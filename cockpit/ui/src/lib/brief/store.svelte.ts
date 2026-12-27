@@ -1,7 +1,7 @@
 // Daily Brief (O24) client store: local-first load, async remote PR enrichment,
 // inline decision editing, disk-ready-only batch launch, and passive/exact attention count.
 
-import { errorText } from '../sessions/format';
+import { errorText, projectKey } from '../sessions/format';
 import type { SessionsStore } from '../sessions/store.svelte';
 import { defaultDailyBriefApi } from './api';
 import type {
@@ -9,6 +9,7 @@ import type {
   DailyBriefLocal,
   DailyBriefRemote,
   DecisionQuestion,
+  OvernightLane,
   ProjectStatusSummary,
   ProvisionalDecision,
   RemoteRepoStatus,
@@ -19,6 +20,13 @@ import type {
 export const LAUNCH_ALL_CAP = 4;
 
 const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * How long a window is kept: over a morning's refreshes and visits, but not over the night. The app
+ * stays open for days, and the next morning's window starts at the last visit, not at the first.
+ * It has to be under a day, which is what the backend adds to 7 days for it (`MAX_WINDOW_MS`).
+ */
+export const WINDOW_KEEP_MS = 8 * HOUR_MS;
 
 export function presetWindowStart(preset: WindowPreset, nowMs: number): number | null {
   switch (preset) {
@@ -40,6 +48,51 @@ export function normalizeDecisionLabel(label: string): string {
     .replace(/[:.?]+$/g, '')
     .replace(/\s+/g, ' ')
     .toLowerCase();
+}
+
+/** Whether two names can be of one repo. Either may lack its owner, and then only the folder can tell. */
+function canBeSameRepo(a: string, b: string): boolean {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`);
+}
+
+/** Whether two names are of one repo in any folder. Without the owner they never are: many can be "alpha". */
+function isSameRepo(a: string, b: string): boolean {
+  return a.includes('/') && a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * The brief that a parked or failed lane left, if it is still open. It is the one in the lane's own
+ * folder, or else in the same repo: only the newest copy of a brief is listed, and that may be in
+ * another worktree. The folder alone is not enough: it can have gone to another repo since the run.
+ */
+export function briefOfLane(
+  lane: Pick<OvernightLane, 'repo' | 'folder' | 'briefFile'>,
+  cards: readonly SpinoffDecisionCard[],
+): SpinoffDecisionCard | null {
+  const { folder } = lane;
+  const file = lane.briefFile?.replace(/\\/g, '/');
+  const named = cards.filter((c) => c.file === file && canBeSameRepo(c.repo, lane.repo));
+  return (
+    (folder && named.find((c) => projectKey(c.folder) === projectKey(folder))) ||
+    named.find((c) => isSameRepo(c.repo, lane.repo)) ||
+    null
+  );
+}
+
+/**
+ * Where to go on with what a lane left to do: in its own folder, or else in the workspace of its repo.
+ * Null when neither is known. Then only the operator can say: any other folder is another repo's.
+ * Its own folder can be too, by now: it is passed over when the scan found another repo in it.
+ */
+export function folderOfLane(
+  lane: Pick<OvernightLane, 'repo' | 'folder'>,
+  projects: readonly ProjectStatusSummary[],
+): string | null {
+  const { folder } = lane;
+  const inFolder = folder ? projects.find((p) => projectKey(p.folder) === projectKey(folder)) : undefined;
+  if (folder && (!inFolder || canBeSameRepo(inFolder.repoKey, lane.repo))) return folder;
+  return projects.find((p) => isSameRepo(p.repoKey, lane.repo))?.folder || null;
 }
 
 export type BriefSessionHost = Pick<
@@ -74,6 +127,8 @@ export class DailyBriefStore {
   #api: DailyBriefApi | null;
   #clock: () => number;
   #gen = 0;
+  /** When the active window was counted. See `WINDOW_KEEP_MS`. */
+  #windowCountedMs = 0;
 
   constructor(api?: DailyBriefApi, clock: () => number = () => Date.now()) {
     this.#api = api ?? null;
@@ -210,10 +265,9 @@ export class DailyBriefStore {
     const api = this.#getApi();
     const projectFolders = this.projectFoldersOf(host);
     const handoffFolders = this.handoffFoldersOf(host);
-    const sinceMs =
-      opts.preserveWindow && this.activeWindowStartMs !== null
-        ? this.activeWindowStartMs
-        : presetWindowStart(this.windowPreset, this.#clock());
+    const now = this.#clock();
+    const kept = opts.preserveWindow && now - this.#windowCountedMs < WINDOW_KEEP_MS ? this.activeWindowStartMs : null;
+    const sinceMs = kept ?? presetWindowStart(this.windowPreset, now);
 
     this.loadingLocal = true;
     this.loadingRemote = false;
@@ -223,6 +277,7 @@ export class DailyBriefStore {
       if (gen !== this.#gen) return;
       this.local = local;
       this.activeWindowStartMs = local.windowStartMs;
+      if (kept === null) this.#windowCountedMs = now;
       this.#pruneDrafts(local);
       this.#ensureResumableIndexed(local.spinoffs, host);
     } catch (err) {
@@ -465,13 +520,16 @@ export class DailyBriefStore {
     };
   }
 
-  /** Advances `lastViewedMs` on disk without altering the current morning `activeWindowStartMs`. */
+  /**
+   * Advances `lastViewedMs` on disk without altering the current morning `activeWindowStartMs`: to
+   * when the digest was read, not to now. What has happened since then has not been shown yet.
+   */
   async markViewed(): Promise<void> {
-    const now = this.#clock();
+    const seen = this.local?.generatedAtMs ?? this.#clock();
     try {
-      await this.#getApi().markViewed(now);
+      await this.#getApi().markViewed(seen);
       if (this.local) {
-        this.local = { ...this.local, lastViewedMs: now };
+        this.local = { ...this.local, lastViewedMs: seen };
       }
     } catch {
       // Best-effort state persistence.

@@ -253,4 +253,96 @@ describe('DailyBrief view', () => {
       1_799_913_600_000,
     );
   });
+
+  /** The view on `local`, once it is there. */
+  async function mounted(local: DailyBriefLocal, remote: DailyBriefApi['remote'] = async () => ({ status: 'ok', repos: [] })) {
+    const api: DailyBriefApi = {
+      local: vi.fn().mockResolvedValue(local),
+      remote,
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed: vi.fn().mockResolvedValue(undefined),
+    };
+    const view = render(DailyBrief, { props: { brief: new DailyBriefStore(api), host: makeHost(), usage: { running: false, rows: [] } } });
+    await waitFor(() => expect(view.getByTestId('brief-overnight-band')).toBeTruthy());
+    return view;
+  }
+
+  it('gives a lane that stopped its way on: the brief it left, or a retry when it left none', async () => {
+    const local = fixtureLocal();
+    const lanes = local.overnightRuns[0].lanes;
+    const stopped = { ...lanes[0], pr: null, checks: null, provisionalDecisions: [] };
+    lanes.push(
+      { ...stopped, laneId: 'asks', outcome: 'parked', summary: 'Overnight broadcast', blocker: 'Which reserve on the final day?', briefFile: 'docs/handoffs/spinoff-q.md' },
+      { ...stopped, laneId: 'ready', outcome: 'failed', summary: 'Stale fixture', blocker: 'Timed out', briefFile: 'docs/handoffs/spinoff-ready.md' },
+      { ...stopped, laneId: 'settled', outcome: 'parked', summary: 'Old question', blocker: 'Answered since', briefFile: 'docs/handoffs/spinoff-closed.md' },
+      { ...stopped, laneId: 'no-brief', outcome: 'failed', summary: 'Retry policy', blocker: 'cargo test failed twice', pr: 207 },
+    );
+    const { getByTestId, getAllByTestId } = await mounted(local);
+    expect(getByTestId('brief-overnight-band').querySelector('.stats')?.textContent?.trim()).toBe('1/5 done · 2 parked · 2 failed');
+
+    const rows = getAllByTestId('overnight-lane');
+    const buttons = rows.map((row) => [...row.querySelectorAll('button')].map((b) => b.textContent?.trim()));
+    expect(buttons).toEqual([[], ['Open brief'], ['Open brief'], [], ['Retry…']]);
+    expect(rows[3].textContent).toContain('docs/handoffs/spinoff-closed.md is not among the open briefs');
+
+    // To the question that the lane waits on. With none left to answer, to the card: not to its
+    // launch button, which a key still held down would press.
+    const [asks, ready] = getAllByTestId('spinoff-decision-card');
+    await fireEvent.click(rows[1].querySelector('button')!);
+    expect(document.activeElement).toBe(asks.querySelector('[data-testid="decision-input"]'));
+    await fireEvent.click(rows[2].querySelector('button')!);
+    expect(document.activeElement).toBe(ready);
+
+    await fireEvent.click(getByTestId('lane-retry'));
+    expect(workbench.view).toBe('sessions');
+    expect(workbench.spinoff).toEqual({
+      folder: 'C:/work/vantage',
+      goal: 'Retry overnight lane (PR #207): Retry policy — cargo test failed twice',
+    });
+  });
+
+  it('spins off in the workspace of the repo when a run gave no folder, and with none known leaves it to the operator', async () => {
+    const local = fixtureLocal();
+    const [{ lanes }] = local.overnightRuns;
+    Object.assign(lanes[0].provisionalDecisions[0], { repo: 'owner/elsewhere', folder: null });
+    const stopped = { ...lanes[0], folder: null, outcome: 'failed', pr: null, checks: null, provisionalDecisions: [] };
+    lanes.push(
+      { ...stopped, laneId: 'pinned', repo: 'Owner/Docs-Site', summary: 'Broken links' },
+      { ...stopped, laneId: 'elsewhere', repo: 'owner/elsewhere', summary: 'Importer' },
+      // Whose docs-site it was, it does not say.
+      { ...stopped, laneId: 'bare', repo: 'docs-site', summary: 'Search index' },
+    );
+    const { getByTestId, getAllByTestId } = await mounted(local);
+    const [pinned, elsewhere, bare] = getAllByTestId('lane-retry');
+
+    await fireEvent.click(pinned);
+    expect(workbench.spinoff).toEqual({ folder: 'C:/work/docs-site', goal: 'Retry overnight lane: Broken links' });
+    await fireEvent.click(elsewhere);
+    expect(workbench.spinoff).toEqual({ repo: 'owner/elsewhere', goal: 'Retry overnight lane: Importer' });
+    await fireEvent.click(bare);
+    expect(workbench.spinoff).toEqual({ repo: 'docs-site', goal: 'Retry overnight lane: Search index' });
+
+    await fireEvent.click(getByTestId('provisional-audit-toggle'));
+    await fireEvent.click(getByTestId('provisional-spinoff'));
+    expect(workbench.spinoff).toMatchObject({ repo: 'owner/elsewhere', goal: expect.stringContaining('PR #205') });
+    expect(workbench.spinoff).not.toHaveProperty('folder');
+  });
+
+  it('says whose PRs could not be read, so that none shown does not pass for none open', async () => {
+    const failed = { repoKey: 'Owner/docs-site', folder: 'C:/work/docs-site', prs: [], error: 'gh pr list timed out or failed' };
+    const read = { repoKey: 'owner/vantage', folder: 'C:/work/vantage', prs: [], error: null };
+    const some = await mounted(fixtureLocal(), async () => ({ status: 'partial', repos: [read, failed] }));
+    await waitFor(() => expect(some.getByTestId('projects-pr-unread').textContent?.trim()).toBe('PRs not read for 1 repo'));
+    expect(some.getByTestId('projects-pr-unread').title).toBe('docs-site');
+    some.unmount();
+
+    const none = await mounted(fixtureLocal(), () => Promise.reject(new Error('gone')));
+    await waitFor(() => expect(none.getByTestId('projects-pr-unread').textContent?.trim()).toBe('PRs could not be read'));
+    none.unmount();
+
+    const all = await mounted(fixtureLocal(), async () => ({ status: 'ok', repos: [read] }));
+    await waitFor(() => expect(all.getByTestId('brief-projects-band').textContent).not.toContain('Checking PRs'));
+    expect(all.queryByTestId('projects-pr-unread')).toBeNull();
+  });
 });

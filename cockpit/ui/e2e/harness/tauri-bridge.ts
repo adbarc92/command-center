@@ -256,9 +256,9 @@ export function createInitialBackendState(now = Date.now()): BackendState {
               ],
             },
             {
-              laneId: 'lane-beta',
-              repo: 'acme/beta',
-              folder: PROJECT_BETA,
+              laneId: 'lane-retry',
+              repo: 'acme/alpha',
+              folder: PROJECT_ALPHA,
               branch: 'feat/api-retry',
               pr: null,
               prUrl: null,

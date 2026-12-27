@@ -13,6 +13,8 @@
     store: SessionsStore;
     /** Folder to write the spinoff brief into (defaults to active tab's folder or first workspace). */
     folder?: string;
+    /** The repo that the task is in, when no folder of it is known: the operator then has to choose one. */
+    repo?: string;
     /** Optional pre-filled title/goal (e.g. from `/spinoff fix the race`). */
     goal?: string;
     /** Informational provenance only — spinoffs are decoupled from the parent session. */
@@ -21,7 +23,10 @@
     profileId?: string;
     onclose: () => void;
   }
-  let { store, folder: initialFolder, goal: initialGoal = '', parentSession = null, profileId: initialProfile, onclose }: Props = $props();
+  let { store, folder: initialFolder, repo, goal: initialGoal = '', parentSession = null, profileId: initialProfile, onclose }: Props = $props();
+
+  /** Any folder chosen for the operator would be another repo's, and the brief would be written there. */
+  const mustChoose = $derived(!initialFolder && repo !== undefined);
 
   const knownFolders = $derived.by(() => {
     const seen = new Map<string, string>();
@@ -36,7 +41,9 @@
     return [...seen.values()];
   });
 
-  let folder = $state(untrack(() => initialFolder || store.workspaces[0]?.path || store.sessions[0]?.projectDir || ''));
+  let folder = $state(
+    untrack(() => (mustChoose ? '' : initialFolder || store.workspaces[0]?.path || store.sessions[0]?.projectDir || '')),
+  );
   let goal = $state(untrack(() => initialGoal));
   let body = $state('');
   let mode = $state<'later' | 'now'>('later');
@@ -130,6 +137,7 @@
       <label class="ui-label" for="spinoff-folder">Folder</label>
       {#if knownFolders.length > 0}
         <select id="spinoff-folder" class="ui-select" data-testid="spinoff-folder" bind:value={folder} disabled={busy}>
+          {#if mustChoose}<option value="" disabled>Choose the folder of {displayText(repo ?? '')}…</option>{/if}
           {#each knownFolders as f (f)}
             <option value={f}>{displayText(store.nameOfFolder(f))} — {displayText(f)}</option>
           {/each}

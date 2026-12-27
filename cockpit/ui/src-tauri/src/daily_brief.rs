@@ -47,7 +47,12 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(3);
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_STDOUT_BYTES: usize = 512 * 1024;
 const DEFAULT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-const MAX_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// A last visit further back than this does not start the window: `DEFAULT_WINDOW_MS` does.
+const MAX_LAST_VISIT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The longest window that can be asked for: the 7 days of the longest preset, and a day on top. The
+/// view asks for the same window again for hours after it was counted (`WINDOW_KEEP_MS` in
+/// `lib/brief/store.svelte.ts`), and cut off at 7 days it would lose its oldest hours to each Refresh.
+const MAX_WINDOW_MS: i64 = 8 * 24 * 60 * 60 * 1000;
 const HANDOFFS_DIR: &str = "docs/handoffs";
 const RUNS_DIR: &str = "docs/runs";
 const GRAPH_FILE: &str = "docs/work-graph.json";
@@ -484,13 +489,13 @@ pub fn build_local_with(
     };
     let acked: HashSet<String> = state.acknowledged_provisionals.iter().cloned().collect();
 
-    let min_window = now.saturating_sub(MAX_WINDOW_MS);
+    let oldest_visit = now.saturating_sub(MAX_LAST_VISIT_MS);
     let default_window = match state.last_viewed_ms {
-        Some(ts) if ts >= min_window && ts < now => ts,
+        Some(ts) if ts >= oldest_visit && ts < now => ts,
         _ => now.saturating_sub(DEFAULT_WINDOW_MS),
     };
     let window_start_ms = since_ms
-        .map(|s| s.clamp(min_window, now))
+        .map(|s| s.clamp(now.saturating_sub(MAX_WINDOW_MS), now))
         .unwrap_or(default_window);
 
     // 1. Scan spinoff/handoff briefs across all handoff_folders (per-worktree, deduped by repo|file).
@@ -2752,6 +2757,47 @@ provisional_decisions:
         assert!(active.active);
         assert!(!quiet.active);
         assert_eq!(quiet.work_graph.as_ref().unwrap().ready_count, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_window_that_the_view_keeps_stays_whole_and_only_one_far_longer_is_cut_off() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let root = temp_dir("window");
+        let cfg = root.join("config");
+        let runs_dir = cfg.join("overnight/runs");
+        fs::create_dir_all(&runs_dir).unwrap();
+
+        // The longest preset, and a run in the first minutes of it.
+        let counted_at = 1_800_000_000_000i64;
+        let start = counted_at - 7 * 24 * HOUR;
+        fs::write(
+            runs_dir.join("oldest.json"),
+            serde_json::json!({ "runId": "oldest", "startedAtMs": start + 60_000, "finishedAtMs": start + 120_000 })
+                .to_string(),
+        )
+        .unwrap();
+        let brief = |since_ms: Option<i64>, now: i64| {
+            build_local_with(&cfg, &[], &[], since_ms, now, false).unwrap()
+        };
+
+        // The view asks for it again for 8 hours (`WINDOW_KEEP_MS`), and each call takes a moment.
+        for age in [0, HOUR, 8 * HOUR + 5_000] {
+            let local = brief(Some(start), counted_at + age);
+            assert_eq!(local.window_start_ms, start, "{age} ms later");
+            assert_eq!(local.overnight_runs.len(), 1, "{age} ms later");
+        }
+        let longest = counted_at - 8 * 24 * HOUR;
+        for asked in [longest, longest - 1, 0] {
+            assert_eq!(brief(Some(asked), counted_at).window_start_ms, longest);
+        }
+
+        // That day on top is not for a last visit: past 7 days it does not start the window.
+        mark_viewed_in(&cfg, start).unwrap();
+        assert_eq!(brief(None, counted_at).window_start_ms, start);
+        let now = counted_at + 1;
+        assert_eq!(brief(None, now).window_start_ms, now - 24 * HOUR);
 
         let _ = fs::remove_dir_all(&root);
     }

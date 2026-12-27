@@ -46,6 +46,8 @@
   data-testid="spinoff-decision-card"
   data-handoff-id={card.handoffId}
   data-unanswered={card.unansweredCount}
+  tabindex={-1}
+  aria-label={displayText(card.goal)}
 >
   <header class="head">
     <div class="title-block">
@@ -203,6 +205,10 @@
   }
   :global(.spinoff-card.active) {
     opacity: 0.78;
+  }
+  /* Where Open brief leads, which has to show after a click as well. */
+  :global(.ui-card.spinoff-card:focus) {
+    border-color: var(--accent);
   }
   .head {
     display: flex;

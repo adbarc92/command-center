@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DailyBriefStore, LAUNCH_ALL_CAP, type BriefSessionHost } from './store.svelte';
+import { briefOfLane, DailyBriefStore, folderOfLane, LAUNCH_ALL_CAP, WINDOW_KEEP_MS, type BriefSessionHost } from './store.svelte';
 import type {
   DailyBriefApi,
   DailyBriefLocal,
@@ -380,5 +380,174 @@ describe('DailyBriefStore', () => {
     await store.refresh(host);
     expect(store.error).toContain('disk offline');
     expect(store.loadingRemote).toBe(false);
+  });
+
+  it('keeps the window all morning, and counts it anew the next workday from what the last digest had shown', async () => {
+    const HOUR = 60 * 60 * 1000;
+    let now = 1_800_000_000_000;
+    const windowStart = now - 14 * HOUR;
+    const local = vi.fn<DailyBriefApi['local']>(async (_projects, _handoffs, sinceMs) =>
+      makeLocal({ generatedAtMs: now, windowStartMs: sinceMs ?? windowStart }),
+    );
+    const markViewed = vi.fn<DailyBriefApi['markViewed']>().mockResolvedValue(undefined);
+    const api: DailyBriefApi = {
+      local,
+      remote: vi.fn().mockResolvedValue({ status: 'ok', repos: [] }),
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed,
+    };
+    const host = makeHost();
+    // One store for days: the app stays open, in the tray, while overnight work runs.
+    const store = new DailyBriefStore(api, () => now);
+    const open = () => store.load(host, { preserveWindow: true });
+    const askedSince = () => local.mock.lastCall![2];
+
+    await open();
+    expect(askedSince()).toBeNull();
+
+    now += WINDOW_KEEP_MS - 1;
+    await open();
+    expect(askedSince()).toBe(windowStart);
+
+    // It is on screen for an hour before the operator leaves: what happens in that hour was not shown.
+    now += HOUR;
+    await store.markViewed();
+    expect(markViewed).toHaveBeenLastCalledWith(now - HOUR);
+
+    // The next morning "since last visit" is asked of the backend again, which knows when that was.
+    now += 16 * HOUR;
+    await open();
+    expect(askedSince()).toBeNull();
+
+    // A preset of hours moves along as well, but not within a morning.
+    await store.setWindowPreset('24h', host);
+    const chosenAt = now;
+    now += HOUR;
+    await store.refresh(host);
+    expect(askedSince()).toBe(chosenAt - 24 * HOUR);
+    now += 24 * HOUR;
+    await store.refresh(host);
+    expect(askedSince()).toBe(now - 24 * HOUR);
+  });
+
+  it('keeps a 7-day window whole all morning, though it is longer than 7 days by then', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const DAY = 24 * HOUR;
+    let now = 1_800_000_000_000;
+    const api: DailyBriefApi = {
+      // Cuts a window off where the backend does: `MAX_WINDOW_MS` in daily_brief.rs.
+      local: async (_projects, _handoffs, sinceMs) =>
+        makeLocal({ generatedAtMs: now, windowStartMs: Math.max(sinceMs ?? now - DAY, now - 8 * DAY) }),
+      remote: vi.fn().mockResolvedValue({ status: 'ok', repos: [] }),
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed: vi.fn(),
+    };
+    const host = makeHost();
+    const store = new DailyBriefStore(api, () => now);
+
+    await store.setWindowPreset('7d', host);
+    const start = now - 7 * DAY;
+    expect(store.local?.windowStartMs).toBe(start);
+
+    now += HOUR;
+    await store.refresh(host);
+    expect(store.local?.windowStartMs).toBe(start);
+
+    now += WINDOW_KEEP_MS - HOUR - 1;
+    await store.refresh(host);
+    expect(store.local?.windowStartMs).toBe(start);
+
+    now += 1;
+    await store.refresh(host);
+    expect(store.local?.windowStartMs).toBe(now - 7 * DAY);
+  });
+});
+
+describe('briefOfLane', () => {
+  const lane = { repo: 'Owner/Alpha', folder: 'C:\\work\\alpha-wt\\lane1\\', briefFile: 'docs\\handoffs\\spinoff-a.md' };
+  const own = makeCard({ folder: 'c:/work/alpha-wt/lane1' });
+  const newerCopy = makeCard({ folder: 'C:/work/alpha' });
+  const sameNameElsewhere = makeCard({ handoffId: 'owner/beta|spinoff-a.md', repo: 'owner/beta', folder: 'C:/work/beta' });
+
+  it('is the one in the folder of the lane, before one of that name anywhere else', () => {
+    expect(briefOfLane(lane, [sameNameElsewhere, newerCopy, own])).toBe(own);
+  });
+
+  it('is the copy that the scan kept, when that is in another worktree of the repo', () => {
+    expect(briefOfLane(lane, [sameNameElsewhere, newerCopy])).toBe(newerCopy);
+    expect(briefOfLane({ ...lane, folder: null }, [sameNameElsewhere, newerCopy])).toBe(newerCopy);
+  });
+
+  it('is none when the lane left none, or it is no longer open: never that of another repo', () => {
+    expect(briefOfLane({ ...lane, briefFile: null }, [own])).toBeNull();
+    expect(briefOfLane(lane, [sameNameElsewhere])).toBeNull();
+    expect(briefOfLane(lane, [makeCard({ folder: 'C:/work/alpha-wt/lane1', file: 'docs/handoffs/spinoff-b.md' })])).toBeNull();
+  });
+
+  // Two repos, one folder: a worktree's folder can go to another repo after the run.
+  const sameNameSameFolder = makeCard({ handoffId: 'owner/beta|spinoff-a.md', repo: 'owner/beta', folder: own.folder });
+
+  it('is not that of another repo in the same folder either', () => {
+    expect(briefOfLane(lane, [sameNameSameFolder])).toBeNull();
+    expect(briefOfLane(lane, [sameNameSameFolder, newerCopy])).toBe(newerCopy);
+  });
+
+  it('may have its repo without the owner, but only in the folder of the lane: other repos can have that name', () => {
+    const byName = { ...lane, repo: 'Alpha' };
+    const namesake = makeCard({ handoffId: 'other/alpha|spinoff-a.md', repo: 'other/alpha', folder: 'D:/clones/alpha' });
+    expect(briefOfLane(byName, [namesake, own])).toBe(own);
+    expect(briefOfLane(byName, [namesake])).toBeNull();
+    expect(briefOfLane(byName, [sameNameSameFolder])).toBeNull();
+
+    const ownByName = { ...own, repo: 'alpha' };
+    expect(briefOfLane(lane, [namesake, ownByName])).toBe(ownByName);
+  });
+
+  it('is not that of a repo in another folder that has the same name, when neither name has an owner', () => {
+    const bare = { ...lane, repo: 'alpha', folder: 'C:/work/alpha' };
+    const namesake = makeCard({ handoffId: 'alpha|spinoff-a.md', repo: 'alpha', folder: 'D:/other/alpha' });
+    expect(briefOfLane(bare, [namesake])).toBeNull();
+    expect(briefOfLane({ ...bare, folder: null }, [namesake])).toBeNull();
+
+    const inItsFolder = { ...namesake, folder: 'C:/work/alpha' };
+    expect(briefOfLane(bare, [namesake, inItsFolder])).toBe(inItsFolder);
+  });
+});
+
+describe('folderOfLane', () => {
+  const { projects } = makeLocal();
+
+  it('is its own, or else that of the workspace of its repo', () => {
+    expect(folderOfLane({ repo: 'owner/beta', folder: 'C:/work/beta-wt/lane1' }, projects)).toBe('C:/work/beta-wt/lane1');
+    expect(folderOfLane({ repo: 'Owner/Beta', folder: null }, projects)).toBe('C:/work/beta');
+  });
+
+  it('is none when no workspace is known to be of its repo: a name without the owner does not say so', () => {
+    expect(folderOfLane({ repo: 'owner/gamma', folder: null }, projects)).toBeNull();
+    expect(folderOfLane({ repo: 'other/beta', folder: null }, projects)).toBeNull();
+    expect(folderOfLane({ repo: 'beta', folder: null }, projects)).toBeNull();
+    expect(folderOfLane({ repo: 'beta', folder: null }, [{ ...projects[1], repoKey: 'beta' }])).toBeNull();
+  });
+
+  // The run was in this folder when it was a worktree of alpha. The scan now finds beta in it.
+  const betaFolder = 'c:\\work\\Beta\\';
+  const reassigned = { repo: 'owner/alpha', folder: betaFolder };
+
+  it('is the workspace of its repo when its own folder has gone to another repo', () => {
+    expect(folderOfLane(reassigned, projects)).toBe('C:/work/alpha');
+  });
+
+  it('is none when its own folder has gone to another repo and its repo has no workspace', () => {
+    expect(folderOfLane(reassigned, [projects[1]])).toBeNull();
+    expect(folderOfLane({ ...reassigned, repo: 'other/beta' }, projects)).toBeNull();
+    expect(folderOfLane({ ...reassigned, repo: 'alpha' }, projects)).toBeNull();
+  });
+
+  it('is still its own when the scan finds its repo there, even if a name lacks the owner', () => {
+    expect(folderOfLane({ repo: 'Owner/Beta', folder: betaFolder }, projects)).toBe(betaFolder);
+    expect(folderOfLane({ repo: 'beta', folder: betaFolder }, projects)).toBe(betaFolder);
+    expect(folderOfLane({ repo: 'owner/beta', folder: betaFolder }, [{ ...projects[1], repoKey: 'beta' }])).toBe(betaFolder);
   });
 });
