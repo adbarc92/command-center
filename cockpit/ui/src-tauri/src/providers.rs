@@ -72,7 +72,8 @@ const LOCAL_ISOLATION: [(&str, &str); 5] = [
     ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
 ];
 /// The other variables Claude Code takes a model from: unset, it asks the endpoint for Anthropic's.
-const MODEL_PINS: [&str; 4] = [
+const MODEL_PINS: [&str; 5] = [
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -2176,6 +2177,7 @@ mod tests {
                 .map(|(k, v)| (k.to_owned(), v.to_owned())),
             );
             for name in [
+                "ANTHROPIC_DEFAULT_FABLE_MODEL",
                 "ANTHROPIC_DEFAULT_OPUS_MODEL",
                 "ANTHROPIC_DEFAULT_SONNET_MODEL",
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL",

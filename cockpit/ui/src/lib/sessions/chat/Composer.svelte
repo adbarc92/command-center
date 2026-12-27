@@ -74,6 +74,14 @@
   const queues = $derived(busy && steering);
   const mac = platformOf() === 'mac';
   const queueKey = mac ? 'Cmd+Enter' : 'Ctrl+Enter';
+  const readWhen = $derived.by(() => {
+    if (!busy) return '';
+    // An ACP agent takes no message during a turn: the helper holds each one until it ends.
+    if (channel?.adapter === 'acp') return `${agentName} will read this after this turn · Esc: stop`;
+    return queues
+      ? `Enter: ${agentName} reads it after its current step · ${queueKey}: after this turn · Esc: stop`
+      : `${agentName} will read this after its current step`;
+  });
   const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   // ── the menu ───────────────────────────────────────────────────────────────
@@ -242,7 +250,7 @@
 <div class="composer" data-testid="composer">
   {#if panel && channel}
     {#key panel}
-      <SlashPanel {panel} {channel} onclose={closePanel} />
+      <SlashPanel {panel} {channel} {localBaseUrl} onclose={closePanel} />
     {/key}
   {/if}
   {#if menu}
@@ -317,12 +325,7 @@
     </div>
   </div>
   <p class="hint" role="status">
-    {note ??
-      (queues
-        ? `Enter: ${agentName} reads it after its current step · ${queueKey}: after this turn · Esc: stop`
-        : busy
-          ? `${agentName} will read this after its current step`
-          : '')}
+    {note ?? readWhen}
   </p>
 </div>
 

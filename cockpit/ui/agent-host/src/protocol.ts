@@ -23,7 +23,7 @@ export type OpenCommand = {
   args?: string[];
   /** Keyed chats never enable Claude's own Remote Control (spec R + Probe 2). */
   disableRemoteControl?: boolean;
-  /** Load only the project's settings, so a local model's context is not filled by the user's plugins and MCP servers. */
+  /** Open with the lean profile (`lean.ts`), so a local model's context is not filled by the user's plugins, MCP servers and extra tools. */
   leanContext?: boolean;
 };
 

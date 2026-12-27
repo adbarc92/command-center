@@ -26,7 +26,10 @@ export class FakeQuery {
   interruptArgs: any[] = [];
   interruptResult: any = { still_queued: [], cancelled: [] };
   cancelArgs: string[] = [];
-  cancelResult: any = { cancelled: true };
+  /** A boolean, as the SDK's is. */
+  cancelResult: any = true;
+  /** One per `setPermissionMode` call; with none left, the mode asked for. */
+  modeResults: any[] = [];
   methods: Record<string, (...a: any[]) => Promise<any>> = {};
   private gate!: () => void;
   private gated = new Promise<void>((r) => (this.gate = r));
@@ -43,7 +46,9 @@ export class FakeQuery {
   }
   async interrupt(opts?: any) { this.interruptArgs.push(opts); return this.interruptResult; }
   async cancelAsyncMessage(uuid: string) { this.cancelArgs.push(uuid); return this.cancelResult; }
-  async setPermissionMode(_m: string) {}
+  async setPermissionMode(m: string): Promise<any> {
+    return this.modeResults.length > 0 ? this.modeResults.shift() : { mode: m };
+  }
   async setModel(_m?: string) {}
   async supportedCommands() { return [{ name: 'clear' }]; }
   async supportedModels() { return []; }

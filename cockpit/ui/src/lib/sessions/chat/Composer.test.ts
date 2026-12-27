@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,10 +20,14 @@ const MODELS = [
   { value: 'sonnet', displayName: 'Sonnet', description: 'Everyday' },
 ];
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.mocked(invoke).mockReset();
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
 async function world(snapshot: Partial<ChatSnapshot> = {}) {
@@ -48,7 +53,7 @@ async function flush() {
   await tick();
 }
 
-function mount(props: Partial<{ channel: ChatChannel | null; startMode: 'plan'; steering: boolean }> = {}) {
+function mount(props: Partial<{ channel: ChatChannel | null; startMode: 'plan'; steering: boolean; localBaseUrl: string }> = {}) {
   const sent: string[] = [];
   const onsend = vi.fn(async (text: string, _delivery?: string): Promise<void> => void sent.push(text));
   const view = render(Composer, { props: { channel: null, cwd: CWD, onsend, ...props } });
@@ -268,6 +273,33 @@ describe('Composer', () => {
     expect(api.callsTo('chatSetModel')).toEqual([[CH, 'sonnet']]);
     expect(screen.queryByRole('button', { name: /Sonnet/ })).toBeNull();
     expect(sent).toEqual([]);
+  });
+
+  it('/model on a local profile lists what its server serves, not supportedModels', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValue([{ value: 'qwen/qwen3-coder', displayName: 'qwen/qwen3-coder' }]);
+    const { api, chat } = await world();
+    mount({ channel: chat, localBaseUrl: 'http://localhost:1234' });
+    await type('/model');
+    await press('Enter');
+    expect(invoke).toHaveBeenCalledWith('local_endpoint_models', { baseUrl: 'http://localhost:1234' });
+    expect(api.callsTo('chatQuery').map(([, method]) => method)).not.toContain('supportedModels');
+    expect(screen.queryByRole('button', { name: /Sonnet/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: /qwen3-coder/ }));
+    await flush();
+    expect(api.callsTo('chatSetModel')).toEqual([[CH, 'qwen/qwen3-coder']]);
+
+    vi.mocked(invoke).mockRejectedValue('The local server could not be reached.');
+    await type('/model');
+    await press('Enter');
+    expect(screen.getByRole('alert').textContent).toBe('The local server could not be reached.');
+  });
+
+  it('while an ACP agent runs, it says the message waits for the end of the turn', async () => {
+    const { chat } = await world({ status: 'running', adapter: 'acp' });
+    mount({ channel: chat });
+    expect(screen.getByText('Claude will read this after this turn · Esc: stop')).toBeTruthy();
+    expect(screen.queryByText(/after its current step/)).toBeNull();
   });
 
   it('the context, MCP and agents panels show what the channel answers', async () => {

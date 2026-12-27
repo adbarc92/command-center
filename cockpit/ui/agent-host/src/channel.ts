@@ -1,8 +1,9 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { query, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
+import type { query, Options, PermissionResult, SDKUserMessage, SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import { buildChildEnv, type AgentChannel } from './adapter.js';
 import { InputQueue } from './input-queue.js';
+import { LEAN_OPTIONS, skippedDenyRules } from './lean.js';
 import { QUERY_METHODS } from './protocol.js';
 import type { Delivery, HostEvent, OpenCommand, PermissionMode, QueryMethod } from './protocol.js';
 
@@ -15,6 +16,8 @@ export class Channel implements AgentChannel {
   private pending = new Map<string, (r: PermissionResult) => void>();
   private closedEmitted = false;
   private requestedClose = false;
+  /** Counts `setMode` calls: only the latest one's answer is the mode. */
+  private modeAsks = 0;
 
   constructor(
     private cmd: OpenCommand,
@@ -27,19 +30,27 @@ export class Channel implements AgentChannel {
 
   start(): void {
     const c = this.cmd;
+    const env = buildChildEnv(process.env, c.env, c.removeEnv);
     const options: Record<string, unknown> = {
       cwd: c.cwd,
       permissionMode: c.permissionMode,
-      settingSources: c.leanContext ? ['project'] : ['user', 'project', 'local'],
+      settingSources: ['user', 'project', 'local'],
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
       pathToClaudeCodeExecutable: c.claudePath,
-      env: buildChildEnv(process.env, c.env, c.removeEnv),
+      env,
       canUseTool: (toolName: string, input: Record<string, unknown>, o: any) => this.canUseTool(toolName, input, o),
       spawnClaudeCodeProcess: (o: SpawnOptions) => this.spawnForSdk(o),
     };
     if (c.model) options.model = c.model;
-    if (c.disableRemoteControl) options.settings = { disableRemoteControl: true };
+    const settings: Exclude<Options['settings'], string | undefined> = {};
+    if (c.disableRemoteControl) settings.disableRemoteControl = true;
+    if (c.leanContext) {
+      Object.assign(options, LEAN_OPTIONS);
+      const deny = skippedDenyRules(c.cwd, env, (message) => this.emit({ type: 'error', channelId: this.id, message }));
+      if (deny.length > 0) settings.permissions = { deny };
+    }
+    if (Object.keys(settings).length > 0) options.settings = settings;
     if (c.resume) options.resume = c.sessionId;
     else options.sessionId = c.sessionId;
     this.q = this.queryFn({ prompt: this.input, options } as any);
@@ -125,8 +136,10 @@ export class Channel implements AgentChannel {
     const fn = (this.q as any)?.cancelAsyncMessage;
     if (typeof fn !== 'function') return;
     try {
+      // The SDK answers with a boolean. `false` can also mean cancelled later or with its batch: the
+      // `cancelled` lifecycle frame says so then.
       const res = await fn.call(this.q, uuid);
-      if (res?.cancelled === true) {
+      if (res === true || res?.cancelled === true) {
         this.emit({ type: 'stillQueued', channelId: this.id, uuids: [uuid] });
       }
     } catch (err) {
@@ -148,7 +161,15 @@ export class Channel implements AgentChannel {
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
-    try { await this.q.setPermissionMode(mode); } catch (err) {
+    const ask = ++this.modeAsks;
+    try {
+      const resolved: unknown = (await this.q.setPermissionMode(mode))?.mode;
+      // The app already shows the mode it asked for. Another one is told as the CLI tells of a change.
+      if (ask === this.modeAsks && typeof resolved === 'string' && resolved !== mode) {
+        this.emit({ type: 'sdk', channelId: this.id,
+          message: { type: 'system', subtype: 'status', status: null, permissionMode: resolved } });
+      }
+    } catch (err) {
       this.emit({ type: 'error', channelId: this.id, message: `setMode failed: ${err instanceof Error ? err.message : err}` });
     }
   }
