@@ -192,8 +192,9 @@ describe('the folder of a spinoff', () => {
 
   it('is the first known one for a new task, which may be of any repo', async () => {
     await mountView();
-    workbench.spinoff = { goal: 'Tidy up' };
+    workbench.spinoff = { goal: 'Tidy up', body: 'Requested: reverse this decision.' };
     const dialog = await screen.findByTestId('spinoff-dialog');
+    expect((within(dialog).getByTestId('spinoff-body') as HTMLTextAreaElement).value).toBe('Requested: reverse this decision.');
     expect(folderSelect(dialog).value).toBe('C:/work/alpha');
     expect(submit(dialog).disabled).toBe(false);
   });

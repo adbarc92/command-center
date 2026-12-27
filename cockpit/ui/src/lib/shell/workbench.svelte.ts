@@ -50,7 +50,7 @@ class Workbench {
    * The Spinoff dialog is open, splitting a task into its own queued context or background tab. With a
    * `repo` and no `folder`, none is known to be of the task's repo, and the operator has to choose one.
    */
-  spinoff = $state.raw<{ folder?: string; repo?: string; goal?: string; parentSession?: string | null; profileId?: string } | null>(null);
+  spinoff = $state.raw<{ folder?: string; repo?: string; goal?: string; body?: string; parentSession?: string | null; profileId?: string } | null>(null);
   /** A question is on screen that a key must not go past. */
   asking = $state(false);
   /** A view is open over the sessions. See `Cover`. */

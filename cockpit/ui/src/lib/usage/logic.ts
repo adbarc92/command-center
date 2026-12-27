@@ -49,6 +49,21 @@ export function windowLabel(w: Pick<PlanWindow, 'kind' | 'label'>): string {
   }
 }
 
+/** The model a window is for, as its label names it; null for a window that every model uses. */
+export function windowModel(w: Pick<PlanWindow, 'kind' | 'label'>): string | null {
+  switch (w.kind) {
+    case 'fiveHour':
+    case 'sevenDay':
+      return null;
+    case 'sevenDayOpus':
+      return 'Opus';
+    case 'sevenDaySonnet':
+      return 'Sonnet';
+    case 'model':
+      return w.label ?? '';
+  }
+}
+
 const NUDGE_WINDOWS: Record<string, string> = {
   five_hour: 'fiveHour',
   seven_day: 'sevenDay',
@@ -157,6 +172,8 @@ export function burnText(rate: number | null, at: { utilization: number; resetsA
 export interface UsageRow {
   id: string;
   label: string;
+  /** The model it is for ("Opus"); null when every model uses it, '' when the server did not say. */
+  model: string | null;
   /** Percent used, as thresholds see it. */
   percent: number;
   /** "41.6%". */
@@ -196,6 +213,7 @@ export function rowsOf(windows: readonly PlanWindow[], ctx: RowContext): UsageRo
     rows.set(id, {
       id,
       label: windowLabel(w),
+      model: windowModel(w),
       percent: w.utilization,
       percentText: `${figure(w.utilizationPrecise ?? w.utilization)}%`,
       fill: Math.min(100, Math.max(0, w.utilization)),

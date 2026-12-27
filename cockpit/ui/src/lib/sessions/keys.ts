@@ -52,6 +52,8 @@ export interface Command {
   label: string;
   /** Said under the label in Settings. */
   note?: string;
+  /** Another name the list of commands finds it by. Not shown. */
+  alias?: string;
   /** Also while it is held down. */
   repeats?: boolean;
   /** `app`: also while Settings is in front. `sessions`: only in the Sessions view. */
@@ -135,6 +137,7 @@ export const COMMANDS: readonly Command[] = [
   {
     id: 'dailyBrief',
     label: 'Daily Brief',
+    alias: 'Work-Day Start Summary',
     note: 'Morning orientation digest and decision-consolidated spinoffs across pinned repos.',
     scope: 'app',
     chord: both(''),

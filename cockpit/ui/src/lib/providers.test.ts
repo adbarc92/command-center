@@ -13,12 +13,79 @@ import {
   presetOf,
   presetsFor,
   secretVarProblem,
+  usesCloudProvider,
 } from './providers';
+import { isLocalProfile, localEndpointUrl } from './model-catalog';
 import { applyDraft, draftOf, draftProblem } from './shell/settings';
 import type { LaunchProfile } from './sessions/types';
 
 const claude = (): LaunchProfile => structuredClone(defaultConfig().profiles[0]);
 const fields = { baseUrl: 'https://gateway.example', model: 'claude-x', localProvider: 'ollama' as const };
+
+describe('where a profile sends its agent', () => {
+  const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+  const others = ['Mozilla/5.0 (X11; Linux x86_64)', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'];
+  const url = 'https://gateway.example';
+  const switches = [
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+    'CLAUDE_CODE_USE_MANTLE',
+    'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+    'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  ];
+
+  it('reads the server address in any case on Windows, and only as spelled elsewhere', () => {
+    const mixed = { env: { Anthropic_Base_Url: ` ${url} ` } };
+    expect(localEndpointUrl(mixed, windows)).toBe(url);
+    expect(isLocalProfile(mixed, windows)).toBe(true);
+    // A blank copy does not hide the other one.
+    const twice = { env: { ANTHROPIC_BASE_URL: '', Anthropic_Base_Url: url } };
+    expect(isLocalProfile(twice, windows)).toBe(true);
+    for (const userAgent of others) {
+      expect(localEndpointUrl(mixed, userAgent)).toBeNull();
+      expect(isLocalProfile(mixed, userAgent)).toBe(false);
+      expect(isLocalProfile(twice, userAgent)).toBe(false);
+      // The preset's own address is still used.
+      expect(localEndpointUrl({ provider: 'ollama', ...mixed }, userAgent)).toBe('http://localhost:11434');
+    }
+    for (const userAgent of [windows, ...others]) {
+      expect(isLocalProfile({ env: { ANTHROPIC_BASE_URL: url } }, userAgent)).toBe(true);
+      expect(isLocalProfile({ env: { ANTHROPIC_BASE_URL: ' ' } }, userAgent)).toBe(false);
+    }
+  });
+
+  it('knows a cloud provider by its switch, when that is on', () => {
+    for (const name of switches) {
+      for (const userAgent of [windows, ...others]) {
+        for (const on of ['1', ' 1 ', 'true', 'TRUE', 'yes', 'on']) expect(usesCloudProvider({ env: { [name]: on } }, userAgent)).toBe(true);
+        for (const off of ['', '0', 'false', 'no', 'off', 'maybe']) expect(usesCloudProvider({ env: { [name]: off } }, userAgent)).toBe(false);
+      }
+      // It is not a server of the operator's, whose models can be listed.
+      expect(isLocalProfile({ env: { [name]: '1' } }, windows)).toBe(false);
+    }
+    // One that is off does not hide another that is on.
+    expect(usesCloudProvider({ env: { CLAUDE_CODE_USE_BEDROCK: '0', CLAUDE_CODE_USE_MANTLE: '1' } }, windows)).toBe(true);
+    // Not every switch of that prefix is a provider's.
+    expect(usesCloudProvider({ env: { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } }, windows)).toBe(false);
+    expect(usesCloudProvider({}, windows)).toBe(false);
+    expect(usesCloudProvider(null, windows)).toBe(false);
+  });
+
+  it('reads a switch in any case on Windows, and only as spelled elsewhere', () => {
+    for (const name of switches) {
+      const mixed = { env: { [name.toLowerCase()]: '1' } };
+      const differ = { env: { [name]: '1', [name.toLowerCase()]: '0' } };
+      expect(usesCloudProvider(mixed, windows)).toBe(true);
+      // Either copy may be the one the agent gets.
+      expect(usesCloudProvider(differ, windows)).toBe(false);
+      for (const userAgent of others) {
+        expect(usesCloudProvider(mixed, userAgent)).toBe(false);
+        expect(usesCloudProvider(differ, userAgent)).toBe(true);
+      }
+    }
+  });
+});
 
 describe('provider presets', () => {
   it('each preset writes its variables', () => {

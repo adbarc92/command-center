@@ -1,8 +1,14 @@
 // Daily Brief (O24) client store: local-first load, async remote PR enrichment,
 // inline decision editing, disk-ready-only batch launch, and passive/exact attention count.
 
+import { isLocalProfile, modelFromProfile } from '../model-catalog';
+import { currentUserAgent, isKeyed, plainValues, usesCloudProvider } from '../providers';
 import { errorText, projectKey } from '../sessions/format';
+import { isClaudeProgram } from '../sessions/handoffs';
 import type { SessionsStore } from '../sessions/store.svelte';
+import type { LaunchProfile } from '../sessions/types';
+import type { UsageRow } from '../usage/logic';
+import { planUsage, type PlanUsageStore } from '../usage/store.svelte';
 import { defaultDailyBriefApi } from './api';
 import type {
   DailyBriefApi,
@@ -103,6 +109,78 @@ export type BriefSessionHost = Pick<
   refreshHandoffs?: () => void;
   config?: { defaultProfileId?: string };
 };
+
+/** What Launch all ready has to know of the plan usage. */
+export type LaunchBudget = Pick<PlanUsageStore, 'running' | 'rows'>;
+
+/**
+ * Whether a start of `profile` counts against the Claude plan: not on its own key, nor on another
+ * server, nor on a cloud provider.
+ */
+function usesClaudePlan(profile: LaunchProfile): boolean {
+  const claude = profile.source === 'claude-code' || isClaudeProgram(profile.program);
+  return claude && !isLocalProfile(profile) && !usesCloudProvider(profile) && !isKeyed(profile);
+}
+
+const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'];
+
+/**
+ * Claude Code's model aliases, each with the families it runs on: `opusplan` plans with Opus, and
+ * `haiku` with Sonnet. `default` and `best` are left out, as not known: the one depends on the
+ * account, the other on the version of Claude Code.
+ */
+const CLAUDE_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['opus', ['opus']],
+  ['sonnet', ['sonnet']],
+  ['haiku', ['haiku', 'sonnet']],
+  ['fable', ['fable']],
+  ['opusplan', ['opus', 'sonnet']],
+]);
+
+/**
+ * The models that the alias of `family` can stand for in `profile`: what its variable names, or else
+ * the family's own. Copies of the variable can differ on Windows, and any may be the one the agent
+ * gets.
+ */
+function modelsOfAlias(profile: LaunchProfile, family: string): readonly string[] {
+  const named = plainValues(profile.env, `ANTHROPIC_DEFAULT_${family.toUpperCase()}_MODEL`, currentUserAgent());
+  return named.length > 0 ? named.map((model) => model || family) : [family];
+}
+
+/**
+ * The model families a start of `profile` uses, by the model pinned on it: for an alias, those of
+ * the models it stands for. Null when that cannot be told: no model is pinned, or one is not of a
+ * family known here.
+ */
+function familiesOf(profile: LaunchProfile): readonly string[] | null {
+  const pinned = (modelFromProfile(profile) ?? '').toLowerCase().replace(/\[1m\]\s*$/, '').trim();
+  const models = CLAUDE_ALIASES.get(pinned)?.flatMap((family) => modelsOfAlias(profile, family)) ?? [pinned];
+  const families = models.map((model) => CLAUDE_FAMILIES.filter((family) => model.toLowerCase().includes(family)));
+  return families.every((known) => known.length > 0) ? families.flat() : null;
+}
+
+/**
+ * Whether a start with a model of `families` counts against the window of `row`. A window of one
+ * model is passed over only when it is certain that another model is used.
+ */
+function countsAgainst(row: UsageRow, families: readonly string[] | null): boolean {
+  if (!row.model || !families) return true;
+  const model = row.model.toLowerCase();
+  return families.some((family) => model.includes(family));
+}
+
+/**
+ * Why a batch may not be started with `profile`, or null when it may. The plan usage is Claude's, so
+ * it holds back no other provider, and the window of one model holds back no profile pinned to
+ * another. Usage that is off, or that could not be read, holds back nothing.
+ */
+function budgetHold(profile: LaunchProfile | undefined, usage: LaunchBudget): string | null {
+  if (!profile || !usage.running || !usesClaudePlan(profile)) return null;
+  const families = familiesOf(profile);
+  const spent = usage.rows.filter((row) => row.level === 'limit' && countsAgainst(row, families));
+  if (spent.length === 0) return null;
+  return `Claude plan ${spent.map((row) => `${row.label}: ${row.note}`).join('; ')}`;
+}
 
 export class DailyBriefStore {
   local = $state.raw<DailyBriefLocal | null>(null);
@@ -458,14 +536,28 @@ export class DailyBriefStore {
     }
   }
 
+  /** Why Launch all ready is held back by the usage budget of the profile it would start, or null. */
+  launchAllHold(
+    host: BriefSessionHost | null,
+    profileId?: string,
+    usage: LaunchBudget = planUsage,
+  ): string | null {
+    const profiles = host?.profiles ?? [];
+    const byId = (id: string | undefined) => (id ? profiles.find((p) => p.id === id) : undefined);
+    // As `pickUp` chooses it.
+    return budgetHold(byId(profileId) ?? byId(host?.config?.defaultProfileId) ?? profiles[0], usage);
+  }
+
   /**
    * Launches open, unclaimed cards that already have `unansweredCount === 0` ON DISK (never
-   * auto-committing unsaved edits or `*(Rec: ...)*` defaults), capped at `LAUNCH_ALL_CAP`.
+   * auto-committing unsaved edits or `*(Rec: ...)*` defaults), capped at `LAUNCH_ALL_CAP` and held
+   * back by the usage budget, also when that runs out between two cards: `held` then says why.
    */
   async launchAllReady(
     host: BriefSessionHost,
     profileId?: string,
-  ): Promise<{ launched: number; failed: number }> {
+    usage: LaunchBudget = planUsage,
+  ): Promise<{ launched: number; failed: number; held?: string }> {
     const eligible = this.diskReadyCardsFor(host).slice(0, LAUNCH_ALL_CAP);
     if (eligible.length === 0) return { launched: 0, failed: 0 };
     this.launchingAll = true;
@@ -473,6 +565,8 @@ export class DailyBriefStore {
     let failed = 0;
     try {
       for (const card of eligible) {
+        const held = this.launchAllHold(host, profileId, usage);
+        if (held) return { launched, failed, held };
         this.launchingCard = { ...this.launchingCard, [card.handoffId]: true };
         this.#clearCardFeedback(card.handoffId);
         try {
