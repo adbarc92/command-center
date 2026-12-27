@@ -1198,7 +1198,9 @@ mod tests {
     async fn a_local_server_s_models_are_what_it_lists_and_nothing_else() {
         let http = |status: &str, body: &str| {
             let length = body.len();
-            format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            )
         };
         let list = r#"{"object":"list","data":[{"id":"qwen/qwen3-coder","object":"model"},{"id":" "},{"id":"gpt-oss-20b"}]}"#;
         let (base, asked) = server(http("200 OK", list)).await;

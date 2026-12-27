@@ -73,10 +73,7 @@ type Resolved = (LaunchSecrets, Option<LaunchProfile>);
 /// MODEL PROVIDERS: a request for a profile that holds a key, rebuilt from the saved profile:
 /// its program, arguments and environment, never the request's. One for Claude Code on a local or
 /// custom endpoint runs as asked, cut off from Anthropic. `None` for any other start.
-fn resolve_request(
-    app: &AppHandle,
-    req: &mut PtySpawnRequest,
-) -> Result<Option<Resolved>, String> {
+fn resolve_request(app: &AppHandle, req: &mut PtySpawnRequest) -> Result<Option<Resolved>, String> {
     use tauri::Manager;
     if req.profile_id.is_none() {
         return Ok(None);

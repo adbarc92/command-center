@@ -1529,11 +1529,15 @@ mod tests {
             checks: vec!["npm test".into()],
             report_path: Some("out.json".into()),
         };
-        let args: Vec<String> =
-            dispatch_args(&req, WorkerProvider::Claude, Path::new("/r"), Path::new("/t/p.md"))
-                .into_iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
+        let args: Vec<String> = dispatch_args(
+            &req,
+            WorkerProvider::Claude,
+            Path::new("/r"),
+            Path::new("/t/p.md"),
+        )
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
         let expected = [
             "run",
             "--cwd",
@@ -1716,7 +1720,10 @@ mod tests {
     #[test]
     fn provider_defaults_to_claude_accepts_codex_and_fails_closed_on_unknown() {
         assert_eq!(WorkerProvider::parse(None), Ok(WorkerProvider::Claude));
-        assert_eq!(WorkerProvider::parse(Some("  ")), Ok(WorkerProvider::Claude));
+        assert_eq!(
+            WorkerProvider::parse(Some("  ")),
+            Ok(WorkerProvider::Claude)
+        );
         assert_eq!(
             WorkerProvider::parse(Some("claude")),
             Ok(WorkerProvider::Claude)
@@ -1735,7 +1742,10 @@ mod tests {
         );
         for bad in ["grok", "local", "openai", "--provider"] {
             let err = WorkerProvider::parse(Some(bad)).unwrap_err();
-            assert!(err.contains("unsupported worker provider"), "bad={bad}: {err}");
+            assert!(
+                err.contains("unsupported worker provider"),
+                "bad={bad}: {err}"
+            );
         }
 
         let dir = tmp("provider-fail-closed");
@@ -1771,11 +1781,15 @@ mod tests {
             checks: Vec::new(),
             report_path: None,
         };
-        let args: Vec<String> =
-            dispatch_args(&codex_req, WorkerProvider::Codex, Path::new("/r"), Path::new("/t/p.md"))
-                .into_iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
+        let args: Vec<String> = dispatch_args(
+            &codex_req,
+            WorkerProvider::Codex,
+            Path::new("/r"),
+            Path::new("/t/p.md"),
+        )
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
         assert!(!args.iter().any(|a| a == "--model"), "{args:?}");
         let _ = fs::remove_dir_all(&dir);
     }
