@@ -12,7 +12,8 @@ use std::sync::Arc;
 use base64::Engine;
 use tauri::{AppHandle, Emitter};
 
-use crate::providers::LaunchSecrets;
+use crate::config::{AppConfig, LaunchProfile};
+use crate::providers::{KeyStore, LaunchSecrets};
 
 pub use sessiond::pty::*;
 
@@ -65,16 +66,18 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| format!("pty task failed: {e}"))?
 }
 
+/// What a start removes from its environment and sets in it, last, and the profile whose key that
+/// holds, if it holds one.
+type Resolved = (LaunchSecrets, Option<LaunchProfile>);
+
 /// MODEL PROVIDERS: a request for a profile that holds a key, rebuilt from the saved profile:
-/// its program, arguments and environment, never the request's. `None` for any other start.
-fn keyed_request(
-    app: &AppHandle,
-    req: &mut PtySpawnRequest,
-) -> Result<Option<(LaunchSecrets, crate::config::LaunchProfile)>, String> {
+/// its program, arguments and environment, never the request's. One for Claude Code on a local or
+/// custom endpoint runs as asked, cut off from Anthropic. `None` for any other start.
+fn resolve_request(app: &AppHandle, req: &mut PtySpawnRequest) -> Result<Option<Resolved>, String> {
     use tauri::Manager;
-    let Some(profile_id) = req.profile_id.as_deref() else {
+    if req.profile_id.is_none() {
         return Ok(None);
-    };
+    }
     // A plain terminal starts with nothing resolved, whatever profile it names.
     if req.program.is_empty() && req.args.is_empty() {
         return Ok(None);
@@ -84,14 +87,32 @@ fn keyed_request(
         "The settings file cannot be read, so Vantage cannot tell which keys this profile needs."
             .to_owned()
     })?;
-    let Some(profile) = config
+    let providers = app.state::<Arc<crate::providers::Providers>>();
+    resolve_from(&config, &*providers.keys, req)
+}
+
+/// [`resolve_request`], from the config as saved.
+fn resolve_from(
+    config: &AppConfig,
+    keys: &dyn KeyStore,
+    req: &mut PtySpawnRequest,
+) -> Result<Option<Resolved>, String> {
+    let saved = config
         .profiles
         .iter()
-        .find(|p| p.id == profile_id && crate::providers::is_keyed(p))
-    else {
-        return Ok(None);
+        .find(|p| Some(p.id.as_str()) == req.profile_id.as_deref());
+    let Some(profile) = saved.filter(|p| crate::providers::is_keyed(p)) else {
+        // By the program and variables it starts with, the request's: a change to the profile that
+        // could not be saved is in them, and not in the config.
+        let asked = LaunchProfile {
+            program: req.program.clone(),
+            env: req.env.clone(),
+            ..saved.cloned().unwrap_or_default()
+        };
+        crate::providers::check_local_endpoint(&asked)?;
+        return Ok(crate::providers::local_terminal_here(&asked).map(|secrets| (secrets, None)));
     };
-    let providers = app.state::<Arc<crate::providers::Providers>>();
+    crate::providers::check_local_endpoint(profile)?;
     let keyed = crate::providers::keyed_terminal_here(
         profile,
         &crate::providers::TerminalAsk {
@@ -100,12 +121,12 @@ fn keyed_request(
             cwd: &req.cwd,
             prompt: req.prompt.as_deref(),
         },
-        &*providers.keys,
+        keys,
     )?;
     req.program = keyed.program;
     req.args = keyed.args;
     req.env = Some(keyed.env);
-    Ok(Some((keyed.secrets, profile.clone())))
+    Ok(Some((keyed.secrets, Some(profile.clone()))))
 }
 
 /// `pty_spawn { req } -> PtyInfo`
@@ -120,12 +141,12 @@ pub async fn pty_spawn(
     let keys_from = app.clone();
     let spawned = blocking(move || {
         let mut req = req;
-        match keyed_request(&keys_from, &mut req)? {
-            Some((secrets, profile)) => {
+        match resolve_request(&keys_from, &mut req)? {
+            Some((secrets, keyed)) => {
                 let cwd = req.cwd.clone();
                 let info = spawner.spawn_keyed(req, secrets, events)?;
                 // After the start: the folder has been checked and reached by then.
-                if !cwd.is_empty() {
+                if let Some(profile) = keyed.filter(|_| !cwd.is_empty()) {
                     crate::providers::warn_project_redirects(&keys_from, &profile, &cwd);
                 }
                 Ok(info)
@@ -192,4 +213,102 @@ pub async fn pty_snapshot(host: Host<'_>, pty_id: String) -> Result<PtySnapshot,
         Ok(PtySnapshot::new(&bytes, end_offset))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::{FakeKeyStore, KeyRef, Secret};
+    use std::collections::HashMap;
+
+    type Env = Option<HashMap<String, String>>;
+
+    fn address(url: &str) -> Env {
+        Some([("ANTHROPIC_BASE_URL".to_owned(), url.to_owned())].into())
+    }
+
+    /// The default config, its Claude Code profile made from `preset` with this environment.
+    fn config(preset: &str, env: Env, keyed: bool) -> AppConfig {
+        let mut config = AppConfig::default();
+        let profile = config
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == "claude")
+            .unwrap();
+        profile.provider = Some(preset.into());
+        profile.env = env;
+        let key = KeyRef {
+            keychain: "k1".into(),
+        };
+        profile.secret_env = keyed.then(|| [("ANTHROPIC_AUTH_TOKEN".to_owned(), key)].into());
+        config
+    }
+
+    fn request(env: Env) -> PtySpawnRequest {
+        PtySpawnRequest {
+            pty_id: "t1".into(),
+            cwd: "C:/w".into(),
+            program: "claude".into(),
+            args: Vec::new(),
+            env,
+            cols: 80.0,
+            rows: 24.0,
+            session_id: Some("3c65e413-4448-41b2-bec4-d6b28ee32e1d".into()),
+            profile_id: Some("claude".into()),
+            title: None,
+            resume: false,
+            prompt: None,
+        }
+    }
+
+    fn keys() -> FakeKeyStore {
+        let keys = FakeKeyStore::default();
+        keys.set("k1", &Secret::new("sk-FAKE-terminal".into()))
+            .unwrap();
+        keys
+    }
+
+    /// MODEL PROVIDERS: with no address Claude Code would go to Anthropic's cloud, key and all.
+    #[test]
+    fn a_network_terminal_without_an_address_does_not_start() {
+        for keyed in [false, true] {
+            for env in [None, address(""), address(" ")] {
+                let config = config("network", env.clone(), keyed);
+                let err = resolve_from(&config, &keys(), &mut request(env))
+                    .map(|_| ())
+                    .unwrap_err();
+                assert!(err.contains("without an ANTHROPIC_BASE_URL"), "{err}");
+            }
+            let env = address("http://192.168.1.20:8080");
+            let config = config("network", env.clone(), keyed);
+            let (_, holds) = resolve_from(&config, &keys(), &mut request(env))
+                .unwrap()
+                .expect("isolated");
+            assert_eq!(holds.is_some(), keyed);
+        }
+    }
+
+    /// A start without a key runs with the request's variables: they are what is checked.
+    #[test]
+    fn a_terminal_without_a_key_is_checked_by_what_it_starts_with() {
+        let url = "http://192.168.1.20:8080";
+        let saved = config("network", address(url), false);
+        assert!(resolve_from(&saved, &keys(), &mut request(None)).is_err());
+        let blank = config("network", None, false);
+        assert!(resolve_from(&blank, &keys(), &mut request(address(url))).is_ok());
+    }
+
+    #[test]
+    fn a_local_terminal_with_a_blank_address_gets_the_default() {
+        for keyed in [false, true] {
+            let config = config("lmstudio", address(" "), keyed);
+            let (secrets, _) = resolve_from(&config, &keys(), &mut request(address(" ")))
+                .unwrap()
+                .expect("isolated");
+            assert_eq!(
+                secrets.set.get("ANTHROPIC_BASE_URL"),
+                Some("http://localhost:1234")
+            );
+        }
+    }
 }

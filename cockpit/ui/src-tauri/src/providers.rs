@@ -15,6 +15,10 @@
 //!
 //! Only Claude Code profiles may hold a key: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` keeps it from the
 //! agent's own commands, and no such setting is known for the other agents.
+//!
+//! A Claude Code profile on a local or custom endpoint ([`is_local_or_custom_endpoint`]) starts cut
+//! off from Anthropic, keyed or not: inherited variables that outrank its address are removed, and
+//! what Claude Code sends to Anthropic by itself is turned off ([`isolate_local`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -38,7 +42,7 @@ const KEY_MAX_BYTES: usize = 2_560;
 
 /// Inherited variables that would outrank a profile's key or send it to another address, removed
 /// from a keyed start unless the profile sets them itself. Any `CLAUDE_CODE_USE_*` too.
-const OUTRANKING: [&str; 10] = [
+const OUTRANKING: [&str; 13] = [
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
@@ -50,8 +54,30 @@ const OUTRANKING: [&str; 10] = [
     "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
     // Read by Claude Code beside ANTHROPIC_BASE_URL.
     "CLAUDE_CODE_API_BASE_URL",
+    // Named unconditionally so a session daemon older than this process also strips cloud selectors.
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
 ];
 const OUTRANKING_PREFIX: &str = "CLAUDE_CODE_USE_";
+
+/// What keeps a start on a local or custom endpoint from calling Anthropic beside its requests to
+/// the model: no key, and none of Claude Code's own traffic. The same as `LOCAL_ISOLATION` in
+/// `providers.ts`.
+const LOCAL_ISOLATION: [(&str, &str); 5] = [
+    ("ANTHROPIC_API_KEY", ""),
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
+];
+/// The other variables Claude Code takes a model from: unset, it asks the endpoint for Anthropic's.
+const MODEL_PINS: [&str; 4] = [
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Types that hold keys
@@ -402,27 +428,39 @@ fn outranks(name: &str) -> bool {
             .is_some_and(|p| same_name(p, OUTRANKING_PREFIX))
 }
 
+/// The profile's own values for the plain variable `name`: on Windows it can be there in more than
+/// one case.
+fn plain_values<'a>(
+    profile: &'a LaunchProfile,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
+    profile
+        .env
+        .iter()
+        .flatten()
+        .filter(move |(k, _)| same_name(k, name))
+        .map(|(_, v)| v.as_str())
+}
+
+/// True when the profile sets `name` itself, as a plain variable or as a key.
+fn sets(profile: &LaunchProfile, name: &str) -> bool {
+    plain_values(profile, name).next().is_some()
+        || profile
+            .secret_env
+            .iter()
+            .flatten()
+            .any(|(k, _)| same_name(k, name))
+}
+
 /// The inherited variables a keyed start removes: those that outrank its key or would send it
 /// elsewhere, unless the profile sets them itself. Names as inherited.
 pub fn to_remove(
     profile: &LaunchProfile,
     inherited: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
-    let sets = |name: &str| {
-        profile
-            .env
-            .iter()
-            .flatten()
-            .any(|(k, _)| same_name(k, name))
-            || profile
-                .secret_env
-                .iter()
-                .flatten()
-                .any(|(k, _)| same_name(k, name))
-    };
     let mut names: Vec<String> = inherited
         .into_iter()
-        .filter(|name| outranks(name) && !sets(name))
+        .filter(|name| outranks(name) && !sets(profile, name))
         .collect();
     names.sort();
     names.dedup();
@@ -433,6 +471,120 @@ fn inherited_names() -> Vec<String> {
     std::env::vars_os()
         .filter_map(|(k, _)| k.into_string().ok())
         .collect()
+}
+
+/// True when the profile points its agent at a server of the operator's: a local or local-network
+/// preset, or an `ANTHROPIC_BASE_URL` of its own.
+pub fn is_local_or_custom_endpoint(profile: &LaunchProfile) -> bool {
+    matches!(
+        profile.provider.as_deref(),
+        Some("lmstudio" | "ollama" | "network")
+    ) || plain_values(profile, "ANTHROPIC_BASE_URL").any(|url| !url.trim().is_empty())
+}
+
+/// True when a start of the profile is cut off from Anthropic: it runs Claude Code, by its source
+/// or its program's name, on a local or custom endpoint.
+fn is_isolated(profile: &LaunchProfile) -> bool {
+    (profile.source.as_deref() == Some(crate::sessions::CLAUDE_CODE)
+        || is_claude_program(&profile.program))
+        && is_local_or_custom_endpoint(profile)
+}
+
+/// Ensures a local/custom-endpoint Claude Code profile has a reachable endpoint before launch:
+/// `lmstudio` and `ollama` have well-known defaults supplied by [`isolate_local`], while `network`
+/// requires an explicit `ANTHROPIC_BASE_URL` so Claude Code can never fall back to Anthropic's cloud.
+pub fn check_local_endpoint(profile: &LaunchProfile) -> Result<(), String> {
+    if !is_isolated(profile) {
+        return Ok(());
+    }
+    let has_url = plain_values(profile, "ANTHROPIC_BASE_URL").any(|u| !u.trim().is_empty());
+    if has_url || matches!(profile.provider.as_deref(), Some("lmstudio" | "ollama")) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is configured as a local/network provider without an ANTHROPIC_BASE_URL. Set the server address in Settings before starting.",
+        profile.label
+    ))
+}
+
+/// Adds to `env`, what a start of the profile sets, the variables that cut it off from Anthropic
+/// ([`LOCAL_ISOLATION`]), and has every model Claude Code asks for be the one it runs: `model`,
+/// else the profile's `ANTHROPIC_MODEL`. What the profile sets itself stays as it is, but for a
+/// blank `ANTHROPIC_BASE_URL`, which counts as unset. Adds nothing for a profile that is not
+/// [`is_isolated`].
+pub fn isolate_local(profile: &LaunchProfile, model: Option<&str>, env: &mut RedactedEnv) {
+    if !is_isolated(profile) {
+        return;
+    }
+    // A blank address is no address: Claude Code would take it as unset and go to Anthropic.
+    let blank = |url: &str| url.trim().is_empty();
+    if !sets(profile, "ANTHROPIC_BASE_URL")
+        || plain_values(profile, "ANTHROPIC_BASE_URL").any(blank)
+    {
+        let default = match profile.provider.as_deref() {
+            Some("lmstudio") => Some("http://localhost:1234"),
+            Some("ollama") => Some("http://localhost:11434"),
+            _ => None,
+        };
+        let own = plain_values(profile, "ANTHROPIC_BASE_URL").find(|url| !blank(url));
+        if let Some(url) = own.or(default) {
+            // On Windows a blank copy can be in `env` under the name in another case.
+            let copies: Vec<String> = env
+                .iter()
+                .map(|(name, _)| name.clone())
+                .filter(|name| same_name(name, "ANTHROPIC_BASE_URL"))
+                .collect();
+            for copy in copies {
+                env.insert(copy, url);
+            }
+            env.insert("ANTHROPIC_BASE_URL", url);
+        }
+    }
+    let model = model
+        .into_iter()
+        .chain(plain_values(profile, "ANTHROPIC_MODEL"))
+        .map(str::trim)
+        .find(|m| !m.is_empty());
+    let pins = MODEL_PINS
+        .into_iter()
+        .filter_map(|name| Some((name, model?)));
+    for (name, value) in LOCAL_ISOLATION.into_iter().chain(pins) {
+        if !sets(profile, name) {
+            env.insert(name, value);
+        }
+    }
+}
+
+/// What a start of a profile that is [`is_isolated`] and holds no key removes: [`OUTRANKING`] and
+/// any inherited `CLAUDE_CODE_USE_*`, but for what the profile sets itself. The first are named
+/// whether inherited here or not: a session daemon's environment can be older than this process's.
+fn local_removals(
+    profile: &LaunchProfile,
+    inherited: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    if !is_isolated(profile) {
+        return Vec::new();
+    }
+    let outranking = OUTRANKING.map(str::to_owned);
+    to_remove(profile, inherited.into_iter().chain(outranking))
+}
+
+/// [`local_removals`] with this process's environment as the inherited one.
+pub fn local_removals_here(profile: &LaunchProfile) -> Vec<String> {
+    local_removals(profile, inherited_names())
+}
+
+/// What a terminal start of a profile that holds no key removes from its environment and sets in
+/// it, last. `None` when it is not [`is_isolated`]: it starts as asked.
+pub fn local_terminal_here(profile: &LaunchProfile) -> Option<LaunchSecrets> {
+    is_isolated(profile).then(|| {
+        let mut set = RedactedEnv::default();
+        isolate_local(profile, None, &mut set);
+        LaunchSecrets {
+            remove: local_removals_here(profile),
+            set,
+        }
+    })
 }
 
 /// The profile's keys, from the store. A reference that cannot be resolved stops the start:
@@ -525,7 +677,8 @@ pub fn keyed_terminal(
             prompt.to_owned()
         });
     }
-    let set = resolve_keys(profile, keys)?;
+    let mut set = resolve_keys(profile, keys)?;
+    isolate_local(profile, None, &mut set);
     Ok(KeyedTerminal {
         program: profile.program.clone(),
         args,
@@ -1793,6 +1946,9 @@ mod tests {
             Some(CANARY)
         );
         assert_eq!(started.secrets.set.get(SCRUB), Some("1"));
+        // Its endpoint is a custom one: cut off from Anthropic too, with its key as it is.
+        assert_eq!(started.secrets.set.get("ANTHROPIC_API_KEY"), Some(""));
+        assert_eq!(started.secrets.set.get("DISABLE_TELEMETRY"), Some("1"));
         // On Windows `anthropic_base_url` is the profile's own base URL in another case, and
         // elsewhere another variable, which outranks nothing: removed in neither.
         let expect = [
@@ -1898,6 +2054,232 @@ mod tests {
         );
         assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
         assert_eq!(env.get(SCRUB), Some("1"));
+    }
+
+    /// A Claude Code profile made from `preset` with these plain variables, holding no key.
+    fn made_from(preset: &str, env: &[(&str, &str)]) -> LaunchProfile {
+        let own = |(k, v): &(&str, &str)| (k.to_string(), v.to_string());
+        LaunchProfile {
+            provider: Some(preset.into()),
+            env: Some(env.iter().map(own).collect()),
+            ..gateway()
+        }
+    }
+
+    const LM_STUDIO: [(&str, &str); 2] = [
+        ("ANTHROPIC_BASE_URL", "http://localhost:1234"),
+        ("ANTHROPIC_AUTH_TOKEN", "lmstudio"),
+    ];
+
+    #[test]
+    fn a_local_or_custom_endpoint_is_told_by_the_preset_or_the_base_url() {
+        for preset in ["lmstudio", "ollama", "network"] {
+            let profile = made_from(preset, &[]);
+            assert!(is_local_or_custom_endpoint(&profile), "{preset}");
+        }
+        assert!(is_local_or_custom_endpoint(&gateway()));
+        for env in [
+            &[][..],
+            &[("ANTHROPIC_BASE_URL", "")],
+            &[("ANTHROPIC_BASE_URL", " ")],
+            &[("ANTHROPIC_MODEL", "claude-x")],
+        ] {
+            let profile = made_from("anthropic-key", env);
+            assert!(!is_local_or_custom_endpoint(&profile), "{env:?}");
+        }
+        assert!(!is_local_or_custom_endpoint(&LaunchProfile::default()));
+        // On Windows both are one variable: the blank one never hides the address, whichever of
+        // them the map gives first.
+        for _ in 0..32 {
+            let twice = made_from(
+                "login",
+                &[
+                    ("ANTHROPIC_BASE_URL", ""),
+                    ("Anthropic_Base_Url", "http://localhost:1234"),
+                ],
+            );
+            assert_eq!(is_local_or_custom_endpoint(&twice), cfg!(windows));
+        }
+    }
+
+    #[test]
+    fn a_local_start_without_a_key_removes_what_outranks_its_address() {
+        let inherited = [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "PATH",
+        ]
+        .map(String::from);
+        // All of them, inherited or not, but its own address and token.
+        assert_eq!(
+            local_removals(&made_from("lmstudio", &LM_STUDIO), inherited.clone()),
+            [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AWS_BASE_URL",
+                "ANTHROPIC_BEDROCK_BASE_URL",
+                "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+                "ANTHROPIC_FOUNDRY_BASE_URL",
+                "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
+                "ANTHROPIC_VERTEX_BASE_URL",
+                "CLAUDE_CODE_API_BASE_URL",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_FOUNDRY",
+                "CLAUDE_CODE_USE_VERTEX",
+            ]
+        );
+        // Network provider without an explicit ANTHROPIC_BASE_URL fails closed.
+        let bare_network = made_from("network", &[]);
+        assert!(check_local_endpoint(&bare_network).is_err());
+        let bare_lm = made_from("lmstudio", &[]);
+        assert!(check_local_endpoint(&bare_lm).is_ok());
+        // A server that takes no token is not sent an inherited one. What the profile sets stays.
+        let network = made_from(
+            "network",
+            &[
+                ("ANTHROPIC_BASE_URL", "http://192.168.1.20:8080"),
+                ("CLAUDE_CODE_USE_BEDROCK", "0"),
+            ],
+        );
+        let removed = local_removals(&network, inherited.clone());
+        assert!(removed.iter().any(|n| n == "ANTHROPIC_AUTH_TOKEN"));
+        assert!(!removed.iter().any(|n| n == "CLAUDE_CODE_USE_BEDROCK"));
+        // Nothing from a start that goes to Anthropic, or that is not Claude Code's.
+        assert!(local_removals(&made_from("login", &[]), inherited.clone()).is_empty());
+        let codex = LaunchProfile {
+            program: "codex".into(),
+            source: None,
+            ..gateway()
+        };
+        assert!(local_removals(&codex, inherited).is_empty());
+    }
+
+    #[test]
+    fn a_local_start_is_cut_off_from_anthropic_and_has_one_model() {
+        let added = |profile: &LaunchProfile, model: Option<&str>| {
+            let mut env = RedactedEnv::default();
+            isolate_local(profile, model, &mut env);
+            env.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let expected = |pins: Option<&str>| {
+            let mut all = BTreeMap::from(
+                [
+                    ("ANTHROPIC_API_KEY", ""),
+                    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+                    ("DISABLE_TELEMETRY", "1"),
+                    ("DISABLE_ERROR_REPORTING", "1"),
+                    ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
+                ]
+                .map(|(k, v)| (k.to_owned(), v.to_owned())),
+            );
+            for name in [
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "CLAUDE_CODE_SUBAGENT_MODEL",
+            ] {
+                all.extend(pins.map(|model| (name.to_owned(), model.to_owned())));
+            }
+            all
+        };
+        let lm_studio = made_from("lmstudio", &LM_STUDIO);
+        assert_eq!(added(&lm_studio, None), expected(None));
+        assert_eq!(added(&lm_studio, Some("picked")), expected(Some("picked")));
+
+        // The model picked for the start is what it runs, over the profile's; a blank one is none.
+        let mut saved = made_from("lmstudio", &LM_STUDIO);
+        let env = saved.env.as_mut().unwrap();
+        env.insert("ANTHROPIC_MODEL".into(), " saved ".into());
+        assert_eq!(added(&saved, None), expected(Some("saved")));
+        assert_eq!(added(&saved, Some(" ")), expected(Some("saved")));
+        assert_eq!(added(&saved, Some("picked")), expected(Some("picked")));
+
+        // What the profile sets itself stays as it is.
+        let env = saved.env.as_mut().unwrap();
+        env.insert("DISABLE_TELEMETRY".into(), "0".into());
+        env.insert("ANTHROPIC_DEFAULT_HAIKU_MODEL".into(), "small".into());
+        let mut rest = expected(Some("saved"));
+        rest.remove("DISABLE_TELEMETRY");
+        rest.remove("ANTHROPIC_DEFAULT_HAIKU_MODEL");
+        assert_eq!(added(&saved, None), rest);
+
+        // An API key the profile holds is not blanked.
+        let key = KeyRef {
+            keychain: "k1".into(),
+        };
+        let keyed = LaunchProfile {
+            secret_env: Some(BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), key)])),
+            ..gateway()
+        };
+        assert!(!added(&keyed, None).contains_key("ANTHROPIC_API_KEY"));
+        assert_eq!(added(&keyed, None)["DISABLE_TELEMETRY"], "1");
+
+        // Nothing for a start that goes to Anthropic.
+        assert!(added(&made_from("login", &[]), Some("claude-x")).is_empty());
+        assert!(local_terminal_here(&made_from("login", &[])).is_none());
+    }
+
+    /// Claude Code takes a blank address as none and goes to Anthropic: a local preset replaces it
+    /// with its own server's, and a network one, which has no default, does not start.
+    #[test]
+    fn a_blank_address_counts_as_unset() {
+        for blank in ["", " ", "\t \n"] {
+            for (preset, default) in [
+                ("lmstudio", "http://localhost:1234"),
+                ("ollama", "http://localhost:11434"),
+            ] {
+                let profile = made_from(preset, &[("ANTHROPIC_BASE_URL", blank)]);
+                assert!(check_local_endpoint(&profile).is_ok(), "{preset}");
+                // As a terminal has it, set over the profile's variables.
+                let secrets = local_terminal_here(&profile).expect("isolated");
+                assert_eq!(secrets.set.get("ANTHROPIC_BASE_URL"), Some(default));
+                // As a chat has it, the profile's variables already in place.
+                let mut env = RedactedEnv::default();
+                env.insert("ANTHROPIC_BASE_URL", blank);
+                isolate_local(&profile, None, &mut env);
+                assert_eq!(env.get("ANTHROPIC_BASE_URL"), Some(default));
+            }
+            let network = made_from("network", &[("ANTHROPIC_BASE_URL", blank)]);
+            let err = check_local_endpoint(&network).unwrap_err();
+            assert!(err.contains("ANTHROPIC_BASE_URL"), "{err}");
+        }
+    }
+
+    /// On Windows both names are one variable: every copy gets the address, so whichever the child
+    /// is given, it is not the blank one.
+    #[cfg(windows)]
+    #[test]
+    fn a_blank_copy_of_the_address_in_another_case_is_replaced() {
+        for (own, expected) in [
+            ("http://localhost:9999", "http://localhost:9999"),
+            ("", "http://localhost:1234"),
+        ] {
+            let vars = [("ANTHROPIC_BASE_URL", own), ("Anthropic_Base_Url", " ")];
+            let mut env = RedactedEnv::default();
+            for (name, value) in vars {
+                env.insert(name, value);
+            }
+            isolate_local(&made_from("lmstudio", &vars), None, &mut env);
+            assert_eq!(env.get("ANTHROPIC_BASE_URL"), Some(expected));
+            assert_eq!(env.get("Anthropic_Base_Url"), Some(expected));
+        }
+    }
+
+    /// The presets write the same variables, which leaves nothing to set: what outranks the address
+    /// is removed all the same.
+    #[test]
+    fn a_profile_that_isolates_itself_still_has_the_rest_removed() {
+        let mut profile = made_from("lmstudio", &LM_STUDIO);
+        let own = LOCAL_ISOLATION.map(|(k, v)| (k.to_owned(), v.to_owned()));
+        profile.env.as_mut().unwrap().extend(own);
+        let secrets = local_terminal_here(&profile).expect("isolated");
+        assert!(secrets.set.is_empty(), "{:?}", secrets.set);
+        let removed = |name: &str| secrets.remove.iter().any(|n| n == name);
+        assert!(removed("CLAUDE_CODE_API_BASE_URL"));
+        assert!(!removed("ANTHROPIC_BASE_URL") && !removed("ANTHROPIC_API_KEY"));
     }
 
     #[test]

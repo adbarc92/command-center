@@ -31,6 +31,7 @@ fn base_request(cwd: &Path) -> WorkerDispatchRequest {
         node_id: "O15a".to_owned(),
         prompt: "Implement the assigned node cleanly.".to_owned(),
         mode: WorkerMode::Restricted,
+        provider: None,
         model: None,
         effort: Some("high".to_owned()),
         timeout_sec: Some(60),

@@ -30,11 +30,19 @@ describe('provider presets', () => {
       ANTHROPIC_BASE_URL: 'http://localhost:11434',
       ANTHROPIC_AUTH_TOKEN: 'ollama',
       ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
       ANTHROPIC_MODEL: 'claude-x',
     });
     expect(env('lmstudio')).toEqual({
       ANTHROPIC_BASE_URL: 'http://localhost:1234',
       ANTHROPIC_AUTH_TOKEN: 'lmstudio',
+      ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
       CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
       ANTHROPIC_MODEL: 'claude-x',
     });
@@ -66,9 +74,17 @@ describe('provider presets', () => {
       ANTHROPIC_BASE_URL: 'http://localhost:11434',
       ANTHROPIC_AUTH_TOKEN: 'ollama',
       ANTHROPIC_API_KEY: '',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
       ANTHROPIC_MODEL: 'qwen3-coder',
     });
     expect(draftOf(profile).vars).toBe('');
+
+    // Switching back to login clears all local isolation preset vars.
+    applyDraft(profile, { ...draftOf(profile), provider: 'login', vars: '' });
+    expect(profile.env).toBeUndefined();
   });
 
   it('Codex’s local model is arguments, replaced rather than added again', () => {

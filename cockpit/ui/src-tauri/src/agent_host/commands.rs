@@ -105,7 +105,7 @@ pub fn plan_open(
 
     let program = find_claude(profile, &dir)?;
     let keyed = providers::is_keyed(profile);
-    let (env, remove_env) = if keyed {
+    let (mut env, remove_env) = if keyed {
         providers::keyed_chat_secrets_here(profile, keys)?
     } else {
         (
@@ -116,13 +116,21 @@ pub fn plan_open(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect::<std::collections::BTreeMap<_, _>>()
                 .into(),
-            Vec::new(),
+            providers::local_removals_here(profile),
         )
     };
     let chosen_model = model
         .map(|m| m.trim().to_owned())
         .filter(|m| !m.is_empty())
         .or(profile_model);
+    let is_local = providers::is_local_or_custom_endpoint(profile);
+    providers::check_local_endpoint(profile)?;
+    providers::isolate_local(profile, chosen_model.as_deref(), &mut env);
+    // Auto leaves what to allow to a classifier in Anthropic's cloud: here, the operator is asked.
+    let permission_mode = match permission_mode {
+        PermissionMode::Auto if is_local => PermissionMode::Default,
+        asked => asked,
+    };
 
     Ok(OpenRequest {
         channel_id,
@@ -138,6 +146,7 @@ pub fn plan_open(
         adapter,
         args: adapter_args,
         model: chosen_model,
+        lean_context: is_local,
     })
 }
 
@@ -196,8 +205,11 @@ pub fn plan_keyed_reopen(
         ));
     }
     chat_args(profile)?;
+    // The profile can have lost its address since the chat opened.
+    providers::check_local_endpoint(profile)?;
     let claude = find_claude(profile, &check_cwd(cwd)?)?;
-    let (env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
+    let (mut env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
+    providers::isolate_local(profile, None, &mut env);
     Ok((claude.to_string_lossy().into_owned(), env, remove_env))
 }
 
@@ -668,6 +680,7 @@ mod tests {
                 adapter: AdapterKind::Claude,
                 args: Vec::new(),
                 model: None,
+                lean_context: false,
             }
         );
 
@@ -745,10 +758,99 @@ mod tests {
             plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap();
         assert_eq!(path, "C:/tools/claude.exe");
         assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN"), Some(CANARY));
+        // Its endpoint is a custom one: cut off from Anthropic when it opens, and each time after.
+        assert_eq!(planned.permission_mode, PermissionMode::Default);
+        for opened in [&planned.env, &env] {
+            assert_eq!(opened.get("ANTHROPIC_API_KEY"), Some(""));
+            assert_eq!(opened.get("DISABLE_TELEMETRY"), Some("1"));
+        }
+
+        // A network profile that lost its address since does not reopen: it would go to Anthropic.
+        config.profiles[0].provider = Some("network".into());
+        assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_ok());
+        for lost in [None, Some(""), Some(" ")] {
+            config.profiles[0].env =
+                lost.map(|url| [("ANTHROPIC_BASE_URL".to_owned(), url.to_owned())].into());
+            let err = plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).unwrap_err();
+            assert!(err.contains("without an ANTHROPIC_BASE_URL"), "{err}");
+        }
 
         // A profile that no longer holds a key does not reopen as a keyed chat.
         config.profiles[0].secret_env = None;
         assert!(plan_keyed_reopen(&config, "claude", &cwd, &claude_at, &keys).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MODEL PROVIDERS: a chat on a local server has nothing to reach Anthropic with, and does not
+    /// open in the mode that needs Anthropic's classifier.
+    #[test]
+    fn a_local_chat_is_planned_cut_off_from_anthropic_and_never_in_auto() {
+        let dir = tmp_dir("local-provider");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles[0].provider = Some("lmstudio".into());
+        config.profiles[0].env = Some(
+            [
+                ("ANTHROPIC_BASE_URL", "http://localhost:1234"),
+                ("ANTHROPIC_AUTH_TOKEN", "lmstudio"),
+                ("ANTHROPIC_MODEL", "saved"),
+                ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "small"),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into(),
+        );
+        let mut picked = args(&cwd);
+        picked.model = Some(" picked ".into());
+        let planned = plan_open(&config, picked, &claude_at, &no_keys()).unwrap();
+        assert!(!planned.keyed);
+        assert!(planned.lean_context);
+        assert_eq!(planned.permission_mode, PermissionMode::Default);
+        assert_eq!(planned.model.as_deref(), Some("picked"));
+        assert_eq!(
+            planned.env,
+            BTreeMap::from(
+                [
+                    ("ANTHROPIC_BASE_URL", "http://localhost:1234"),
+                    ("ANTHROPIC_AUTH_TOKEN", "lmstudio"),
+                    ("ANTHROPIC_MODEL", "saved"),
+                    ("ANTHROPIC_API_KEY", ""),
+                    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+                    ("DISABLE_TELEMETRY", "1"),
+                    ("DISABLE_ERROR_REPORTING", "1"),
+                    ("CLAUDE_CODE_ATTRIBUTION_HEADER", "0"),
+                    ("ANTHROPIC_DEFAULT_OPUS_MODEL", "picked"),
+                    ("ANTHROPIC_DEFAULT_SONNET_MODEL", "picked"),
+                    ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "small"),
+                    ("CLAUDE_CODE_SUBAGENT_MODEL", "picked"),
+                ]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            )
+            .into()
+        );
+        let removed = |name: &str| planned.remove_env.iter().any(|n| n == name);
+        for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_API_BASE_URL"] {
+            assert!(removed(name), "{name}");
+        }
+        for own in ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"] {
+            assert!(!removed(own), "{own}");
+        }
+
+        // Any other mode is opened as asked; and so is Auto where the classifier can be reached.
+        for mode in [
+            PermissionMode::Plan,
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+        ] {
+            let mut asked = args(&cwd);
+            asked.permission_mode = mode;
+            let planned = plan_open(&config, asked, &claude_at, &no_keys()).unwrap();
+            assert_eq!(planned.permission_mode, mode);
+        }
+        config.profiles[0].provider = None;
+        config.profiles[0].env = None;
+        let hosted = plan_open(&config, args(&cwd), &claude_at, &no_keys()).unwrap();
+        assert_eq!(hosted.permission_mode, PermissionMode::Auto);
+        assert!(hosted.env.is_empty() && hosted.remove_env.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

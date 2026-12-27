@@ -6,6 +6,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from './config.svelte';
+import { LOCAL_ISOLATION_ENV } from './providers';
 import type { LaunchProfile } from './sessions/types';
 
 export interface DiscoveredProvider {
@@ -87,13 +88,42 @@ export function providerMeta(source: string | null | undefined): ProviderMeta | 
   return source ? (PROVIDERS[source] ?? null) : null;
 }
 
+/** Reads `ANTHROPIC_BASE_URL` case-insensitively (Windows env keys may use mixed case), or preset defaults. */
+export function localEndpointUrl(
+  profile: Pick<LaunchProfile, 'provider' | 'env'> | null | undefined,
+): string | null {
+  if (!profile) return null;
+  if (profile.env) {
+    for (const [k, v] of Object.entries(profile.env)) {
+      if (k.toUpperCase() === 'ANTHROPIC_BASE_URL' && v.trim()) {
+        return v.trim();
+      }
+    }
+  }
+  if (profile.provider === 'lmstudio') return 'http://localhost:1234';
+  if (profile.provider === 'ollama') return 'http://localhost:11434';
+  return null;
+}
+
+/** True when a profile targets a local model server or custom Anthropic-compatible endpoint. */
+export function isLocalProfile(
+  profile: Pick<LaunchProfile, 'provider' | 'env'> | null | undefined,
+): boolean {
+  if (!profile) return false;
+  if (profile.provider === 'lmstudio' || profile.provider === 'ollama' || profile.provider === 'network') {
+    return true;
+  }
+  return Boolean(localEndpointUrl(profile));
+}
+
 /** Short agent name shown in composer hints and steering tags ("Claude", "Neon", or the profile label). */
 export function agentDisplayName(
-  profile: Pick<LaunchProfile, 'label' | 'source'> | null | undefined,
+  profile: Pick<LaunchProfile, 'label' | 'source' | 'provider' | 'env'> | null | undefined,
   source?: string | null,
 ): string {
   const src = profile?.source ?? source ?? null;
   if (src === 'antigravity') return 'Neon';
+  if (isLocalProfile(profile)) return profile?.label || 'Local';
   if (src === 'claude-code' || !src) return 'Claude';
   return profile?.label || 'Agent';
 }
@@ -150,7 +180,7 @@ export function ollamaProfileTemplate(model = ''): LaunchProfile {
     env: {
       ANTHROPIC_BASE_URL: 'http://localhost:11434',
       ANTHROPIC_AUTH_TOKEN: 'ollama',
-      ANTHROPIC_API_KEY: '',
+      ...LOCAL_ISOLATION_ENV,
       ...(model.trim() ? { ANTHROPIC_MODEL: model.trim() } : {}),
     },
     badge: { text: 'OL', shape: 'rounded' },
@@ -170,7 +200,7 @@ export function lmStudioProfileTemplate(model = ''): LaunchProfile {
     env: {
       ANTHROPIC_BASE_URL: 'http://localhost:1234',
       ANTHROPIC_AUTH_TOKEN: 'lmstudio',
-      CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+      ...LOCAL_ISOLATION_ENV,
       ...(model.trim() ? { ANTHROPIC_MODEL: model.trim() } : {}),
     },
     badge: { text: 'LM', shape: 'rounded' },

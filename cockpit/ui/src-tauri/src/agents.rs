@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -426,6 +427,92 @@ fn handed_back(content: &Value, taken: &HashMap<String, bool>) -> Option<String>
         .map(str::to_owned)
 }
 
+// ---------------------------------------------------------------------------------------------
+// What a local model server runs
+// ---------------------------------------------------------------------------------------------
+
+/// How long a local server has to list its models.
+const MODELS_TIMEOUT: Duration = Duration::from_secs(3);
+/// A list of models is a few kilobytes.
+const MODELS_MAX_BYTES: usize = 1024 * 1024;
+
+/// A model a local server lists, as the picker shows it: `ModelOption` in `model-catalog.ts`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInfo {
+    pub value: String,
+    pub display_name: String,
+}
+
+/// `local_endpoint_models { baseUrl } -> ModelInfo[]`: the models that the OpenAI-compatible server
+/// at `base_url` lists. The server is all that is asked: no model folder is read, no CLI is run.
+#[tauri::command]
+pub async fn local_endpoint_models(base_url: String) -> Result<Vec<ModelInfo>, String> {
+    let url = models_url(&base_url)?;
+    let failed = |e: reqwest::Error| {
+        if e.is_timeout() {
+            format!(
+                "The local server did not answer within {} s.",
+                MODELS_TIMEOUT.as_secs()
+            )
+        } else {
+            "The local server could not be reached.".to_owned()
+        }
+    };
+    // Straight to the address given: not through a proxy, and not on to wherever it redirects.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(MODELS_TIMEOUT)
+        .build()
+        .map_err(failed)?;
+    let mut response = client.get(url).send().await.map_err(failed)?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        return Err(format!("The local server answered HTTP {status}."));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if body.len() + chunk.len() > MODELS_MAX_BYTES {
+            return Err("The local server's list of models is too long.".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_models(&body)
+}
+
+/// Where a server lists its models, if `base_url` is the address of one.
+fn models_url(base_url: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(base_url.trim()).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https") && url.query().or(url.fragment()).is_none()
+    });
+    let mut url = url.ok_or("The local server's address is not an http or https address.")?;
+    let path = format!("{}/v1/models", url.path().trim_end_matches('/'));
+    url.set_path(&path);
+    Ok(url)
+}
+
+/// `{ "data": [{ "id" }] }`. Anything else is no list of models.
+fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>, String> {
+    #[derive(Deserialize)]
+    struct Models {
+        data: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        id: String,
+    }
+    let models: Models = serde_json::from_slice(body)
+        .map_err(|_| "The local server did not answer with a list of models.")?;
+    let named = models.data.into_iter().filter(|m| !m.id.trim().is_empty());
+    Ok(named
+        .map(|m| ModelInfo {
+            display_name: m.id.clone(),
+            value: m.id,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +520,7 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     /// Long after every time in these transcripts.
     const LATER: i64 = DATE_MAX_MS;
@@ -1066,6 +1153,81 @@ mod tests {
         fs::write(dir.join("subagents"), "a file").unwrap();
         assert!(list(&dir).is_empty());
         assert!(list(&dir.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn only_an_http_address_is_asked_for_its_models() {
+        for (base, asked) in [
+            ("http://localhost:1234", "http://localhost:1234/v1/models"),
+            ("http://localhost:1234/", "http://localhost:1234/v1/models"),
+            (" https://desk.lan/llm/ ", "https://desk.lan/llm/v1/models"),
+        ] {
+            assert_eq!(models_url(base).unwrap().as_str(), asked);
+        }
+        for refused in [
+            "",
+            "localhost:1234",
+            "//localhost:1234",
+            "http://",
+            "file:///C:/models",
+            "ftp://localhost",
+            "http://localhost:1234?to=elsewhere",
+            "http://localhost:1234#models",
+        ] {
+            assert!(models_url(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// A server that gives one request `answer`, and the first line of what it was sent.
+    async fn server(answer: String) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            request.lines().next().unwrap_or_default().to_owned()
+        });
+        (base, asked)
+    }
+
+    #[tokio::test]
+    async fn a_local_server_s_models_are_what_it_lists_and_nothing_else() {
+        let http = |status: &str, body: &str| {
+            let length = body.len();
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            )
+        };
+        let list = r#"{"object":"list","data":[{"id":"qwen/qwen3-coder","object":"model"},{"id":" "},{"id":"gpt-oss-20b"}]}"#;
+        let (base, asked) = server(http("200 OK", list)).await;
+        let models = local_endpoint_models(base).await.unwrap();
+        assert_eq!(asked.await.unwrap(), "GET /v1/models HTTP/1.1");
+        assert_eq!(
+            serde_json::to_value(models).unwrap(),
+            json!([
+                { "value": "qwen/qwen3-coder", "displayName": "qwen/qwen3-coder" },
+                { "value": "gpt-oss-20b", "displayName": "gpt-oss-20b" },
+            ])
+        );
+
+        let too_long = format!(r#"{{"data":[],"x":"{}"}}"#, "x".repeat(MODELS_MAX_BYTES));
+        for (answer, why) in [
+            (http("200 OK", "<html>"), "a list of models"),
+            (http("200 OK", r#"{"models":[]}"#), "a list of models"),
+            (http("200 OK", r#"{"data":[{"n":1}]}"#), "a list of models"),
+            (http("200 OK", &too_long), "too long"),
+            (http("500 Oops", list), "HTTP 500"),
+            // Where it leads is not asked.
+            (http("302 Found\r\nLocation: /v1/models", list), "HTTP 302"),
+        ] {
+            let (base, _asked) = server(answer).await;
+            let err = local_endpoint_models(base).await.unwrap_err();
+            assert!(err.contains(why), "{err}");
+        }
     }
 
     /// Reads the agents of every session of the real store and prints counts only.

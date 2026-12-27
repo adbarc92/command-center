@@ -36,6 +36,8 @@
     agentName?: string;
     /** Session source id (`claude-code`, `antigravity`, ...) for the inline model picker. */
     providerSource?: string | null;
+    /** Base URL of a local OpenAI-compatible model server, when the active profile targets one. */
+    localBaseUrl?: string | null;
     /** Active or pre-selected model id for the inline model picker. */
     model?: string | null;
     /** Shows the inline model picker when provided. */
@@ -52,6 +54,7 @@
     steering = true,
     agentName = 'Claude',
     providerSource = null,
+    localBaseUrl = null,
     model = null,
     onselectmodel,
     onspinoff,
@@ -284,6 +287,7 @@
         <ModelPicker
           {channel}
           {providerSource}
+          {localBaseUrl}
           {model}
           onselect={onselectmodel}
           onerror={(message) => (note = `The model was not changed: ${message}`)}

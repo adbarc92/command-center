@@ -306,6 +306,8 @@ pub struct OpenRequest {
     pub args: Vec<String>,
     /// Optional model selected before the first turn.
     pub model: Option<String>,
+    /// Load only project settings so user plugins/MCPs do not bloat local model context.
+    pub lean_context: bool,
 }
 
 /// MODEL PROVIDERS: a keyed chat's `claude`, environment and `remove_env`, built again from the
@@ -356,6 +358,7 @@ struct Channel {
     /// Inherited variables to remove on reopen (empty for keyed profiles, rebuilt on reopen).
     remove_env: Vec<String>,
     keyed: bool,
+    lean_context: bool,
     profile_id: String,
     adapter: AdapterKind,
     args: Vec<String>,
@@ -457,6 +460,7 @@ impl Channel {
                 req.remove_env
             },
             keyed: req.keyed,
+            lean_context: req.lean_context,
             profile_id: req.profile_id,
             adapter: req.adapter,
             args: req.args,
@@ -504,6 +508,7 @@ impl Channel {
             adapter: self.adapter,
             args: self.args.clone(),
             disable_remote_control: self.keyed,
+            lean_context: self.lean_context,
         }
     }
 
@@ -1160,6 +1165,11 @@ impl Channels {
             let channel = channels
                 .get_mut(channel_id)
                 .ok_or_else(|| no_such(channel_id))?;
+            if channel.lean_context && mode == PermissionMode::Auto {
+                return Err(
+                    "Auto permission mode is not available for local or custom endpoints.".into(),
+                );
+            }
             let old_mode = channel.mode;
             channel.mode = mode;
             let cancelled = channel.cancel_unread_remote_on_mode_rise(&mut out, old_mode, mode);
@@ -2073,6 +2083,7 @@ mod tests {
             adapter: AdapterKind::Claude,
             args: Vec::new(),
             model: None,
+            lean_context: false,
         }
     }
 
@@ -2175,6 +2186,7 @@ mod tests {
                 remove_env: Vec::new(),
                 model: None,
                 disable_remote_control: false,
+                lean_context: false,
             }
         );
         assert_eq!(chats.attach("a").unwrap().session_id, "s-a");
@@ -2904,6 +2916,7 @@ mod tests {
                     remove_env: Vec::new(),
                     model: Some("opus".into()),
                     disable_remote_control: false,
+                    lean_context: false,
                 },
                 HostCommand::Send {
                     channel_id: "a".into(),

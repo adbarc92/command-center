@@ -6,6 +6,8 @@
   import Check from '@lucide/svelte/icons/check';
   import Cpu from '@lucide/svelte/icons/cpu';
   import { tick, untrack } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import { inTauri } from '../../config.svelte';
   import {
     fetchProviderModels,
     mergeModelOptions,
@@ -18,11 +20,12 @@
   interface Props {
     channel: ChatChannel | null;
     providerSource?: string | null;
+    localBaseUrl?: string | null;
     model?: string | null;
     onselect: (model: string) => void;
     onerror?: (message: string) => void;
   }
-  let { channel, providerSource = null, model = null, onselect, onerror }: Props = $props();
+  let { channel, providerSource = null, localBaseUrl = null, model = null, onselect, onerror }: Props = $props();
 
   const uid = $props.id();
   let root = $state<HTMLDivElement | null>(null);
@@ -34,28 +37,38 @@
   let query = $state('');
   let activeIndex = $state(0);
   let liveModels = $state.raw<ModelOption[] | null>(null);
+  let localError = $state<string | null>(null);
 
+  const isLocal = $derived(Boolean(localBaseUrl?.trim()));
   const currentModel = $derived(channel?.activeModel ?? model ?? null);
-  const fallbackModels = $derived(providerMeta(providerSource)?.fallbackModels ?? []);
+  const fallbackModels = $derived(isLocal ? [] : (providerMeta(providerSource)?.fallbackModels ?? []));
   const allModels = $derived(mergeModelOptions(liveModels ?? [], fallbackModels, currentModel));
   const filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allModels;
-    return allModels.filter(
-      (m) =>
-        m.displayName.toLowerCase().includes(q) ||
-        m.value.toLowerCase().includes(q) ||
-        (m.description ?? '').toLowerCase().includes(q),
-    );
+    const trimmed = query.trim();
+    const q = trimmed.toLowerCase();
+    const matches = q
+      ? allModels.filter(
+          (m) =>
+            m.displayName.toLowerCase().includes(q) ||
+            m.value.toLowerCase().includes(q) ||
+            (m.description ?? '').toLowerCase().includes(q),
+        )
+      : allModels;
+    if (isLocal && trimmed && !matches.some((m) => m.value === trimmed)) {
+      return [...matches, { value: trimmed, displayName: trimmed, description: 'Use custom model ID' }];
+    }
+    return matches;
   });
   const buttonLabel = $derived(prettyModelName(currentModel, allModels) || 'Model');
-  const providerLabel = $derived(providerMeta(providerSource)?.shortLabel ?? null);
+  const providerLabel = $derived(isLocal ? 'Local' : (providerMeta(providerSource)?.shortLabel ?? null));
 
   $effect(() => {
     void channel;
     void providerSource;
+    void localBaseUrl;
     untrack(() => {
       liveModels = null;
+      localError = null;
     });
   });
 
@@ -65,7 +78,19 @@
 
   async function loadModels() {
     loading = true;
+    localError = null;
     try {
+      const baseUrl = localBaseUrl?.trim();
+      if (baseUrl) {
+        if (inTauri()) {
+          const local = await invoke<ModelOption[]>('local_endpoint_models', { baseUrl });
+          if (Array.isArray(local)) {
+            liveModels = local;
+            return;
+          }
+        }
+        return;
+      }
       if (channel) {
         const answer = await channel.query('supportedModels');
         if (Array.isArray(answer) && answer.length > 0) {
@@ -75,9 +100,13 @@
       }
       const fromCli = await fetchProviderModels(providerSource);
       if (fromCli.length > 0) liveModels = fromCli;
-    } catch {
-      const fromCli = await fetchProviderModels(providerSource).catch(() => []);
-      if (fromCli.length > 0) liveModels = fromCli;
+    } catch (err) {
+      if (localBaseUrl?.trim()) {
+        localError = err instanceof Error ? err.message : String(err);
+      } else {
+        const fromCli = await fetchProviderModels(providerSource).catch(() => []);
+        if (fromCli.length > 0) liveModels = fromCli;
+      }
     } finally {
       loading = false;
     }
@@ -168,12 +197,12 @@
         <span class="title">{providerLabel ? `${providerLabel} models` : 'Models'}</span>
         {#if loading}<span class="loading">Refreshing…</span>{/if}
       </div>
-      {#if allModels.length > 5}
+      {#if isLocal || allModels.length > 5}
         <input
           bind:this={searchInput}
           type="text"
           class="ui-input search"
-          placeholder="Filter models…"
+          placeholder={isLocal ? 'Filter or type model ID…' : 'Filter models…'}
           aria-label="Filter models"
           value={query}
           oninput={(e) => {
@@ -181,6 +210,9 @@
             activeIndex = 0;
           }}
         />
+      {/if}
+      {#if localError}
+        <p class="empty" role="alert">{localError}</p>
       {/if}
       <div id="{uid}-list" class="list" role="listbox" aria-label="Available models">
         {#each filtered as option, i (option.value)}
