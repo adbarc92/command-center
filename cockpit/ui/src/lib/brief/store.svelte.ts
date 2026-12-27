@@ -2,7 +2,7 @@
 // inline decision editing, disk-ready-only batch launch, and passive/exact attention count.
 
 import { isLocalProfile, modelFromProfile } from '../model-catalog';
-import { isKeyed, usesCloudProvider } from '../providers';
+import { currentUserAgent, isKeyed, plainValues, usesCloudProvider } from '../providers';
 import { errorText, projectKey } from '../sessions/format';
 import { isClaudeProgram } from '../sessions/handoffs';
 import type { SessionsStore } from '../sessions/store.svelte';
@@ -125,15 +125,38 @@ function usesClaudePlan(profile: LaunchProfile): boolean {
 const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku', 'fable'];
 
 /**
- * The model families a start of `profile` uses, by the model pinned on it (an id or an alias). Null
- * when that cannot be told: no model is pinned, or it is not of a family known here.
+ * Claude Code's model aliases, each with the families it runs on: `opusplan` plans with Opus, and
+ * `haiku` with Sonnet. `default` and `best` are left out, as not known: the one depends on the
+ * account, the other on the version of Claude Code.
+ */
+const CLAUDE_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['opus', ['opus']],
+  ['sonnet', ['sonnet']],
+  ['haiku', ['haiku', 'sonnet']],
+  ['fable', ['fable']],
+  ['opusplan', ['opus', 'sonnet']],
+]);
+
+/**
+ * The models that the alias of `family` can stand for in `profile`: what its variable names, or else
+ * the family's own. Copies of the variable can differ on Windows, and any may be the one the agent
+ * gets.
+ */
+function modelsOfAlias(profile: LaunchProfile, family: string): readonly string[] {
+  const named = plainValues(profile.env, `ANTHROPIC_DEFAULT_${family.toUpperCase()}_MODEL`, currentUserAgent());
+  return named.length > 0 ? named.map((model) => model || family) : [family];
+}
+
+/**
+ * The model families a start of `profile` uses, by the model pinned on it: for an alias, those of
+ * the models it stands for. Null when that cannot be told: no model is pinned, or one is not of a
+ * family known here.
  */
 function familiesOf(profile: LaunchProfile): readonly string[] | null {
-  const model = modelFromProfile(profile)?.toLowerCase() ?? '';
-  // Claude Code's alias for Opus while planning, and Sonnet after that.
-  if (model.startsWith('opusplan')) return ['opus', 'sonnet'];
-  const families = CLAUDE_FAMILIES.filter((family) => model.includes(family));
-  return families.length > 0 ? families : null;
+  const pinned = (modelFromProfile(profile) ?? '').toLowerCase().replace(/\[1m\]\s*$/, '').trim();
+  const models = CLAUDE_ALIASES.get(pinned)?.flatMap((family) => modelsOfAlias(profile, family)) ?? [pinned];
+  const families = models.map((model) => CLAUDE_FAMILIES.filter((family) => model.toLowerCase().includes(family)));
+  return families.every((known) => known.length > 0) ? families.flat() : null;
 }
 
 /**

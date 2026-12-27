@@ -285,13 +285,24 @@ export function plainValues(env: LaunchProfile['env'], name: string, userAgent: 
     .map(([, value]) => value.trim());
 }
 
-/** The switches that have Claude Code use a cloud provider, ahead of any other credential. */
-const CLOUD_SWITCHES = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+/**
+ * The switches that have Claude Code use a cloud provider, ahead of any other credential. Named one
+ * by one: others that start with `CLAUDE_CODE_USE_` are of a tool, not of a provider.
+ */
+const CLOUD_SWITCHES = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+];
 
 /**
- * True when the profile has Claude Code use Amazon Bedrock, Google Vertex AI or Microsoft Foundry,
- * which bill their own account. A switch is on only when every copy of it says so: one that is off
- * (`0`), or that is not understood, leaves the profile on its login.
+ * True when the profile has Claude Code use Amazon Bedrock (Mantle too), Google Vertex AI, Microsoft
+ * Foundry, or Anthropic's own platform on AWS or Google Cloud, which bill their own account. A
+ * switch is on only when every copy of it says so: one that is off (`0`), or that is not understood,
+ * leaves the profile on its login.
  */
 export function usesCloudProvider(
   profile: Pick<LaunchProfile, 'env'> | null | undefined,

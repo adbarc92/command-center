@@ -274,6 +274,14 @@ describe('DailyBriefStore', () => {
       rows: rowsOf(windows, { nowMs: 0, rejected: new Set(rejected), burn: new Map() }),
     });
     const spent = usageAt([windowAt(100), windowAt(40, 'sevenDay')]);
+    const cloudSwitches = [
+      'CLAUDE_CODE_USE_BEDROCK',
+      'CLAUDE_CODE_USE_VERTEX',
+      'CLAUDE_CODE_USE_FOUNDRY',
+      'CLAUDE_CODE_USE_MANTLE',
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+      'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+    ];
 
     async function readyStore(profile: LaunchProfile) {
       const card = (n: number) =>
@@ -321,9 +329,8 @@ describe('DailyBriefStore', () => {
         { ...claude, provider: 'ollama' },
         { ...claude, env: { ANTHROPIC_BASE_URL: 'https://gateway.example' } },
         { ...claude, provider: 'anthropic-key', secretEnv: { ANTHROPIC_API_KEY: { keychain: 'k' } } },
-        { ...claude, env: { CLAUDE_CODE_USE_BEDROCK: '1' } },
-        { ...claude, env: { CLAUDE_CODE_USE_VERTEX: '1' } },
-        { ...claude, env: { CLAUDE_CODE_USE_FOUNDRY: '1' } },
+        // By its switch alone: a cloud provider can have a login of its own, and no key saved here.
+        ...cloudSwitches.map((name) => ({ ...claude, env: { [name]: '1' } })),
       ];
       for (const profile of others) {
         const { store, host } = await readyStore(profile);
@@ -332,11 +339,13 @@ describe('DailyBriefStore', () => {
     });
 
     it('holds back a profile whose cloud provider is switched off', async () => {
-      const { store, host } = await readyStore({ ...claude, env: { CLAUDE_CODE_USE_BEDROCK: '0' } });
-      expect(await store.launchAllReady(host, 'claude', spent)).toEqual({
-        launched: 0, failed: 0, held: 'Claude plan 5-hour: limit reached',
-      });
-      expect(host.pickUp).not.toHaveBeenCalled();
+      for (const name of cloudSwitches) {
+        const { store, host } = await readyStore({ ...claude, env: { [name]: '0' } });
+        expect(await store.launchAllReady(host, 'claude', spent)).toEqual({
+          launched: 0, failed: 0, held: 'Claude plan 5-hour: limit reached',
+        });
+        expect(host.pickUp).not.toHaveBeenCalled();
+      }
     });
 
     it('reads the variables that name another provider in any case on Windows only', async () => {
@@ -361,6 +370,7 @@ describe('DailyBriefStore', () => {
     });
 
     describe('with the window of one model at its limit', () => {
+      const withEnv = (env: Record<string, string>, ...newArgs: string[]): LaunchProfile => ({ ...claude, newArgs, env });
       const pinned = (...newArgs: string[]): LaunchProfile => ({ ...claude, newArgs });
       const sonnet = pinned('--model', 'claude-sonnet-5-5');
       const opus = pinned('--model', 'claude-opus-5-5');
@@ -369,16 +379,21 @@ describe('DailyBriefStore', () => {
       const holdOf = (profile: LaunchProfile, usage: ReturnType<typeof usageAt>) =>
         new DailyBriefStore().launchAllHold(makeHost({ profiles: [profile], config: { defaultProfileId: profile.id } }), undefined, usage);
       const opusSpent = usageOf(10, 20, 100, 5);
+      const sonnetSpent = usageOf(10, 20, 5, 100);
       const opusHeld = 'Claude plan Week (Opus): limit reached';
+      /** Which of the two windows holds `profile` back, each when it is the only one at its limit. */
+      const heldBy = (profile: LaunchProfile) =>
+        Object.entries({ opus: opusSpent, sonnet: sonnetSpent }).flatMap(([model, usage]) => (holdOf(profile, usage) ? [model] : []));
 
       it('holds back a profile pinned to that model, and not one pinned to another', async () => {
         const free = await readyStore(sonnet);
         expect(await free.store.launchAllReady(free.host, 'claude', opusSpent)).toEqual({ launched: 2, failed: 0 });
-        const held = await readyStore(opus);
-        expect(await held.store.launchAllReady(held.host, 'claude', opusSpent)).toEqual({ launched: 0, failed: 0, held: opusHeld });
-        expect(held.host.pickUp).not.toHaveBeenCalled();
+        for (const profile of [opus, withEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-opus-5-5' }, '--model', 'sonnet')]) {
+          const held = await readyStore(profile);
+          expect(await held.store.launchAllReady(held.host, 'claude', opusSpent)).toEqual({ launched: 0, failed: 0, held: opusHeld });
+          expect(held.host.pickUp).not.toHaveBeenCalled();
+        }
 
-        const sonnetSpent = usageOf(10, 20, 5, 100);
         expect(holdOf(sonnet, sonnetSpent)).toBe('Claude plan Week (Sonnet): limit reached');
         expect(holdOf(opus, sonnetSpent)).toBeNull();
       });
@@ -399,13 +414,62 @@ describe('DailyBriefStore', () => {
         for (const held of [pinned('--model=opus'), pinned('--model', 'opusplan'), { ...claude, env: { ANTHROPIC_MODEL: 'claude-opus-5-5' } }]) {
           expect(holdOf(held, opusSpent)).toBe(opusHeld);
         }
-        expect(holdOf(pinned('--model', 'opusplan'), usageOf(10, 20, 5, 100))).toBe('Claude plan Week (Sonnet): limit reached');
+        expect(holdOf(pinned('--model', 'opusplan'), sonnetSpent)).toBe('Claude plan Week (Sonnet): limit reached');
+      });
+
+      it('goes by the models that an alias stands for in the profile', () => {
+        const [opusId, sonnetId, haikuId] = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+        const cases: [model: string, env: Record<string, string>, held: string[]][] = [
+          ['sonnet', { ANTHROPIC_DEFAULT_SONNET_MODEL: opusId }, ['opus']],
+          ['opus', { ANTHROPIC_DEFAULT_OPUS_MODEL: sonnetId }, ['sonnet']],
+          ['fable', { ANTHROPIC_DEFAULT_FABLE_MODEL: opusId }, ['opus']],
+          [' Sonnet[1M] ', { ANTHROPIC_DEFAULT_SONNET_MODEL: ' Claude-Opus-4-6[1m] ' }, ['opus']],
+          // Planning is with Opus for `opusplan`, and with Sonnet for `haiku`.
+          ['opusplan', {}, ['opus', 'sonnet']],
+          ['opusplan', { ANTHROPIC_DEFAULT_OPUS_MODEL: sonnetId }, ['sonnet']],
+          ['opusplan[1m]', { ANTHROPIC_DEFAULT_SONNET_MODEL: opusId }, ['opus']],
+          ['haiku', {}, ['sonnet']],
+          ['haiku', { ANTHROPIC_DEFAULT_HAIKU_MODEL: opusId }, ['opus', 'sonnet']],
+          ['haiku', { ANTHROPIC_DEFAULT_SONNET_MODEL: opusId }, ['opus']],
+          // A blank variable is as good as none, and that of another alias says nothing of this one.
+          ['sonnet', { ANTHROPIC_DEFAULT_SONNET_MODEL: ' ' }, ['sonnet']],
+          ['sonnet', { ANTHROPIC_DEFAULT_OPUS_MODEL: haikuId }, ['sonnet']],
+          // It names a model of a family that is not known: that may be any.
+          ['sonnet', { ANTHROPIC_DEFAULT_SONNET_MODEL: 'my-deployment' }, ['opus', 'sonnet']],
+          ['opusplan', { ANTHROPIC_DEFAULT_OPUS_MODEL: 'my-deployment' }, ['opus', 'sonnet']],
+          // An id is no alias: it is the model itself.
+          [sonnetId, { ANTHROPIC_DEFAULT_SONNET_MODEL: opusId }, ['sonnet']],
+          [haikuId, { ANTHROPIC_DEFAULT_SONNET_MODEL: opusId }, []],
+        ];
+        for (const [model, env, held] of cases) {
+          for (const profile of [withEnv(env, '--model', model), withEnv({ ...env, ANTHROPIC_MODEL: model })]) {
+            expect(heldBy(profile), JSON.stringify([profile.newArgs, profile.env])).toEqual(held);
+          }
+        }
+      });
+
+      it('reads the variable of an alias in any case on Windows only', () => {
+        const userAgent = vi.spyOn(navigator, 'userAgent', 'get');
+        try {
+          const mixed = withEnv({ Anthropic_Default_Sonnet_Model: 'claude-opus-5-5' }, '--model', 'sonnet');
+          const differ = ['claude-sonnet-5-5', ''].map((upper) =>
+            withEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: upper, Anthropic_Default_Sonnet_Model: 'claude-opus-5-5' }, '--model', 'sonnet'),
+          );
+          userAgent.mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+          expect(heldBy(mixed)).toEqual(['opus']);
+          // Either copy may be the one the agent gets.
+          for (const profile of differ) expect(heldBy(profile)).toEqual(['opus', 'sonnet']);
+          // Elsewhere it is another variable, which Claude Code does not read.
+          userAgent.mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)');
+          for (const profile of [mixed, ...differ]) expect(heldBy(profile)).toEqual(['sonnet']);
+        } finally {
+          userAgent.mockRestore();
+        }
       });
 
       it('reads the model variable in any case on Windows', () => {
         const userAgent = vi.spyOn(navigator, 'userAgent', 'get');
         try {
-          const withEnv = (env: Record<string, string>): LaunchProfile => ({ ...claude, env });
           userAgent.mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
           expect(holdOf(withEnv({ Anthropic_Model: 'sonnet' }), opusSpent)).toBeNull();
           expect(holdOf(withEnv({ Anthropic_Model: 'opus' }), opusSpent)).toBe(opusHeld);
@@ -420,7 +484,8 @@ describe('DailyBriefStore', () => {
       });
 
       it('holds back a profile whose model is not known: it may be that one', () => {
-        for (const unknown of [claude, pinned('--model', 'default'), pinned('--model', 'my-alias')]) {
+        // `best` is Opus or Fable, by the version of Claude Code.
+        for (const unknown of [claude, pinned('--model', 'default'), pinned('--model', 'best'), pinned('--model', 'my-alias')]) {
           expect(holdOf(unknown, opusSpent)).toBe(opusHeld);
         }
       });
@@ -430,6 +495,8 @@ describe('DailyBriefStore', () => {
         expect(holdOf(pinned('--model', 'fable'), named('Fable'))).toBe('Claude plan Week (Fable): limit reached');
         expect(holdOf(opus, named('Claude Opus 5.5'))).toBe('Claude plan Week (Claude Opus 5.5): limit reached');
         for (const label of ['Fable', 'Claude Opus 5.5', 'Other']) expect(holdOf(sonnet, named(label))).toBeNull();
+        const toFable = withEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-fable-5-2' }, '--model', 'sonnet');
+        expect(holdOf(toFable, named('Fable'))).toBe('Claude plan Week (Fable): limit reached');
       });
     });
 
