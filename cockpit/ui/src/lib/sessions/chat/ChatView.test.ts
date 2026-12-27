@@ -255,6 +255,32 @@ describe('the chat view', () => {
     expect(api.callsTo('chatQuery').some((c) => c[1] === 'supportedModels')).toBe(true);
   });
 
+  it('the status line follows the turn, and while a card waits keeps only the time to its first token', async () => {
+    const { channel, play } = await mount([operator('Hi')]);
+    expect(screen.queryByTestId('turn-phase')).toBeNull();
+    await channel.send('Ping');
+    await flush();
+    expect(screen.getByTestId('turn-phase').textContent).toContain('Starting');
+    await play({ type: 'status', status: 'running', mode: 'auto', sdk: 'requesting' }, { type: 'responding', ttftMs: 640 }, message(calls({ id: 't1', name: 'Bash', tool: 'command' })));
+    expect(screen.getByTestId('turn-phase').textContent).toContain('Running Bash');
+    expect(screen.getByTestId('ttft').textContent).toContain('640 ms');
+    await play({ type: 'permission', request }, { type: 'status', status: 'waiting', mode: 'auto' });
+    expect(screen.getByTestId('chat-card')).toBeTruthy();
+    expect(screen.queryByTestId('turn-phase')).toBeNull();
+    expect(screen.getByTestId('ttft').textContent).toContain('640 ms');
+    await play({ type: 'withdrawn', requestId: 'r1', why: 'aborted' }, { type: 'status', status: 'running', mode: 'auto' });
+    expect(screen.getByTestId('turn-phase').textContent).toContain('Running Bash');
+    expect(screen.getByTestId('ttft').textContent).toContain('640 ms');
+  });
+
+  it('an ACP agent that asks before it says anything has its first token shown under the card', async () => {
+    const { channel, play } = await mount([operator('Hi')], { adapter: 'acp' });
+    await channel.send('Ping');
+    await play({ type: 'status', status: 'running', mode: 'auto' }, { type: 'permission', request }, { type: 'status', status: 'waiting', mode: 'auto' });
+    expect(screen.getByTestId('chat-card')).toBeTruthy();
+    expect(screen.getByTestId('ttft').textContent).toMatch(/First token \d+ ms/);
+  });
+
   it('a new session with no transcript yet shows the live chat, and reads once the scan finds the file', async () => {
     const api = fakeApi({ sessions: [] });
     api.attachImpl = async () => ({ seq: 0, sessionId: 'sess-1', status: 'idle', mode: 'auto', pending: [] });

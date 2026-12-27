@@ -26,12 +26,25 @@ export const STOPPED_WAITING_TEXT = 'The turn stopped while waiting for your ans
 export const STALE_SHOWN_MS = 3000;
 /** What the converter ends a text with that it cut short (sessions.rs). */
 const CUT_MARKER = '\n[… truncated]';
+/** The model Claude Code names on a line it wrote itself, such as an API error notice (sessions.rs). */
+const SYNTHETIC_MODEL = '<synthetic>';
 /** How often the session is asked about a model's window before it is left unsaid. */
 export const WINDOW_ASKS = 2;
 
 export interface ChatFailure {
   text: string;
   subtype: string;
+}
+
+/** What the main agent does now. `starting`: it was sent something and has not said it read it. */
+export type TurnPhase = 'starting' | 'reading' | 'thinking' | 'tool';
+
+export interface LiveTurn {
+  phase: TurnPhase;
+  /** The tool that runs, by name, in the phase `tool`. */
+  tool: string | null;
+  /** Null for a turn that was under way when this page attached: when it began is not known. */
+  startedMs: number | null;
 }
 
 export class ChatChannel {
@@ -63,6 +76,10 @@ export class ChatChannel {
   selectedModel = $state<string | null>(null);
   /** Its process has gone (idle, ended, crashed) since the last send; the next one resumes it. */
   closed = $state(false);
+  /** The turn under way, as far as the events tell. It goes on while a card waits. */
+  turn = $state.raw<LiveTurn | null>(null);
+  /** How long the first token took, of this turn or of the last one until this one has its own. */
+  ttftMs = $state<number | null>(null);
 
   readonly channelId: string;
   readonly #api: SessionsApi;
@@ -76,6 +93,10 @@ export class ChatChannel {
   readonly #sentAtTurn = new Map<string, number>();
   /** Turns ended since attaching. */
   #turnsEnded = 0;
+  /** No turn is under way: what comes next begins one. False for one joined midway. */
+  #atRest = true;
+  /** The turn began here and has said nothing yet. */
+  #awaitsToken = false;
   #lastText: string | null = null;
   /** The context window the session reports for a model. */
   #window: { model: string; max: number } | null = null;
@@ -162,6 +183,8 @@ export class ChatChannel {
       this.#floor = snapshot.seq;
       this.sessionId = snapshot.sessionId;
       this.status = snapshot.status;
+      if (snapshot.status === 'idle') this.#endTurn();
+      else this.#atRest = false;
       this.mode = snapshot.mode;
       this.pending = snapshot.pending;
       if (snapshot.adapter) {
@@ -193,8 +216,10 @@ export class ChatChannel {
     this.#sent.set(uuid, text);
     this.#lastText = text;
     this.failure = null;
-    if (this.status === 'idle') this.#appendLive(sentEntry(uuid, text, 'operator'));
-    else {
+    if (this.status === 'idle') {
+      this.#appendLive(sentEntry(uuid, text, 'operator'));
+      this.#beginTurn();
+    } else {
       this.unread.push({ uuid, text, delivery });
       this.#sentAtTurn.set(uuid, this.#turnsEnded);
     }
@@ -204,6 +229,7 @@ export class ChatChannel {
     } catch (error) {
       this.#sent.delete(uuid);
       this.#unshow([uuid]);
+      if (this.status === 'idle') this.#endTurn();
       throw error;
     }
   }
@@ -315,8 +341,10 @@ export class ChatChannel {
           }
         }
         // A subagent's lines are not in the session's transcript, so they would never be replaced.
-        if (event.parentToolUseId === null) this.#showMany(event.entries);
-        else {
+        if (event.parentToolUseId === null) {
+          this.#showMany(event.entries);
+          this.#followStep(event.entries);
+        } else {
           for (const entry of event.entries) {
             const said = entry.role === 'assistant' ? textOf(entry) : '';
             if (said) this.subagents.set(event.parentToolUseId, said);
@@ -326,10 +354,19 @@ export class ChatChannel {
       case 'partial': {
         const at = `${event.messageId}:${event.blockIndex}`;
         this.partials.set(at, (this.partials.get(at) ?? '') + event.text);
+        this.#firstToken(null);
+        this.#setPhase('thinking');
         break;
       }
+      case 'responding':
+        this.#firstToken(event.ttftMs);
+        this.#setPhase('thinking');
+        break;
       case 'permission':
       case 'question':
+        // An ACP agent can ask before it says anything, and the wait for the answer is not its own.
+        // Claude says when it answers: a request before that is a background agent's.
+        if (this.adapter === 'acp') this.#firstToken(null);
         this.#dropRequest(event.request.requestId);
         this.pending.push(event.request);
         break;
@@ -342,10 +379,17 @@ export class ChatChannel {
         this.mode = event.mode;
         this.sdk = event.sdk ?? null;
         // The turn is over: text with no final block will get none.
-        if (event.status === 'idle') this.partials.clear();
+        if (event.status === 'idle') {
+          this.partials.clear();
+          this.#endTurn();
+          break;
+        }
+        if (this.#atRest) this.#beginTurn();
+        if (event.sdk === 'requesting' && this.turn?.phase === 'starting') this.#setPhase('reading');
         break;
       case 'usage': {
         this.#turnsEnded++;
+        this.#endTurn();
         // A turn that asked no model, such as /clear or /compact, reports nothing used: how full the
         // context is goes unsaid until the next reply, rather than shown as empty.
         const used = event.contextUsed ? event.contextUsed : null;
@@ -365,6 +409,7 @@ export class ChatChannel {
       }
       case 'turnFailed':
         this.#turnsEnded++;
+        this.#endTurn();
         this.failure = { text: event.text, subtype: event.subtype };
         break;
       case 'requeue':
@@ -380,6 +425,12 @@ export class ChatChannel {
         // Read: it takes its place in the conversation, inside the turn that read it, or as a
         // turn of its own when it waited for the end of one.
         if (event.state !== 'started' && event.state !== 'completed') break;
+        if (event.state === 'started') {
+          // A queued message begins the next turn, and the chat never went idle in between.
+          if (this.#atRest && this.status !== 'idle') this.#beginTurn();
+          // An ACP agent says no more than this before it answers.
+          if (this.adapter === 'acp' && this.turn?.phase === 'starting') this.#setPhase('reading');
+        }
         this.#sent.delete(event.uuid);
         const message = this.unread.find(({ uuid }) => uuid === event.uuid);
         if (!message) break;
@@ -402,10 +453,47 @@ export class ChatChannel {
       case 'closed':
         // The cards, the status and any unread messages have events of their own.
         this.closed = true;
+        this.#endTurn();
         // The next send starts another process: what this one did not say, that one is asked.
         this.#askAnew();
         break;
     }
+  }
+
+  #beginTurn(): void {
+    this.#atRest = false;
+    this.#awaitsToken = true;
+    this.turn = { phase: 'starting', tool: null, startedMs: Date.now() };
+  }
+
+  #endTurn(): void {
+    this.#atRest = true;
+    this.#awaitsToken = false;
+    this.turn = null;
+  }
+
+  /** Text arrives many times a second: nothing is written unless it changes. */
+  #setPhase(phase: TurnPhase, tool: string | null = null): void {
+    if (this.#atRest || (this.turn?.phase === phase && this.turn.tool === tool)) return;
+    this.turn = { startedMs: this.turn?.startedMs ?? null, phase, tool };
+  }
+
+  /** The turn's first output: how long it took, as the CLI says, else since the turn began. */
+  #firstToken(reported: number | null): void {
+    if (!this.#awaitsToken || this.turn?.startedMs == null) return;
+    this.#awaitsToken = false;
+    this.ttftMs = reported ?? Math.max(0, Date.now() - this.turn.startedMs);
+  }
+
+  /** Where the main agent's newest lines leave the turn. */
+  #followStep(entries: readonly KeyedEntry[]): void {
+    const answers = entries.some(isModelOutput);
+    if (!answers && !entries.some((entry) => entry.blocks.some((block) => block.kind === 'tool_result'))) return;
+    if (answers) this.#firstToken(null);
+    const tool = runningTool(this.live);
+    if (tool !== null) this.#setPhase('tool', tool);
+    // With every result in, the next request goes out, and the prompt is read again.
+    else this.#setPhase(answers ? 'thinking' : 'reading');
   }
 
   /**
@@ -500,6 +588,14 @@ function sentEntry(uuid: string, text: string, userKind: 'operator' | 'queued'):
     model: null,
     blocks: [{ kind: 'text', text }],
   };
+}
+
+/**
+ * Whether a model said it. An error notice in place of an answer is the agent's line too, but its
+ * program wrote it. The live stream does not always flag one (`apiError`): the model it names tells.
+ */
+function isModelOutput({ role, model, apiError }: TranscriptEntry): boolean {
+  return role === 'assistant' && model !== SYNTHETIC_MODEL && apiError !== true;
 }
 
 /** The tool call the main agent is running, by name: the newest call of the current turn in `live` with no result yet. */
