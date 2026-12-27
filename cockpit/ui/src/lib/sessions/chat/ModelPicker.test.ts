@@ -121,4 +121,23 @@ describe('ModelPicker', () => {
     expect(onselect).toHaveBeenCalledWith('custom/my-local-model');
     expect(screen.queryByTestId('model-picker-menu')).toBeNull();
   });
+
+  it('shows an error message when the local model server cannot be reached', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockRejectedValue('The local server could not be reached.');
+    render(ModelPicker, {
+      props: {
+        channel: null,
+        providerSource: 'claude-code',
+        localBaseUrl: 'http://localhost:1234',
+        model: null,
+        onselect: vi.fn(),
+      },
+    });
+
+    await fireEvent.click(screen.getByTestId('model-picker'));
+    await flush();
+
+    expect(screen.getByRole('alert').textContent).toContain('The local server could not be reached.');
+  });
 });

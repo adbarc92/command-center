@@ -37,6 +37,7 @@
   let query = $state('');
   let activeIndex = $state(0);
   let liveModels = $state.raw<ModelOption[] | null>(null);
+  let localError = $state<string | null>(null);
 
   const isLocal = $derived(Boolean(localBaseUrl?.trim()));
   const currentModel = $derived(channel?.activeModel ?? model ?? null);
@@ -67,6 +68,7 @@
     void localBaseUrl;
     untrack(() => {
       liveModels = null;
+      localError = null;
     });
   });
 
@@ -76,6 +78,7 @@
 
   async function loadModels() {
     loading = true;
+    localError = null;
     try {
       const baseUrl = localBaseUrl?.trim();
       if (baseUrl) {
@@ -97,8 +100,10 @@
       }
       const fromCli = await fetchProviderModels(providerSource);
       if (fromCli.length > 0) liveModels = fromCli;
-    } catch {
-      if (!localBaseUrl?.trim()) {
+    } catch (err) {
+      if (localBaseUrl?.trim()) {
+        localError = err instanceof Error ? err.message : String(err);
+      } else {
         const fromCli = await fetchProviderModels(providerSource).catch(() => []);
         if (fromCli.length > 0) liveModels = fromCli;
       }
@@ -205,6 +210,9 @@
             activeIndex = 0;
           }}
         />
+      {/if}
+      {#if localError}
+        <p class="empty" role="alert">{localError}</p>
       {/if}
       <div id="{uid}-list" class="list" role="listbox" aria-label="Available models">
         {#each filtered as option, i (option.value)}

@@ -1165,6 +1165,11 @@ impl Channels {
             let channel = channels
                 .get_mut(channel_id)
                 .ok_or_else(|| no_such(channel_id))?;
+            if channel.lean_context && mode == PermissionMode::Auto {
+                return Err(
+                    "Auto permission mode is not available for local or custom endpoints.".into(),
+                );
+            }
             let old_mode = channel.mode;
             channel.mode = mode;
             let cancelled = channel.cancel_unread_remote_on_mode_rise(&mut out, old_mode, mode);
