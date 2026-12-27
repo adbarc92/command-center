@@ -5,7 +5,9 @@
 // - Keeps provisional decisions tucked behind a small optional audit strip (Accept + Spin off fix).
 // - Supports explicit inline decision answering (never auto-committing Rec defaults) -> Apply & Launch
 //   in a background tab, and Launch all ready strictly for disk-ready cards.
+// - Gives a parked or failed lane its way on: the brief it left, or a pre-filled retry when it left none.
 
+import { PROJECT_BETA } from '../harness/fixtures';
 import { expect, test } from '../harness/tauri-bridge';
 
 test.describe('Daily Brief viewer (O24)', () => {
@@ -81,5 +83,43 @@ test.describe('Daily Brief viewer (O24)', () => {
     const dialog = page.getByTestId('spinoff-dialog');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId('spinoff-goal')).toHaveValue(/PR #205.*debounce toggle/i);
+  });
+
+  test('a parked lane leads to the question it waits on, and a failed one that left no brief to a retry', async ({ page, vantage }) => {
+    const [run] = vantage.state.dailyBrief.overnightRuns;
+    (run.lanes as Array<Record<string, unknown>>).push({
+      laneId: 'lane-import',
+      repo: 'acme/beta',
+      folder: PROJECT_BETA,
+      branch: 'feat/importer',
+      pr: null,
+      prUrl: null,
+      outcome: 'failed',
+      summary: 'Importer rewrite',
+      checks: null,
+      blocker: 'cargo test failed twice',
+      briefFile: null,
+      provisionalDecisions: [],
+    });
+    // The smallest window there is: the brief starts out below what can be seen.
+    await page.setViewportSize({ width: 980, height: 640 });
+    await vantage.boot();
+    await page.getByTestId('nav-daily-brief').click();
+
+    const overnight = page.getByTestId('brief-overnight-band');
+    await expect(overnight).toContainText('1/3 done · 1 parked · 1 failed');
+    const sheet = page.getByTestId('daily-brief-page');
+    expect(await sheet.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+    const question = page.getByTestId('spinoff-decision-card').getByTestId('decision-input');
+    await expect(question).not.toBeInViewport({ ratio: 1 });
+    await overnight.getByTestId('lane-open-brief').click();
+    await expect(question).toBeFocused();
+    await expect(question).toBeInViewport({ ratio: 1 });
+
+    await overnight.getByTestId('lane-retry').click();
+    const dialog = page.getByTestId('spinoff-dialog');
+    await expect(dialog.getByTestId('spinoff-goal')).toHaveValue('Retry overnight lane: Importer rewrite — cargo test failed twice');
+    await expect(dialog.getByTestId('spinoff-folder')).toHaveValue(PROJECT_BETA);
   });
 });

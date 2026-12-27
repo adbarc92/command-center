@@ -18,7 +18,7 @@
     type BriefSessionHost,
     type DailyBriefStore,
   } from '../lib/brief/store.svelte';
-  import type { ProvisionalDecision, SpinoffDecisionCard as CardData, WindowPreset } from '../lib/brief/types';
+  import type { OvernightLane, ProvisionalDecision, SpinoffDecisionCard as CardData, WindowPreset } from '../lib/brief/types';
   import { byPointer } from '../lib/sessions/guard';
   import { workbench } from '../lib/shell/workbench.svelte';
   import { planUsage as defaultUsageStore, type PlanUsageStore } from '../lib/usage/store.svelte';
@@ -49,6 +49,7 @@
 
   let batchMessage = $state<string | null>(null);
   let markedCaughtUp = $state(false);
+  let cardList = $state<HTMLElement | null>(null);
   let loadedHost: BriefSessionHost | null | undefined = undefined;
 
   $effect(() => {
@@ -96,13 +97,29 @@
     workbench.show('sessions');
   }
 
-  function onspinoffProvisional(item: ProvisionalDecision) {
+  /** Opens the Spinoff dialog, which is over the sessions, with `what` to do about `item` filled in. */
+  function spinOff(item: Pick<OvernightLane, 'folder' | 'pr' | 'summary'>, what: string, why: string | null = null) {
     const prTag = item.pr ? ` (PR #${item.pr})` : '';
     workbench.show('sessions');
     workbench.spinoff = {
       folder: item.folder ?? undefined,
-      goal: `Revisit provisional decision${prTag}: ${item.summary}`,
+      goal: `${what}${prTag}: ${item.summary}${why ? ` — ${why}` : ''}`,
     };
+  }
+
+  const onspinoffProvisional = (item: ProvisionalDecision) => spinOff(item, 'Revisit provisional decision');
+  const onretryLane = (lane: OvernightLane) => spinOff(lane, 'Retry overnight lane', lane.blocker);
+
+  /**
+   * To the brief that a lane left: its first question without an answer, or else the card. Not its
+   * launch button, which the key that brought the operator here would press if it is still held down.
+   */
+  function onopenBrief(card: CardData) {
+    const shown = [...(cardList?.querySelectorAll<HTMLElement>('[data-testid="spinoff-decision-card"]') ?? [])];
+    const el = shown.find((c) => c.dataset.handoffId === card.handoffId);
+    const inputs = [...(el?.querySelectorAll<HTMLInputElement>('[data-testid="decision-input"]') ?? [])];
+    el?.scrollIntoView?.({ block: 'nearest' });
+    (inputs.find((i) => !i.value.trim()) ?? el)?.focus();
   }
 
   async function onsaveCard(card: CardData) {
@@ -245,9 +262,12 @@
         <OvernightBand
           runs={brief.local.overnightRuns}
           provisionals={brief.unackedProvisionals}
+          {cards}
           {nowMs}
           onacceptProvisional={(runId, id) => brief.ackProvisional(runId, id)}
           {onspinoffProvisional}
+          {onopenBrief}
+          {onretryLane}
         />
 
         <ProjectStatusBand
@@ -299,7 +319,7 @@
             <p>No open spinoff or handoff briefs waiting across your repositories.</p>
           </div>
         {:else}
-          <div class="cards">
+          <div class="cards" bind:this={cardList}>
             {#each cards as card (card.handoffId)}
               <SpinoffDecisionCard
                 {card}
@@ -328,7 +348,7 @@
   .sheet {
     max-width: 1120px;
     margin: 0 auto;
-    padding: var(--sp-4) var(--sp-5) var(--sp-6);
+    padding: var(--sp-4) var(--sp-5) var(--sp-5);
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);

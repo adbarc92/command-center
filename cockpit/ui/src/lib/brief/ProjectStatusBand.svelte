@@ -17,6 +17,10 @@
   let { activeProjects, quietProjects, remoteByRepo, loadingRemote, remoteStatus }: Props = $props();
 
   let showQuiet = $state(false);
+  /** The repos whose PRs and CI could not be read. Nothing said about them would look like none open. */
+  const unread = $derived(
+    [...activeProjects, ...quietProjects].filter((p) => remoteByRepo.get(p.repoKey.toLowerCase())?.error),
+  );
 </script>
 
 <section class="band" data-testid="brief-projects-band" aria-label="Workspace status">
@@ -27,6 +31,10 @@
         Checking PRs…
       {:else if remoteStatus === 'gh_unavailable'}
         Local only (gh unavailable)
+      {:else if remoteStatus === 'partial'}
+        <span data-testid="projects-pr-unread" title={unread.map((p) => displayText(p.name)).join(', ')}>
+          {unread.length > 0 ? `PRs not read for ${unread.length} ${unread.length === 1 ? 'repo' : 'repos'}` : 'PRs could not be read'}
+        </span>
       {/if}
     </span>
   </header>

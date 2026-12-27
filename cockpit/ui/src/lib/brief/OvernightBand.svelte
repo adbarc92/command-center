@@ -1,41 +1,44 @@
 <script lang="ts">
+  import { Button } from '../ui';
   // Category 1 — Overnight Runs: 1–2 lines per lane + small optional provisional audit strip.
+  // A lane that stopped has one way on: the brief it left, or a retry when it left none.
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
   import CircleAlert from '@lucide/svelte/icons/circle-alert';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import GitBranchPlus from '@lucide/svelte/icons/git-branch-plus';
   import PauseCircle from '@lucide/svelte/icons/pause-circle';
   import { displayText, relativeTime } from '../sessions/format';
   import ProvisionalAuditStrip from './ProvisionalAuditStrip.svelte';
-  import type { OvernightRunSummary, ProvisionalDecision } from './types';
+  import { briefOfLane } from './store.svelte';
+  import type { OvernightLane, OvernightRunSummary, ProvisionalDecision, SpinoffDecisionCard } from './types';
 
   interface Props {
     runs: readonly OvernightRunSummary[];
     provisionals: readonly ProvisionalDecision[];
+    /** The open briefs, where those that lanes left are looked for. */
+    cards: readonly SpinoffDecisionCard[];
     nowMs: number;
     onacceptProvisional: (runId: string, decisionId: string) => Promise<void> | void;
     onspinoffProvisional: (item: ProvisionalDecision) => void;
+    onopenBrief: (card: SpinoffDecisionCard) => void;
+    onretryLane: (lane: OvernightLane) => void;
   }
-  let { runs, provisionals, nowMs, onacceptProvisional, onspinoffProvisional }: Props = $props();
+  let { runs, provisionals, cards, nowMs, onacceptProvisional, onspinoffProvisional, onopenBrief, onretryLane }: Props = $props();
 
-  const totalLanes = $derived(runs.reduce((n, r) => n + r.lanes.length, 0));
-  const completedCount = $derived(
-    runs.reduce((n, r) => n + r.lanes.filter((l) => l.outcome === 'completed').length, 0),
-  );
-  const blockerCount = $derived(
-    runs.reduce(
-      (n, r) => n + r.lanes.filter((l) => l.outcome === 'parked' || l.outcome === 'failed').length,
-      0,
-    ),
+  const lanes = $derived(runs.flatMap((r) => r.lanes));
+  const count = (outcome: string) => lanes.filter((l) => l.outcome === outcome).length;
+  const stats = $derived(
+    [
+      `${count('completed')}/${lanes.length} done`,
+      ...['parked', 'failed'].filter((outcome) => count(outcome) > 0).map((outcome) => `${count(outcome)} ${outcome}`),
+    ].join(' · '),
   );
 </script>
 
 <section class="band" data-testid="brief-overnight-band" aria-label="Overnight runs">
   <header class="band-head">
     <h2>Overnight runs</h2>
-    {#if totalLanes > 0}
-      <span class="stats ui-num">
-        {completedCount}/{totalLanes} done{#if blockerCount > 0} · {blockerCount} parked{/if}
-      </span>
-    {/if}
+    {#if lanes.length > 0}<span class="stats ui-num">{stats}</span>{/if}
   </header>
 
   {#if runs.length === 0}
@@ -73,8 +76,29 @@
                     <span class="summary">{displayText(lane.summary)}</span>
                     {#if lane.checks}<span class="checks">{displayText(lane.checks)}</span>{/if}
                   </div>
-                  {#if lane.blocker}
-                    <p class="blocker">{displayText(lane.blocker)}</p>
+                  {#if lane.blocker || lane.outcome !== 'completed'}
+                    {@const stopped = lane.outcome !== 'completed'}
+                    {@const left = stopped ? briefOfLane(lane, cards) : null}
+                    <div class="line2">
+                      <p class="why">
+                        {#if lane.blocker}<span class="blocker">{displayText(lane.blocker)}</span>{/if}
+                        {#if stopped && lane.briefFile && !left}
+                          <!-- Closed since, or in a folder that is not looked in: nothing here to open or to do again. -->
+                          <span>{lane.blocker ? '· ' : ''}{displayText(lane.briefFile)} is not among the open briefs.</span>
+                        {/if}
+                      </p>
+                      {#if left}
+                        <Button variant="ghost" small data-testid="lane-open-brief" onclick={() => onopenBrief(left)}>
+                          <FileText size={13} aria-hidden="true" />
+                          <span>Open brief</span>
+                        </Button>
+                      {:else if stopped && !lane.briefFile}
+                        <Button variant="ghost" small data-testid="lane-retry" onclick={() => onretryLane(lane)}>
+                          <GitBranchPlus size={13} aria-hidden="true" />
+                          <span>Retry…</span>
+                        </Button>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
               </li>
@@ -159,7 +183,7 @@
     color: var(--accent);
   }
   .icon :global(.wait) {
-    color: var(--urgent, var(--fg-muted));
+    color: var(--wait-mark);
   }
   .icon :global(.err) {
     color: var(--st-error);
@@ -190,9 +214,23 @@
     font-size: var(--fs-xs);
     color: var(--fg-muted);
   }
-  .blocker {
+  /* What to do about it stays on the line of the reason, however long that is. */
+  .line2 {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .line2 :global(.ui-btn) {
+    flex: none;
+  }
+  .why {
+    min-width: 0;
     margin: 2px 0 0;
     font-size: var(--fs-xs);
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+  }
+  .blocker {
     color: var(--st-error);
   }
 </style>

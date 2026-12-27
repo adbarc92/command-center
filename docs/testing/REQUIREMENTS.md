@@ -1,6 +1,6 @@
 # Vantage — Consolidated Requirements & E2E Traceability Matrix
 
-_Canonical requirements specification derived from the vision doc (`docs/command-center-vision.md`), accepted ADRs (`docs/decisions/0001`–`0014`), approved design specs (`docs/superpowers/specs/`), `docs/ROADMAP.md`, and the `O2` test checklists (`docs/testing/o2-watched-run.md`, `docs/testing/o2-windows.md`). Every shipped requirement below is locked in by an automated E2E spec in `cockpit/ui/e2e/specs/` or a Rust/CI contract test._
+_Canonical requirements specification derived from the vision doc (`docs/command-center-vision.md`), accepted ADRs (`docs/decisions/0001`–`0015`), approved design specs (`docs/superpowers/specs/`), `docs/ROADMAP.md`, and the `O2` test checklists (`docs/testing/o2-watched-run.md`, `docs/testing/o2-windows.md`). Every shipped requirement below is locked in by an automated E2E spec in `cockpit/ui/e2e/specs/` or a Rust/CI contract test._
 
 ## Coverage Map
 
@@ -19,6 +19,7 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 | **K. Remote Control (PR #175)** | `HD-4` | `src-tauri/src/remote/server_tests.rs`, `src/remote/remote.test.ts`, `cockpit/ui/e2e/harness/tauri-bridge.ts` (`remote_*` handlers, PR #183) |
 | **L. Benchmark Runner (O8b)** | `BM-1` | `src-tauri/src/benchmark/tests.rs`, `src/lib/benchmark/BenchmarkSection.test.ts`, `cockpit/ui/e2e/specs/13-benchmark-asks-first.spec.ts` |
 | **M. Fenced Worker Lanes & Quota Pacing (O15a)** | `WK-1`..`WK-4` | `src-tauri/tests/workers_contract.rs`, `src/lib/workers/store.svelte.test.ts`, `src/lib/graph/workerDispatch.test.ts`, `cockpit/ui/e2e/specs/08-work-graph-list-and-constellation.spec.ts` |
+| **N. Daily Brief / Work-Day Start Summary (O24)** | `DB-1`..`DB-5` | `cockpit/ui/e2e/specs/15-daily-brief.spec.ts`, `src/views/DailyBrief.test.ts`, `src/lib/brief/store.svelte.test.ts`, `src-tauri/src/daily_brief.rs` (unit tests) |
 
 ---
 
@@ -107,3 +108,11 @@ _Canonical requirements specification derived from the vision doc (`docs/command
 - **SP-1** Disk-backed Spinoff creation & closing (`O17b`/`O21`): `handoff_create` writes collision-free `docs/handoffs/spinoff-<slug>.md` briefs with YAML-escaped front matter (`kind: spinoff`, optional `queue: overnight`) guarded by `reach::stays_here`; `handoff_close` marks a brief `status: closed` safely without following symlinks or remote paths. *(Decision 0010, `handoffs.rs`)*
 - **SP-2** Provider-agnostic triggers & sidebar registry: `Ctrl+Shift+O`, Command Palette, and composer `/spinoff` (yielding to any user skill named `spinoff`) open `SpinoffDialog` across Claude and Antigravity sessions; queued spinoffs appear immediately in **Ready to resume** with `Spinoff` / `Overnight` badges, per-pickup profile selection, and **Dismiss** (`handoff_close`). Chat idle transitions rescan `docs/handoffs/` so external `/spinoff` skills surface immediately. *(Decision 0010, `e2e/specs/14-native-spinoff.spec.ts`)*
 - **SP-3** Background **Start now** placement: starting a spinoff immediately opens its tab right after the parent tab (`addTabAfter`) without stealing focus, works across configured profiles (Claude Code, Antigravity, etc.), and remains strictly decoupled from the parent session. *(Decision 0010, `e2e/specs/14-native-spinoff.spec.ts`)*
+
+## L. Daily Brief (Work-Day Start Summary)
+
+- **DB-1** Local first (`O24`): the view opens from the top bar or the Command Palette over the still-mounted `Sessions`, renders from disk (`daily_brief_local`) without waiting on `gh` or on plan usage, and never calls `plan_usage_read` while `C7b` is off. Open PRs and red CI arrive after it (`daily_brief_remote`); repos whose PRs could not be read are counted, never shown as having none. *(Decision 0015, `e2e/specs/15-daily-brief.spec.ts`)*
+- **DB-2** Time window: Refresh, and leaving and coming back, keep the window for a morning (`WINDOW_KEEP_MS`, 8 h). After that the preset is counted anew, also when the app was never closed. "Since last visit" starts when the digest that the operator last left, or marked caught up, was read (`lastViewedMs`), so what happened while it stood on screen is in the next one. *(Decision 0015, `store.svelte.test.ts`)*
+- **DB-3** Overnight runs: done, parked and failed lanes are counted apart. A parked or failed lane gives its blocker and, beside it, its way on: **Open brief** goes to the first unanswered question of the brief it left, never to a launch button; **Retry…** opens a pre-filled Spinoff when it left none; a brief that is no longer open is named, with nothing to press. Provisional decisions stay in a collapsed strip with **Accept** and **Spin off fix**. *(Decision 0015, `e2e/specs/15-daily-brief.spec.ts`)*
+- **DB-4** Workspace status: pinned repos (all visible ones when none is pinned) that have commits in the window, open PRs, open gates or open spinoffs show how many, and the next ready work-graph nodes. The rest fold into one line. *(Decision 0015, `daily_brief.rs`)*
+- **DB-5** Ready to loose: open questions of briefs are answered inline and written to the brief's `## Decisions` before launch. A recommended answer is filled in only when asked for, and **Launch all ready** starts at most 4, only those with no question left unanswered on disk. *(Decisions 0010 and 0015, `e2e/specs/15-daily-brief.spec.ts`)*

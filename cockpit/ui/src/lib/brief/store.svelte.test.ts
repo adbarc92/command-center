@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DailyBriefStore, LAUNCH_ALL_CAP, type BriefSessionHost } from './store.svelte';
+import { briefOfLane, DailyBriefStore, LAUNCH_ALL_CAP, WINDOW_KEEP_MS, type BriefSessionHost } from './store.svelte';
 import type {
   DailyBriefApi,
   DailyBriefLocal,
@@ -380,5 +380,76 @@ describe('DailyBriefStore', () => {
     await store.refresh(host);
     expect(store.error).toContain('disk offline');
     expect(store.loadingRemote).toBe(false);
+  });
+
+  it('keeps the window all morning, and counts it anew the next workday from what the last digest had shown', async () => {
+    const HOUR = 60 * 60 * 1000;
+    let now = 1_800_000_000_000;
+    const windowStart = now - 14 * HOUR;
+    const local = vi.fn<DailyBriefApi['local']>(async (_projects, _handoffs, sinceMs) =>
+      makeLocal({ generatedAtMs: now, windowStartMs: sinceMs ?? windowStart }),
+    );
+    const markViewed = vi.fn<DailyBriefApi['markViewed']>().mockResolvedValue(undefined);
+    const api: DailyBriefApi = {
+      local,
+      remote: vi.fn().mockResolvedValue({ status: 'ok', repos: [] }),
+      recordDecisions: vi.fn(),
+      ackProvisional: vi.fn(),
+      markViewed,
+    };
+    const host = makeHost();
+    // One store for days: the app stays open, in the tray, while overnight work runs.
+    const store = new DailyBriefStore(api, () => now);
+    const open = () => store.load(host, { preserveWindow: true });
+    const askedSince = () => local.mock.lastCall![2];
+
+    await open();
+    expect(askedSince()).toBeNull();
+
+    now += WINDOW_KEEP_MS - 1;
+    await open();
+    expect(askedSince()).toBe(windowStart);
+
+    // It is on screen for an hour before the operator leaves: what happens in that hour was not shown.
+    now += HOUR;
+    await store.markViewed();
+    expect(markViewed).toHaveBeenLastCalledWith(now - HOUR);
+
+    // The next morning "since last visit" is asked of the backend again, which knows when that was.
+    now += 16 * HOUR;
+    await open();
+    expect(askedSince()).toBeNull();
+
+    // A preset of hours moves along as well, but not within a morning.
+    await store.setWindowPreset('24h', host);
+    const chosenAt = now;
+    now += HOUR;
+    await store.refresh(host);
+    expect(askedSince()).toBe(chosenAt - 24 * HOUR);
+    now += 24 * HOUR;
+    await store.refresh(host);
+    expect(askedSince()).toBe(now - 24 * HOUR);
+  });
+});
+
+describe('briefOfLane', () => {
+  const lane = { repo: 'Owner/Alpha', folder: 'C:\\work\\alpha-wt\\lane1\\', briefFile: 'docs\\handoffs\\spinoff-a.md' };
+  const own = makeCard({ folder: 'c:/work/alpha-wt/lane1' });
+  const newerCopy = makeCard({ folder: 'C:/work/alpha' });
+  const sameNameElsewhere = makeCard({ handoffId: 'owner/beta|spinoff-a.md', repo: 'owner/beta', folder: 'C:/work/beta' });
+
+  it('is the one in the folder of the lane, before one of that name anywhere else', () => {
+    expect(briefOfLane(lane, [sameNameElsewhere, newerCopy, own])).toBe(own);
+  });
+
+  it('is the copy that the scan kept, when that is in another worktree of the repo', () => {
+    expect(briefOfLane(lane, [sameNameElsewhere, newerCopy])).toBe(newerCopy);
+    expect(briefOfLane({ ...lane, folder: null }, [sameNameElsewhere, newerCopy])).toBe(newerCopy);
+  });
+
+  it('is none when the lane left none, or it is no longer open: never that of another repo', () => {
+    expect(briefOfLane({ ...lane, briefFile: null }, [own])).toBeNull();
+    expect(briefOfLane(lane, [sameNameElsewhere])).toBeNull();
+    expect(briefOfLane(lane, [makeCard({ folder: 'C:/work/alpha-wt/lane1', file: 'docs/handoffs/spinoff-b.md' })])).toBeNull();
   });
 });

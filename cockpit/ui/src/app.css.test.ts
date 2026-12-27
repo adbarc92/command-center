@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE, PALETTES } from './lib/preferences.svelte';
 import { block, BY_CHOICE, BY_SYSTEM, COLOURS, contrast, css, distance, paletteBlock, rawTokens, resolved, SIZES, type Mode } from './lib/shell/testing/tokens';
@@ -183,5 +185,30 @@ describe('a colour that is only for shapes', () => {
 
   it('nor is the accent the colour of words on its own wash', () => {
     expect(rules('color', 'accent')).toEqual([]);
+  });
+});
+
+// What is above reads app.css only.
+describe('the styles in the components', () => {
+  const src = resolve(process.cwd(), 'src');
+  const read = (file: string) => readFileSync(resolve(src, file), 'utf8');
+  const parts = readdirSync(src, { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.svelte'))
+    .map((file) => ({ file: file.replace(/\\/g, '/'), text: read(file) }));
+
+  it('have amber only for the last stretch of a cache as well: a row’s fuse and the seam', () => {
+    const users = parts.filter(({ text }) => /--urgent\b/.test(text)).map(({ file }) => file);
+    expect(users.sort()).toEqual(['lib/sessions/ExplorerLiveRow.svelte', 'lib/sessions/Seam.svelte']);
+  });
+
+  it('use no token that there is not: the browser drops all of a declaration that has one', () => {
+    const set = (text: string) => [...text.matchAll(/(--[a-z0-9-]+)\s*[:=]/g)].map(([, name]) => name);
+    const known = new Set([...set(css), ...set(read('remote/remote.css'))]);
+    const missing = parts.flatMap(({ file, text }) => {
+      const own = new Set(set(text));
+      const used = new Set([...text.matchAll(/var\((--[a-z0-9-]+)\)/g)].map(([, name]) => name));
+      return [...used].filter((name) => !known.has(name) && !own.has(name)).map((name) => `${file}: ${name}`);
+    });
+    expect(missing).toEqual([]);
   });
 });
