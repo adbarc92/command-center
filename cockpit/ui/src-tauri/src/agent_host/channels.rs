@@ -3738,7 +3738,11 @@ mod tests {
                 fake.feed(&chats, [sdk("a", result()), init("a", "s-b")]);
             }
             chats.flush_checkpoints("s-b");
-            assert_eq!(checkpointed(&fake), 3, "one for the turn, one for the start");
+            assert_eq!(
+                checkpointed(&fake),
+                3,
+                "one for the turn, one for the start"
+            );
             // Every turn names its session again: that is no new one.
             std::fs::write(&b, "session B\n").unwrap();
             fake.feed(&chats, [init("a", "s-b"), sdk("a", result())]);
