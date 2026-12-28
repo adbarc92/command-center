@@ -51,6 +51,11 @@ const SPACED = String.raw`(?: ${WORD}){1,4}(?=\\)|(?: [A-Z][\w.-]*){1,2}(?=/)`;
 const TAIL = String.raw`(?:${CH}|[\\/]|${SPACED})*`;
 const COLON = '(?::|%3[Aa])';
 const SEP = String.raw`(?:[\\/]|%5[Cc]|%2[Ff])`;
+const UNIX_START =
+  String.raw`(?:(?<=^|[\s"'` + '`' + String.raw`(<\[{|,;=:“‘–—]|[Ff]ile://|(?:^|\s)-[A-Za-z]|(?<!<[^<>\n]*)>)` +
+  String.raw`|(?<=(?:^|\s)\*\*)(?=[^\s*]*[^\s*/]\*\*)` +
+  String.raw`|(?<=(?:^|[\s(])\*)(?=[^\s*]*[^\s*/]\*(?![\w*/{\[-]|\.\w)))`;
+const NOT_IN_URL = String.raw`(?<!(?:^|[^\w+.-])(?![Ff]ile:)[A-Za-z][\w+.-]*://[^\s"'<>` + '`' + String.raw`]*)`;
 const LOCAL_PATH = new RegExp([
   // C:\x, C:/x, file:///C%3A/x, and -IC:\Users\x
   String.raw`(?:(?<![A-Za-z0-9])[A-Za-z]|[A-Za-z](?=${COLON}${SEP}+[Uu]sers))${COLON}${SEP}${TAIL}`,
@@ -59,6 +64,8 @@ const LOCAL_PATH = new RegExp([
   // /Users/x, /home/x and other absolute Unix roots, but not example.com/home/x or ./home/x
   String.raw`(?:(?<![A-Za-z0-9.~%)\]}]|[A-Za-z0-9]_{1,2}|https?:/)|(?<=(?:^|\s)-[A-Za-z]))`
     + String.raw`/(?:[Uu]sers|home|root|Volumes|mnt|tmp|opt|etc|var|usr|srv|private|[a-zA-Z]/[Uu]sers)(?=[\\/])${TAIL}`,
+  // /workspace/x, /media/x: any other root with a separator after it.
+  String.raw`${UNIX_START}${NOT_IN_URL}/(?!dev/null\b|api/)${CH}+(?=/)${TAIL}`,
   // C--Users-name-project
   String.raw`(?<![A-Za-z0-9])[A-Za-z]--[Uu]sers-[\w.-]+`,
 ].join('|'), 'gm');
