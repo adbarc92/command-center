@@ -401,6 +401,7 @@ fn merge_managed_chats(
                 entrypoint: Some(match chat.adapter {
                     AdapterKind::Claude => "vantage-chat".to_owned(),
                     AdapterKind::Acp => "vantage-acp".to_owned(),
+                    AdapterKind::LocalNative => "vantage-local".to_owned(),
                 }),
                 pty_id: None,
                 host_kind: Some(HostKind::Chat),

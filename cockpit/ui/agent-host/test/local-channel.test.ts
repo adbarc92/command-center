@@ -7,9 +7,10 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalChannel, localEndpoint, systemPrompt } from '../src/local-channel.js';
-import { DenyRules, globSource, tailOutput } from '../src/local-tools.js';
+import { DenyRules, findShell, globSource, tailOutput } from '../src/local-tools.js';
 import { main } from '../src/main.js';
 import type { HostEvent, OpenCommand } from '../src/protocol.js';
+import { scrubLocalPaths } from '../src/repo-brief.js';
 
 type Reply = (res: ServerResponse) => void;
 
@@ -330,6 +331,109 @@ describe('streaming', () => {
   });
 });
 
+describe('project brief', () => {
+  const file = (name: string, text: string) => {
+    mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+    writeFileSync(path.join(cwd, name), text);
+  };
+  const base = () => systemPrompt(cwd, findShell(process.env));
+  /** What a chat that starts now adds to the system prompt. */
+  const brief = async () => {
+    replies.push(say('ok'));
+    const t = open();
+    t.ch.send('u1', 'a');
+    await t.results();
+    const system: string = requests.at(-1).body.messages[0].content;
+    expect(system.startsWith(base())).toBe(true);
+    return { text: system.slice(base().length), errors: t.of('error').map((e) => e.message as string) };
+  };
+  const node = (id: string, over: object = {}) => ({ id, title: `Title of ${id}`, kind: 'task', status: 'todo', deps: [], ...over });
+  const graph = (...nodes: object[]) => file('docs/work-graph.json', JSON.stringify({ nodes }));
+
+  it('holds the rules, the state and the work that can start', async () => {
+    file('CLAUDE.md', '\uFEFF# Rules\r\n<!-- a note -->\r\nUse tabs. See C:\\Users\\someone\\notes.md and /home/someone/x.\r\n');
+    file('docs/STATUS.md', '# Status\n\nold\n\n## State summary\n\n- **Focus:** the brief\n```\n## not a heading\n```\n### Next\nship\n\n## Session log\n\nsecret log\n');
+    graph(
+      node('done', { status: 'done' }), node('gone', { status: 'dropped' }),
+      node('later', { deps: [{ on: 'ready', hard: true }] }), node('lost', { deps: [{ on: 'nowhere' }] }),
+      node('ready', { deps: [{ on: 'done' }, { on: 'gone' }, { on: 'later', hard: false }], done_when: 'E:\\work\\x is there' }),
+      node('gate', { kind: 'gate' }), node('now', { status: 'doing' }),
+    );
+    const { text, errors } = await brief();
+    expect(errors).toEqual([]);
+    expect(text).toContain('## Rules (CLAUDE.md)\n# Rules\n\nUse tabs. See <LOCAL_PATH> and <LOCAL_PATH>.\n');
+    expect(text).toContain('## State summary (docs/STATUS.md)\n- **Focus:** the brief\n```\n## not a heading\n```\n### Next\nship\n');
+    expect(text.split('## Unblocked work (docs/work-graph.json)\n')[1].split('\n')).toEqual([
+      '- now (doing) Title of now',
+      '- ready (todo) Title of ready | Done when: <LOCAL_PATH> is there',
+      '- gate (todo, gate) Title of gate',
+    ]);
+    expect(text).not.toMatch(/someone|a note|secret log|\uFEFF|\r/);
+  });
+
+  it('is at most 4096 bytes, shows eight nodes, and keeps its start when the work changes', async () => {
+    file('CLAUDE.md', 'é rule é\n'.repeat(2000));
+    file('docs/STATUS.md', `## State summary\n${`- ${'state é '.repeat(200)}\n`.repeat(50)}`);
+    const many = Array.from({ length: 12 }, (_, i) => node(`N${String(i).padStart(2, '0')}`, { title: 'long title '.repeat(30), done_when: 'x'.repeat(900) }));
+    graph(...many);
+    const { text: one } = await brief();
+    expect(Buffer.byteLength(one.trimStart())).toBeLessThanOrEqual(4096);
+    expect(one).not.toContain('\uFFFD');
+    expect(one.match(/^- N\d\d /gm)).toEqual(['- N00 ', '- N01 ', '- N02 ', '- N03 ', '- N04 ', '- N05 ', '- N06 ', '- N07 ']);
+    expect((await brief()).text).toBe(one);
+
+    const upToWork = one.slice(0, one.indexOf('## Unblocked work'));
+    graph(node('other'));
+    expect((await brief()).text.startsWith(upToWork)).toBe(true);
+    file('docs/work-graph.json', '{ nope');
+    const broken = await brief();
+    expect(broken.text).toBe(upToWork.trimEnd());
+    expect(broken.errors).toEqual([expect.stringMatching(/^docs\/work-graph\.json was left out of the project brief/)]);
+  });
+
+  it('closes a code block it cuts off', async () => {
+    file('CLAUDE.md', `\`\`\`sh\n${'npm test\n'.repeat(2000)}\`\`\`\n`);
+    const { text } = await brief();
+    expect(text.match(/^```/gm)).toHaveLength(2);
+    expect(text.endsWith('\n```')).toBe(true);
+  });
+
+  it('is not there without files, and takes AGENTS.md when CLAUDE.md is missing or empty', async () => {
+    expect(await brief()).toEqual({ text: '', errors: [] });
+    file('AGENTS.md', 'Agents rule.');
+    expect((await brief()).text).toContain('## Rules (AGENTS.md)\nAgents rule.');
+    file('CLAUDE.md', ' \n');
+    expect((await brief()).text).toContain('Agents rule.');
+  });
+
+  it('leaves out what a deny rule covers, what leads out of the project, and what is not a file', async () => {
+    file('CLAUDE.md', 'Use tabs.');
+    file('docs/STATUS.md', '## State summary\nhidden state');
+    mkdirSync(path.join(cwd, 'docs', 'work-graph.json'));
+    writeFileSync(path.join(config, 'settings.json'), JSON.stringify({ permissions: { deny: ['Read(docs/STATUS.md)'] } }));
+    const denied = await brief();
+    expect(denied.text).toContain('Use tabs.');
+    expect(denied.text).not.toContain('hidden state');
+    expect(denied.errors).toHaveLength(1);
+
+    rmSync(path.join(config, 'settings.json'));
+    rmSync(path.join(cwd, 'docs'), { recursive: true });
+    mkdirSync(path.join(root, 'elsewhere'));
+    writeFileSync(path.join(root, 'elsewhere', 'STATUS.md'), '## State summary\nhidden state');
+    symlinkSync(path.join(root, 'elsewhere'), path.join(cwd, 'docs'), 'junction');
+    expect((await brief()).text).not.toContain('hidden state');
+  });
+
+  it('finds local paths as scripts/context-pack does', async () => {
+    // @ts-expect-error a script without types
+    const { scrubLocalPaths: original } = await import('../../../../scripts/context-pack/compile.mjs');
+    for (const text of [
+      'at C:\\Users\\Some One\\x y.', '`D:/work/a`, \\\\server\\share\\a', 'file:///C%3A/Users/x/y', '-IC:\\Users\\x', '/Users/Some One/a!',
+      '/tmp/x and ./home/x', 'https://example.com/home/x', 'C--Users-someone-project', 'a/b/c src/**/*.ts 10:30 /etc/hosts:',
+    ]) expect(scrubLocalPaths(text), text).toBe(original(text));
+  });
+});
+
 describe('tools', () => {
   const numbered = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
 
@@ -409,6 +513,10 @@ describe('tools', () => {
     ['the last line, without an end', 'one\r\ntwo', 'two', 'two\nthree', 'one\r\ntwo\r\nthree'],
     ['a match that starts at a line end', 'one\r\ntwo\r\n', '\ntwo', '\nx\ntwo', 'one\r\nx\r\ntwo\r\n'],
     ['an LF file', 'one\ntwo\n', 'one', 'one\nx', 'one\nx\ntwo\n'],
+    ['CRLF into an LF file', 'one\ntwo\n', 'one', 'one\r\nx\r\ny', 'one\nx\ny\ntwo\n'],
+    ['CRLF at the end of an LF file', 'one\ntwo', 'two', 'two\r\nthree', 'one\ntwo\nthree'],
+    ['CRLF over LF lines', 'one\ntwo\nthree\n', 'one\ntwo', '1\r\n2', '1\n2\nthree\n'],
+    ['CRLF into a file of one line', 'one', 'one', 'one\r\ntwo', 'one\r\ntwo'],
   ])('keeps the line ends when it inserts lines: %s', async (_name, before, old_string, new_string, after) => {
     const file = path.join(cwd, 'e.txt');
     writeFileSync(file, before);
@@ -490,6 +598,28 @@ describe('permission', () => {
     const plan = await runTool('Write', { path: 'a.txt', content: 'x' }, { over: { permissionMode: 'plan' }, answer: 'allow' });
     expect(plan.asked).toHaveLength(0);
     expect(plan.content).toMatch(/plan mode/);
+  });
+
+  it('tells the model what the user made of its call', async () => {
+    const written = '{ "path": "a.txt",  "content": "x" }';
+    replies.push(call(['Write', written], ['Write', { path: 'b.txt', content: 'x' }], ['Write', { path: 'c.txt', content: 'x' }]), say('done'));
+    const t = open({}, (e, ch) => {
+      if (e.type !== 'permission') return;
+      const input = e.input as Record<string, unknown>;
+      const change = input.path === 'b.txt' ? { content: 'mine' }
+        : input.path === 'c.txt' ? { file_path: path.join(cwd, 'd.txt') } : {};
+      ch.answer(e.requestId, { behavior: 'allow', updatedInput: { ...input, ...change } });
+    });
+    t.ch.send('u1', 'go');
+    await t.results();
+    expect(readFileSync(path.join(cwd, 'b.txt'), 'utf8')).toBe('mine');
+    expect(existsSync(path.join(cwd, 'c.txt'))).toBe(false);
+    expect(readFileSync(path.join(cwd, 'd.txt'), 'utf8')).toBe('x');
+    const sent: string[] = requests[1].body.messages[2].tool_calls.map((c: any) => c.function.arguments);
+    // One that was only allowed stays as the model wrote it, byte for byte.
+    expect(sent[0]).toBe(written);
+    expect(JSON.parse(sent[1])).toEqual({ path: 'b.txt', content: 'mine' });
+    expect(JSON.parse(sent[2])).toEqual({ path: path.join(cwd, 'd.txt'), content: 'x' });
   });
 
   it('checks the deny rules again on input the user changed', async () => {
@@ -585,7 +715,7 @@ describe('deny rules', () => {
 });
 
 describe('control', () => {
-  it('interrupts a stream, keeps what was said, and goes on with what is queued', async () => {
+  it('interrupts a stream, keeps what was said, and gives back what is queued', async () => {
     let gone = false;
     replies.push((res) => { res.on('close', () => { gone = true; }); write(res, chunk({ content: 'partial' })); }, say('next'));
     const t = open();
@@ -595,13 +725,20 @@ describe('control', () => {
     t.ch.send('u3', 'c', 'queue');
     await t.ch.cancel('u3');
     await t.ch.interrupt();
-    const [r] = await t.results(2);
-    expect(r).toMatchObject({ terminal_reason: 'aborted_streaming', is_error: false });
-    expect(t.of('stillQueued')[0].uuids).toEqual(['u2']);
+    const [r] = await t.results();
+    expect(r).toMatchObject({ terminal_reason: 'aborted_streaming', is_error: false, user_message_uuids: ['u1'] });
+    expect(t.of('stillQueued').map((e) => e.uuids)).toEqual([['u3'], ['u2']]);
     await vi.waitFor(() => expect(gone).toBe(true));
-    expect(requests).toHaveLength(2);
+    // The app has put `u2` back in the composer: it is read only when it is sent again.
+    await new Promise((done) => setTimeout(done, 60));
+    expect(requests).toHaveLength(1);
+    t.ch.send('u4', 'b');
+    expect((await t.results(2))[1].user_message_uuids).toEqual(['u4']);
     expect(requests[1].body.messages.slice(1)).toEqual([
       { role: 'user', content: 'a' }, { role: 'assistant', content: 'partial' }, { role: 'user', content: 'b' },
+    ]);
+    expect(t.sdk('command_lifecycle').map((m) => [m.command_uuid, m.state])).toEqual([
+      ['u1', 'started'], ['u2', 'queued'], ['u3', 'queued'], ['u3', 'cancelled'], ['u2', 'cancelled'], ['u4', 'started'],
     ]);
   });
 
@@ -640,6 +777,23 @@ describe('control', () => {
     await t.results();
     expect(requests[1].body.messages.at(-1)).toEqual({ role: 'user', content: 'also this' });
     expect(requests).toHaveLength(2);
+  });
+
+  it('gives steering messages that wait together as one, and leaves a queued one for its own turn', async () => {
+    replies.push(call(['Write', { path: 'a', content: '' }]), say('ok'), say('later'));
+    const t = open();
+    t.ch.send('u1', 'a');
+    const p = await t.permission();
+    t.ch.send('u2', 'first', 'steer');
+    t.ch.send('u3', 'after', 'queue');
+    t.ch.send('u4', 'second', 'steer');
+    t.ch.answer(p.requestId, { behavior: 'allow' });
+    const [steered, queued] = await t.results(2);
+    expect(requests[1].body.messages.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'user']);
+    expect(requests[1].body.messages.at(-1)).toEqual({ role: 'user', content: 'first\n\nsecond' });
+    expect(requests[2].body.messages.at(-1)).toEqual({ role: 'user', content: 'after' });
+    expect(steered.user_message_uuids).toEqual(['u1', 'u2', 'u4']);
+    expect(queued.user_message_uuids).toEqual(['u3']);
   });
 
   it('waits for the checkpoint before the next turn', async () => {

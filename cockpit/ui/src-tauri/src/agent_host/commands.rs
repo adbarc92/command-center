@@ -82,7 +82,12 @@ pub fn plan_open(
         .find(|p| p.id == profile_id)
         .ok_or("That launch profile no longer exists.")?;
 
+    let native = providers::uses_local_native(profile);
     let (adapter, adapter_args, profile_model) = match profile.source.as_deref() {
+        _ if native => {
+            chat_args(profile)?;
+            (AdapterKind::LocalNative, Vec::new(), None)
+        }
         Some(crate::sessions::CLAUDE_CODE) => {
             chat_args(profile)?;
             (AdapterKind::Claude, Vec::new(), None)
@@ -103,7 +108,12 @@ pub fn plan_open(
         }
     };
 
-    let program = find_claude(profile, &dir)?;
+    // The helper's own loop starts no agent CLI, so none has to be installed.
+    let program = if native {
+        PathBuf::new()
+    } else {
+        find_claude(profile, &dir)?
+    };
     let keyed = providers::is_keyed(profile);
     let (mut env, remove_env) = if keyed {
         providers::keyed_chat_secrets_here(profile, keys)?
@@ -123,9 +133,12 @@ pub fn plan_open(
         .map(|m| m.trim().to_owned())
         .filter(|m| !m.is_empty())
         .or(profile_model);
-    let is_local = providers::is_local_or_custom_endpoint(profile);
+    let is_local = native || providers::is_local_or_custom_endpoint(profile);
     providers::check_local_endpoint(profile)?;
     providers::isolate_local(profile, chosen_model.as_deref(), &mut env);
+    if native {
+        providers::spell_out_local_native(profile, &mut env);
+    }
     // Auto leaves what to allow to a classifier in Anthropic's cloud: here, the operator is asked.
     let permission_mode = match permission_mode {
         PermissionMode::Auto if is_local => PermissionMode::Default,
@@ -208,9 +221,17 @@ pub fn plan_keyed_reopen(
     chat_args(profile)?;
     // The profile can have lost its address since the chat opened.
     providers::check_local_endpoint(profile)?;
-    let claude = find_claude(profile, &check_cwd(cwd)?)?;
+    let native = providers::uses_local_native(profile);
+    // Looked for even so: the chat may have opened in Claude Code, before the profile changed.
+    let claude = match find_claude(profile, &check_cwd(cwd)?) {
+        Err(_) if native => PathBuf::new(),
+        found => found?,
+    };
     let (mut env, remove_env) = providers::keyed_chat_secrets_here(profile, keys)?;
     providers::isolate_local(profile, chosen_model, &mut env);
+    if native {
+        providers::spell_out_local_native(profile, &mut env);
+    }
     Ok((claude.to_string_lossy().into_owned(), env, remove_env))
 }
 
@@ -872,6 +893,101 @@ mod tests {
         let hosted = plan_open(&config, args(&cwd), &claude_at, &no_keys()).unwrap();
         assert_eq!(hosted.permission_mode, PermissionMode::Auto);
         assert!(hosted.env.is_empty() && hosted.remove_env.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A local profile that asks for the helper's own loop gets it, with everything a local chat has
+    /// and no Claude Code; one that is not local, or does not ask, does not.
+    #[test]
+    fn a_local_native_chat_is_planned_isolated_and_without_claude_code() {
+        use crate::providers::{FakeKeyStore, KeyRef, KeyStore, Secret};
+        fn no_claude(_: &LaunchProfile, _: &Path) -> Result<PathBuf, String> {
+            Err("`claude` was not found on PATH.".into())
+        }
+        let env = |pairs: &[(&str, &str)]| -> Option<std::collections::HashMap<String, String>> {
+            let own = |(k, v): &(&str, &str)| ((*k).to_owned(), (*v).to_owned());
+            Some(pairs.iter().map(own).collect())
+        };
+        let native = ("VANTAGE_LOCAL_ADAPTER", "local-native");
+        let dir = tmp_dir("local-native");
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let mut config = AppConfig::default();
+        config.profiles[0].provider = Some("lmstudio".into());
+        config.profiles[0].env = env(&[native, ("ANTHROPIC_MODEL", "saved")]);
+        let planned = plan_open(&config, args(&cwd), &no_claude, &no_keys()).unwrap();
+        assert_eq!(planned.adapter, AdapterKind::LocalNative);
+        assert_eq!(planned.claude_path, "");
+        assert!(planned.args.is_empty());
+        assert!(planned.lean_context);
+        assert_eq!(planned.permission_mode, PermissionMode::Default);
+        assert_eq!(
+            planned.env.get("ANTHROPIC_BASE_URL"),
+            Some("http://localhost:1234")
+        );
+        assert_eq!(planned.env.get("ANTHROPIC_API_KEY"), Some(""));
+        assert_eq!(planned.env.get("DISABLE_TELEMETRY"), Some("1"));
+        assert!(planned.remove_env.iter().any(|n| n == "ANTHROPIC_API_KEY"));
+
+        // By its source alone, and then too only with an address and without other arguments.
+        config.profiles[0].source = Some("local-native".into());
+        config.profiles[0].env = None;
+        let planned = plan_open(&config, args(&cwd), &no_claude, &no_keys()).unwrap();
+        assert_eq!(planned.adapter, AdapterKind::LocalNative);
+        assert!(planned.lean_context);
+        assert_eq!(planned.permission_mode, PermissionMode::Default);
+        assert_eq!(planned.env.get("DISABLE_TELEMETRY"), Some("1"));
+        config.profiles[0].provider = None;
+        let err = plan_open(&config, args(&cwd), &no_claude, &no_keys()).unwrap_err();
+        assert!(err.contains("without an ANTHROPIC_BASE_URL"), "{err}");
+        config.profiles[0].provider = Some("lmstudio".into());
+        config.profiles[0].new_args = vec!["--dangerously-skip-permissions".into()];
+        assert!(plan_open(&config, args(&cwd), &no_claude, &no_keys()).is_err());
+
+        // Any other value, or a profile on its own login, stays with Claude Code.
+        config.profiles[0] = claude_profile();
+        for (provider, value) in [
+            (Some("lmstudio"), "claude"),
+            (Some("lmstudio"), ""),
+            (None, "local-native"),
+        ] {
+            config.profiles[0].provider = provider.map(str::to_owned);
+            config.profiles[0].env = env(&[("VANTAGE_LOCAL_ADAPTER", value)]);
+            let planned = plan_open(&config, args(&cwd), &claude_at, &no_keys()).unwrap();
+            assert_eq!(planned.adapter, AdapterKind::Claude, "{provider:?} {value}");
+            assert_eq!(planned.claude_path, "C:/tools/claude.exe");
+        }
+
+        // A server with a key: also each time the chat reopens.
+        config.profiles[0].provider = Some("lmstudio".into());
+        config.profiles[0].env = env(&[native]);
+        let key = KeyRef {
+            keychain: "k1".into(),
+        };
+        config.profiles[0].secret_env = Some([("ANTHROPIC_AUTH_TOKEN".to_owned(), key)].into());
+        let keys = FakeKeyStore::default();
+        keys.set("k1", &Secret::new("FAKE-local-token".into()))
+            .unwrap();
+        let planned = plan_open(&config, args(&cwd), &no_claude, &keys).unwrap();
+        assert!(planned.keyed);
+        assert_eq!(planned.adapter, AdapterKind::LocalNative);
+        let (path, reopened, _) =
+            plan_keyed_reopen(&config, "claude", &cwd, None, &no_claude, &keys).unwrap();
+        assert_eq!(path, "");
+        assert_eq!(
+            reopened.get("ANTHROPIC_AUTH_TOKEN"),
+            Some("FAKE-local-token")
+        );
+
+        // The helper reads the address by one spelling: another one must not send it elsewhere.
+        if cfg!(windows) {
+            config.profiles[0].secret_env = None;
+            config.profiles[0].env = env(&[native, ("Anthropic_Base_Url", "http://127.0.0.1:9")]);
+            let planned = plan_open(&config, args(&cwd), &no_claude, &no_keys()).unwrap();
+            assert_eq!(
+                planned.env.get("ANTHROPIC_BASE_URL"),
+                Some("http://127.0.0.1:9")
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

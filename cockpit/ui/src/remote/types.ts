@@ -4,7 +4,7 @@
 export type PermissionMode = 'plan' | 'default' | 'acceptEdits' | 'auto';
 export type ChatStatus = 'running' | 'idle' | 'waiting';
 export type Delivery = 'steer' | 'queue';
-export type AdapterKind = 'claude' | 'acp';
+export type AdapterKind = 'claude' | 'acp' | 'local-native';
 export type RemoteSection = 'waiting' | 'running' | 'idle';
 export type CardClass = 'permission' | 'question' | 'plan';
 

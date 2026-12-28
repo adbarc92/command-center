@@ -4,7 +4,7 @@
 
 import type { TranscriptEntry } from './types';
 
-export type AdapterKind = 'claude' | 'acp';
+export type AdapterKind = 'claude' | 'acp' | 'local-native';
 export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
 export type ChatStatus = 'running' | 'idle' | 'waiting';
 /** How a message sent while the agent works reaches it: after the current step, or after the turn. */

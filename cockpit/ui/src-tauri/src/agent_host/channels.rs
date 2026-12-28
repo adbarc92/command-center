@@ -16,7 +16,8 @@
 //!   withdrawn (`helperRestarted`) and every channel reopens, resuming its session, on its next
 //!   send.
 //! - **Idle channels close** after [`IDLE_CLOSE_MS`] with no turn running and no card pending, so
-//!   their `claude` and MCP servers end. The next send reopens them.
+//!   their `claude` and MCP servers end. The next send reopens them. A `local-native` one has no
+//!   process to end and keeps its conversation in the helper only, so it stays open.
 //! - **Checkpoints** ([`crate::changes::checkpoints`]) are saved after each turn, on a thread of
 //!   their own. A message may be waiting in the helper or the agent for that turn's end, so the
 //!   helper holds the next turn back until it is told [`HostCommand::Checkpointed`]. A session that
@@ -227,7 +228,7 @@ pub struct ChatSnapshot {
     /// The model chosen or last reported on this channel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Which adapter runs this channel (`claude` or `acp`).
+    /// Which adapter runs this channel (`claude`, `acp` or `local-native`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter: Option<AdapterKind>,
 }
@@ -1582,7 +1583,9 @@ impl Channels {
                 ..
             } = &mut *state;
             for channel in channels.values_mut() {
-                let idle = !channel.reopen_on_send
+                // Closing one of the helper's own loop ends no process, and loses its history.
+                let idle = channel.adapter != AdapterKind::LocalNative
+                    && !channel.reopen_on_send
                     && channel.status() == ChatStatus::Idle
                     && now.saturating_duration_since(channel.last_activity) >= idle_for;
                 if !idle {
@@ -3830,6 +3833,31 @@ mod tests {
         fake.feed(&chats, [closed("a", ClosedReason::Ended, None)]);
         chats.checkpointed("a");
         assert_eq!(checkpointed(&fake), 1);
+    }
+
+    #[test]
+    fn a_local_native_channel_is_named_so_and_is_not_closed_when_idle() {
+        let (chats, fake) = host();
+        let mut local = open_req("local", "s-local");
+        local.adapter = AdapterKind::LocalNative;
+        chats.open(local).unwrap();
+        assert!(matches!(
+            fake.sent(0).last(),
+            Some(HostCommand::Open {
+                adapter: AdapterKind::LocalNative,
+                ..
+            })
+        ));
+        let live = chats.live_sessions();
+        assert_eq!(live[0].source, "local-native");
+        assert_eq!(live[0].adapter, AdapterKind::LocalNative);
+        let later = Instant::now() + Duration::from_millis(IDLE_CLOSE_MS) + Duration::from_secs(1);
+        chats.sweep_idle(later);
+        assert_eq!(chats.live_sessions().len(), 1);
+        assert!(!fake
+            .sent(0)
+            .iter()
+            .any(|cmd| matches!(cmd, HostCommand::Close { .. })));
     }
 
     #[test]

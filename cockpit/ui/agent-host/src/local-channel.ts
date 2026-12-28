@@ -1,17 +1,17 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { open, realpath } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { PermissionResult, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { buildChildEnv, type AgentChannel } from './adapter.js';
 import { skippedDenyRules } from './lean.js';
-import { DenyRules, LocalTools, TOOL_NAMES, TOOL_SCHEMAS, findShell, type AskRequest, type Shell, type ToolArgs } from './local-tools.js';
+import { DenyRules, LocalTools, TOOL_NAMES, TOOL_SCHEMAS, findShell, type AskRequest, type Shell, type ToolArgs, type ToolOutcome } from './local-tools.js';
 import type { Delivery, HostEvent, OpenCommand, PermissionMode } from './protocol.js';
+import { compileBrief } from './repo-brief.js';
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:1234';
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
-const INSTRUCTION_BYTES = 4096;
 const MAX_STEPS = 200;
 const CLOSE_WAIT_MS = 1500;
 const ERROR_BODY_BYTES = 4096;
@@ -33,7 +33,7 @@ export function localEndpoint(env: Record<string, string>): string {
 }
 
 /** The same for the whole chat, so the server can reuse what it computed for it. Nothing in here may vary by turn. */
-export function systemPrompt(cwd: string, shell: Shell, instructions?: { name: string; text: string }): string {
+export function systemPrompt(cwd: string, shell: Shell, brief?: string): string {
   const base = `You are a coding agent working in a user's project through the Vantage app. You complete software tasks by calling tools: you read code, change it, run it, and report what happened.
 
 # Environment
@@ -71,9 +71,7 @@ export function systemPrompt(cwd: string, shell: Shell, instructions?: { name: s
 - Be brief and concrete. Answer in the user's language, in Markdown. Do not repeat file contents or announce each step.
 - Name code as path:line.
 - At the end, say what you changed and how you checked it. Report failures plainly, and never claim a check you did not run.`;
-  return instructions
-    ? `${base}\n\n# Project instructions (${instructions.name})\nThe project gives these instructions. Follow them where they do not conflict with the above.\n\n${instructions.text}`
-    : base;
+  return brief ? `${base}\n\n${brief}` : base;
 }
 
 interface ToolCall { id: string; name: string; json: string; block: number }
@@ -171,7 +169,10 @@ export class LocalChannel implements AgentChannel {
   private model: string | undefined;
   private tools!: LocalTools;
   private ready!: Promise<void>;
-  /** Appended to, so each request starts with the whole of the one before; only messages that got no answer are taken back. */
+  /**
+   * Appended to, so each request starts with the whole of the one before. Only messages that got no
+   * answer are taken back, and a call the user changed is put right before its result is sent.
+   */
   private readonly history: HistoryMessage[] = [];
   private queue: Queued[] = [];
   private turn: { abort: AbortController; done: Promise<void> } | undefined;
@@ -225,28 +226,31 @@ export class LocalChannel implements AgentChannel {
       mode: () => this.mode,
       ask: (request) => this.ask(request),
     });
-    this.history.push({ role: 'system', content: systemPrompt(cwd, shell, await this.instructions(cwd, deny)) });
+    const brief = await compileBrief((name, limit) => this.projectFile(cwd, deny, name, limit), (m) => this.error(m));
+    this.history.push({ role: 'system', content: systemPrompt(cwd, shell, brief) });
   }
 
-  private async instructions(cwd: string, deny: DenyRules): Promise<{ name: string; text: string } | undefined> {
-    for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-      const file = path.join(cwd, name);
-      let real: string;
-      try { real = await realpath(file); } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw err;
-      }
-      // A link may lead out of the project, such as to the user's own instructions.
-      const rel = path.relative(cwd, real);
-      if (rel.startsWith('..') || path.isAbsolute(rel) || deny.tool('Read') || deny.path('Read', file, real)) continue;
-      const handle = await open(real);
-      try {
-        const { buffer, bytesRead } = await handle.read(Buffer.alloc(INSTRUCTION_BYTES), 0, INSTRUCTION_BYTES, 0);
-        // `stream` leaves out a character cut in two at the end.
-        return { name, text: new TextDecoder().decode(buffer.subarray(0, bytesRead), { stream: true }) };
-      } finally { await handle.close(); }
+  /** The start of a file of the project, unless it is missing, leads out of the project, or may not be read. */
+  private async projectFile(cwd: string, deny: DenyRules, name: string, limit: number): Promise<string | undefined> {
+    const file = path.join(cwd, name);
+    let real: string;
+    try { real = await realpath(file); } catch (err) {
+      if (['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) return undefined;
+      throw err;
     }
-    return undefined;
+    // A link may lead out of the project, such as to the user's own instructions.
+    const rel = path.relative(cwd, real);
+    if (rel.startsWith('..') || path.isAbsolute(rel) || deny.tool('Read') || deny.path('Read', file, real)) return undefined;
+    // Opening a pipe would wait for its other end.
+    const info = await stat(real);
+    if (!info.isFile()) throw new Error('not a file');
+    const handle = await open(real);
+    try {
+      const size = Math.min(info.size, limit);
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(size), 0, size, 0);
+      // `stream` leaves out a character cut in two at the end.
+      return new TextDecoder().decode(buffer.subarray(0, bytesRead), { stream: true });
+    } finally { await handle.close(); }
   }
 
   // -------------------------------------------------------------- commands
@@ -254,18 +258,26 @@ export class LocalChannel implements AgentChannel {
   send(uuid: string, text: string, delivery?: Delivery): void {
     if (this.state !== 'open') return;
     this.queue.push({ uuid, text, delivery });
+    if (this.turn || this.awaitingCheckpoint) this.lifecycle(uuid, 'queued');
     this.pump();
   }
 
-  async cancel(uuid: string): Promise<void> {
-    this.queue = this.queue.filter((m) => m.uuid !== uuid);
-  }
+  async cancel(uuid: string): Promise<void> { this.takeBack((m) => m.uuid === uuid); }
 
   async interrupt(): Promise<void> {
     if (this.state !== 'open') return;
     this.turn?.abort.abort();
     this.withdrawAll();
-    if (this.queue.length) this.emit({ type: 'stillQueued', channelId: this.id, uuids: this.queue.map((m) => m.uuid) });
+    this.takeBack(() => true);
+  }
+
+  /** The app puts these messages back in the composer, so they must not be read here any more. */
+  private takeBack(which: (m: Queued) => boolean): void {
+    const uuids = this.queue.filter(which).map((m) => m.uuid);
+    if (!uuids.length) return;
+    this.queue = this.queue.filter((m) => !uuids.includes(m.uuid));
+    for (const uuid of uuids) this.lifecycle(uuid, 'cancelled');
+    this.emit({ type: 'stillQueued', channelId: this.id, uuids });
   }
 
   async setMode(mode: PermissionMode): Promise<void> {
@@ -321,6 +333,10 @@ export class LocalChannel implements AgentChannel {
     this.emit({ type: 'sdk', channelId: this.id, message: { ...message, uuid: randomUUID(), session_id: this.cmd.sessionId } });
   }
   private stream(event: Record<string, unknown>): void { this.sdk({ type: 'stream_event', event, parent_tool_use_id: null }); }
+  /** Where a message is. Without this, the app takes every message sent for read when a turn ends. */
+  private lifecycle(uuid: string, state: 'queued' | 'started' | 'cancelled'): void {
+    this.sdk({ type: 'command_lifecycle', command_uuid: uuid, state });
+  }
   private modelName(): string { return this.model ?? 'local'; }
 
   private fail(message: string): void {
@@ -376,9 +392,11 @@ export class LocalChannel implements AgentChannel {
     let stopReason: string | null = null;
     let reason: TerminalReason = 'completed';
     const errors: string[] = [];
+    const read = [first.uuid];
     try {
       // When this fails, the channel closes itself and says why.
       try { await this.ready; } catch { return; }
+      this.lifecycle(first.uuid, 'started');
       if (!this.announced) {
         this.announced = true;
         this.sdk({
@@ -409,8 +427,15 @@ export class LocalChannel implements AgentChannel {
         if (!step.calls.length) break;
         await this.runCalls(step.calls, abort, denials);
         if (signal.aborted) throw new Error('interrupted');
-        for (const m of this.queue.filter((q) => q.delivery === 'steer')) this.history.push({ role: 'user', content: m.text });
+        const steering = this.queue.filter((q) => q.delivery === 'steer');
+        if (!steering.length) continue;
         this.queue = this.queue.filter((q) => q.delivery !== 'steer');
+        // Together, since chat templates may refuse two user messages in a row.
+        this.history.push({ role: 'user', content: steering.map((m) => m.text).join('\n\n') });
+        for (const { uuid } of steering) {
+          read.push(uuid);
+          this.lifecycle(uuid, 'started');
+        }
       }
     } catch (err) {
       if (signal.aborted) reason = 'aborted_streaming';
@@ -427,17 +452,22 @@ export class LocalChannel implements AgentChannel {
       is_error: errors.length > 0, terminal_reason: reason, stop_reason: stopReason,
       ...(reason === 'completed' ? { result: answer } : { errors }),
       duration_ms: Date.now() - started, duration_api_ms: apiMs, num_turns: steps,
-      total_cost_usd: 0, usage, modelUsage: {}, permission_denials: denials,
+      total_cost_usd: 0, usage, modelUsage: {}, permission_denials: denials, user_message_uuids: read,
     });
   }
 
   /** Every call gets a result, also after an interrupt: a history with an open call is not valid. */
   private async runCalls(calls: ToolCall[], abort: AbortController, denials: { tool_name: string; tool_use_id: string; tool_input: ToolArgs }[]): Promise<void> {
-    for (const call of calls) {
+    const asked = this.history.at(-1);
+    for (const [i, call] of calls.entries()) {
       const args = parseArgs(call.json);
-      const outcome = abort.signal.aborted ? { content: 'Interrupted by the user.', isError: true }
+      const outcome: ToolOutcome = abort.signal.aborted ? { content: 'Interrupted by the user.', isError: true }
         : args ? await this.tools.run(call.name, args, call.id, abort.signal)
           : { content: 'Error: the arguments are not a valid JSON object', isError: true };
+      // The result is of what the user made of the call, so that is what the model must see it did.
+      if (outcome.args && asked?.role === 'assistant' && asked.tool_calls) {
+        asked.tool_calls[i].function.arguments = JSON.stringify(outcome.args);
+      }
       if (outcome.denied) denials.push({ tool_name: call.name, tool_use_id: call.id, tool_input: args ?? {} });
       this.history.push({ role: 'tool', tool_call_id: call.id, content: outcome.content });
       this.sdk({
