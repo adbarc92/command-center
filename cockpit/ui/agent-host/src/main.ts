@@ -10,6 +10,7 @@ import { AcpChannel } from './acp-channel.js';
 import type { AgentChannel } from './adapter.js';
 import { Channel } from './channel.js';
 import { resolveClaude } from './claude-path.js';
+import { LocalChannel } from './local-channel.js';
 import type { HostCommand, HostEvent } from './protocol.js';
 import { usageMain } from './usage.js';
 
@@ -97,7 +98,9 @@ export async function main(deps: MainDeps = {}): Promise<void> {
       };
       const ch: AgentChannel = cmd.adapter === 'acp'
         ? new AcpChannel(cmd, onEvent, spawnFn)
-        : new Channel(cmd, onEvent, queryFn, spawnFn);
+        : cmd.adapter === 'local-native'
+          ? new LocalChannel(cmd, onEvent, spawnFn)
+          : new Channel(cmd, onEvent, queryFn, spawnFn);
       channels.set(cmd.channelId, ch);
       ch.start();
       return;
