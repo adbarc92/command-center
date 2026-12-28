@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // compile.mjs: compile a repository's working context into one small Markdown brief for a local LLM.
 //
-//   node scripts/context-pack/compile.mjs [--repo <dir>] [--max-bytes 6000] [--json] [--check]
+//   node scripts/context-pack/compile.mjs [--repo <dir>] [--max-bytes 6000] [--json] [--check] [--live-git]
 //
 // Reads CLAUDE.md (or AGENTS.md), docs/STATUS.md and docs/work-graph.json; a missing file is skipped.
 //
@@ -11,10 +11,15 @@
 // of the rules and state sections, and therefore their cached prefix, unchanged. That holds even while
 // the graph is broken: its share of the budget stays reserved as long as the file exists.
 //
+// --live-git adds the branch, the number of changed files and the last commit subjects as the very
+// last section: git state changes most often, so nothing cached may come after it. Its room is a fixed
+// amount taken from the section before it, so no earlier byte depends on what git says.
+//
 // Absolute local paths are replaced with <LOCAL_PATH> before anything else happens to the text.
 //
 // --check prints no brief. It exits 1 if a source is unreadable, none exist, the budget is exceeded,
 // a local path survived or two compiles differ. Exit 2 is a usage error.
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,11 +32,13 @@ export const LOCAL_PATH_TOKEN = '<LOCAL_PATH>';
 const FRONTIER_LIMIT = 8;
 const ITEM_CAP = 640;
 const SHARES = { rules: 0.45, status: 0.25, frontier: 0.3 };
+const LIVE_SHARE = 0.1;
+const LIVE_COMMITS = 5;
 const HEADER = '# Repo context\n';
 const STATUS_FILE = 'docs/STATUS.md';
 const GRAPH_FILE = 'docs/work-graph.json';
 
-const bytes = (s) => Buffer.byteLength(s, 'utf8');
+export const bytes = (s) => Buffer.byteLength(s, 'utf8');
 
 // ---------------------------------------------------------------------------------------------
 // Local path scrubbing
@@ -47,16 +54,29 @@ const TAIL = String.raw`(?:${CH}|[\\/]|${SPACED})*`;
 const COLON = '(?::|%3[Aa])';
 const SEP = String.raw`(?:[\\/]|%5[Cc]|%2[Ff])`;
 
+// What may stand right before an absolute Unix path whose root is not a well-known one: the start of a
+// line, a space, an opening quote or bracket, a separator, a flag letter (-I/x), file://, a redirect
+// (but not the ">" that closes a <placeholder>), or bold or emphasis marks that also close. A closing
+// mark that runs on into a name, a separator or an extension is a glob (*/lib/x*.ts), not emphasis.
+const UNIX_START =
+  String.raw`(?:(?<=^|[\s"'` + '`' + String.raw`(<\[{|,;=:“‘–—]|[Ff]ile://|(?:^|\s)-[A-Za-z]|(?<!<[^<>\n]*)>)` +
+  String.raw`|(?<=(?:^|\s)\*\*)(?=[^\s*]*[^\s*/]\*\*)` +
+  String.raw`|(?<=(?:^|[\s(])\*)(?=[^\s*]*[^\s*/]\*(?![\w*/{\[-]|\.\w)))`;
+const NOT_IN_URL = String.raw`(?<!(?:^|[^\w+.-])(?![Ff]ile:)[A-Za-z][\w+.-]*://[^\s"'<>` + '`' + String.raw`]*)`;
+
 const LOCAL_PATH = new RegExp(
   [
     // C:\x, C:/x, file:///C%3A/x, and -IC:\Users\x where a flag is glued to the drive letter.
     String.raw`(?:(?<![A-Za-z0-9])[A-Za-z]|[A-Za-z](?=${COLON}${SEP}+[Uu]sers))${COLON}${SEP}${TAIL}`,
     // \\server\share\x
     String.raw`(?<![\\\w:])\\{2,4}[\w.$-]+\\{1,2}[\w.$-]+${TAIL}`,
-    // /Users/x, /home/x, /tmp/x and other absolute Unix roots. Not example.com/home/x, ./home/x,
+    // /Users/x, /home/x, /tmp/x and other well-known Unix roots, wherever they stand. Not example.com/home/x, ./home/x,
     // __tests__/tmp/x or a URL whose host is named like a root (https://opt/x).
     String.raw`(?:(?<![A-Za-z0-9.~%)\]}]|[A-Za-z0-9]_{1,2}|https?:/)|(?<=(?:^|\s)-[A-Za-z]))` +
       String.raw`/(?:[Uu]sers|home|root|Volumes|mnt|tmp|opt|etc|var|usr|srv|private|[a-zA-Z]/[Uu]sers)(?=[\\/])${TAIL}`,
+    // /workspace/x, /media/x: any other root with a separator after it. A lone /word is more often a
+    // slash command than a path; /dev/null and an /api/ route say nothing about the machine.
+    String.raw`${UNIX_START}${NOT_IN_URL}/(?!dev/null\b|api/)${CH}+(?=/)${TAIL}`,
     // C--Users-name-project: a path folded into a folder name.
     String.raw`(?<![A-Za-z0-9])[A-Za-z]--[Uu]sers-[\w.-]+`,
   ].join('|'),
@@ -73,10 +93,10 @@ export const scrubLocalPaths = (text) =>
 // ---------------------------------------------------------------------------------------------
 // Markdown
 
-const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
+export const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
 
 /** `text` cut to at most `max` UTF-8 bytes, ending in … when cut, never inside a character. */
-function clip(text, max) {
+export function clip(text, max) {
   if (bytes(text) <= max) return text;
   let out = '';
   let used = bytes('…');
@@ -309,6 +329,57 @@ function frontierSection(ready, limit) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Git
+
+/** Output of a read-only git command without its final newline, or null when it fails. */
+function git(cwd, ...args) {
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+  // Set inside a git hook, these would point git at another repository than `cwd`.
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete env[name];
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, windowsHide: true });
+  // Only the newline: a folder name may itself end in whitespace.
+  return r.status === 0 ? r.stdout.replace(/\r?\n$/, '') : null;
+}
+
+/**
+ * Branch, HEAD, number of changed files and newest commits, or null outside a git worktree.
+ * `branch` is null on a detached HEAD; `head` is null before the first commit.
+ */
+export function readGitState(repoDir) {
+  const root = git(repoDir, 'rev-parse', '--show-toplevel');
+  if (!root) return null;
+  const status = git(repoDir, 'status', '--porcelain', '--untracked-files=all');
+  if (status === null) throw new Error('git status failed');
+  const log = git(repoDir, 'log', `-${LIVE_COMMITS}`, '--no-show-signature', '--no-color', '--format=%h%x09%s');
+  return {
+    root,
+    branch: git(repoDir, 'symbolic-ref', '--short', '-q', 'HEAD') || null,
+    head: git(repoDir, 'rev-parse', '--short', '-q', '--verify', 'HEAD') || null,
+    dirty: status ? status.split('\n').length : 0,
+    commits: (log ? log.split('\n') : []).map((line) => {
+      const [sha, ...subject] = line.split('\t');
+      return { sha, subject: subject.join('\t') };
+    }),
+  };
+}
+
+function liveGitSection(state, limit) {
+  const text = (v) => clip(oneLine(scrubLocalPaths(v)), 80);
+  const facts = [
+    '\n## Live git\n',
+    `- Branch: ${state.branch ? text(state.branch) : '(detached HEAD)'}`,
+    `- Dirty files: ${state.dirty}`,
+  ];
+  // Drop the oldest commits first when room is short.
+  for (let n = state.commits.length; n >= 0; n--) {
+    const commits = state.commits.slice(0, n).map((c) => `  - ${text(c.subject)}`);
+    const section = `${[...facts, ...(n ? ['- Last commits:', ...commits] : [])].join('\n')}\n`;
+    if (bytes(section) <= limit) return section;
+  }
+  return '';
+}
+
+// ---------------------------------------------------------------------------------------------
 // Compile
 
 /** File text with a BOM and CRLF removed, so a checkout's line endings never change the brief. */
@@ -335,11 +406,11 @@ function readRules(repoDir) {
 
 /**
  * Compile the context brief for one repository.
- * @param {{ repoDir?: string, maxBytes?: number }} [options]
+ * @param {{ repoDir?: string, maxBytes?: number, liveGit?: boolean }} [options]
  * @returns {{ brief: string, bytes: number, maxBytes: number, sha256: string, sources: string[],
  *   frontier: string[], warnings: string[] }}
  */
-export function compileRepoContext({ repoDir = process.cwd(), maxBytes = DEFAULT_MAX_BYTES } = {}) {
+export function compileRepoContext({ repoDir = process.cwd(), maxBytes = DEFAULT_MAX_BYTES, liveGit = false } = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < MIN_MAX_BYTES) {
     throw new RangeError(`maxBytes must be a whole number of at least ${MIN_MAX_BYTES}`);
   }
@@ -383,14 +454,21 @@ export function compileRepoContext({ repoDir = process.cwd(), maxBytes = DEFAULT
 
   // Each section may use everything except the shares kept back for the sections after it.
   const room = maxBytes - bytes(HEADER);
+  const fileRoom = room - (liveGit ? Math.floor(room * LIVE_SHARE) : 0);
   let brief = HEADER;
   let reserved = sections.reduce((sum, s) => sum + s.share, 0);
   for (const s of sections) {
     reserved -= s.share;
     const used = bytes(brief) - bytes(HEADER);
-    brief += s.render(Math.floor(room * (1 - Math.max(0, reserved))) - used);
+    brief += s.render(Math.min(fileRoom, Math.floor(room * (1 - Math.max(0, reserved)))) - used);
   }
   if (!sections.length) brief += '\nNo context sources found.\n';
+  if (liveGit) {
+    const state = readGitState(repoDir);
+    const section = state ? liveGitSection(state, maxBytes - bytes(brief)) : '';
+    if (!section) warnings.push(`live git skipped: ${state ? 'no room in the budget' : 'not a git repository'}`);
+    brief += section;
+  }
 
   return {
     brief,
@@ -425,10 +503,11 @@ function main(argv) {
         'max-bytes': { type: 'string', default: String(DEFAULT_MAX_BYTES) },
         json: { type: 'boolean', default: false },
         check: { type: 'boolean', default: false },
+        'live-git': { type: 'boolean', default: false },
       },
     }));
     if (!/^\d+$/.test(values['max-bytes'])) throw new RangeError('--max-bytes must be a whole number');
-    options = { repoDir: path.resolve(values.repo), maxBytes: Number(values['max-bytes']) };
+    options = { repoDir: path.resolve(values.repo), maxBytes: Number(values['max-bytes']), liveGit: values['live-git'] };
     const result = values.check ? checkRepoContext(options) : compileRepoContext(options);
     const problems = result.problems ?? [];
     if (values.json) {
