@@ -53,9 +53,10 @@ const LOCAL_PATH = new RegExp(
     String.raw`(?:(?<![A-Za-z0-9])[A-Za-z]|[A-Za-z](?=${COLON}${SEP}+[Uu]sers))${COLON}${SEP}${TAIL}`,
     // \\server\share\x
     String.raw`(?<![\\\w:])\\{2,4}[\w.$-]+\\{1,2}[\w.$-]+${TAIL}`,
-    // /Users/x, /home/x and other per-machine roots. Not example.com/home/x or ./home/x.
-    String.raw`(?:(?<![A-Za-z0-9.~%)\]}])|(?<=(?:^|\s)-[A-Za-z]))` +
-      String.raw`/(?:[Uu]sers|home|root|Volumes|mnt/[a-z]|[a-zA-Z]/[Uu]sers|var/folders|private/(?:var|tmp))(?=[\\/])${TAIL}`,
+    // /Users/x, /home/x, /tmp/x and other absolute Unix roots. Not example.com/home/x, ./home/x,
+    // __tests__/tmp/x or a URL whose host is named like a root (https://opt/x).
+    String.raw`(?:(?<![A-Za-z0-9.~%)\]}]|[A-Za-z0-9]_{1,2}|https?:/)|(?<=(?:^|\s)-[A-Za-z]))` +
+      String.raw`/(?:[Uu]sers|home|root|Volumes|mnt|tmp|opt|etc|var|usr|srv|private|[a-zA-Z]/[Uu]sers)(?=[\\/])${TAIL}`,
     // C--Users-name-project: a path folded into a folder name.
     String.raw`(?<![A-Za-z0-9])[A-Za-z]--[Uu]sers-[\w.-]+`,
   ].join('|'),

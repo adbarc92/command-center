@@ -107,7 +107,18 @@ test('scrubs local absolute paths', (t) => {
     assert.ok(out.includes('<LOCAL_PATH>') && !/sample|work|share|Thing/.test(out), `${p} -> ${out}`);
     assert.equal(findLocalPaths(out).length, 0);
   }
-  for (const s of ['https://example.com/home/x', './home/x', 'src/lib/a.ts', 'note: fine', 'and/or']) {
+  for (const p of [
+    '/tmp/project/build', '/opt/team/config', '/etc/project/x.conf', '/var/log/project', '/usr/local/project', '/srv/project/x',
+    '/private/etc/project', '/home/project/x', '/Users/project/x', '/root/project', '/Volumes/project/x', '/mnt/project/x',
+  ]) {
+    assert.deepEqual(findLocalPaths(`see ${p} now`), [p]);
+    assert.equal(scrubLocalPaths(`"${p}", **${p}** and ${p}.`), '"<LOCAL_PATH>", **<LOCAL_PATH>** and <LOCAL_PATH>.');
+    assert.match(scrubLocalPaths(`file://${p}`), /^fil.*<LOCAL_PATH>$/);
+  }
+  for (const s of [
+    'https://example.com/home/x', './home/x', 'src/lib/a.ts', 'note: fine', 'and/or', './tmp/x', '../opt/x', 'src/etc/a.ts',
+    '__tests__/tmp/x', 'https://example.com/usr/x', 'http://localhost:8080/var/x', 'https://opt/x',
+  ]) {
     assert.equal(scrubLocalPaths(s), s);
   }
   const { brief } = compileRepoContext({ repoDir: fakeRepo(t) });

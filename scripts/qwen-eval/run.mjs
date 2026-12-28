@@ -239,12 +239,16 @@ const TOOLS = [
 
 const handlers = {
   list_files: (repo) => repo.list().join('\n'),
-  grep(repo, { text }) {
+  grep(repo, { text }, call) {
     if (typeof text !== 'string' || !text) throw new Error('text is required');
-    const hits = repo.list().flatMap((f) =>
-      repo.read(f).split('\n').flatMap((line, i) => (line.includes(text) ? [`${f}:${i + 1}:${line}`] : [])),
-    );
-    return hits.length ? hits.slice(0, 100).join('\n') : 'no matches';
+    const hits = repo
+      .list()
+      .flatMap((file) =>
+        repo.read(file).split('\n').flatMap((line, i) => (line.includes(text) ? [{ file, shown: `${file}:${i + 1}:${line}` }] : [])),
+      )
+      .slice(0, 100);
+    call.matched = [...new Set(hits.map((h) => h.file))];
+    return hits.length ? hits.map((h) => h.shown).join('\n') : 'no matches';
   },
   read_file(repo, args, call) {
     const text = repo.read(repo.inside(args.path));
