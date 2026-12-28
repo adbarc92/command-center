@@ -93,6 +93,7 @@ async function chat({ baseUrl, model, messages, signal }) {
   let usage = null;
   let finish = null;
   let firstAt = null;
+  let lastAt = null;
   let size = 0;
 
   const onEvent = (line) => {
@@ -107,7 +108,8 @@ async function chat({ baseUrl, model, messages, signal }) {
     finish = choice.finish_reason ?? finish;
     const delta = choice.delta ?? {};
     if (delta.content || delta.reasoning_content || delta.reasoning || delta.tool_calls?.length) {
-      firstAt ??= performance.now();
+      lastAt = performance.now();
+      firstAt ??= lastAt;
     }
     content += delta.content ?? '';
     for (const part of delta.tool_calls ?? []) {
@@ -137,7 +139,8 @@ async function chat({ baseUrl, model, messages, signal }) {
     toolCalls: toolCalls.filter(Boolean),
     ttftMs: firstAt === null ? null : firstAt - start,
     latencyMs: end - start,
-    generationMs: firstAt === null ? 0 : end - firstAt,
+    // To the last token, not to `end`: a server may be slow to close the stream.
+    generationMs: firstAt === null ? 0 : lastAt - firstAt,
     promptTokens: usage?.prompt_tokens ?? null,
     completionTokens: usage?.completion_tokens ?? null,
   };
@@ -252,7 +255,7 @@ const handlers = {
     call.lines = picked.length;
     return picked.join('\n');
   },
-  edit_file(repo, args) {
+  edit_file(repo, args, call) {
     const name = repo.inside(args.path);
     const text = repo.read(name);
     if (text === null) throw new Error('no such file');
@@ -262,16 +265,20 @@ const handlers = {
     const parts = text.split(args.old_text);
     if (parts.length !== 2) throw new Error(`old_text occurs ${parts.length - 1} times; it must occur once`);
     repo.write(name, parts.join(args.new_text));
+    call.wrote = name;
     return 'edited';
   },
-  write_file(repo, args) {
+  write_file(repo, args, call) {
     if (typeof args.content !== 'string') throw new Error('content is required');
-    repo.write(repo.inside(args.path), args.content);
+    const name = repo.inside(args.path);
+    repo.write(name, args.content);
+    call.wrote = name;
     return 'written';
   },
-  async run_tests(repo) {
+  async run_tests(repo, args, call) {
     if (repo.read('test.mjs') === null) throw new Error('this repo has no test.mjs');
     const { ok, output } = await repo.run('test.mjs');
+    call.passed = ok;
     return `${ok ? 'PASS' : 'FAIL'}\n${output}`;
   },
   bash() {
@@ -367,28 +374,26 @@ async function runTask(task, { baseUrl, model, timeoutMs }) {
     { role: 'user', content: task.prompt },
   ];
   const calls = [];
+  const replies = [];
   const turns = [];
   let problems;
   let error = null;
   let repo;
   try {
     repo = createRepo(task.files);
-    let final = null;
-    while (final === null) {
+    while (true) {
       if (turns.length === MAX_TURNS) throw new Error(`no final reply after ${MAX_TURNS} turns`);
       const reply = await chat({ baseUrl, model, messages, signal });
       turns.push(reply);
-      if (!reply.toolCalls.length) {
-        final = reply.content.replace(/^\s*<think>[\s\S]*?<\/think>/, '').trim();
-        break;
-      }
+      replies.push(reply.content.replace(/^\s*<think>[\s\S]*?<\/think>/, '').trim());
+      if (!reply.toolCalls.length) break;
       reply.toolCalls.forEach((c, i) => (c.id ||= `call_${turns.length}_${i}`));
       messages.push({ role: 'assistant', content: reply.content, tool_calls: reply.toolCalls });
       for (const c of reply.toolCalls) {
         messages.push({ role: 'tool', tool_call_id: c.id, content: await callTool(repo, c.function, calls) });
       }
     }
-    problems = await task.grade({ final, calls, repo });
+    problems = await task.grade({ final: replies.at(-1), replies, calls, repo });
   } catch (e) {
     error = signal.aborted ? `timed out after ${timeoutMs} ms` : e.code ? `request failed (${e.code})` : e.message;
     problems = [error];

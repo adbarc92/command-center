@@ -1,7 +1,8 @@
 // mock.mjs: an OpenAI-compatible SSE server on loopback that plays scripted replies.
 //
 // A script is a list of turns, one per request. A turn is a string (the final reply) or a list of
-// [tool, args] calls. The task is recognised by its prompt, the turn by the assistant messages so far.
+// [tool, args] calls, in which a string is text sent along with the calls. The task is recognised by
+// its prompt, the turn by the assistant messages so far.
 import http from 'node:http';
 import { TASKS } from './tasks.mjs';
 
@@ -54,11 +55,11 @@ const tokens = (text) => Math.max(1, Math.ceil(text.length / 4));
 
 function* deltas(turn) {
   yield { role: 'assistant', content: '' };
-  if (typeof turn === 'string') {
-    for (let i = 0; i < turn.length; i += 12) yield { content: turn.slice(i, i + 12) };
-    return;
+  const parts = typeof turn === 'string' ? [turn] : turn;
+  for (const text of parts.filter((p) => typeof p === 'string')) {
+    for (let i = 0; i < text.length; i += 12) yield { content: text.slice(i, i + 12) };
   }
-  for (const [index, [name, args]] of turn.entries()) {
+  for (const [index, [name, args]] of parts.filter(Array.isArray).entries()) {
     const text = JSON.stringify(args);
     const half = text.length >> 1;
     yield { tool_calls: [{ index, id: `call_${index}`, type: 'function', function: { name, arguments: '' } }] };
@@ -69,7 +70,7 @@ function* deltas(turn) {
 
 /**
  * Start the mock on a free loopback port.
- * @param {{ scripts?: Record<string, (string | [string, object][])[]> }} [options] replaces the passing
+ * @param {{ scripts?: Record<string, (string | (string | [string, object])[])[]> }} [options] replaces the passing
  *   script of the named tasks
  */
 export async function startMockServer({ scripts = {} } = {}) {

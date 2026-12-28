@@ -8,7 +8,8 @@
 // The brief is made for prompt (KV) caching. It holds no timestamp, folder name or other fact about
 // the machine, and the sources run from least to most volatile: rules, state, ready work. Each
 // section's size depends only on the sections before it, so editing the work graph leaves every byte
-// of the rules and state sections, and therefore their cached prefix, unchanged.
+// of the rules and state sections, and therefore their cached prefix, unchanged. That holds even while
+// the graph is broken: its share of the budget stays reserved as long as the file exists.
 //
 // Absolute local paths are replaced with <LOCAL_PATH> before anything else happens to the text.
 //
@@ -346,17 +347,19 @@ export function compileRepoContext({ repoDir = process.cwd(), maxBytes = DEFAULT
   const warnings = [];
   const rules = readRules(repoDir);
   const status = readSource(repoDir, STATUS_FILE);
-  const graphText = readSource(repoDir, GRAPH_FILE);
-  let ready = null;
-  if (graphText !== null) {
-    try {
+  let hasGraph = true;
+  let ready = null; // stays null when the graph is missing or unusable
+  try {
+    const graphText = readSource(repoDir, GRAPH_FILE);
+    hasGraph = graphText !== null;
+    if (hasGraph) {
       const graph = JSON.parse(graphText);
       if (!Array.isArray(graph?.nodes)) throw new Error('no nodes array');
       ready = readyNodes(graph);
-    } catch (e) {
-      // A JSON.parse message quotes the file, so it is not repeated here.
-      warnings.push(`${GRAPH_FILE} skipped: ${e instanceof SyntaxError ? 'not valid JSON' : e.message}`);
     }
+  } catch (e) {
+    // A JSON.parse message quotes the file, so it is not repeated here.
+    warnings.push(`${GRAPH_FILE} skipped: ${e instanceof SyntaxError ? 'not valid JSON' : e.message}`);
   }
 
   let shown = [];
@@ -366,9 +369,10 @@ export function compileRepoContext({ repoDir = process.cwd(), maxBytes = DEFAULT
       render: (limit) => rulesSection({ name: rules.name, text: scrubLocalPaths(rules.text) }, limit),
     },
     status !== null && { share: SHARES.status, render: (limit) => statusSection(scrubLocalPaths(status), limit) },
-    ready && {
+    hasGraph && {
       share: SHARES.frontier,
       render: (limit) => {
+        if (!ready) return '';
         const section = frontierSection(ready, limit);
         shown = section.shown;
         return section.text;

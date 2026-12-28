@@ -59,7 +59,27 @@ test('a work graph edit leaves the earlier bytes unchanged', (t) => {
   assert.equal(prefix(GRAPH), prefix({ nodes: [{ id: 'other', status: 'doing', title: 'x'.repeat(500) }] }));
 });
 
-test('stays inside the byte budget with multibyte text', (t) => {
+test('a broken work graph leaves the earlier bytes unchanged', (t) => {
+  // Long enough that both sections are cut to their share of the budget.
+  const long = Array.from({ length: 300 }, (_, i) => `- Always check rule ${i}.`).join('\n');
+  const files = { 'CLAUDE.md': long, 'docs/STATUS.md': long };
+  const valid = compileRepoContext({ repoDir: fakeRepo(t, files) }).brief;
+  const prefix = valid.slice(0, valid.indexOf('\n## Ready work'));
+  assert.match(prefix, /more in CLAUDE\.md[\s\S]*more in docs\/STATUS\.md/);
+  for (const text of ['{ nope', '', '[]', '{"nodes":{}}']) {
+    const broken = compileRepoContext({ repoDir: fakeRepo(t, { ...files, 'docs/work-graph.json': text }) });
+    assert.equal(broken.brief, prefix, text);
+    assert.equal(broken.warnings.length, 1, text);
+  }
+  // A folder in the file's place cannot be read on any platform.
+  const unreadable = fakeRepo(t, { ...files, 'docs/work-graph.json': null });
+  fs.mkdirSync(path.join(unreadable, 'docs/work-graph.json'));
+  const r = compileRepoContext({ repoDir: unreadable });
+  assert.equal(r.brief, prefix);
+  assert.match(r.warnings.join(), /cannot read/);
+});
+
+test('stays inside the byte budget with multibyte text',(t) => {
   const many = Array.from({ length: 300 }, (_, i) => `- Always check rule ${i} → “naïve” 日本語 ${'x'.repeat(i)}`).join('\n');
   const nodes = Array.from({ length: 50 }, (_, i) => ({ id: `n${i}`, status: 'todo', title: '日本'.repeat(80) }));
   const repoDir = fakeRepo(t, { 'CLAUDE.md': many, 'docs/STATUS.md': many, 'docs/work-graph.json': JSON.stringify({ nodes }) });
