@@ -52,10 +52,12 @@
       liveSinceMs?: () => number | null;
       onSettledRead?: (entries: readonly TranscriptEntry[]) => void;
     };
+    /** Told what has been read of the transcript, each time it is, with a chat or without. */
+    onread?: (entries: readonly TranscriptEntry[]) => void;
     /** What is written in, in place of the reply box. */
     composer?: Snippet;
   }
-  let { store, summary, key = sessionTab(summary.id), pty, error = null, place, onterminal, extra, composer }: Props = $props();
+  let { store, summary, key = sessionTab(summary.id), pty, error = null, place, onterminal, extra, onread, composer }: Props = $props();
 
   const MAX_ENTRIES = 2000;
   const MORE_ENTRIES = 400;
@@ -558,6 +560,7 @@
     const held = partsHeld();
     entries = list;
     extra?.onSettledRead?.(list);
+    onread?.(list);
     holdParts(held);
     // The last turn stays open when another one begins under it, and those before it while something is read.
     if (before && last?.key !== before.key && turns.some(({ key }) => key === before.key)) {

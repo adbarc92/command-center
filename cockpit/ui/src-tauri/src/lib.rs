@@ -82,6 +82,9 @@ mod tray;
 // Fenced worker lanes (O15a): an untrusted worker run through `claude-worker`, its verdict decided
 // here from the evidence, and the quota probe that paces dispatch.
 pub mod workers;
+// Wrap & Roll: closing out a session with `scripts/wrap-and-roll/wrap.mjs`, and the local record of
+// how much friction it had.
+mod wrap;
 
 /// CHAT VIEW: the agent helper, for `examples/job_probe.rs`, which starts it outside the app to
 /// check that a hard kill ends everything under it.
@@ -309,6 +312,8 @@ pub fn run() {
             // FENCED WORKER LANES (O15a).
             workers::worker_quota,
             workers::worker_dispatch,
+            // WRAP & ROLL: runs only when the operator asks for it.
+            wrap::wrap_and_roll,
             // PLAN USAGE (C7b; off by default; spec: docs/research/2026-12-06-c7a-plan-usage-source.md).
             agent_host::usage::plan_usage_read,
             // BENCHMARK RUNNER (O8b): nothing starts without the operator's native confirmation.
