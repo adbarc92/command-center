@@ -22,6 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::reach;
 
+pub mod firewall;
+
 /// The model a worker runs when the request names none.
 pub const DEFAULT_WORKER_MODEL: &str = "claude-opus-5-5";
 /// The report format `claude-worker run` prints on stdout.
@@ -478,10 +480,12 @@ pub fn run_worker_dispatch(
     worker_cmd_override: Option<&str>,
 ) -> Result<WorkerReport, String> {
     let provider = WorkerProvider::parse(req.provider.as_deref())?;
+    // Every provider `parse` accepts is a cloud one ("local" is refused), so every dispatch is
+    // checked. Before anything else: later errors quote what they refuse, and nothing may be
+    // resolved, written or started for a denied brief.
+    firewall::authorize_dispatch(&req.prompt, &req.allow, &req.freeze)
+        .map_err(|denied| denied.to_string())?;
     let cwd = checked_cwd(&req.cwd)?;
-    if req.prompt.trim().is_empty() {
-        return Err("the worker prompt is empty".into());
-    }
     if let Some(model) = worker_model_for(&req, provider) {
         validate_arg_value("--model", &model)?;
     }
@@ -1697,6 +1701,49 @@ mod tests {
         with_allow.allow = vec!["--dangerous".into()];
         let err = run_worker_dispatch(with_allow, Some("/nonexistent")).unwrap_err();
         assert!(err.contains("must not start with '-'"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_denied_brief_stops_before_the_worker_is_even_looked_for() {
+        let dir = tmp("firewall-order");
+        let request = |provider: &str, prompt: &str, allow: &str| WorkerDispatchRequest {
+            cwd: dir.to_string_lossy().into_owned(),
+            node_id: "N1".into(),
+            prompt: prompt.into(),
+            mode: WorkerMode::Restricted,
+            provider: Some(provider.into()),
+            model: None,
+            effort: None,
+            timeout_sec: None,
+            freeze: Vec::new(),
+            allow: vec![allow.into()],
+            checks: Vec::new(),
+            report_path: None,
+        };
+        // The worker is resolved before the prompt file is made, so an error that is not about the
+        // missing worker means neither happened.
+        let run = |req| run_worker_dispatch(req, Some("/nonexistent")).unwrap_err();
+        for provider in ["claude", "codex"] {
+            let err = run(request(provider, "Fix the parser.", "src"));
+            assert!(err.contains("was not found"), "{err}");
+            for (prompt, allow) in [
+                ("open /srv/hush", "src"),
+                ("Fix the parser.", "../hush"),
+                // Would otherwise be quoted by the leading-dash check.
+                ("Fix the parser.", "-hush/nexus"),
+                (" ", "src"),
+            ] {
+                let err = run(request(provider, prompt, allow));
+                assert!(err.contains("dispatch firewall denied"), "{err}");
+                assert!(!err.contains("hush"), "{err}");
+            }
+        }
+        // Nor does a folder that would be refused get quoted first.
+        let mut req = request("claude", "open /srv/x", "src");
+        req.cwd = "relative/hush".into();
+        let err = run(req);
+        assert!(err.contains("dispatch firewall denied"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 
