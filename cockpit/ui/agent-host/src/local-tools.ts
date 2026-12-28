@@ -465,21 +465,31 @@ export class LocalTools {
   }
 
   private async edited(place: Located, args: ToolArgs): Promise<string> {
-    let from = text(args, 'old_string');
-    let to = text(args, 'new_string');
+    const from = text(args, 'old_string');
+    const to = text(args, 'new_string');
     if (from === '') throw new ToolError('old_string is empty; use Write to create a file');
     if (from === to) throw new ToolError('old_string and new_string are the same');
     const content = await this.load(place);
-    // Read shows a CRLF file with plain line ends.
-    const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n');
-    if (content.includes(crlf(from))) from = crlf(from);
-    const at = content.indexOf(from);
+    // Read shows every line end as a plain one, so the text is looked for in that form.
+    const plain = (s: string) => s.replace(/\r\n/g, '\n');
+    const seen = plain(content);
+    const wanted = plain(from);
+    const at = seen.indexOf(wanted);
     if (at < 0) throw new ToolError(`old_string is not in ${place.rel}; Read the file and copy the text exactly`);
-    if (content.indexOf(from, at + 1) >= 0) throw new ToolError(`old_string occurs more than once in ${place.rel}; include more of the lines around it`);
-    // New lines end like the first one from the match on, or else like the others in the file.
-    const end = /\r?\n/.exec(content.slice(at))?.[0] ?? (content.includes('\r\n') ? '\r\n' : '\n');
-    if (end === '\r\n') to = crlf(to);
-    return content.slice(0, at) + to + content.slice(at + from.length);
+    if (seen.indexOf(wanted, at + 1) >= 0) throw new ToolError(`old_string occurs more than once in ${place.rel}; include more of the lines around it`);
+    /** The place in the file of a place in `seen`: one further for each CRLF before it. */
+    const inFile = (pos: number) => {
+      for (let cr = content.indexOf('\r\n'); cr >= 0 && cr < pos; cr = content.indexOf('\r\n', cr + 2)) pos++;
+      return pos;
+    };
+    const start = inFile(at);
+    const stop = inFile(at + wanted.length);
+    // Lines end like those they replace. Further ones end like the first from the match on, or else like the others in the file.
+    const ends = content.slice(start, stop).match(/\r?\n/g) ?? [];
+    const end = /\r?\n/.exec(content.slice(start))?.[0] ?? (content.includes('\r\n') ? '\r\n' : '\n');
+    let line = 0;
+    const replacement = to.replace(/\r?\n/g, (own) => ((ends[line++] ?? end) === '\r\n' ? '\r\n' : own));
+    return content.slice(0, start) + replacement + content.slice(stop);
   }
 
   private async edit(place: Located, args: ToolArgs): Promise<string> {

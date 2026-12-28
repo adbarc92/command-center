@@ -14,6 +14,9 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const INSTRUCTION_BYTES = 4096;
 const MAX_STEPS = 200;
 const CLOSE_WAIT_MS = 1500;
+const ERROR_BODY_BYTES = 4096;
+const ERROR_BODY_CHARS = 1000;
+const ERROR_BODY_MS = 1000;
 /** What the app sets to reach the model. The commands the model runs have no use for it. */
 const ENDPOINT_ENV = ['ANTHROPIC_BASE_URL', 'LOCAL_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'];
 
@@ -101,6 +104,30 @@ function parseArgs(json: string): ToolArgs | undefined {
   } catch { return undefined; }
 }
 
+/** The start of an error answer. The server may never end it, or stop in the middle, so both size and time are limited. */
+async function errorBody(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let left = ERROR_BODY_BYTES;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((r) => { timer = setTimeout(() => r(undefined), ERROR_BODY_MS); });
+  try {
+    while (left > 0) {
+      const got = await Promise.race([reader.read(), late]);
+      if (!got || got.done) break;
+      const part = got.value.subarray(0, left);
+      left -= part.length;
+      text += decoder.decode(part, { stream: true });
+    }
+  } catch { /* What came before the connection broke is still worth telling. */ } finally {
+    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+  }
+  return text.slice(0, ERROR_BODY_CHARS);
+}
+
 /** The `data` of each event of an SSE body, its lines joined, up to `[DONE]`; returns whether that came. */
 async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string, boolean> {
   const decoder = new TextDecoder();
@@ -144,7 +171,7 @@ export class LocalChannel implements AgentChannel {
   private model: string | undefined;
   private tools!: LocalTools;
   private ready!: Promise<void>;
-  /** Only ever appended to, so each request starts with the whole of the one before. */
+  /** Appended to, so each request starts with the whole of the one before; only messages that got no answer are taken back. */
   private readonly history: HistoryMessage[] = [];
   private queue: Queued[] = [];
   private turn: { abort: AbortController; done: Promise<void> } | undefined;
@@ -389,6 +416,9 @@ export class LocalChannel implements AgentChannel {
       if (signal.aborted) reason = 'aborted_streaming';
       else { reason = 'model_error'; errors.push(errorText(err)); }
     }
+    // Chat templates may refuse two user messages in a row, so one left without an answer goes.
+    // The calls that ran before it stay: the model must know what it already changed.
+    while (this.history.at(-1)?.role === 'user') this.history.pop();
     // First, since the checkpoint may be reported from within the event.
     this.awaitingCheckpoint = this.cmd.checkpoints === true;
     this.sdk({
@@ -472,7 +502,7 @@ export class LocalChannel implements AgentChannel {
         messages: this.history, tools: TOOL_SCHEMAS, stream: true, stream_options: { include_usage: true },
       }),
     });
-    if (!res.ok || !res.body) throw new Error(`the local model server answered ${res.status}: ${(await res.text()).slice(0, 1000)}`);
+    if (!res.ok || !res.body) throw new Error(`the local model server answered ${res.status}: ${await errorBody(res.body)}`);
 
     let blocks = 0;
     let open: { kind: 'text' | 'thinking'; index: number } | undefined;

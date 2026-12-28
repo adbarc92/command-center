@@ -214,6 +214,48 @@ describe('streaming', () => {
     expect(existsSync(path.join(cwd, 'a'))).toBe(false);
   });
 
+  it.each([400, 500])('takes back a message that got no answer but status %i', async (status) => {
+    replies.push((res) => { res.writeHead(status); res.end('no'); }, say('fine'));
+    const t = open();
+    t.ch.send('u1', 'a');
+    expect((await t.results())[0].terminal_reason).toBe('model_error');
+    t.ch.send('u2', 'b');
+    await t.results(2);
+    expect(requests[1].body.messages.map((m: any) => m.role)).toEqual(['system', 'user']);
+    expect(requests[1].body.messages[1].content).toBe('b');
+  });
+
+  it('keeps the calls that ran before an error, but not the steering message after them', async () => {
+    replies.push(call(['Write', { path: 'a', content: 'x' }]), (res) => { res.writeHead(500); res.end('no'); }, say('fine'));
+    const t = open();
+    t.ch.send('u1', 'a');
+    const p = await t.permission();
+    t.ch.send('u2', 'steer', 'steer');
+    t.ch.answer(p.requestId, { behavior: 'allow' });
+    expect((await t.results())[0].terminal_reason).toBe('model_error');
+    expect(requests[1].body.messages.at(-1)).toEqual({ role: 'user', content: 'steer' });
+    t.ch.send('u3', 'b');
+    await t.results(2);
+    expect(requests[2].body.messages.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'tool', 'user']);
+    expect(requests[2].body.messages.at(-1).content).toBe('b');
+  });
+
+  it.each([
+    ['a short', 'overloaded', 'overloaded'],
+    ['a long', 'x'.repeat(10_000), 'x'.repeat(1000)],
+  ])('does not wait for the end of %s error body', async (_name, body, told) => {
+    let gone = false;
+    // The server never ends its answer.
+    replies.push((res) => { res.on('close', () => { gone = true; }); res.writeHead(503); res.write(body); }, say('fine'));
+    const t = open();
+    t.ch.send('u1', 'a');
+    const [bad] = await t.results();
+    expect(bad.errors).toEqual([`the local model server answered 503: ${told}`]);
+    await vi.waitFor(() => expect(gone).toBe(true));
+    t.ch.send('u2', 'b');
+    expect((await t.results(2))[1].terminal_reason).toBe('completed');
+  });
+
   it.each(['\n', '\r\n'])('joins the data lines of one event (line end %j)', async (nl) => {
     replies.push((res) => {
       const json = JSON.stringify(chunk({ content: 'joined' }));
@@ -372,6 +414,21 @@ describe('tools', () => {
     writeFileSync(file, before);
     await runTool('Edit', { path: 'e.txt', old_string, new_string }, { over: { permissionMode: 'acceptEdits' } });
     expect(readFileSync(file, 'utf8')).toBe(after);
+  });
+
+  it.each(['a\nb', 'a\r\nb'])('refuses %j where only the line ends tell two matches apart', async (old_string) => {
+    const file = path.join(cwd, 'e.txt');
+    writeFileSync(file, 'a\nb\na\r\nb');
+    const { content } = await runTool('Edit', { path: 'e.txt', old_string, new_string: 'x' }, { over: { permissionMode: 'acceptEdits' } });
+    expect(content).toMatch(/more than once/);
+    expect(readFileSync(file, 'utf8')).toBe('a\nb\na\r\nb');
+  });
+
+  it('edits a unique match with mixed line ends in its place, and keeps them', async () => {
+    const file = path.join(cwd, 'e.txt');
+    writeFileSync(file, '1\r\n2\na\r\nb\nc\r\n3\n');
+    await runTool('Edit', { path: 'e.txt', old_string: 'a\nb\nc', new_string: 'a\nB\nc' }, { over: { permissionMode: 'acceptEdits' } });
+    expect(readFileSync(file, 'utf8')).toBe('1\r\n2\na\r\nB\nc\r\n3\n');
   });
 
   it('finds files and text, capped at 100 matches', async () => {
