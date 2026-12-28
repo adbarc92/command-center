@@ -7,7 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalChannel, localEndpoint, systemPrompt } from '../src/local-channel.js';
-import { DenyRules, findShell, globSource, tailOutput } from '../src/local-tools.js';
+import { DenyRules, destructiveCommandReason, findShell, globSource, tailOutput } from '../src/local-tools.js';
 import { main } from '../src/main.js';
 import type { HostEvent, OpenCommand } from '../src/protocol.js';
 import { BRIEF_BYTES, compileBrief, scrubLocalPaths } from '../src/repo-brief.js';
@@ -652,6 +652,70 @@ describe('permission', () => {
     expect(existsSync(path.join(cwd, 'ok.txt'))).toBe(false);
     expect(t.ch.answer(p.requestId, { behavior: 'allow' })).toBe(false);
   });
+
+  it('says why a destructive command is asked about, and runs it only when allowed', async () => {
+    const junk = path.join(cwd, 'junk');
+    mkdirSync(junk);
+    writeFileSync(path.join(junk, 'a.txt'), 'x');
+    const command = findShell(process.env).name === 'cmd.exe' ? 'rd /s /q junk' : 'rm -rf junk';
+    const over = { permissionMode: 'acceptEdits' } as const;
+
+    const no = await runTool('Bash', { command }, { over, answer: 'deny' });
+    expect(no.asked).toHaveLength(1);
+    expect(no.asked[0]).toMatchObject({ toolName: 'Bash', input: { command }, reason: expect.stringMatching(/destructive/i) });
+    expect(no.content).toMatch(/did not allow this: no thanks/);
+    expect(existsSync(path.join(junk, 'a.txt'))).toBe(true);
+
+    const yes = await runTool('Bash', { command }, { over, answer: 'allow' });
+    expect(yes.asked).toHaveLength(1);
+    expect(yes.asked[0].reason).toMatch(/destructive/i);
+    expect(yes.content).toBe('[no output]');
+    expect(existsSync(junk)).toBe(false);
+  });
+
+  it('asks about any other command without a reason', async () => {
+    const { asked, content } = await runTool('Bash', { command: 'echo hi' }, { answer: 'allow' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].reason).toBeUndefined();
+    expect(content).toBe('hi');
+  });
+});
+
+describe('destructive commands', () => {
+  it.each([
+    // Unix
+    'rm -rf build', 'rm -fr build', 'rm -r build', 'rm -R build', 'rm -f a.txt', 'rm build --recursive', 'rm --force a.txt', '/bin/rm -rf build',
+    'mkfs.ext4 /dev/sdz1', 'mkfs -t ext4 /dev/sdz1', 'shred -u a.txt', 'dd if=/dev/zero of=/dev/sdz bs=1M',
+    // Git
+    'git clean -f', 'git clean -fdx', 'git clean -d', 'git clean -x', 'git clean --force', 'git clean -fdx -e keep', 'git clean -fdxenode_modules',
+    'git reset --hard', 'git reset --hard HEAD~1', 'git push -f', 'git push --force origin feat', 'git push --force-with-lease',
+    'git push --force-with-lease=feat origin feat', 'git push origin +feat', 'git branch -D feat', 'git branch -d --force feat',
+    'git checkout -- .', 'git checkout .', 'git checkout -f main', 'git restore .', 'git restore --staged --worktree .',
+    'git filter-branch --all', 'git filter-repo --path x', 'git -C sub reset --hard', 'git -C "my dir" -c a.b=c reset --hard', 'git --no-pager clean -f',
+    // Windows
+    'Remove-Item -Recurse -Force build', 'remove-item build -recurse', 'ri -Force a.txt', 'rm -Recurse build', 'del /s /q build', 'DEL /Q *.tmp',
+    'erase /s x', 'rd /s /q build', 'rd /s/q build', 'rmdir /s build', 'format Z:', 'format.com Z: /q', 'diskpart', 'diskpart /s script.txt',
+  ])('finds %s', (c) => { expect(destructiveCommandReason(c)).toMatch(/destructive/i); });
+
+  it.each([
+    'bash -c "rm -rf ./*"', "sh -c 'rm -rf x'", 'bash -lc "cd x && rm -rf y"', 'bash -o pipefail -c "rm -rf x"', 'bash.exe -c "rm -rf x"',
+    'sudo rm -rf x', 'sudo -u someone rm -rf x', 'env -u A B=1 rm -rf x', 'A=1 rm -rf x', 'sudo bash -c "rm -rf x"',
+    'pwsh -c "Remove-Item -Recurse x"', 'pwsh -NoProfile -Command "ri x -Force"', 'powershell -c "del x -Force"',
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { Remove-Item x -Recurse }"', 'powershell Remove-Item -Recurse x',
+    'Get-ChildItem x | Remove-Item -Recurse', 'cmd /c "rd /s /q x"', 'cmd.exe /d /s /c "del /q x"', 'cmd //c "rd //s //q x"',
+    'C:\\Windows\\System32\\cmd.exe /c rd /s /q x', 'cmd /c git clean -fdx',
+    'npm test && git clean -fdx', 'npm test || rm -rf x', 'cd x; rm -rf y', 'ls & rm -rf x', 'ls | xargs rm -rf', 'cd x\nrm -rf y', 'cd x\r\ngit reset --hard\r\n',
+    'echo $(rm -rf x)', 'echo `rm -rf x`', '(rm -rf x)', 'rm \\\n  -rf x', 'for d in a b; do rm -rf $d; done', 'if true; then git reset --hard; fi',
+    'find . -name x -exec rm -rf {} +',
+  ])('finds what is wrapped or chained in %j', (c) => { expect(destructiveCommandReason(c)).toMatch(/destructive/i); });
+
+  it.each([
+    '', 'npm test', 'npm run format', 'npm run clean -- -f', 'ls -rf', 'cat rm', 'mkdir -p x', 'rm a.txt', 'rmdir x', 'del a.txt', 'Remove-Item a.txt',
+    'echo rm -rf', 'echo "rm -rf x"', 'grep -rf patterns src', 'grep -E "lint|format" package.json', 'git commit -m "rm -rf build"',
+    'git status', 'git diff', 'git log -- .', 'git add .', 'git add -f x', 'git branch -d feat', 'git push origin feat', 'git push -u origin feat',
+    'git reset HEAD a.txt', 'git reset --soft HEAD~1', 'git checkout feat', 'git checkout -b feat', 'git restore --staged .', 'git clean -n', 'git clean -ndx',
+    'dd if=a of=b', 'dd if=a of=/dev/null', 'bash -c "npm test"', 'pwsh -c "Get-ChildItem -Recurse -Force"', 'cmd /c dir /s', 'sudo ls -rf',
+  ])('leaves %j alone', (c) => { expect(destructiveCommandReason(c)).toBeUndefined(); });
 });
 
 describe('deny rules', () => {

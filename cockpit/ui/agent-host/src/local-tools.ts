@@ -101,6 +101,9 @@ export function globSource(glob: string): string {
 
 const slashes = (p: string) => (isWin ? p.replace(/\\/g, '/') : p);
 
+/** Where one command in a line of shell may end and another begin. */
+const COMMAND_BREAK = /&&|\|\||\$\(|[;|&\n(){}`]/;
+
 /**
  * The permission rules that forbid something. Where a rule can be read two ways, both are forbidden.
  * The constructor throws on a rule for one of our tools that it cannot read.
@@ -146,7 +149,7 @@ export class DenyRules {
   }
 
   command(command: string, cwd: string): boolean {
-    const parts = [command, ...command.split(/&&|\|\||\$\(|[;|&\n(){}`]/)];
+    const parts = [command, ...command.split(COMMAND_BREAK)];
     if (parts.flatMap(commandForms).some((c) => this.commands.some((re) => re.test(c)))) return true;
     // `cat .env` reads what `Read(.env)` forbids. A best effort: the user still sees every command.
     return command.split(/[\s"'`<>|&;()=]+/).some((word) =>
@@ -198,6 +201,82 @@ function commandForms(part: string): string[] {
     }
   }
   return [...forms];
+}
+
+/** What may stand before the command that really runs, besides the wrappers `commandForms` takes off. */
+const LAUNCHERS = [
+  /^(?:then|do|else|elif|if|while|until|!)\s+/,
+  /^(?:sudo|env)(?:\s+-[ugCDhpRrTtU]\s+[^-\s]\S*|\s+-\S+)*\s+/,
+  /^(?:ba|z|da)?sh(?:\s+-\S+(?:\s+[^-\s]\S*)?)*?\s+-\w*c\s+/,
+  /^find\s.*?\s-(?:exec|execdir|ok|okdir)\s+/,
+  /^(?:pwsh|powershell)(?:\s+-(?!c(?:ommand)?\b)\S+(?:\s+[^-\s]\S*)?)*(?:\s+-c(?:ommand)?)?\s+/i,
+  // Git Bash needs `cmd //c`, or it takes `/c` for a path.
+  /^cmd(?:\s+\/\/?\w+(?::\w+)?)*?\s+\/\/?[ck]\s+/i,
+];
+const GIT_GLOBALS = /^git(?:\s+(?:-c|--git-dir|--work-tree|--namespace)\s+(?:"[^"]*"|'[^']*'|[^-\s"']\S*)|\s+-\S+)*\s+/i;
+const WINDOWS_FORCE = /^(?:-(?:r(?:ec(?:urse)?)?|f(?:o(?:rce)?)?)(?::\S*)?|(?:\/\/?[a-z])*\/\/?[sqf](?:\/\/?[a-z])*)$/i;
+
+function gitDestroys(form: string): boolean {
+  const [sub, ...args] = form.replace(GIT_GLOBALS, '').split(' ');
+  const dash = args.indexOf('--');
+  const opts = dash < 0 ? args : args.slice(0, dash);
+  const flag = (short: string, long?: string) =>
+    opts.some((a) => a === long || (/^-[A-Za-z]/.test(a) && a.includes(short)));
+  const dry = opts.some((a) => a === '--dry-run' || /^-[a-df-zA-Z]*n/.test(a));
+  const wholeTree = args.some((a) => /^(?:\.\/?|:\/|\*)$/.test(a));
+  const hasPath = (dash >= 0 && dash < args.length - 1) || opts.some((a) => a && !a.startsWith('-'));
+  switch (sub) {
+    case 'clean':
+      // A dry run wins over `-f`. Options only count before `--`.
+      return !dry && (flag('f', '--force') || flag('d') || flag('x') || flag('X'));
+    case 'reset': return opts.includes('--hard');
+    // `+ref` forces that one ref; dry-run pushes do not update remote refs.
+    case 'push':
+      return !dry && (flag('f', '--force') || opts.some((a) => a.startsWith('--force-with-lease')) || args.some((a) => /^\+\S/.test(a)));
+    case 'branch': return flag('D') || (flag('d', '--delete') && flag('f', '--force'));
+    case 'checkout': return wholeTree || flag('f', '--force') || (dash >= 0 && dash < args.length - 1);
+    // With `--staged` alone the files stay as they are; any worktree restore discards unstaged edits.
+    case 'restore': return hasPath && (!flag('S', '--staged') || flag('W', '--worktree'));
+    case 'filter-branch': case 'filter-repo': return true;
+    default: return false;
+  }
+}
+
+function destroys(form: string): boolean {
+  const [first, ...args] = form.split(' ');
+  const head = first.toLowerCase().replace(/\.com$/, '');
+  const has = (re: RegExp) => args.some((a) => re.test(a));
+  switch (head) {
+    case 'rm': return has(/^(?:-[a-z]*[rf][a-z]*|--(?:recursive|force))$/i);
+    case 'remove-item': case 'ri': case 'del': case 'erase': case 'rd': case 'rmdir': return has(WINDOWS_FORCE);
+    // Only with a drive: the word is common in searches such as `grep "lint|format"`.
+    case 'format': return has(/^[a-z]:[\\/]?$/i);
+    case 'diskpart': return true;
+    case 'shred': return args.length > 0;
+    case 'dd': return has(/^of=\/dev\/(?!null$)/);
+    case 'git': return gitDestroys(form);
+    default: return /^mkfs(?:\..+)?$/.test(head) && args.length > 0;
+  }
+}
+
+/**
+ * Why a command deserves a second look before it is allowed, if it does. A best effort that only words the
+ * question: every command is asked about, and none is refused here. Quotes do not protect a separator, so
+ * text that merely holds `; rm -rf x` is matched too.
+ */
+export function destructiveCommandReason(command: string): string | undefined {
+  for (const segment of command.replace(/\\\r?\n/g, ' ').split(COMMAND_BREAK)) {
+    const forms = new Set(commandForms(segment));
+    // Forms added on the way are visited as well, so wrappers may be nested.
+    for (const form of forms) {
+      if (destroys(form)) return 'Destructive shell command: may delete files or discard work';
+      for (const launcher of LAUNCHERS) {
+        const inner = form.replace(launcher, '');
+        if (inner !== form) for (const f of commandForms(inner)) forms.add(f);
+      }
+    }
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------- output
@@ -324,7 +403,7 @@ export class LocalTools {
       if (!(TOOL_NAMES as readonly string[]).includes(name)) throw new ToolError(`there is no tool ${name}`);
       const tool = name as ToolName;
       let place = await this.check(tool, args);
-      const why = this.needsAnswer(tool, place);
+      const why = this.needsAnswer(tool, args, place);
       if (why) {
         const answer = await this.ctx.ask({
           toolName: tool, input: this.shown(tool, args), toolUseId, reason: why.reason,
@@ -357,8 +436,11 @@ export class LocalTools {
     return { args: next, path: next.path !== args.path };
   }
 
-  private needsAnswer(tool: ToolName, place?: Located): { reason?: string } | undefined {
-    if (tool === 'Bash') return {};
+  private needsAnswer(tool: ToolName, args: ToolArgs, place?: Located): { reason?: string } | undefined {
+    if (tool === 'Bash') {
+      const reason = destructiveCommandReason(String(args.command ?? ''));
+      return reason ? { reason } : {};
+    }
     if (place?.outside) return { reason: `${place.real} is outside the chat's folder` };
     if (tool !== 'Edit' && tool !== 'Write') return undefined;
     // Files there can run commands (hooks) or lift rules, so they are not plain edits.
