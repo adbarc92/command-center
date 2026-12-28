@@ -121,9 +121,77 @@ test('scrubs local absolute paths', (t) => {
   ]) {
     assert.equal(scrubLocalPaths(s), s);
   }
+  for (const p of ['/workspace/project/config', '/media/operator/project', '/data/x', '/nix/store/abc-1.2/bin', '/workspace/']) {
+    assert.deepEqual(findLocalPaths(`see ${p} now`), [p]);
+    assert.equal(scrubLocalPaths(`"${p}", (${p}) and ${p}x.`), '"<LOCAL_PATH>", (<LOCAL_PATH>) and <LOCAL_PATH>.');
+    assert.equal(scrubLocalPaths(`--dir=${p} -I${p} >${p}`), '--dir=<LOCAL_PATH> -I<LOCAL_PATH> ><LOCAL_PATH>');
+    assert.equal(scrubLocalPaths(`file://${p}`), 'file://<LOCAL_PATH>');
+  }
+  assert.equal(scrubLocalPaths('**/workspace/project** is it'), '**<LOCAL_PATH>** is it');
+  assert.equal(scrubLocalPaths('PATH=/workspace/a:/media/b'), 'PATH=<LOCAL_PATH>');
+  assert.equal(scrubLocalPaths('/media/operator/My Drive/x'), '<LOCAL_PATH>');
+  for (const s of [
+    './a', '../a/b', 'src/a.ts', 'a/b/c', '~/a/b', '@/lib/a', '$HOME/a/b', '{root}/a/b', '<repo>/docs/handoffs/x.md',
+    '**/lib/x/*.ts', '**/lib/x/**', 'src/**/lib/x.ts', '/compact', 'yes / no / maybe', '2>/dev/null', '> /dev/null', '`/api/ws`',
+    'https://example.com/workspace/project', 'https://example.com/login?next=/app/start', 'ssh://git@example.com/team/repo',
+    'https://media/operator/x', 'tauri://localhost/a/b', '//cdn.example.com/a/b',
+  ]) {
+    assert.equal(scrubLocalPaths(s), s);
+  }
   const { brief } = compileRepoContext({ repoDir: fakeRepo(t) });
   assert.match(brief, /<LOCAL_PATH>/);
   assert.doesNotMatch(brief, /sample|E:\\/);
+});
+
+/** Turn a folder into a git repository on branch feat/x with one commit per subject. */
+function gitInit(dir, subjects) {
+  const git = (...args) => {
+    const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
+    const r = spawnSync('git', [...identity, ...args], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git('init', '-q');
+  git('symbolic-ref', 'HEAD', 'refs/heads/feat/x');
+  git('add', '-A');
+  for (const s of subjects) git('commit', '-q', '--no-verify', '--allow-empty', '-m', s);
+}
+
+test('live git is the last section and leaves every earlier byte unchanged', (t) => {
+  const repoDir = fakeRepo(t);
+  gitInit(repoDir, ['one', 'two', 'three', 'four', 'five', 'six reads /workspace/project/config']);
+  const plain = compileRepoContext({ repoDir });
+  assert.doesNotMatch(plain.brief, /Live git/);
+  const commits = ['six reads <LOCAL_PATH>', 'five', 'four', 'three', 'two'].map((s) => `  - ${s}\n`).join('');
+  assert.equal(
+    compileRepoContext({ repoDir, liveGit: true }).brief,
+    `${plain.brief}\n## Live git\n\n- Branch: feat/x\n- Dirty files: 0\n- Last commits:\n${commits}`,
+  );
+  fs.writeFileSync(path.join(repoDir, 'new.txt'), 'x');
+  const dirty = run('--repo', repoDir, '--live-git').stdout;
+  assert.match(dirty, /Dirty files: 1\n/);
+  assert.ok(dirty.startsWith(plain.brief));
+  assert.equal(run('--repo', repoDir, '--live-git', '--check').status, 0);
+});
+
+test('live git keeps the rules and state bytes, and the budget, when sources are long', (t) => {
+  const long = Array.from({ length: 300 }, (_, i) => `- Always check rule ${i}.`).join('\n');
+  const nodes = Array.from({ length: 50 }, (_, i) => ({ id: `n${i}`, status: 'todo', title: 'x'.repeat(200) }));
+  const repoDir = fakeRepo(t, { 'CLAUDE.md': long, 'docs/STATUS.md': long, 'docs/work-graph.json': JSON.stringify({ nodes }) });
+  gitInit(repoDir, ['日本'.repeat(90), 'b'.repeat(300)]);
+  const plain = compileRepoContext({ repoDir }).brief;
+  const live = compileRepoContext({ repoDir, liveGit: true }).brief;
+  const prefix = plain.slice(0, plain.indexOf('\n## Ready work'));
+  assert.ok(live.startsWith(`${prefix}\n## Ready work`));
+  assert.match(live, /## Live git[\s\S]*b{20}/);
+  for (const maxBytes of [256, 700, 1500, 6000]) {
+    assert.ok(compileRepoContext({ repoDir, liveGit: true, maxBytes }).bytes <= maxBytes);
+  }
+});
+
+test('live git outside a repository is a warning', (t) => {
+  const r = compileRepoContext({ repoDir: fakeRepo(t), liveGit: true });
+  assert.doesNotMatch(r.brief, /Live git/);
+  assert.deepEqual(r.warnings, ['live git skipped: not a git repository']);
 });
 
 test('orders ready nodes and treats unknown dependencies as unmet', () => {
