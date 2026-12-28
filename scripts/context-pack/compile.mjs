@@ -348,7 +348,7 @@ function git(cwd, ...args) {
 export function readGitState(repoDir) {
   const root = git(repoDir, 'rev-parse', '--show-toplevel');
   if (!root) return null;
-  const status = git(repoDir, 'status', '--porcelain', '--untracked-files=normal');
+  const status = git(repoDir, 'status', '--porcelain', '--untracked-files=all');
   if (status === null) throw new Error('git status failed');
   const log = git(repoDir, 'log', `-${LIVE_COMMITS}`, '--no-show-signature', '--no-color', '--format=%h%x09%s');
   return {

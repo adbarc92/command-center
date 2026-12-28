@@ -174,6 +174,10 @@ test('live git is the last section and leaves every earlier byte unchanged', (t)
   assert.match(dirty, /Dirty files: 1\n/);
   assert.ok(dirty.startsWith(plain.brief));
   assert.equal(run('--repo', repoDir, '--live-git', '--check').status, 0);
+  // Files in a new folder count one by one, not as the folder.
+  fs.mkdirSync(path.join(repoDir, 'fresh/deep'), { recursive: true });
+  for (const name of ['fresh/a.txt', 'fresh/b.txt', 'fresh/deep/c.txt']) fs.writeFileSync(path.join(repoDir, name), 'x');
+  assert.equal(readGitState(repoDir).dirty, 4);
 });
 
 test('live git keeps the rules and state bytes, and the budget, when sources are long', (t) => {

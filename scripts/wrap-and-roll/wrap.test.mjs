@@ -170,28 +170,76 @@ make deploy
   assert.deepEqual(wrapRepo(options).writes, []);
 });
 
-test('a failed write puts every file back', (t) => {
-  // The invalid UTF-8 byte shows that bytes are restored, not decoded text.
-  const repoDir = fakeRepo(t, { 'docs/STATUS.md': Buffer.concat([Buffer.from(STATUS), Buffer.from([0xff, 0x0a])]) });
-  const status = path.join(repoDir, 'docs/STATUS.md');
-  const original = fs.readFileSync(status);
+test('keeps a fenced block with blank lines whole', (t) => {
+  const block = '```md\nfirst\n\n\n- **Focus:** an example\n\n<!-- example -->\n\nlast\n```';
+  const status = `# S\n\n## State summary\n\n- **Focus:** Old\n\n<!-- marker -->\n\n${block}\n\nAfter.\n\n## Session log\n`;
+  const repoDir = fakeRepo(t, { 'docs/STATUS.md': status });
+  const options = { repoDir, focus: 'New', now: NOW };
+  wrapRepo(options);
+  const text = read(repoDir, 'docs/STATUS.md');
+  assert.ok(text.includes(`\n\n${block}\n\nAfter.\n\n## Session log`), text);
+  assert.ok(text.includes('## State summary\n\n<!-- marker -->\n\n- **Updated:**'), text);
+  assert.deepEqual(wrapRepo(options).writes, []);
+});
+
+// The invalid UTF-8 byte shows that bytes are kept, not decoded text.
+const ODD_STATUS = Buffer.concat([Buffer.from(STATUS), Buffer.from([0xff, 0x0a])]);
+const failure = (code) => Object.assign(new Error(code), { code });
+
+test('a disk that stays full leaves every original untouched and no staged files', (t) => {
+  const repoDir = fakeRepo(t, { 'docs/STATUS.md': ODD_STATUS });
   const before = snapshot(repoDir);
   const write = fs.writeFileSync;
-  const written = [];
-  const { mock } = t.mock.method(fs, 'writeFileSync', (file, data) => {
-    const name = path.basename(file);
-    written.push(name);
-    if (name === 'work-graph.json' && written.length === 3) {
-      write(file, data.slice(0, 10)); // the disk fills up halfway
-      throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
-    }
+  // Three new files and two backups: let the disk fill up at each of those five writes in turn.
+  for (let room = 0; room < 5; room++) {
+    const written = [];
+    const writes = t.mock.method(fs, 'writeFileSync', (file, data) => {
+      written.push(path.basename(file));
+      if (written.length <= room) return write(file, data);
+      write(file, data.slice(0, 10)); // cut off halfway, and every later write fails too
+      throw failure('ENOSPC');
+    });
+    const renames = t.mock.method(fs, 'renameSync');
+    assert.throws(() => wrapRepo({ repoDir, done: ['core'], pauseTitle: 'Stop', now: NOW }), /ENOSPC; every file is back as it was$/);
+    const renamed = renames.mock.callCount();
+    writes.mock.restore();
+    renames.mock.restore();
+    assert.equal(renamed, 0);
+    assert.equal(written.length, room + 1);
+    for (const name of written) assert.match(name, /\.(tmp|bak)\.\d+\.\d+$/); // never a document itself
+    assert.deepEqual(snapshot(repoDir), before);
+    assert.ok(fs.readFileSync(path.join(repoDir, 'docs/STATUS.md')).equals(ODD_STATUS));
+  }
+  // With room for all five it succeeds, and leaves nothing behind but the documents.
+  wrapRepo({ repoDir, done: ['core'], pauseTitle: 'Stop', now: NOW });
+  assert.deepEqual(Object.keys(snapshot(repoDir)).sort(), [...Object.keys(before), 'docs/handoffs/stop.md'].sort());
+});
+
+test('a failed replacement undoes the earlier ones, even on a full disk', (t) => {
+  const repoDir = fakeRepo(t, { 'docs/STATUS.md': ODD_STATUS });
+  const before = snapshot(repoDir);
+  const write = fs.writeFileSync;
+  const rename = fs.renameSync;
+  const replaced = [];
+  let full = false;
+  const writes = t.mock.method(fs, 'writeFileSync', (file, data) => {
+    if (full) throw failure('ENOSPC');
     write(file, data);
   });
-  assert.throws(() => wrapRepo({ repoDir, done: ['core'], pauseTitle: 'Stop', now: NOW }), /ENOSPC; every file is back/);
-  mock.restore();
-  assert.deepEqual(written.slice(0, 3), ['STATUS.md', 'stop.md', 'work-graph.json']);
+  const renames = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.basename(to) === 'work-graph.json') {
+      full = true;
+      throw failure('EPERM');
+    }
+    replaced.push(path.basename(to));
+    rename(from, to);
+  });
+  assert.throws(() => wrapRepo({ repoDir, done: ['core'], pauseTitle: 'Stop', now: NOW }), /EPERM; every file is back as it was$/);
+  writes.mock.restore();
+  renames.mock.restore();
+  assert.deepEqual(replaced, ['STATUS.md', 'stop.md', 'STATUS.md']); // two replaced, then one restored
   assert.deepEqual(snapshot(repoDir), before);
-  assert.ok(fs.readFileSync(status).equals(original));
+  assert.ok(fs.readFileSync(path.join(repoDir, 'docs/STATUS.md')).equals(ODD_STATUS));
 });
 
 test('keeps the focus when none is given, and a second identical wrap changes nothing', (t) => {

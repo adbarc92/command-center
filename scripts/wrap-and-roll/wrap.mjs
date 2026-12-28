@@ -10,9 +10,10 @@
 //   docs/handoffs/<slug>.md   with --pause-title: an open brief that Vantage lists in Ready to resume
 //
 // The whole plan is computed before the first write, so a bad argument or an unusable file changes
-// nothing, and --dry-run is that same plan without the writes. If a write fails, the files already
-// written are put back as they were. Running the same wrap twice on the same commit and day changes
-// nothing the second time.
+// nothing, and --dry-run is that same plan without the writes. Every new file is staged next to its
+// destination before the first one is replaced: if staging fails, no document was touched, and if a
+// replacement fails, the earlier ones are undone. Running the same wrap twice on the same commit and
+// day changes nothing the second time.
 //
 // The summary's own bullets (Updated, Branch, Focus, Done / unblocked, Next unblocked) are replaced.
 // Anything else a person wrote in that section is kept. Local paths in generated text are scrubbed.
@@ -54,34 +55,70 @@ function readText(root, name) {
 
 const asIs = (s) => s;
 
-/** Write every file, or put back what was there: on a failure, restore the overwritten and delete the new. */
+/**
+ * Write every file, or leave everything as it was. All new contents, and a backup of each file to be
+ * replaced, are on disk next to their destination before the first rename. So a full disk stops this
+ * before any document is touched, and undoing a failed rename needs no room for file contents.
+ * @returns {string[]} names of staged files that could not be removed
+ */
 function writeAll(root, files) {
-  // Bytes, not text, so a restored file is exactly the original.
-  const targets = files.map(({ name, raw, old }) => {
-    const file = path.join(root, name);
-    return { name, raw, file, original: old === undefined ? null : fs.readFileSync(file) };
-  });
-  const started = [];
+  const staged = new Set();
+  const stage = (file, data, mode) => {
+    staged.add(file); // before the write: one that fails halfway needs removing too
+    fs.writeFileSync(file, data);
+    if (mode !== undefined) fs.chmodSync(file, mode);
+  };
+  const cleanUp = () => {
+    const left = [];
+    for (const file of staged) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        left.push(path.basename(file));
+      }
+    }
+    return left;
+  };
+
+  const targets = [];
+  const replaced = [];
   try {
+    for (const [i, { name, raw, old }] of files.entries()) {
+      const file = path.join(root, name);
+      const exists = old !== undefined;
+      // Renaming onto a symlink would replace the link, so aim at the file it names.
+      const dest = exists ? fs.realpathSync(file) : file;
+      const temp = `${dest}.tmp.${process.pid}.${i}`;
+      const backup = exists ? `${dest}.bak.${process.pid}.${i}` : null;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const mode = exists ? fs.statSync(dest).mode : undefined;
+      // Bytes, not text, so a restored file is exactly the original.
+      if (backup) stage(backup, fs.readFileSync(dest), mode);
+      stage(temp, raw, mode);
+      targets.push({ name, dest, temp, backup });
+    }
     for (const t of targets) {
-      fs.mkdirSync(path.dirname(t.file), { recursive: true });
-      started.unshift(t); // before the write: one that fails halfway needs undoing too
-      fs.writeFileSync(t.file, t.raw);
+      fs.renameSync(t.temp, t.dest);
+      replaced.unshift(t);
     }
   } catch (cause) {
     const stuck = [];
-    for (const { name, file, original } of started) {
+    for (const { name, dest, backup } of replaced) {
       try {
-        if (original === null) fs.rmSync(file, { force: true });
-        // A file that refused the write is usually untouched, and would refuse this one as well.
-        else if (!fs.existsSync(file) || !fs.readFileSync(file).equals(original)) fs.writeFileSync(file, original);
+        if (backup) fs.renameSync(backup, dest);
+        else fs.rmSync(dest, { force: true });
       } catch (e) {
-        stuck.push(`${name} (${e.code ?? 'unknown error'})`);
+        if (backup) staged.delete(backup); // now the only copy of the original
+        const where = backup ? `, original kept in ${path.basename(backup)}` : '';
+        stuck.push(`${name} (${e.code ?? 'unknown error'}${where})`);
       }
     }
+    const left = cleanUp();
     const outcome = stuck.length ? `could not restore ${stuck.join(', ')}` : 'every file is back as it was';
-    throw new Error(`write failed: ${cause.code ?? 'unknown error'}; ${outcome}`, { cause });
+    const litter = left.length ? `; could not remove ${left.join(', ')}` : '';
+    throw new Error(`write failed: ${cause.code ?? 'unknown error'}; ${outcome}${litter}`, { cause });
   }
+  return cleanUp();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -160,20 +197,24 @@ function planGraph(root, ids, commit, pr, date, warnings) {
 // ---------------------------------------------------------------------------------------------
 // STATUS.md
 
-/** Cut Markdown before every line that `starts` matches, ignoring lines inside code fences. */
-function cutBefore(text, starts) {
+/**
+ * Cut Markdown before every line that `starts` matches, ignoring lines inside code fences.
+ * With `afterBlank`, only where the line before it is blank.
+ */
+function cutBefore(text, starts, afterBlank = false) {
   const parts = [[]];
   let fence = null;
+  let blank = false;
   for (const line of text.split('\n')) {
     const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence) {
       if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
-    } else if (mark) {
-      fence = mark;
-    } else if (starts.test(line)) {
-      parts.push([]);
+    } else {
+      if (starts.test(line) && (blank || !afterBlank)) parts.push([]);
+      if (mark) fence = mark;
     }
     parts.at(-1).push(line);
+    blank = !line.trim();
   }
   return parts.map((lines) => lines.join('\n'));
 }
@@ -184,7 +225,7 @@ const OWN_BULLET = /^[-*+] \*\*(Updated|Branch|Focus|Done \/ unblocked|Next unbl
 function readSummary(body) {
   // A bullet with its indented lines, or a paragraph.
   const chunks = cutBefore(body, /^[-*+] /)
-    .flatMap((c) => c.split(/\n(?:[ \t]*\n)+(?=\S)/))
+    .flatMap((c) => cutBefore(c, /^\S/, true))
     .flatMap((c) => {
       // One of our bullets owns only its indented lines: a heading or text right below it is a person's.
       const end = OWN_BULLET.test(c) ? c.search(/\n(?=\S)/) : -1;
@@ -397,7 +438,8 @@ export function wrapRepo({ repoDir = process.cwd(), done = [], pr, focus, pauseT
     .filter(Boolean)
     .map(({ name, raw }) => ({ name, raw, old: readText(root, name)?.raw }))
     .filter((f) => f.raw !== f.old);
-  if (!dryRun) writeAll(root, plan);
+  const left = dryRun ? [] : writeAll(root, plan);
+  if (left.length) warnings.push(`could not remove temporary files: ${left.join(', ')}`);
 
   return {
     dryRun,
