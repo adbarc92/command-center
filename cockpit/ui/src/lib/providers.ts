@@ -47,6 +47,18 @@ export const LOCAL_ISOLATION_ENV: Readonly<Record<string, string>> = {
   CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
 };
 
+/**
+ * The variable that has a local profile's chats run in Vantage's own agent loop and not in Claude
+ * Code, and its value. The backend reads it (`uses_local_native` in providers.rs).
+ */
+export const LOCAL_ADAPTER_VAR = 'VANTAGE_LOCAL_ADAPTER';
+export const LOCAL_NATIVE = 'local-native';
+
+/** True for the presets of a model server on this computer, the only ones that loop talks to. */
+export function offersLocalNative(provider: string | null | undefined): boolean {
+  return provider === 'lmstudio' || provider === 'ollama';
+}
+
 export const PRESETS: readonly Preset[] = [
   { id: 'login', label: 'Own login', agent: 'any', keyVar: null, keyOptional: false, asks: [], env: () => ({}) },
   {

@@ -6,12 +6,17 @@ import type { AppConfig, LaunchProfile } from '../sessions/types';
 import {
   antigravityModelArgs,
   codexLocalArgs,
+  currentUserAgent,
   fieldsOf,
   formatVars,
   isAntigravityProfile,
   isCodexProgram,
+  LOCAL_ADAPTER_VAR,
+  LOCAL_NATIVE,
   mayHoldKeys,
+  offersLocalNative,
   parseVars,
+  plainValues,
   PRESET_VARS,
   presetOf,
   secretVarProblem,
@@ -109,6 +114,8 @@ export interface ProfileDraft {
   baseUrl: string;
   model: string;
   localProvider: PresetFields['localProvider'];
+  /** Chats run in Vantage's own agent loop. Only for the presets `offersLocalNative` names. */
+  localNative: boolean;
   /** Variables the preset does not write, one `NAME=value` a line. */
   vars: string;
 }
@@ -126,6 +133,7 @@ export function emptyDraft(): ProfileDraft {
     baseUrl: '',
     model: '',
     localProvider: 'ollama',
+    localNative: false,
     vars: '',
   };
 }
@@ -140,7 +148,10 @@ export function draftOf(profile: LaunchProfile): ProfileDraft {
   const badge = savedBadge(profile);
   const fields = fieldsOf(profile);
   const wrote = presetWrote(profile);
-  const vars = Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k]) => !wrote.has(k)));
+  // The toggle stands for its variable, in any case Windows would read it in.
+  const toggled = offersLocalNative(profile.provider);
+  const hidden = (k: string) => wrote.has(k) || (toggled && k.toUpperCase() === LOCAL_ADAPTER_VAR);
+  const vars = Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k]) => !hidden(k)));
   return {
     label: profile.label,
     program: profile.program,
@@ -153,6 +164,7 @@ export function draftOf(profile: LaunchProfile): ProfileDraft {
     baseUrl: fields.baseUrl,
     model: fields.model,
     localProvider: fields.localProvider,
+    localNative: toggled && plainValues(profile.env, LOCAL_ADAPTER_VAR, currentUserAgent()).includes(LOCAL_NATIVE),
     vars: formatVars(vars),
   };
 }
@@ -186,6 +198,10 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
   if (preset.id !== 'login') {
     for (const name of PRESET_VARS) delete env[name];
     Object.assign(env, preset.env(fields));
+  }
+  if (offersLocalNative(preset.id)) {
+    delete env[LOCAL_ADAPTER_VAR];
+    if (draft.localNative) env[LOCAL_ADAPTER_VAR] = LOCAL_NATIVE;
   }
   if (Object.keys(env).length > 0) profile.env = env;
   else delete profile.env;

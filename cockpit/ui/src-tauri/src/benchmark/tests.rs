@@ -464,6 +464,20 @@ fn only_a_claude_code_profile_and_a_sound_model_name_are_planned() {
         assert!(plan("claude", Some(model)).is_err(), "{model:?}");
     }
     assert_eq!(plan("claude", Some("  ")).unwrap().model, None);
+    // One that would not run the program the plan names is not planned.
+    let saved = b.config.lock().unwrap().profiles[0].clone();
+    b.config.lock().unwrap().profiles[0].provider = Some("lmstudio".into());
+    b.config.lock().unwrap().profiles[0].env = Some(
+        [(
+            "VANTAGE_LOCAL_ADAPTER".to_owned(),
+            "local-native".to_owned(),
+        )]
+        .into(),
+    );
+    assert!(plan("claude", None)
+        .unwrap_err()
+        .contains("native local loop"));
+    b.config.lock().unwrap().profiles[0] = saved;
     // A profile whose arguments a chat cannot pass is not benchmarked as if it had none.
     b.config.lock().unwrap().profiles[0]
         .new_args

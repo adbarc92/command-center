@@ -47,6 +47,7 @@
     isKeyed,
     keyedFieldsChanged,
     mayHoldKeys,
+    offersLocalNative,
     plainHttpWarning,
     presetOf,
     presetsFor,
@@ -435,6 +436,24 @@
         bind:value={draft.model}
         onchange={oncommit}
       />
+    </div>
+  {/if}
+  {#if !draftIsAntigravity && offersLocalNative(draft.provider)}
+    <div class="field">
+      <label class="check">
+        <input
+          type="checkbox"
+          data-testid="profile-local-native"
+          aria-describedby="{prefix}-native-hint"
+          bind:checked={draft.localNative}
+          onchange={oncommit}
+        />
+        Native local loop (skip Claude CLI, ~1k-token prompt)
+      </label>
+      <p class="hint" id="{prefix}-native-hint">
+        New chats talk to the server directly. They start faster, but are not kept once closed. Terminals still run
+        Claude Code.
+      </p>
     </div>
   {/if}
   {#if preset.keyVar && (!draftIsAntigravity || (savedForm && isKeyed(savedForm)))}
@@ -828,6 +847,11 @@
   }
   .field > .hint {
     margin-top: var(--sp-1);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .advanced {
     border-top: 1px solid var(--border);

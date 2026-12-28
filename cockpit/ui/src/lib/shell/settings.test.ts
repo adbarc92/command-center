@@ -128,6 +128,7 @@ describe('launch profiles', () => {
       baseUrl: '',
       model: '',
       localProvider: 'ollama',
+      localNative: false,
       vars: '',
     });
 

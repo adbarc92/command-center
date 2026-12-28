@@ -274,6 +274,13 @@ fn resolve_plan(
             one_line(&profile.label, 80)
         ));
     }
+    // It would not run the program the plan names, and leaves no transcript to read its use from.
+    if providers::uses_local_native(profile) {
+        return Err(format!(
+            "{} cannot be benchmarked while it uses the native local loop. Turn that off in Settings first.",
+            one_line(&profile.label, 80)
+        ));
+    }
     chat_args(profile)?;
     let program = find_program(profile, work_dir)?;
     let plan = BenchmarkPlan {

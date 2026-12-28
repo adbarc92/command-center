@@ -1210,7 +1210,7 @@ export class SessionsStore {
     return (
       this.#chatsSupported &&
       this.prefs.showAs === 'chat' &&
-      (profile?.source === 'claude-code' || profile?.source === 'antigravity')
+      ['claude-code', 'antigravity', 'local-native'].includes(profile?.source ?? '')
     );
   }
 

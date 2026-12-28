@@ -273,7 +273,8 @@ function killTree(child: ChildProcess): void {
 interface Located { abs: string; real: string; rel: string; outside: boolean; guarded: boolean }
 
 export interface AskRequest { toolName: ToolName; input: ToolArgs; toolUseId: string; reason?: string; blockedPath?: string }
-export interface ToolOutcome { content: string; isError: boolean; denied?: boolean; stop?: boolean }
+/** `args`: what the call was run with, when the user changed it. */
+export interface ToolOutcome { content: string; isError: boolean; denied?: boolean; stop?: boolean; args?: ToolArgs }
 
 export interface ToolContext {
   /** The real path of the chat's folder. */
@@ -318,6 +319,7 @@ export class LocalTools {
 
   /** Run one call: what is forbidden first, then the user's answer where one is needed, then the tool. */
   async run(name: string, args: ToolArgs, toolUseId: string, signal: AbortSignal): Promise<ToolOutcome> {
+    let own: { args?: ToolArgs } = {};
     try {
       if (!(TOOL_NAMES as readonly string[]).includes(name)) throw new ToolError(`there is no tool ${name}`);
       const tool = name as ToolName;
@@ -334,15 +336,16 @@ export class LocalTools {
         }
         const before = place;
         const changed = this.answered(tool, args, answer.updatedInput);
+        if (JSON.stringify(changed.args) !== JSON.stringify(args)) own = { args: changed.args };
         args = changed.args;
         // The user may have changed the input, and the files may have changed while they decided.
         place = await this.check(tool, args);
         if (!changed.path && place?.real !== before?.real) throw new ToolError('the path now leads elsewhere; try again');
       }
-      if (signal.aborted) return { content: 'Interrupted by the user.', isError: true };
-      return await this.execute(tool, args, place, signal);
+      if (signal.aborted) return { content: 'Interrupted by the user.', isError: true, ...own };
+      return { ...await this.execute(tool, args, place, signal), ...own };
     } catch (err) {
-      return { content: `Error: ${errorText(err)}`, isError: true };
+      return { content: `Error: ${errorText(err)}`, isError: true, ...own };
     }
   }
 
@@ -468,10 +471,10 @@ export class LocalTools {
     const from = text(args, 'old_string');
     const to = text(args, 'new_string');
     if (from === '') throw new ToolError('old_string is empty; use Write to create a file');
-    if (from === to) throw new ToolError('old_string and new_string are the same');
-    const content = await this.load(place);
     // Read shows every line end as a plain one, so the text is looked for in that form.
     const plain = (s: string) => s.replace(/\r\n/g, '\n');
+    if (plain(from) === plain(to)) throw new ToolError('old_string and new_string are the same');
+    const content = await this.load(place);
     const seen = plain(content);
     const wanted = plain(from);
     const at = seen.indexOf(wanted);
@@ -484,11 +487,12 @@ export class LocalTools {
     };
     const start = inFile(at);
     const stop = inFile(at + wanted.length);
-    // Lines end like those they replace. Further ones end like the first from the match on, or else like the others in the file.
+    // Lines end like those they replace. Further ones end like the first from the match on, or else like the
+    // others in the file; only in a file of one line do they keep their own.
     const ends = content.slice(start, stop).match(/\r?\n/g) ?? [];
-    const end = /\r?\n/.exec(content.slice(start))?.[0] ?? (content.includes('\r\n') ? '\r\n' : '\n');
+    const end = (/\r?\n/.exec(content.slice(start)) ?? /\r?\n/.exec(content))?.[0];
     let line = 0;
-    const replacement = to.replace(/\r?\n/g, (own) => ((ends[line++] ?? end) === '\r\n' ? '\r\n' : own));
+    const replacement = to.replace(/\r?\n/g, (own) => ends[line++] ?? end ?? own);
     return content.slice(0, start) + replacement + content.slice(stop);
   }
 

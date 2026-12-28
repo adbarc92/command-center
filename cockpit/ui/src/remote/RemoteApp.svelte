@@ -1153,7 +1153,7 @@
                 </div>
                 <div class="rc-row-meta">
                   <span>{item.project}</span>
-                  <span>{item.adapter === 'acp' ? 'Antigravity' : 'Claude'}</span>
+                  <span>{item.adapter === 'acp' ? 'Antigravity' : item.adapter === 'local-native' ? 'Local model' : 'Claude'}</span>
                   {#if item.mode}<span>{item.mode}</span>{/if}
                   {#if item.keyed}<span class="rc-pill key">keyed</span>{/if}
                 </div>
