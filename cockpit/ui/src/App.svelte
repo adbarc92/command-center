@@ -11,6 +11,7 @@
   import { appConfig } from './lib/config.svelte';
   import { externalWaiterOf, itemKey, linkWaiting, trayExtra, waitingRows } from './lib/external/logic';
   import { externalSources } from './lib/external/store.svelte';
+  import { isLocalProfile } from './lib/model-catalog';
   import { sharedPreferences } from './lib/preferences.svelte';
   import { defaultRemoteApi } from './lib/remote/api';
   import { buildPublishedSessions } from './lib/remote/publisher';
@@ -129,11 +130,16 @@
     untrack(() => (on ? externalSources.start() : externalSources.stop()));
     return () => untrack(() => externalSources.stop());
   });
+  // No plan reads for a local default, even if another saved profile is hosted.
+  const localDefault = $derived.by(() => {
+    const { profiles, defaultProfileId } = appConfig.value;
+    return isLocalProfile(profiles.find((p) => p.id === defaultProfileId));
+  });
   // Plan usage (C7b) is read only while its setting is on, which it is not unless the operator
   // turned it on; off, nothing is asked and what was read is forgotten at once. The backend goes by
   // the saved setting, so the first reading waits for the save.
   $effect(() => {
-    if (!(appConfig.loaded && prefs.planUsage)) return;
+    if (!appConfig.loaded || !prefs.planUsage || localDefault) return;
     let on = true;
     void appConfig.settled().then(() => {
       if (!on) return;
