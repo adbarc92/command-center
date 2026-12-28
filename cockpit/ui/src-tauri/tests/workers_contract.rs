@@ -2,9 +2,9 @@
 //! Drives fake Node.js worker shims with zero network access or API spend (AC-1..AC-5).
 
 use app_lib::workers::{
-    evaluate_report, run_worker_dispatch, run_worker_quota, CheckResult, FreezeSummary,
-    FreezeViolation, QuotaPacing, ScopeSummary, WorkerDispatchRequest, WorkerMode, WorkerReport,
-    WorkerVerdict, DEFAULT_WORKER_MODEL,
+    evaluate_report, prompt_write_count, run_worker_dispatch, run_worker_quota, CheckResult,
+    FreezeSummary, FreezeViolation, QuotaPacing, ScopeSummary, WorkerDispatchRequest, WorkerMode,
+    WorkerReport, WorkerVerdict, DEFAULT_WORKER_MODEL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -339,9 +339,12 @@ fn firewall_lets_the_prompt_the_app_builds_through() {
     .join("\n");
     req.allow = vec!["src/lib/parse.ts".to_owned()];
 
+    let writes = prompt_write_count();
     let report = run_worker_dispatch(req, Some(&shim)).expect("dispatch runs");
     assert_eq!(report.verdict, WorkerVerdict::Pass);
     assert!(dir.join("ran").exists());
+    // So that the count staying put in the denial test means something.
+    assert_eq!(prompt_write_count() - writes, 1);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -352,6 +355,7 @@ fn firewall_denial_starts_no_worker_writes_no_prompt_and_quotes_nothing() {
     let shim = write_fake_worker(&dir, MARKING_WORKER);
     let node_id = format!("firewall-deny-{}", std::process::id());
     let ok = "Fix the parser.";
+    let writes = prompt_write_count();
 
     for (prompt, allow, freeze) in [
         ("Read nexus/hush-plan first.", "src", "tests"),
@@ -377,6 +381,8 @@ fn firewall_denial_starts_no_worker_writes_no_prompt_and_quotes_nothing() {
     }
 
     assert!(!dir.join("ran").exists(), "a worker was started");
+    // Also catches a prompt that was written and removed again.
+    assert_eq!(prompt_write_count() - writes, 0, "a prompt was written");
     let prompt_name = format!("vantage-worker-prompt-{node_id}");
     let left = fs::read_dir(std::env::temp_dir())
         .unwrap()

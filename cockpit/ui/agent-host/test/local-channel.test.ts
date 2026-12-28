@@ -10,7 +10,7 @@ import { LocalChannel, localEndpoint, systemPrompt } from '../src/local-channel.
 import { DenyRules, findShell, globSource, tailOutput } from '../src/local-tools.js';
 import { main } from '../src/main.js';
 import type { HostEvent, OpenCommand } from '../src/protocol.js';
-import { scrubLocalPaths } from '../src/repo-brief.js';
+import { BRIEF_BYTES, compileBrief, scrubLocalPaths } from '../src/repo-brief.js';
 
 type Reply = (res: ServerResponse) => void;
 
@@ -396,6 +396,24 @@ describe('project brief', () => {
     const { text } = await brief();
     expect(text.match(/^```/gm)).toHaveLength(2);
     expect(text.endsWith('\n```')).toBe(true);
+  });
+
+  it('closes a cut block that shows shorter fences with its own fence, within the limit', async () => {
+    // Every offset of the cut in the repeated lines, so also in and right after an inner fence.
+    for (let pad = 0; pad < 40; pad++) {
+      const rules = `Rules.\n\n\`\`\`\`md\n${'x'.repeat(pad)}\n${'```sh\nnpm run example\n```\n'.repeat(400)}\`\`\`\`\nAfter.\n`;
+      const text = (await compileBrief(async (name) => (name === 'CLAUDE.md' ? rules : undefined), () => {})) ?? '';
+      expect(Buffer.byteLength(text), `pad ${pad}`).toBeLessThanOrEqual(BRIEF_BYTES);
+      expect(text.endsWith('\n````'), `pad ${pad}`).toBe(true);
+      expect(text.match(/^````/gm), `pad ${pad}`).toHaveLength(2);
+    }
+  });
+
+  it('does not take a heading in a block that shows shorter fences for the end of the state', async () => {
+    const state = '````md\n```\n## inner\n```\n## also inner\n````\nship';
+    const status = `## State summary\n${state}\n\n## Session log\nsecret log\n`;
+    const text = await compileBrief(async (name) => (name === 'docs/STATUS.md' ? status : undefined), () => {});
+    expect(text?.endsWith(`## State summary (docs/STATUS.md)\n${state}`)).toBe(true);
   });
 
   it('is not there without files, and takes AGENTS.md when CLAUDE.md is missing or empty', async () => {

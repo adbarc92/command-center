@@ -227,8 +227,9 @@ function readSummary(body) {
   const chunks = cutBefore(body, /^[-*+] /)
     .flatMap((c) => cutBefore(c, /^\S/, true))
     .flatMap((c) => {
-      // One of our bullets owns only its indented lines: a heading or text right below it is a person's.
-      const end = OWN_BULLET.test(c) ? c.search(/\n(?=\S)/) : -1;
+      // One of our bullets owns only its indented lines: a heading or text right below it is a person's,
+      // and so is a code block, however far it is indented.
+      const end = OWN_BULLET.test(c) ? c.search(/\n(?=\S|[ \t]*(?:`{3}|~{3}))/) : -1;
       return end < 0 ? [c] : [c.slice(0, end), c.slice(end + 1)];
     });
   const kept = { comments: [], focus: null, notes: [] };
@@ -289,10 +290,10 @@ function planStatus(root, { date, git, focus, graph, entry }) {
   let [intro, ...entries] = cutBefore(rawLog.replace(POINTER, ''), /^###\s/).map((s) => s.trim());
   if (!entries.length) {
     // A log kept as a plain list: the list becomes one entry below the new one.
-    const at = intro.search(/^[-*+] /m);
-    if (at >= 0) {
-      entries = [`### Earlier entries\n\n${intro.slice(at)}`];
-      intro = intro.slice(0, at).trim();
+    const [lead, ...items] = cutBefore(intro, /^[-*+] /);
+    if (items.length) {
+      entries = [`### Earlier entries\n\n${items.join('\n')}`];
+      intro = lead.trim();
     }
   }
   if (!entries.includes(entry)) entries.unshift(entry);

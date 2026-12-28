@@ -11,6 +11,7 @@
 //! one), so no `cmd.exe` stands between this process and the worker, and no console window flashes.
 
 use serde::{Deserialize, Deserializer, Serialize};
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -685,6 +686,16 @@ fn report_from(
     }
 }
 
+thread_local! {
+    static PROMPT_WRITES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many prompt files this thread has set out to write, failed ones too. A dispatch writes its
+/// prompt on the thread that calls [`run_worker_dispatch`], so runs on other threads do not count.
+pub fn prompt_write_count() -> usize {
+    PROMPT_WRITES.get()
+}
+
 /// The prompt, in a file of its own that is removed when this is dropped, however the run ends.
 struct PromptFile {
     path: PathBuf,
@@ -716,6 +727,7 @@ impl PromptFile {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        PROMPT_WRITES.set(PROMPT_WRITES.get() + 1);
         let mut file = options
             .open(&path)
             .map_err(|e| format!("the prompt file could not be created: {e}"))?;

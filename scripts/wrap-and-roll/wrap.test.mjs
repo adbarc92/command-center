@@ -182,6 +182,36 @@ test('keeps a fenced block with blank lines whole', (t) => {
   assert.deepEqual(wrapRepo(options).writes, []);
 });
 
+test('keeps an indented fenced block below a managed bullet whole', (t) => {
+  const one = ' ```sh\n make one\n ```';
+  const example = '  ~~~md\n- **Branch:** an example\nplain\n  ~~~';
+  const two = ' ```sh\n make two\n ```';
+  const status = `# S
+
+## State summary
+
+- **Updated:** 2030-01-01
+${one}
+- **Focus:** Old focus
+${example}
+- **Branch:** \`old\`
+
+${two}
+
+## Session log
+`;
+  for (const focus of ['New', undefined]) {
+    const repoDir = fakeRepo(t, { 'docs/STATUS.md': status });
+    const options = { repoDir, focus, now: NOW };
+    wrapRepo(options);
+    const text = read(repoDir, 'docs/STATUS.md');
+    assert.ok(text.includes(`\n\n${one}\n\n${example}\n\n${two}\n\n## Session log`), text);
+    assert.ok(text.includes(`\n- **Focus:** ${focus ?? 'Old focus'}\n- **Done`), text);
+    assert.doesNotMatch(text, /2030-01-01|`old`/);
+    assert.deepEqual(wrapRepo(options).writes, []);
+  }
+});
+
 // The invalid UTF-8 byte shows that bytes are kept, not decoded text.
 const ODD_STATUS = Buffer.concat([Buffer.from(STATUS), Buffer.from([0xff, 0x0a])]);
 const failure = (code) => Object.assign(new Error(code), { code });
@@ -308,6 +338,22 @@ test('a log kept as a plain list is kept below the new entry', (t) => {
   const repoDir = fakeRepo(t, { 'docs/STATUS.md': '# S\n\n## Session log\n\nNotes.\n\n- one\n- two\n' });
   wrapRepo({ repoDir, now: NOW });
   assert.match(read(repoDir, 'docs/STATUS.md'), /## Session log\n\nNotes\.\n\n### 2030-05-06[\s\S]*\n\n### Earlier entries\n\n- one\n- two\n$/);
+});
+
+test('a list inside a fenced block of the log intro is not taken for entries', (t) => {
+  const intro = 'Format:\n\n```md\n- example\n```';
+  const fenced = fakeRepo(t, { 'docs/STATUS.md': `# S\n\n## Session log\n\n${intro}\n` });
+  wrapRepo({ repoDir: fenced, now: NOW });
+  const text = read(fenced, 'docs/STATUS.md');
+  assert.ok(text.includes(`## Session log\n\n${intro}\n\n### 2030-05-06`), text);
+  assert.doesNotMatch(text, /Earlier entries/);
+
+  // A real list after the block still becomes the earlier entry.
+  const mixed = fakeRepo(t, { 'docs/STATUS.md': `# S\n\n## Session log\n\n${intro}\n\n- one\n- two\n` });
+  wrapRepo({ repoDir: mixed, now: NOW });
+  const both = read(mixed, 'docs/STATUS.md');
+  assert.ok(both.includes(`## Session log\n\n${intro}\n\n### 2030-05-06`), both);
+  assert.ok(both.endsWith('\n\n### Earlier entries\n\n- one\n- two\n'), both);
 });
 
 test('keeps CRLF line endings and a byte order mark', (t) => {
