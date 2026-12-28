@@ -131,9 +131,10 @@ export class DenyRules {
     }
   }
 
+  /** Grep shows what is in files, so a rule against all of `Read` covers it too. Glob only shows names. */
   tool(name: string): boolean {
     return this.whole.has('*') || this.whole.has(name) || (name === 'Write' && this.whole.has('Edit'))
-      || (name === 'Edit' && this.whole.has('Write'));
+      || (name === 'Edit' && this.whole.has('Write')) || (name === 'Grep' && this.whole.has('Read'));
   }
 
   /** A `Read` rule covers every file tool; an `Edit` or `Write` rule covers both of those. */
@@ -469,14 +470,15 @@ export class LocalTools {
     if (from === '') throw new ToolError('old_string is empty; use Write to create a file');
     if (from === to) throw new ToolError('old_string and new_string are the same');
     const content = await this.load(place);
-    if (!content.includes(from) && content.includes('\r\n')) {
-      // Read shows a CRLF file with plain line ends.
-      from = from.replace(/\r?\n/g, '\r\n');
-      to = to.replace(/\r?\n/g, '\r\n');
-    }
+    // Read shows a CRLF file with plain line ends.
+    const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n');
+    if (content.includes(crlf(from))) from = crlf(from);
     const at = content.indexOf(from);
     if (at < 0) throw new ToolError(`old_string is not in ${place.rel}; Read the file and copy the text exactly`);
     if (content.indexOf(from, at + 1) >= 0) throw new ToolError(`old_string occurs more than once in ${place.rel}; include more of the lines around it`);
+    // New lines end like the first one from the match on, or else like the others in the file.
+    const end = /\r?\n/.exec(content.slice(at))?.[0] ?? (content.includes('\r\n') ? '\r\n' : '\n');
+    if (end === '\r\n') to = crlf(to);
     return content.slice(0, at) + to + content.slice(at + from.length);
   }
 

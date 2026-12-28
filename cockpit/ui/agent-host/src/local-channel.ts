@@ -75,7 +75,8 @@ export function systemPrompt(cwd: string, shell: Shell, instructions?: { name: s
 
 interface ToolCall { id: string; name: string; json: string; block: number }
 interface Usage { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number }
-interface Step { text: string; thinking: string; calls: ToolCall[]; stop: string; usage: Usage; model: string; id: string }
+/** `cut`: the answer ran into the token limit while it was calling tools; those calls are left out. */
+interface Step { text: string; thinking: string; calls: ToolCall[]; cut: boolean; stop: string; usage: Usage; model: string; id: string }
 interface Queued { uuid: string; text: string; delivery?: Delivery }
 
 type HistoryMessage =
@@ -100,22 +101,33 @@ function parseArgs(json: string): ToolArgs | undefined {
   } catch { return undefined; }
 }
 
-/** The `data` of each event of an SSE body, up to `[DONE]`; returns whether that came. */
+/** The `data` of each event of an SSE body, its lines joined, up to `[DONE]`; returns whether that came. */
 async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string, boolean> {
   const decoder = new TextDecoder();
   let rest = '';
-  const take = (line: string) => (line.startsWith('data:') ? line.slice(5).trim() : '');
+  let data: string[] = [];
+  /** Takes in one line; at the blank line that ends an event, returns its data. */
+  const take = (raw: string): string => {
+    const line = raw.replace(/\r$/, '');
+    if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+    if (line !== '') return '';
+    const event = data.join('\n').trim();
+    data = [];
+    return event;
+  };
   for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
     rest += decoder.decode(chunk, { stream: true });
     const lines = rest.split('\n');
     rest = lines.pop()!;
     for (const line of lines) {
-      const data = take(line);
-      if (data === '[DONE]') return true;
-      if (data) yield data;
+      const event = take(line);
+      if (event === '[DONE]') return true;
+      if (event) yield event;
     }
   }
-  const last = take(rest + decoder.decode());
+  // Some servers leave out the blank line after the last event.
+  const end = rest + decoder.decode();
+  const last = take(end) || take('');
   if (last === '[DONE]') return true;
   if (last) yield last;
   return false;
@@ -362,6 +374,11 @@ export class LocalChannel implements AgentChannel {
         for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += step.usage[k];
         answer = step.text;
         stopReason = step.stop;
+        if (step.cut) {
+          reason = 'model_error';
+          errors.push('the answer reached the token limit (max_tokens) in the middle of a tool call; none of its calls were run');
+          break;
+        }
         if (!step.calls.length) break;
         await this.runCalls(step.calls, abort, denials);
         if (signal.aborted) throw new Error('interrupted');
@@ -403,7 +420,7 @@ export class LocalChannel implements AgentChannel {
 
   /** One answer of the model: streamed to the app, then added to the history. */
   private async request(signal: AbortSignal): Promise<Step> {
-    const step: Step = { text: '', thinking: '', calls: [], stop: 'end_turn', usage: noUsage(), model: this.modelName(), id: `msg_${randomUUID()}` };
+    const step: Step = { text: '', thinking: '', calls: [], cut: false, stop: 'end_turn', usage: noUsage(), model: this.modelName(), id: `msg_${randomUUID()}` };
     try {
       await this.streamStep(step, signal);
     } catch (err) {
@@ -415,7 +432,7 @@ export class LocalChannel implements AgentChannel {
       throw err;
     }
     this.history.push({
-      role: 'assistant', content: step.text,
+      role: 'assistant', content: step.text || (step.cut ? '[cut off at the token limit]' : ''),
       ...(step.calls.length ? {
         tool_calls: step.calls.map((c) => ({
           id: c.id, type: 'function' as const,
@@ -424,7 +441,7 @@ export class LocalChannel implements AgentChannel {
         })),
       } : {}),
     });
-    this.assistant(step);
+    if (!step.cut || step.text || step.thinking) this.assistant(step);
     return step;
   }
 
@@ -477,49 +494,57 @@ export class LocalChannel implements AgentChannel {
     let finish: string | undefined;
     let begun = false;
     const events = sseData(res.body);
-    let item = await events.next();
-    for (; !item.done; item = await events.next()) {
-      const chunk = JSON.parse(item.value);
-      if (chunk.error) throw new Error(`the local model server failed: ${typeof chunk.error === 'string' ? chunk.error : chunk.error.message ?? JSON.stringify(chunk.error)}`);
-      if (!begun) {
-        begun = true;
-        if (typeof chunk.model === 'string' && chunk.model) step.model = chunk.model;
-        this.stream({ type: 'message_start', message: { id: step.id, type: 'message', role: 'assistant', model: step.model, content: [], stop_reason: null, stop_sequence: null, usage: noUsage() } });
-      }
-      if (chunk.usage) {
-        const prompt = chunk.usage.prompt_tokens ?? 0;
-        const cached = Math.min(prompt, chunk.usage.prompt_tokens_details?.cached_tokens ?? 0);
-        step.usage = { input_tokens: prompt - cached, output_tokens: chunk.usage.completion_tokens ?? 0, cache_creation_input_tokens: 0, cache_read_input_tokens: cached };
-      }
-      const choice = chunk.choices?.[0];
-      if (!choice) continue;
-      const delta = choice.delta ?? {};
-      const thinking = delta.reasoning_content ?? delta.reasoning;
-      if (typeof thinking === 'string' && thinking) prose('thinking', thinking);
-      if (typeof delta.content === 'string' && delta.content) prose('text', delta.content);
-      for (const part of delta.tool_calls ?? []) {
-        const index: number = part.index ?? (part.id ? byIndex.size : Math.max(0, byIndex.size - 1));
-        let call = byIndex.get(index);
-        if (!call) {
-          closeOpen();
-          call = { id: part.id || `call_${randomUUID()}`, name: part.function?.name ?? '', json: '', block: blocks++ };
-          byIndex.set(index, call);
-          this.stream({ type: 'content_block_start', index: call.block, content_block: { type: 'tool_use', id: call.id, name: call.name, input: {} } });
+    let item: IteratorResult<string, boolean>;
+    try {
+      for (item = await events.next(); !item.done; item = await events.next()) {
+        const chunk = JSON.parse(item.value);
+        if (chunk.error) throw new Error(`the local model server failed: ${typeof chunk.error === 'string' ? chunk.error : chunk.error.message ?? JSON.stringify(chunk.error)}`);
+        if (!begun) {
+          begun = true;
+          if (typeof chunk.model === 'string' && chunk.model) step.model = chunk.model;
+          this.stream({ type: 'message_start', message: { id: step.id, type: 'message', role: 'assistant', model: step.model, content: [], stop_reason: null, stop_sequence: null, usage: noUsage() } });
         }
-        const json = part.function?.arguments;
-        if (typeof json === 'string' && json) {
-          call.json += json;
-          this.stream({ type: 'content_block_delta', index: call.block, delta: { type: 'input_json_delta', partial_json: json } });
+        if (chunk.usage) {
+          const prompt = chunk.usage.prompt_tokens ?? 0;
+          const cached = Math.min(prompt, chunk.usage.prompt_tokens_details?.cached_tokens ?? 0);
+          step.usage = { input_tokens: prompt - cached, output_tokens: chunk.usage.completion_tokens ?? 0, cache_creation_input_tokens: 0, cache_read_input_tokens: cached };
         }
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
+        const delta = choice.delta ?? {};
+        const thinking = delta.reasoning_content ?? delta.reasoning;
+        if (typeof thinking === 'string' && thinking) prose('thinking', thinking);
+        if (typeof delta.content === 'string' && delta.content) prose('text', delta.content);
+        for (const part of delta.tool_calls ?? []) {
+          const index: number = part.index ?? (part.id ? byIndex.size : Math.max(0, byIndex.size - 1));
+          let call = byIndex.get(index);
+          if (!call) {
+            closeOpen();
+            call = { id: part.id || `call_${randomUUID()}`, name: part.function?.name ?? '', json: '', block: blocks++ };
+            byIndex.set(index, call);
+            this.stream({ type: 'content_block_start', index: call.block, content_block: { type: 'tool_use', id: call.id, name: call.name, input: {} } });
+          }
+          const json = part.function?.arguments;
+          if (typeof json === 'string' && json) {
+            call.json += json;
+            this.stream({ type: 'content_block_delta', index: call.block, delta: { type: 'input_json_delta', partial_json: json } });
+          }
+        }
+        if (choice.finish_reason) finish = choice.finish_reason;
       }
-      if (choice.finish_reason) finish = choice.finish_reason;
+    } finally {
+      // Cancels the body, which aborts the fetch. A failure of that must not hide the first one.
+      await events.return(false).catch(() => {});
     }
     // A call cut off half-way must not run.
     if (!item.value && !finish) throw new Error('the local model server ended its answer early');
-    step.calls = [...byIndex.values()];
+    const calls = [...byIndex.values()];
+    // Even when its JSON is whole, a call at the limit may lack what was still to come.
+    step.cut = finish === 'length' && calls.length > 0;
+    step.calls = step.cut ? [] : calls;
     step.stop = finish === 'length' ? 'max_tokens' : step.calls.length ? 'tool_use' : 'end_turn';
     closeOpen();
-    for (const call of step.calls) this.stream({ type: 'content_block_stop', index: call.block });
+    for (const call of calls) this.stream({ type: 'content_block_stop', index: call.block });
     this.stream({ type: 'message_delta', delta: { stop_reason: step.stop, stop_sequence: null }, usage: step.usage });
     this.stream({ type: 'message_stop' });
   }

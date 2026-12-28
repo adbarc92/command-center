@@ -214,6 +214,63 @@ describe('streaming', () => {
     expect(existsSync(path.join(cwd, 'a'))).toBe(false);
   });
 
+  it.each(['\n', '\r\n'])('joins the data lines of one event (line end %j)', async (nl) => {
+    replies.push((res) => {
+      const json = JSON.stringify(chunk({ content: 'joined' }));
+      const cut = json.indexOf('[');
+      res.write(`: comment${nl}event: message${nl}data: ${json.slice(0, cut)}${nl}`);
+      // The rest arrives on its own, and in the middle of a line end.
+      setTimeout(() => res.write(`data: ${json.slice(cut)}${nl.slice(0, -1)}`), 20);
+      setTimeout(() => {
+        res.write(`\n${nl}data: ${JSON.stringify(chunk({}, 'stop'))}${nl}${nl}`);
+        // No blank line after the last event.
+        res.end('data: [DONE]');
+      }, 40);
+    });
+    const t = open();
+    t.ch.send('u1', 'hi');
+    expect((await t.results())[0]).toMatchObject({ terminal_reason: 'completed', result: 'joined' });
+  });
+
+  it.each<[string, string, RegExp]>([
+    ['malformed JSON', '{"choices": nope}', /JSON/],
+    ['an error event', '{"error":{"message":"model crashed"}}', /model crashed/],
+  ])('closes the connection after %s', async (_name, data, message) => {
+    let gone = false;
+    // The server never ends its answer.
+    replies.push((res) => { res.on('close', () => { gone = true; }); res.write(`data: ${data}\n\n`); }, say('fine'));
+    const t = open();
+    t.ch.send('u1', 'a');
+    const [bad] = await t.results();
+    expect(bad).toMatchObject({ is_error: true, terminal_reason: 'model_error' });
+    expect(bad.errors[0]).toMatch(message);
+    await vi.waitFor(() => expect(gone).toBe(true));
+    t.ch.send('u2', 'b');
+    expect((await t.results(2))[1].terminal_reason).toBe('completed');
+  });
+
+  it('runs no call of an answer that reached the token limit', async () => {
+    writeFileSync(path.join(cwd, 'a.txt'), 'before');
+    replies.push((res) => {
+      write(res, chunk({ tool_calls: [{ index: 0, id: 'x', function: { name: 'Write', arguments: '{"path":"a.txt","content":"half"}' } }] }), chunk({}, 'length'));
+      finish(res);
+    }, say('fine'));
+    const t = open({ permissionMode: 'acceptEdits' });
+    t.ch.send('u1', 'a');
+    const [r] = await t.results();
+    expect(r).toMatchObject({ is_error: true, terminal_reason: 'model_error', stop_reason: 'max_tokens' });
+    expect(r.errors[0]).toMatch(/token limit/);
+    expect(readFileSync(path.join(cwd, 'a.txt'), 'utf8')).toBe('before');
+    expect(t.sdk('user')).toHaveLength(0);
+    expect(requests).toHaveLength(1);
+    t.ch.send('u2', 'b');
+    await t.results(2);
+    // No open call is left in the history.
+    expect(requests[1].body.messages.slice(1)).toEqual([
+      { role: 'user', content: 'a' }, { role: 'assistant', content: '[cut off at the token limit]' }, { role: 'user', content: 'b' },
+    ]);
+  });
+
   it('is reached through main', async () => {
     replies.push(say('hello'));
     const stdin = new PassThrough();
@@ -303,6 +360,18 @@ describe('tools', () => {
     const { asked } = await runTool('Edit', { path: 'e.txt', old_string: 'one\ntwo', new_string: "$&\n$'" }, { over });
     expect(asked).toHaveLength(0);
     expect(readFileSync(file, 'utf8')).toBe("$&\r\n$'\r\ntwo\r\n");
+  });
+
+  it.each([
+    ['one line', 'one\r\ntwo\r\n', 'one', 'one\ntwo', 'one\r\ntwo\r\ntwo\r\n'],
+    ['the last line, without an end', 'one\r\ntwo', 'two', 'two\nthree', 'one\r\ntwo\r\nthree'],
+    ['a match that starts at a line end', 'one\r\ntwo\r\n', '\ntwo', '\nx\ntwo', 'one\r\nx\r\ntwo\r\n'],
+    ['an LF file', 'one\ntwo\n', 'one', 'one\nx', 'one\nx\ntwo\n'],
+  ])('keeps the line ends when it inserts lines: %s', async (_name, before, old_string, new_string, after) => {
+    const file = path.join(cwd, 'e.txt');
+    writeFileSync(file, before);
+    await runTool('Edit', { path: 'e.txt', old_string, new_string }, { over: { permissionMode: 'acceptEdits' } });
+    expect(readFileSync(file, 'utf8')).toBe(after);
   });
 
   it('finds files and text, capped at 100 matches', async () => {
@@ -400,6 +469,18 @@ describe('deny rules', () => {
       expect(asked).toHaveLength(0);
     }
     expect((await runTool('Grep', { pattern: 'marker' })).content).toBe('No matches.');
+  });
+
+  it.each(['Read', 'Read(*)'])('%s forbids Grep as well, but not Glob', async (rule) => {
+    deny(path.join(config, 'settings.json'), [rule]);
+    writeFileSync(path.join(cwd, 'a.txt'), 'marker');
+    const cases: [string, unknown][] = [['Read', { path: 'a.txt' }], ['Grep', { pattern: 'mark' }], ['Grep', { pattern: 'mark', path: 'a.txt' }]];
+    for (const [name, args] of cases) {
+      const { content, asked } = await runTool(name, args, { answer: 'allow' });
+      expect(content).toBe(`Error: ${name} is forbidden by a deny rule`);
+      expect(asked).toHaveLength(0);
+    }
+    expect((await runTool('Glob', { pattern: '*.txt' })).content).toBe('a.txt');
   });
 
   it.runIf(process.platform === 'win32')('is not passed by another Windows name of the file', async () => {
