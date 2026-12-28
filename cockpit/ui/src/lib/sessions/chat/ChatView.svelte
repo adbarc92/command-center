@@ -6,7 +6,8 @@
   import { agentDisplayName, isLocalProfile, localEndpointUrl } from '../../model-catalog';
   import { remoteDesk } from '../../remote/state.svelte';
   import { workbench } from '../../shell/workbench.svelte';
-  import { runningTool, type ChatChannel } from '../chat.svelte';
+  import { Button } from '../../ui';
+  import { mergeLive, runningTool, type ChatChannel } from '../chat.svelte';
   import type { Delivery, PendingRequest, PermissionMode, PermissionResult } from '../chat-types';
   import Conversation from '../Conversation.svelte';
   import type { SessionsStore } from '../store.svelte';
@@ -19,6 +20,8 @@
   import PlanCard from './PlanCard.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import StatusLine from './StatusLine.svelte';
+  import { sessionFriction, type SessionFriction } from './wrap';
+  import WrapModal from './WrapModal.svelte';
 
   interface Props {
     store: SessionsStore;
@@ -63,6 +66,29 @@
       onSettledRead: (list: readonly TranscriptEntry[]) => from.trimSettled(list),
     };
   });
+
+  // ── Wrap & Roll ────────────────────────────────────────────────────────────
+  /** What the conversation has read of the transcript, and of which session. */
+  let transcript: { id: string; entries: readonly TranscriptEntry[] } | null = null;
+  function onread(entries: readonly TranscriptEntry[]) {
+    transcript = { id: summary.id, entries };
+  }
+  let wrapping = $state.raw<{ focus: string; cwd: string; friction: SessionFriction | null } | null>(null);
+
+  function openWrap(focus = '') {
+    wrapping = { focus, cwd: summary.projectDir ?? '', friction: frictionNow() };
+  }
+
+  /** Counts over what this chat has loaded, which of a long session is its end. Null: nothing is loaded. */
+  function frictionNow(): SessionFriction | null {
+    const read = transcript?.id === summary.id ? transcript.entries : null;
+    if (!read && !channel) return null;
+    return sessionFriction(mergeLive(read ?? [], channel?.live ?? [], { liveSinceMs: channel?.liveSinceMs }), {
+      model: channel?.activeModel ?? activeModel,
+      provider: providerSource,
+      usage: channel?.usage ?? null,
+    });
+  }
 
   async function send(value: string, delivery?: Delivery) {
     // A queued message goes to the running channel itself: only one that is not running needs `onsend`.
@@ -173,22 +199,35 @@
           parentSession: summary.id,
           profileId: profile?.id,
         })}
+      onwrap={openWrap}
     />
-    {#if channel || localBaseUrl}
-      <StatusLine
-        usage={channel?.usage ?? null}
-        turn={channel?.status === 'waiting' ? null : channel?.turn}
-        ttftMs={channel?.ttftMs}
-        {localBaseUrl}
-        model={channel?.activeModel ?? activeModel}
-        draft={text}
-        onmodel={channel ? () => composer?.openPanel('/model') : undefined}
-      />
-    {/if}
+    <div class="foot">
+      {#if channel || localBaseUrl}
+        <StatusLine
+          usage={channel?.usage ?? null}
+          turn={channel?.status === 'waiting' ? null : channel?.turn}
+          ttftMs={channel?.ttftMs}
+          {localBaseUrl}
+          model={channel?.activeModel ?? activeModel}
+          draft={text}
+          onmodel={channel ? () => composer?.openPanel('/model') : undefined}
+        />
+      {/if}
+      <Button
+        variant="ghost"
+        small
+        class="wrap-open"
+        data-testid="wrap-open"
+        title="Close out this session: STATUS.md, the work graph and an optional handoff (/wrap)"
+        onclick={() => openWrap()}>Wrap</Button>
+    </div>
   </div>
 {/snippet}
 
-<Conversation {store} {summary} {key} {place} {error} pty={null} {extra} composer={dock} />
+<Conversation {store} {summary} {key} {place} {error} pty={null} {extra} {onread} composer={dock} />
+{#if wrapping}
+  <WrapModal cwd={wrapping.cwd} focus={wrapping.focus} friction={wrapping.friction} onclose={() => (wrapping = null)} />
+{/if}
 
 <style>
   .chat {
@@ -239,6 +278,16 @@
     width: 20px;
     height: 20px;
     padding: 0;
+  }
+  .foot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .foot :global(.wrap-open) {
+    flex: none;
+    margin-left: auto;
   }
   .problem {
     margin: 0;
