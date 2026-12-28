@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkRepoContext, compileRepoContext, findLocalPaths, readyNodes, scrubLocalPaths } from './compile.mjs';
+import { checkRepoContext, compileRepoContext, findLocalPaths, readGitState, readyNodes, scrubLocalPaths } from './compile.mjs';
 
 const CLI = fileURLToPath(new URL('./compile.mjs', import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
@@ -128,11 +128,14 @@ test('scrubs local absolute paths', (t) => {
     assert.equal(scrubLocalPaths(`file://${p}`), 'file://<LOCAL_PATH>');
   }
   assert.equal(scrubLocalPaths('**/workspace/project** is it'), '**<LOCAL_PATH>** is it');
+  assert.equal(scrubLocalPaths('See */workspace/project/config*'), 'See *<LOCAL_PATH>*');
+  assert.equal(scrubLocalPaths('*/workspace/a/b*, (*/media/x/y*) or */data/x*.'), '*<LOCAL_PATH>*, (*<LOCAL_PATH>*) or *<LOCAL_PATH>*.');
   assert.equal(scrubLocalPaths('PATH=/workspace/a:/media/b'), 'PATH=<LOCAL_PATH>');
   assert.equal(scrubLocalPaths('/media/operator/My Drive/x'), '<LOCAL_PATH>');
   for (const s of [
     './a', '../a/b', 'src/a.ts', 'a/b/c', '~/a/b', '@/lib/a', '$HOME/a/b', '{root}/a/b', '<repo>/docs/handoffs/x.md',
-    '**/lib/x/*.ts', '**/lib/x/**', 'src/**/lib/x.ts', '/compact', 'yes / no / maybe', '2>/dev/null', '> /dev/null', '`/api/ws`',
+    '**/*.ts', 'foo/*.js', '*/lib/x/*.ts', '*/lib/x*.ts', '*/lib/x/*', '*/lib/x*/y',
+    '**/lib/x/*.ts', '**/lib/x/**','src/**/lib/x.ts', '/compact', 'yes / no / maybe', '2>/dev/null', '> /dev/null', '`/api/ws`',
     'https://example.com/workspace/project', 'https://example.com/login?next=/app/start', 'ssh://git@example.com/team/repo',
     'https://media/operator/x', 'tauri://localhost/a/b', '//cdn.example.com/a/b',
   ]) {
@@ -186,6 +189,16 @@ test('live git keeps the rules and state bytes, and the budget, when sources are
   for (const maxBytes of [256, 700, 1500, 6000]) {
     assert.ok(compileRepoContext({ repoDir, liveGit: true, maxBytes }).bytes <= maxBytes);
   }
+});
+
+test('finds a repository whose folder name ends in whitespace', (t) => {
+  // A no-break space: trimEnd() strips it, and unlike a plain space Windows allows it at the end of a name.
+  const repoDir = path.join(fakeRepo(t), 'repo\u00a0');
+  fs.mkdirSync(repoDir);
+  gitInit(repoDir, ['one']);
+  const { root } = readGitState(repoDir);
+  assert.ok(root.endsWith('/repo\u00a0'), JSON.stringify(root));
+  assert.ok(fs.existsSync(root));
 });
 
 test('live git outside a repository is a warning', (t) => {

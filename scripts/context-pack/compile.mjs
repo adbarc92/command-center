@@ -56,10 +56,12 @@ const SEP = String.raw`(?:[\\/]|%5[Cc]|%2[Ff])`;
 
 // What may stand right before an absolute Unix path whose root is not a well-known one: the start of a
 // line, a space, an opening quote or bracket, a separator, a flag letter (-I/x), file://, a redirect
-// (but not the ">" that closes a <placeholder>), or bold marks that also close.
+// (but not the ">" that closes a <placeholder>), or bold or emphasis marks that also close. A closing
+// mark that runs on into a name, a separator or an extension is a glob (*/lib/x*.ts), not emphasis.
 const UNIX_START =
   String.raw`(?:(?<=^|[\s"'` + '`' + String.raw`(<\[{|,;=:“‘–—]|[Ff]ile://|(?:^|\s)-[A-Za-z]|(?<!<[^<>\n]*)>)` +
-  String.raw`|(?<=(?:^|\s)\*\*)(?=[^\s*]*[^\s*/]\*\*))`;
+  String.raw`|(?<=(?:^|\s)\*\*)(?=[^\s*]*[^\s*/]\*\*)` +
+  String.raw`|(?<=(?:^|[\s(])\*)(?=[^\s*]*[^\s*/]\*(?![\w*/{\[-]|\.\w)))`;
 const NOT_IN_URL = String.raw`(?<!(?:^|[^\w+.-])(?![Ff]ile:)[A-Za-z][\w+.-]*://[^\s"'<>` + '`' + String.raw`]*)`;
 
 const LOCAL_PATH = new RegExp(
@@ -329,13 +331,14 @@ function frontierSection(ready, limit) {
 // ---------------------------------------------------------------------------------------------
 // Git
 
-/** Output of a read-only git command, or null when it fails. */
+/** Output of a read-only git command without its final newline, or null when it fails. */
 function git(cwd, ...args) {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
   // Set inside a git hook, these would point git at another repository than `cwd`.
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete env[name];
   const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28, windowsHide: true });
-  return r.status === 0 ? r.stdout.trimEnd() : null;
+  // Only the newline: a folder name may itself end in whitespace.
+  return r.status === 0 ? r.stdout.replace(/\r?\n$/, '') : null;
 }
 
 /**

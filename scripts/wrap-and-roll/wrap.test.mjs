@@ -142,6 +142,58 @@ Keep me.
   assert.ok(text.endsWith(STATUS.slice(STATUS.indexOf('### 2030-01-01'))));
 });
 
+test('keeps what a person wrote right below a managed bullet', (t) => {
+  const status = `# S
+
+## State summary
+
+- **Updated:** 2030-01-01
+### Deployment notes
+Roll out on Friday.
+- **Branch:** \`old\`
+  - old nested line
+Plain paragraph.
+- **Focus:** Old focus
+~~~sh
+make deploy
+~~~
+
+## Session log
+`;
+  const repoDir = fakeRepo(t, { 'docs/STATUS.md': status });
+  const options = { repoDir, focus: 'New', now: NOW };
+  wrapRepo(options);
+  const text = read(repoDir, 'docs/STATUS.md');
+  const kept = '\n\n### Deployment notes\nRoll out on Friday.\n\nPlain paragraph.\n\n~~~sh\nmake deploy\n~~~\n\n## Session log';
+  assert.ok(text.includes(kept), text);
+  assert.doesNotMatch(text, /2030-01-01|old nested line|Old focus/);
+  assert.deepEqual(wrapRepo(options).writes, []);
+});
+
+test('a failed write puts every file back', (t) => {
+  // The invalid UTF-8 byte shows that bytes are restored, not decoded text.
+  const repoDir = fakeRepo(t, { 'docs/STATUS.md': Buffer.concat([Buffer.from(STATUS), Buffer.from([0xff, 0x0a])]) });
+  const status = path.join(repoDir, 'docs/STATUS.md');
+  const original = fs.readFileSync(status);
+  const before = snapshot(repoDir);
+  const write = fs.writeFileSync;
+  const written = [];
+  const { mock } = t.mock.method(fs, 'writeFileSync', (file, data) => {
+    const name = path.basename(file);
+    written.push(name);
+    if (name === 'work-graph.json' && written.length === 3) {
+      write(file, data.slice(0, 10)); // the disk fills up halfway
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    }
+    write(file, data);
+  });
+  assert.throws(() => wrapRepo({ repoDir, done: ['core'], pauseTitle: 'Stop', now: NOW }), /ENOSPC; every file is back/);
+  mock.restore();
+  assert.deepEqual(written.slice(0, 3), ['STATUS.md', 'stop.md', 'work-graph.json']);
+  assert.deepEqual(snapshot(repoDir), before);
+  assert.ok(fs.readFileSync(status).equals(original));
+});
+
 test('keeps the focus when none is given, and a second identical wrap changes nothing', (t) => {
   const repoDir = fakeRepo(t);
   const options = { repoDir, done: ['core'], pauseTitle: 'Stop here', now: NOW };

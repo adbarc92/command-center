@@ -10,8 +10,9 @@
 //   docs/handoffs/<slug>.md   with --pause-title: an open brief that Vantage lists in Ready to resume
 //
 // The whole plan is computed before the first write, so a bad argument or an unusable file changes
-// nothing, and --dry-run is that same plan without the writes. Running the same wrap twice on the same
-// commit and day changes nothing the second time.
+// nothing, and --dry-run is that same plan without the writes. If a write fails, the files already
+// written are put back as they were. Running the same wrap twice on the same commit and day changes
+// nothing the second time.
 //
 // The summary's own bullets (Updated, Branch, Focus, Done / unblocked, Next unblocked) are replaced.
 // Anything else a person wrote in that section is kept. Local paths in generated text are scrubbed.
@@ -52,6 +53,36 @@ function readText(root, name) {
 }
 
 const asIs = (s) => s;
+
+/** Write every file, or put back what was there: on a failure, restore the overwritten and delete the new. */
+function writeAll(root, files) {
+  // Bytes, not text, so a restored file is exactly the original.
+  const targets = files.map(({ name, raw, old }) => {
+    const file = path.join(root, name);
+    return { name, raw, file, original: old === undefined ? null : fs.readFileSync(file) };
+  });
+  const started = [];
+  try {
+    for (const t of targets) {
+      fs.mkdirSync(path.dirname(t.file), { recursive: true });
+      started.unshift(t); // before the write: one that fails halfway needs undoing too
+      fs.writeFileSync(t.file, t.raw);
+    }
+  } catch (cause) {
+    const stuck = [];
+    for (const { name, file, original } of started) {
+      try {
+        if (original === null) fs.rmSync(file, { force: true });
+        // A file that refused the write is usually untouched, and would refuse this one as well.
+        else if (!fs.existsSync(file) || !fs.readFileSync(file).equals(original)) fs.writeFileSync(file, original);
+      } catch (e) {
+        stuck.push(`${name} (${e.code ?? 'unknown error'})`);
+      }
+    }
+    const outcome = stuck.length ? `could not restore ${stuck.join(', ')}` : 'every file is back as it was';
+    throw new Error(`write failed: ${cause.code ?? 'unknown error'}; ${outcome}`, { cause });
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Work graph
@@ -152,7 +183,13 @@ const OWN_BULLET = /^[-*+] \*\*(Updated|Branch|Focus|Done \/ unblocked|Next unbl
 /** The section's lead comment, the previous focus bullet, and everything this tool does not write. */
 function readSummary(body) {
   // A bullet with its indented lines, or a paragraph.
-  const chunks = cutBefore(body, /^[-*+] /).flatMap((c) => c.split(/\n(?:[ \t]*\n)+(?=\S)/));
+  const chunks = cutBefore(body, /^[-*+] /)
+    .flatMap((c) => c.split(/\n(?:[ \t]*\n)+(?=\S)/))
+    .flatMap((c) => {
+      // One of our bullets owns only its indented lines: a heading or text right below it is a person's.
+      const end = OWN_BULLET.test(c) ? c.search(/\n(?=\S)/) : -1;
+      return end < 0 ? [c] : [c.slice(0, end), c.slice(end + 1)];
+    });
   const kept = { comments: [], focus: null, notes: [] };
   for (const chunk of chunks.map((c) => c.replace(/^(?:[ \t]*\n)+/, '').trimEnd()).filter(Boolean)) {
     const own = OWN_BULLET.exec(chunk)?.[1].toLowerCase();
@@ -355,17 +392,12 @@ export function wrapRepo({ repoDir = process.cwd(), done = [], pr, focus, pauseT
   ].join('\n');
   const status = planStatus(root, { date, git, focus: focusLine, graph, entry });
 
-  // The archive goes first: a failure after it leaves a duplicate, never a loss.
+  // The archive goes first: even a crash after it leaves a duplicate, never a loss.
   const plan = [status.archive, { name: STATUS_FILE, raw: status.raw }, handoff, graph?.raw && { name: GRAPH_FILE, raw: graph.raw }]
     .filter(Boolean)
     .map(({ name, raw }) => ({ name, raw, old: readText(root, name)?.raw }))
     .filter((f) => f.raw !== f.old);
-  if (!dryRun) {
-    for (const f of plan) {
-      fs.mkdirSync(path.dirname(path.join(root, f.name)), { recursive: true });
-      fs.writeFileSync(path.join(root, f.name), f.raw);
-    }
-  }
+  if (!dryRun) writeAll(root, plan);
 
   return {
     dryRun,
