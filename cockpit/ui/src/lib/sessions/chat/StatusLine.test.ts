@@ -82,6 +82,25 @@ describe('the latency strip', () => {
 });
 
 describe('the local server badge', () => {
+  it('checks only the model list and reports no context size in a models-only build', async () => {
+    vi.stubEnv('VITE_VANTAGE_MODELS_ONLY', '1');
+    try {
+      const model = 'qwen4-35b-a3b-uncensored-heretic-v3';
+      vi.mocked(invoke).mockResolvedValue([{ value: model, displayName: model }]);
+      render(StatusLine, { usage: { ...used(1_000_000), model }, localBaseUrl: LM, model });
+      await pass(0);
+      await pass(HEALTH_EVERY_MS);
+      expect(vi.mocked(invoke).mock.calls).toEqual([
+        ['local_endpoint_models', { baseUrl: LM }],
+        ['local_endpoint_models', { baseUrl: LM }],
+      ]);
+      expect(textOf('local-health')).toBe(`Server online ${model}`);
+      expect(screen.queryByTestId('context-fit')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('shows the loaded model and its context, and nothing for a chat that is not local', async () => {
     vi.mocked(invoke).mockResolvedValue(up());
     const view = render(StatusLine, { usage: null });

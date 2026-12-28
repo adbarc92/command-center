@@ -3,6 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from '../../config.svelte';
+import { fetchLocalModels } from '../../model-catalog';
 import { errorText, formatTokens } from '../format';
 
 /** What `local_endpoint_health` answers (providers.rs). */
@@ -27,6 +28,11 @@ const CHARS_PER_TOKEN = 4;
 export async function localEndpointHealth(baseUrl: string): Promise<EndpointHealth | null> {
   if (!inTauri()) return null;
   try {
+    // Some local deployments only expose /v1/models. The list does not imply a loaded context.
+    if (import.meta.env.VITE_VANTAGE_MODELS_ONLY === '1') {
+      const models = (await fetchLocalModels(baseUrl)).map(({ value }) => ({ id: value, nCtx: null }));
+      return { online: true, reportsLoaded: false, models, detail: null };
+    }
     return await invoke<EndpointHealth>('local_endpoint_health', { baseUrl });
   } catch (err) {
     return { online: false, reportsLoaded: false, models: [], detail: errorText(err) };

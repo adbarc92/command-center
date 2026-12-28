@@ -9,7 +9,9 @@ vi.mock('./views/Sessions.svelte', async () => ({
 import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import App from './App.svelte';
-import { appConfig } from './lib/config.svelte';
+import { appConfig, defaultConfig } from './lib/config.svelte';
+import { lmStudioProfileTemplate } from './lib/model-catalog';
+import { planUsage } from './lib/usage/store.svelte';
 import { density } from './lib/shell/density.svelte';
 import { palette } from './lib/shell/palette.svelte';
 import { theme } from './lib/shell/theme.svelte';
@@ -93,6 +95,36 @@ describe('App shell: switching views', () => {
     await fireEvent.click(getByTestId('nav-settings'));
     await waitFor(() => expect(getByTestId('profiles')).not.toBeNull());
   });
+});
+
+it('keeps plan usage off for a local default and follows switches to hosted and back', async () => {
+  await appConfig.load();
+  const previous = appConfig.value;
+  const config = defaultConfig();
+  const local = lmStudioProfileTemplate();
+  const choose = async (defaultProfileId: string) => {
+    appConfig.value = { ...config, profiles: [...config.profiles, local], defaultProfileId, ui: { workbench: { planUsage: true } } };
+    await tick();
+    await appConfig.settled();
+  };
+  const start = vi.spyOn(planUsage, 'start').mockImplementation(() => {});
+  const stop = vi.spyOn(planUsage, 'stop').mockImplementation(() => {});
+  try {
+    render(App);
+    await choose(local.id);
+    expect(start).not.toHaveBeenCalled();
+    await choose('claude');
+    expect(start).toHaveBeenCalledTimes(1);
+    stop.mockClear();
+    await choose(local.id);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    appConfig.value = previous;
+    start.mockRestore();
+    stop.mockRestore();
+  }
 });
 
 describe('App shell: the theme', () => {

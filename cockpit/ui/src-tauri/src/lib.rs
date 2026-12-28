@@ -559,6 +559,33 @@ mod single_instance_tests {
         assert!(callback.contains("tray::show_main_window("), "{callback}");
     }
 
+    /// Tauri looks up state by its exact type and panics if it is missing at startup.
+    #[test]
+    fn approvals_look_up_the_registered_provider_state_after_registration() {
+        use super::providers::{manage, Providers};
+        use std::sync::Arc;
+
+        let _: fn(&tauri::AppHandle) -> Arc<Providers> = manage;
+        let setup = code();
+        let providers = setup
+            .find("app.manage(providers::manage(app.handle()))")
+            .expect("providers registered");
+        let approvals = setup
+            .find("app.manage(approvals::manage(app.handle()))")
+            .expect("approvals registered");
+        assert!(providers < approvals);
+
+        let (_, body) = include_str!("approvals.rs")
+            .split_once("pub fn manage(")
+            .expect("approvals startup");
+        let lookup: String = body
+            .lines()
+            .take_while(|line| !line.starts_with('}'))
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        assert!(lookup.contains("app.state::<Arc<Providers>>()"));
+    }
+
     /// Clicking the Dock icon is how macOS asks for the window back. `RunEvent::Reopen` exists on
     /// no other system, so nothing but macOS can compile the arm, let alone run it.
     #[test]
