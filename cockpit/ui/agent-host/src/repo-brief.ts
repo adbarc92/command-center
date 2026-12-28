@@ -88,22 +88,39 @@ function plain(text: string): string {
   return (out + rest).replace(/\n\s*\n/g, '\n\n').trim();
 }
 
-const FENCE = /^\s*(```|~~~)/;
+const FENCE = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * The fence that is open after `line`, given the one open before it. Only a line with nothing but at
+ * least as many of the same character closes one, so a block can show shorter fences.
+ */
+function fenceAfter(line: string, open: string | undefined): string | undefined {
+  const m = FENCE.exec(line);
+  if (!m) return open;
+  const mark = m[1];
+  if (!open) {
+    // CommonMark: a backtick fence's info string cannot contain backticks (ignores inline spans like ```one```).
+    if (mark[0] === '`' && line.slice(m[0].length).includes('`')) return undefined;
+    return mark;
+  }
+  return mark.startsWith(open) && line.trim() === mark ? undefined : open;
+}
 
 /** A part of the brief in at most `limit` bytes: as many lines of `body` as fit, or '' when none does. */
 function section(title: string, body: string, limit: number): string {
   const head = `\n\n## ${title}\n`;
-  // A code block that is cut off is closed, or the rest of the prompt would be in it.
-  let left = limit - bytes(head) - bytes('\n```');
+  let left = limit - bytes(head);
   let fence: string | undefined;
   const kept: string[] = [];
   for (const line of body.split('\n')) {
-    const shown = left > 0 ? clip(line, left) : '';
-    if (!shown && (line || left <= 0)) break;
+    // A code block that is cut off is closed, or the rest of the prompt would be in it. The room for
+    // that is kept free: as much as the open fence needs, or the one that this line opens.
+    const room = left - bytes(`\n${fence ?? fenceAfter(line, fence) ?? '```'}`);
+    const shown = room > 0 ? clip(line, room) : '';
+    if (!shown && (line || room <= 0)) break;
     kept.push(shown);
     left -= bytes(shown) + 1;
-    const mark = FENCE.exec(shown)?.[1];
-    if (mark && (!fence || fence === mark)) fence = fence ? undefined : mark;
+    fence = fenceAfter(shown, fence);
     if (shown !== line) break;
   }
   const text = kept.join('\n').trimEnd();
@@ -114,10 +131,10 @@ function section(title: string, body: string, limit: number): string {
 function stateSummary(text: string): string {
   const out: string[] = [];
   let level = 0;
-  let fenced = false;
+  let fence: string | undefined;
   for (const line of text.split('\n')) {
-    if (FENCE.test(line)) fenced = !fenced;
-    const heading = fenced ? null : /^(#{1,6})\s+(.*)$/.exec(line);
+    fence = fenceAfter(line, fence);
+    const heading = fence ? null : /^(#{1,6})\s+(.*)$/.exec(line);
     if (!level) {
       if (heading && /\bstate summary\b/i.test(heading[2])) level = heading[1].length;
     } else if (heading && heading[1].length <= level) break;

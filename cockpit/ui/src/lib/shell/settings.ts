@@ -148,8 +148,10 @@ export function draftOf(profile: LaunchProfile): ProfileDraft {
   const badge = savedBadge(profile);
   const fields = fieldsOf(profile);
   const wrote = presetWrote(profile);
-  // The toggle stands for its variable, in any case Windows would read it in.
-  const toggled = offersLocalNative(profile.provider);
+  // The toggle stands for its variable, in any case Windows would read it in. A source that already
+  // chooses the native loop needs no variable, so one that is there is shown like any other.
+  const fixedNative = profile.source === LOCAL_NATIVE;
+  const toggled = !fixedNative && offersLocalNative(profile.provider);
   const hidden = (k: string) => wrote.has(k) || (toggled && k.toUpperCase() === LOCAL_ADAPTER_VAR);
   const vars = Object.fromEntries(Object.entries(profile.env ?? {}).filter(([k]) => !hidden(k)));
   return {
@@ -164,7 +166,8 @@ export function draftOf(profile: LaunchProfile): ProfileDraft {
     baseUrl: fields.baseUrl,
     model: fields.model,
     localProvider: fields.localProvider,
-    localNative: toggled && plainValues(profile.env, LOCAL_ADAPTER_VAR, currentUserAgent()).includes(LOCAL_NATIVE),
+    localNative:
+      fixedNative || (toggled && plainValues(profile.env, LOCAL_ADAPTER_VAR, currentUserAgent()).includes(LOCAL_NATIVE)),
     vars: formatVars(vars),
   };
 }
@@ -199,7 +202,8 @@ export function applyDraft(profile: LaunchProfile, draft: ProfileDraft): void {
     for (const name of PRESET_VARS) delete env[name];
     Object.assign(env, preset.env(fields));
   }
-  if (offersLocalNative(preset.id)) {
+  // With the native loop fixed by the source, the toggle has nothing to write.
+  if (profile.source !== LOCAL_NATIVE && offersLocalNative(preset.id)) {
     delete env[LOCAL_ADAPTER_VAR];
     if (draft.localNative) env[LOCAL_ADAPTER_VAR] = LOCAL_NATIVE;
   }

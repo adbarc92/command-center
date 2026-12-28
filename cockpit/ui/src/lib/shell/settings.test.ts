@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultConfig } from '../config.svelte';
+import { presetOf } from '../providers';
+import type { LaunchProfile } from '../sessions/types';
 import {
   addProfile,
   applyDraft,
@@ -145,6 +147,53 @@ describe('launch profiles', () => {
     config.profiles[0].env = { FOO: 'bar' };
     applyDraft(config.profiles[0], { ...draftOf(config.profiles[0]), program: 'claude-next' });
     expect(config.profiles[0].env).toEqual({ FOO: 'bar' });
+  });
+
+  describe('with the native loop fixed by the source', () => {
+    const nativeProfile = (extra: Record<string, string> = {}): LaunchProfile => ({
+      id: 'local',
+      label: 'Local',
+      program: 'claude',
+      newArgs: [],
+      resumeArgs: null,
+      source: 'local-native',
+      provider: 'lmstudio',
+      env: { ...presetOf('lmstudio').env({ baseUrl: '', model: 'synthetic-model', localProvider: 'ollama' }), ...extra },
+    });
+
+    it('shows the toggle as on without the variable, and saves the profile unchanged', () => {
+      const profile = nativeProfile();
+      const draft = draftOf(profile);
+      expect(draft).toMatchObject({ localNative: true, source: 'local-native', vars: '' });
+      applyDraft(profile, draft);
+      expect(profile).toEqual(nativeProfile());
+      expect(draftOf(profile)).toEqual(draft);
+    });
+
+    it('shows the toggle as on for a profile without a provider', () => {
+      const profile: LaunchProfile = { ...nativeProfile(), provider: undefined, env: undefined };
+      expect(draftOf(profile).localNative).toBe(true);
+      applyDraft(profile, draftOf(profile));
+      expect(profile.source).toBe('local-native');
+      expect(profile.env).toBeUndefined();
+    });
+
+    it('keeps one copy of a variable that is there as well', () => {
+      const profile = nativeProfile({ VANTAGE_LOCAL_ADAPTER: 'local-native' });
+      applyDraft(profile, draftOf(profile));
+      applyDraft(profile, draftOf(profile));
+      expect(profile).toEqual(nativeProfile({ VANTAGE_LOCAL_ADAPTER: 'local-native' }));
+    });
+
+    it('still writes and removes the variable for a Claude Code source', () => {
+      const profile: LaunchProfile = { ...nativeProfile(), source: 'claude-code' };
+      expect(draftOf(profile).localNative).toBe(false);
+      applyDraft(profile, { ...draftOf(profile), localNative: true });
+      expect(profile.env?.VANTAGE_LOCAL_ADAPTER).toBe('local-native');
+      expect(draftOf(profile)).toMatchObject({ localNative: true, vars: '' });
+      applyDraft(profile, { ...draftOf(profile), localNative: false });
+      expect(profile.env).toEqual(nativeProfile().env);
+    });
   });
 
   it('saves a badge of at most two characters that can be seen, and none when it is blank', () => {

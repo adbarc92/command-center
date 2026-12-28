@@ -290,9 +290,9 @@ const handlers = {
   },
 };
 
-/** Run one tool call and record it. A failure is returned to the model as text. */
-async function callTool(repo, { name, arguments: json }, calls) {
-  const call = { name, args: json, ok: false };
+/** Run one tool call and record it with its turn. A failure is returned to the model as text. */
+async function callTool(repo, { name, arguments: json }, calls, turn) {
+  const call = { name, args: json, ok: false, turn };
   calls.push(call);
   try {
     if (!Object.hasOwn(handlers, name)) throw new Error('no such tool');
@@ -394,7 +394,7 @@ async function runTask(task, { baseUrl, model, timeoutMs }) {
       reply.toolCalls.forEach((c, i) => (c.id ||= `call_${turns.length}_${i}`));
       messages.push({ role: 'assistant', content: reply.content, tool_calls: reply.toolCalls });
       for (const c of reply.toolCalls) {
-        messages.push({ role: 'tool', tool_call_id: c.id, content: await callTool(repo, c.function, calls) });
+        messages.push({ role: 'tool', tool_call_id: c.id, content: await callTool(repo, c.function, calls, turns.length) });
       }
     }
     problems = await task.grade({ final: replies.at(-1), replies, calls, repo });
