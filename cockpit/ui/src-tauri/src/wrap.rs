@@ -253,8 +253,8 @@ fn wrap(
     data_dir: Result<PathBuf, String>,
 ) -> Result<Value, String> {
     let cwd = validate(request)?;
-    let script = find_script(starts)
-        .ok_or_else(|| format!("The wrap script ({SCRIPT}) was not found."))?;
+    let script =
+        find_script(starts).ok_or_else(|| format!("The wrap script ({SCRIPT}) was not found."))?;
     let mut result = run_script(&script, &script_args(&cwd, request))?;
     if result.get("dryRun").and_then(Value::as_bool) != Some(request.dry_run) {
         return Err("The wrap script answered with a different mode than requested.".into());
