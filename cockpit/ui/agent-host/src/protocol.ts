@@ -1,6 +1,6 @@
 import type { PermissionResult } from '@anthropic-ai/claude-agent-sdk';
 
-export type AdapterKind = 'claude' | 'acp';
+export type AdapterKind = 'claude' | 'acp' | 'local-native';
 export type PermissionMode = 'auto' | 'plan' | 'default' | 'acceptEdits';
 export type QueryMethod =
   | 'supportedCommands' | 'supportedModels' | 'supportedAgents' | 'getContextUsage'

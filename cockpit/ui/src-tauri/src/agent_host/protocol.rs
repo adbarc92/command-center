@@ -5,6 +5,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The `source` of a chat the helper itself runs against a model server on this machine, and what
+/// [`crate::providers::LOCAL_ADAPTER`] is set to for one.
+pub const LOCAL_NATIVE: &str = "local-native";
+
 /// Which agent runtime protocol a chat channel speaks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +16,9 @@ pub enum AdapterKind {
     #[default]
     Claude,
     Acp,
+    /// The helper's own agent loop: no agent CLI is started.
+    #[serde(rename = "local-native")]
+    LocalNative,
 }
 
 impl AdapterKind {
@@ -23,6 +30,7 @@ impl AdapterKind {
         match self {
             AdapterKind::Claude => crate::sessions::CLAUDE_CODE,
             AdapterKind::Acp => crate::antigravity::ANTIGRAVITY,
+            AdapterKind::LocalNative => LOCAL_NATIVE,
         }
     }
 }
@@ -323,6 +331,42 @@ mod tests {
             json!({"type": "query", "channelId": "c1", "callId": "q1",
                    "method": "mcpServerStatus", "args": []})
         );
+    }
+
+    #[test]
+    fn adapters_have_the_helpers_names() {
+        for (adapter, wire, source) in [
+            (AdapterKind::Claude, "claude", "claude-code"),
+            (AdapterKind::Acp, "acp", "antigravity"),
+            (AdapterKind::LocalNative, "local-native", "local-native"),
+        ] {
+            assert_eq!(serde_json::to_value(adapter).unwrap(), json!(wire));
+            assert_eq!(
+                serde_json::from_value::<AdapterKind>(json!(wire)).unwrap(),
+                adapter
+            );
+            assert_eq!(adapter.source_name(), source);
+        }
+        let open = HostCommand::Open {
+            channel_id: "c1".into(),
+            session_id: "s1".into(),
+            resume: false,
+            cwd: "C:/w".into(),
+            permission_mode: PermissionMode::Default,
+            claude_path: String::new(),
+            env: Default::default(),
+            remove_env: Vec::new(),
+            model: None,
+            adapter: AdapterKind::LocalNative,
+            args: Vec::new(),
+            disable_remote_control: false,
+            lean_context: true,
+            checkpoints: true,
+        };
+        let written = serde_json::to_value(open).unwrap();
+        assert_eq!(written["adapter"], json!("local-native"));
+        assert_eq!(written["leanContext"], json!(true));
+        assert_eq!(written["checkpoints"], json!(true));
     }
 
     #[test]

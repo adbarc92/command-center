@@ -214,17 +214,22 @@ fn is_claude(profile: &LaunchProfile) -> bool {
     profile.source.as_deref() == Some(crate::sessions::CLAUDE_CODE)
 }
 
-/// The profile whose `claude` is asked: the default one if it is Claude Code, else the first that
-/// is. Never one on a local or custom endpoint, which has no plan: asking contacts claude.ai. Only
-/// where the program is comes from it; none of its variables or keys are used.
+/// A local default has no plan. Never fall back to a hosted account for it, even when the
+/// operator previously enabled plan usage. A shell default can still use a hosted profile.
 fn usage_profile(config: &AppConfig) -> Option<&LaunchProfile> {
-    let asked = |p: &&LaunchProfile| is_claude(p) && !is_local_or_custom_endpoint(p);
-    config
+    let default = config
         .profiles
         .iter()
-        .find(|p| p.id == config.default_profile_id)
-        .filter(asked)
-        .or_else(|| config.profiles.iter().find(asked))
+        .find(|p| p.id == config.default_profile_id);
+    if default.is_some_and(is_local_or_custom_endpoint) {
+        return None;
+    }
+    default.filter(|p| is_claude(p)).or_else(|| {
+        config
+            .profiles
+            .iter()
+            .find(|p| is_claude(p) && !is_local_or_custom_endpoint(p))
+    })
 }
 
 /// One reading. With the setting off, or every Claude Code profile on a local or custom endpoint,
@@ -899,8 +904,7 @@ mod tests {
         );
     }
 
-    /// A profile on a local or custom endpoint has no plan, and asking for it would contact
-    /// claude.ai: it is passed over, and where there is no other nothing is started.
+    /// A local or custom default has no plan and must never trigger a call to claude.ai.
     #[test]
     fn a_local_profile_is_never_asked_for_plan_usage() {
         let mut config = on();
@@ -917,16 +921,27 @@ mod tests {
             )]
             .into(),
         );
-        config.default_profile_id = local.id.clone();
         config.profiles = vec![local.clone(), gateway.clone(), hosted];
-        let asked = Cell::new(String::new());
-        let start = |profile: &LaunchProfile| {
-            asked.set(profile.id.clone());
-            Ok(windows_line())
-        };
-        let reading = read_plan_usage(&config, start, || NOW_MS);
-        assert!(matches!(reading, PlanUsageReading::Windows { .. }));
-        assert_eq!(asked.take(), "claude");
+        for default in ["missing", "claude"] {
+            config.default_profile_id = default.into();
+            let asked = Cell::new(String::new());
+            let start = |profile: &LaunchProfile| {
+                asked.set(profile.id.clone());
+                Ok(windows_line())
+            };
+            let reading = read_plan_usage(&config, start, || NOW_MS);
+            assert!(matches!(reading, PlanUsageReading::Windows { .. }));
+            assert_eq!(asked.take(), "claude");
+        }
+
+        // A local default must suppress the reading even when a hosted profile is available.
+        for default in [&local, &gateway] {
+            config.default_profile_id = default.id.clone();
+            assert_eq!(
+                read_plan_usage(&config, |_| unreachable!("hosted fallback"), || NOW_MS),
+                PlanUsageReading::NoPlanLimits { read_at_ms: NOW_MS }
+            );
+        }
 
         for only in [local, gateway] {
             config.default_profile_id = only.id.clone();

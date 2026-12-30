@@ -194,6 +194,40 @@ describe('Settings: launch profiles', () => {
     });
   });
 
+  it('has a native loop toggle on local profiles, on from the start for LM Studio', async () => {
+    const { getByTestId, getAllByTestId } = render(Settings);
+    const saved = (id: string) => appConfig.value.profiles.find((p) => p.id === id)!;
+    const rowOf = (id: string) => within(getAllByTestId('profile').find((r) => r.dataset.profileId === id)!);
+
+    await fireEvent.click(getByTestId('profile-add-lmstudio'));
+    const row = rowOf('lmstudio');
+    const toggle = row.getByTestId('profile-local-native') as HTMLInputElement;
+    expect(row.getByLabelText('Native local loop (skip Claude CLI, ~1k-token prompt)')).toBe(toggle);
+    expect(toggle.checked).toBe(true);
+    expect(saved('lmstudio').env?.VANTAGE_LOCAL_ADAPTER).toBe('local-native');
+    expect((row.getByTestId('profile-vars') as HTMLTextAreaElement).value).not.toContain('VANTAGE_LOCAL_ADAPTER');
+
+    // Another field's edit keeps it; the toggle itself takes it away and brings it back.
+    await type(row.getByTestId('profile-model'), 'qwen3');
+    expect(saved('lmstudio').env).toMatchObject({ ANTHROPIC_MODEL: 'qwen3', VANTAGE_LOCAL_ADAPTER: 'local-native' });
+    await fireEvent.click(toggle);
+    expect(saved('lmstudio').env).not.toHaveProperty('VANTAGE_LOCAL_ADAPTER');
+    expect(saved('lmstudio').env).toMatchObject({ ANTHROPIC_MODEL: 'qwen3', DISABLE_TELEMETRY: '1' });
+    await fireEvent.click(toggle);
+    expect(saved('lmstudio').env?.VANTAGE_LOCAL_ADAPTER).toBe('local-native');
+
+    // A provider that is not on this computer has neither the toggle nor its variable.
+    await fireEvent.change(row.getByTestId('profile-provider'), { target: { value: 'anthropic-key' } });
+    expect(row.queryByTestId('profile-local-native')).toBeNull();
+    expect(saved('lmstudio').env ?? {}).not.toHaveProperty('VANTAGE_LOCAL_ADAPTER');
+
+    await fireEvent.click(getByTestId('profile-add-ollama'));
+    const ollama = rowOf('ollama').getByTestId('profile-local-native') as HTMLInputElement;
+    expect(ollama.checked).toBe(false);
+    await fireEvent.click(ollama);
+    expect(saved('ollama').env?.VANTAGE_LOCAL_ADAPTER).toBe('local-native');
+  });
+
   it('allocates a unique id when a quick-add template id collides with an unrelated custom profile', async () => {
     appConfig.value.profiles.push({
       id: 'antigravity',

@@ -12,11 +12,11 @@
   import SlashPanel from './SlashPanel.svelte';
   import {
     APP_COMMANDS,
+    appCommandOf,
     buildMenu,
     cacheCommands,
     cachedCommands,
     findCommand,
-    isAppCommand,
     NO_COMMANDS_TEXT,
     PANELS,
     type MenuItem,
@@ -44,6 +44,8 @@
     onselectmodel?: (model: string) => void;
     /** Opens Vantage's native Spinoff dialog when `/spinoff` (or `/spawn`) is run. */
     onspinoff?: (initialGoal: string) => void;
+    /** Opens the Wrap & Roll dialog when `/wrap` (or `/roll`) is run. */
+    onwrap?: (initialFocus: string) => void;
     text?: string;
   }
   let {
@@ -58,6 +60,7 @@
     model = null,
     onselectmodel,
     onspinoff,
+    onwrap,
     text = $bindable(''),
   }: Props = $props();
 
@@ -92,7 +95,10 @@
     void typing;
     return cachedCommands(cwd);
   });
-  const items = $derived(typing ? buildMenu(commands, text, onspinoff ? APP_COMMANDS : []) : []);
+  /** What runs each app-level command, by its name in `APP_COMMANDS`. One with nothing here is off. */
+  const appActions = $derived<Record<string, ((rest: string) => void) | undefined>>({ spinoff: onspinoff, wrap: onwrap });
+  const appCommands = $derived(APP_COMMANDS.filter(({ name }) => appActions[name]));
+  const items = $derived(typing ? buildMenu(commands, text, appCommands) : []);
   const menu = $derived(typing && (items.length > 0 || commands === null));
 
   async function load(from: ChatChannel, folder: string) {
@@ -127,9 +133,9 @@
 
   function choose(item: MenuItem) {
     if (item.kind === 'unavailable') return;
-    if (item.kind === 'app' && onspinoff) {
+    if (item.kind === 'app') {
       write('');
-      onspinoff('');
+      appActions[item.name.slice(1)]?.('');
       return;
     }
     if (item.kind === 'send' && text !== item.name) return write(`${item.name} `);
@@ -160,13 +166,14 @@
     const value = text.trim();
     if (!value || sending) return;
     const name = /^\/\S*/.exec(value)?.[0] ?? '';
+    const runApp = appActions[appCommandOf(commands, name) ?? ''];
     if (Object.hasOwn(PANELS, name)) {
       write('');
       openPanel(name);
-    } else if (onspinoff && isAppCommand(commands, name)) {
+    } else if (runApp) {
       const rest = value.slice(name.length).trim();
       write('');
-      onspinoff(rest);
+      runApp(rest);
     } else if (findCommand(commands, name)?.kind === 'unavailable') {
       note = `${name} is not in chat yet.`;
     } else {

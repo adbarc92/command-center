@@ -33,6 +33,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
+use crate::agent_host::protocol::LOCAL_NATIVE;
 use crate::agents::{ask_endpoint, endpoint_url, AskError, MODELS_PATH};
 use crate::config::{self, AppConfig, ConfigStore, LaunchProfile};
 
@@ -488,9 +489,45 @@ pub fn is_local_or_custom_endpoint(profile: &LaunchProfile) -> bool {
     ) || plain_values(profile, "ANTHROPIC_BASE_URL").any(|url| !url.trim().is_empty())
 }
 
-/// True when a start of the profile is cut off from Anthropic: it runs Claude Code, by its source
-/// or its program's name, on a local or custom endpoint.
+/// The profile variable that chooses the helper's own agent loop, with the value [`LOCAL_NATIVE`].
+pub const LOCAL_ADAPTER: &str = "VANTAGE_LOCAL_ADAPTER";
+
+/// True when the profile's chats run in the helper's own agent loop and not in Claude Code: by its
+/// source, or by [`LOCAL_ADAPTER`] on a Claude Code profile with a local or custom endpoint. The
+/// helper refuses an endpoint that is not on this machine.
+pub fn uses_local_native(profile: &LaunchProfile) -> bool {
+    match profile.source.as_deref() {
+        Some(LOCAL_NATIVE) => true,
+        Some(crate::sessions::CLAUDE_CODE) => {
+            is_local_or_custom_endpoint(profile)
+                && plain_values(profile, LOCAL_ADAPTER).any(|v| v.trim() == LOCAL_NATIVE)
+        }
+        _ => false,
+    }
+}
+
+/// The helper's own loop reads these names as they are spelled here. On Windows a profile can have
+/// one in another case, which only a child process would take for the same variable.
+pub fn spell_out_local_native(profile: &LaunchProfile, env: &mut RedactedEnv) {
+    for name in [
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_MODEL",
+    ] {
+        if env.get(name).is_none() {
+            if let Some(value) = plain_values(profile, name).next() {
+                env.insert(name, value);
+            }
+        }
+    }
+}
+
+/// True when a start of the profile is cut off from Anthropic: it runs the helper's own loop, or
+/// Claude Code, by its source or its program's name, on a local or custom endpoint.
 fn is_isolated(profile: &LaunchProfile) -> bool {
+    if uses_local_native(profile) {
+        return true;
+    }
     (profile.source.as_deref() == Some(crate::sessions::CLAUDE_CODE)
         || is_claude_program(&profile.program))
         && is_local_or_custom_endpoint(profile)

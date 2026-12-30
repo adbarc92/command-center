@@ -53,7 +53,16 @@ async function flush() {
   await tick();
 }
 
-function mount(props: Partial<{ channel: ChatChannel | null; startMode: 'plan'; steering: boolean; localBaseUrl: string }> = {}) {
+interface Given {
+  channel: ChatChannel | null;
+  startMode: 'plan';
+  steering: boolean;
+  localBaseUrl: string;
+  onspinoff: (goal: string) => void;
+  onwrap: (focus: string) => void;
+}
+
+function mount(props: Partial<Given> = {}) {
   const sent: string[] = [];
   const onsend = vi.fn(async (text: string, _delivery?: string): Promise<void> => void sent.push(text));
   const view = render(Composer, { props: { channel: null, cwd: CWD, onsend, ...props } });
@@ -166,6 +175,43 @@ describe('Composer', () => {
     expect(sent).toHaveLength(2);
     expect(field().value).toBe('/config theme=dark');
     expect(screen.getByText('/config is not in chat yet.')).toBeTruthy();
+  });
+
+  it('each app command, or its alias, goes to its own dialog with what follows it', async () => {
+    const [onspinoff, onwrap] = [vi.fn(), vi.fn()];
+    const { sent } = mount({ onspinoff, onwrap });
+    const run = async (value: string) => {
+      await type(value);
+      await press('Enter');
+      expect(field().value).toBe('');
+    };
+    await run('/wrap Ship the login fix');
+    await run('/roll  tidy up ');
+    // From the menu, with nothing after it.
+    await run('/wra');
+    expect(onwrap.mock.calls).toEqual([['Ship the login fix'], ['tidy up'], ['']]);
+    expect(onspinoff).not.toHaveBeenCalled();
+
+    await run('/spinoff Fix the race');
+    await run('/spawn another');
+    await run('/spin');
+    expect(onspinoff.mock.calls).toEqual([['Fix the race'], ['another'], ['']]);
+    expect(onwrap).toHaveBeenCalledTimes(3);
+    expect(sent).toEqual([]);
+  });
+
+  it('the menu has only the app commands that something handles', async () => {
+    const { sent, unmount } = mount({ onspinoff: vi.fn() });
+    await type('/');
+    expect(options()).toEqual(['/spinoff', '/clear', '/compact']);
+    await type('/wrap it');
+    await press('Enter');
+    expect(sent).toEqual(['/wrap it']);
+    unmount();
+
+    mount({ onwrap: vi.fn() });
+    await type('/');
+    expect(options()).toEqual(['/wrap', '/clear', '/compact']);
   });
 
   it('arrows move through the menu, and Escape closes it before it interrupts', async () => {

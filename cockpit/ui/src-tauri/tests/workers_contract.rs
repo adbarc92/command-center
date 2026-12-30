@@ -2,9 +2,9 @@
 //! Drives fake Node.js worker shims with zero network access or API spend (AC-1..AC-5).
 
 use app_lib::workers::{
-    evaluate_report, run_worker_dispatch, run_worker_quota, CheckResult, FreezeSummary,
-    FreezeViolation, QuotaPacing, ScopeSummary, WorkerDispatchRequest, WorkerMode, WorkerReport,
-    WorkerVerdict, DEFAULT_WORKER_MODEL,
+    evaluate_report, prompt_write_count, run_worker_dispatch, run_worker_quota, CheckResult,
+    FreezeSummary, FreezeViolation, QuotaPacing, ScopeSummary, WorkerDispatchRequest, WorkerMode,
+    WorkerReport, WorkerVerdict, DEFAULT_WORKER_MODEL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -297,6 +297,98 @@ process.stdout.write(JSON.stringify({
     assert_eq!(report.changed_files, vec!["src/feature.ts".to_owned()]);
     assert_eq!(report.checks.len(), 1);
     assert_eq!(report.checks[0].exit_code, 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Leaves a marker beside itself, then passes.
+const MARKING_WORKER: &str = r#"
+import fs from 'node:fs';
+fs.writeFileSync(new URL('./ran', import.meta.url), '');
+process.stdout.write(JSON.stringify({
+  schema: "claude-worker.report.v1",
+  verdict: "PASS",
+  freeze: { ok: true, violations: [] },
+  scope: { ok: true, disallowed: [] }
+}));
+"#;
+
+#[test]
+fn firewall_lets_the_prompt_the_app_builds_through() {
+    let dir = tmp_dir("firewall-allow");
+    let shim = write_fake_worker(&dir, MARKING_WORKER);
+    let mut req = base_request(&dir);
+    // As `promptFor` in `src/lib/graph/workerDispatch.ts` words it.
+    req.prompt = [
+        "You are a fenced implementation worker for work-graph node O15a: Fix the parser",
+        "",
+        "Done when: empty input parses to an empty list",
+        "",
+        "You may change only these paths (the node's writes):",
+        "- src/lib/parse.ts",
+        "",
+        "Verify: `npm test`",
+        "",
+        "Rules:",
+        "- Change files only under the paths above. Any other change fails the run.",
+        "- Never touch frozen paths (tests, fixtures, settings). Any change to them fails the run.",
+        "- Do not commit, push, rebase, or move HEAD.",
+        "- Your verification is re-run independently after you stop; your own account of it is not trusted.",
+        "- When done, stop and list briefly what you changed.",
+    ]
+    .join("\n");
+    req.allow = vec!["src/lib/parse.ts".to_owned()];
+
+    let writes = prompt_write_count();
+    let report = run_worker_dispatch(req, Some(&shim)).expect("dispatch runs");
+    assert_eq!(report.verdict, WorkerVerdict::Pass);
+    assert!(dir.join("ran").exists());
+    // So that the count staying put in the denial test means something.
+    assert_eq!(prompt_write_count() - writes, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn firewall_denial_starts_no_worker_writes_no_prompt_and_quotes_nothing() {
+    let dir = tmp_dir("firewall-deny");
+    let shim = write_fake_worker(&dir, MARKING_WORKER);
+    let node_id = format!("firewall-deny-{}", std::process::id());
+    let ok = "Fix the parser.";
+    let writes = prompt_write_count();
+
+    for (prompt, allow, freeze) in [
+        ("Read nexus/hush-plan first.", "src", "tests"),
+        ("Read C:\\hush\\plan.md first.", "src", "tests"),
+        ("Read ~/hush first.", "src", "tests"),
+        ("Read n\u{435}xus hush first.", "src", "tests"),
+        ("Read hush/.env first.", "src", "tests"),
+        ("", "src", "tests"),
+        (ok, "../hush", "tests"),
+        (ok, "src", "docs-hub/hush"),
+    ] {
+        for provider in [None, Some("claude"), Some("codex")] {
+            let mut req = base_request(&dir);
+            req.node_id = node_id.clone();
+            req.provider = provider.map(str::to_owned);
+            req.prompt = prompt.to_owned();
+            req.allow = vec![allow.to_owned()];
+            req.freeze = vec![freeze.to_owned()];
+            let err = run_worker_dispatch(req, Some(&shim)).expect_err(prompt);
+            assert!(err.contains("dispatch firewall denied"), "{err}");
+            assert!(!err.contains("hush"), "{err}");
+        }
+    }
+
+    assert!(!dir.join("ran").exists(), "a worker was started");
+    // Also catches a prompt that was written and removed again.
+    assert_eq!(prompt_write_count() - writes, 0, "a prompt was written");
+    let prompt_name = format!("vantage-worker-prompt-{node_id}");
+    let left = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(&prompt_name));
+    assert!(!left, "a prompt file was left behind");
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -82,6 +82,9 @@ mod tray;
 // Fenced worker lanes (O15a): an untrusted worker run through `claude-worker`, its verdict decided
 // here from the evidence, and the quota probe that paces dispatch.
 pub mod workers;
+// Wrap & Roll: closing out a session with `scripts/wrap-and-roll/wrap.mjs`, and the local record of
+// how much friction it had.
+mod wrap;
 
 /// CHAT VIEW: the agent helper, for `examples/job_probe.rs`, which starts it outside the app to
 /// check that a hard kill ends everything under it.
@@ -322,6 +325,8 @@ pub fn run() {
             // FENCED WORKER LANES (O15a).
             workers::worker_quota,
             workers::worker_dispatch,
+            // WRAP & ROLL: runs only when the operator asks for it.
+            wrap::wrap_and_roll,
             // PLAN USAGE (C7b; off by default; spec: docs/research/2026-12-06-c7a-plan-usage-source.md).
             agent_host::usage::plan_usage_read,
             // BENCHMARK RUNNER (O8b): nothing starts without the operator's native confirmation.
@@ -577,6 +582,33 @@ mod single_instance_tests {
         let callback = &code[first..];
         let callback = &callback[..callback.find("}").unwrap()];
         assert!(callback.contains("tray::show_main_window("), "{callback}");
+    }
+
+    /// Tauri looks up state by its exact type and panics if it is missing at startup.
+    #[test]
+    fn approvals_look_up_the_registered_provider_state_after_registration() {
+        use super::providers::{manage, Providers};
+        use std::sync::Arc;
+
+        let _: fn(&tauri::AppHandle) -> Arc<Providers> = manage;
+        let setup = code();
+        let providers = setup
+            .find("app.manage(providers::manage(app.handle()))")
+            .expect("providers registered");
+        let approvals = setup
+            .find("app.manage(approvals::manage(app.handle()))")
+            .expect("approvals registered");
+        assert!(providers < approvals);
+
+        let (_, body) = include_str!("approvals.rs")
+            .split_once("pub fn manage(")
+            .expect("approvals startup");
+        let lookup: String = body
+            .lines()
+            .take_while(|line| !line.starts_with('}'))
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        assert!(lookup.contains("app.state::<Arc<Providers>>()"));
     }
 
     /// Clicking the Dock icon is how macOS asks for the window back. `RunEvent::Reopen` exists on

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import p04 from '../../../../agent-host/samples/p04-commands-skill.ndjson?raw';
-import { APP_COMMANDS, buildMenu, cacheCommands, cachedCommands, isAppCommand, type SdkCommand } from './slash';
+import { APP_COMMANDS, appCommandOf, buildMenu, cacheCommands, cachedCommands, isAppCommand, type SdkCommand } from './slash';
 
 /** What `supportedCommands()` answered in probe 4. */
 const COMMANDS: SdkCommand[] = p04
@@ -58,6 +58,28 @@ describe('buildMenu', () => {
     expect(buildMenu(spawnSkill, '/spawn', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/spawn', 'send']]);
     expect(isAppCommand(spawnSkill, '/spawn')).toBe(false);
     expect(isAppCommand(spawnSkill, '/spinoff')).toBe(true);
+  });
+
+  it('offers app-level /wrap (alias /roll) unless shadowed by a user skill of the same name', () => {
+    expect(buildMenu(null, '/wrap', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/wrap', 'app']]);
+    expect(buildMenu(null, '/roll', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/wrap', 'app']]);
+    const shadowed: SdkCommand[] = [{ name: 'wrap', description: 'User skill' }];
+    expect(buildMenu(shadowed, '/wrap', APP_COMMANDS).map((i) => [i.name, i.kind])).toEqual([['/wrap', 'send']]);
+    expect(isAppCommand(shadowed, '/wrap')).toBe(false);
+    expect(isAppCommand(shadowed, '/roll')).toBe(false);
+  });
+
+  it('tells which app-level command a name or alias is', () => {
+    expect(['/spinoff', '/spawn', '/wrap', '/ROLL', '/clear', ''].map((name) => appCommandOf(null, name))).toEqual([
+      'spinoff',
+      'spinoff',
+      'wrap',
+      'wrap',
+      null,
+      null,
+    ]);
+    expect(appCommandOf([{ name: 'roll', description: 'User skill' }], '/roll')).toBeNull();
+    expect(appCommandOf([{ name: 'roll', description: 'User skill' }], '/wrap')).toBe('wrap');
   });
 });
 

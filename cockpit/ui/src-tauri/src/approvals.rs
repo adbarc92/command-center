@@ -1354,7 +1354,7 @@ pub fn manage(app: &AppHandle) -> Arc<ApprovalSealEngine> {
         .path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("vantage-approvals"));
-    let keys = Arc::clone(&app.state::<Providers>().keys);
+    let keys = Arc::clone(&app.state::<Arc<Providers>>().keys);
     Arc::new(ApprovalSealEngine::new(data_dir.join("approvals"), keys))
 }
 

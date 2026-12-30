@@ -90,4 +90,11 @@ describe('model-catalog', () => {
       });
     }
   });
+
+  it('starts LM Studio profiles, and only those, in the native local loop', () => {
+    expect(lmStudioProfileTemplate().env).toMatchObject({ VANTAGE_LOCAL_ADAPTER: 'local-native' });
+    expect(ollamaProfileTemplate().env).not.toHaveProperty('VANTAGE_LOCAL_ADAPTER');
+    // Still a Claude Code profile: its terminals, sessions and key work as before.
+    expect(lmStudioProfileTemplate()).toMatchObject({ program: 'claude', source: 'claude-code', provider: 'lmstudio' });
+  });
 });

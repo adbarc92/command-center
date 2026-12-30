@@ -6,7 +6,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from './config.svelte';
-import { currentUserAgent, LOCAL_ISOLATION_ENV, plainValues } from './providers';
+import { currentUserAgent, LOCAL_ADAPTER_VAR, LOCAL_ISOLATION_ENV, LOCAL_NATIVE, plainValues } from './providers';
 import type { LaunchProfile } from './sessions/types';
 
 export interface DiscoveredProvider {
@@ -184,7 +184,7 @@ export function ollamaProfileTemplate(model = ''): LaunchProfile {
   };
 }
 
-/** Built-in launch profile template for local LM Studio via Claude Code. */
+/** Built-in launch profile template for local LM Studio: chats in the native loop, terminals via Claude Code. */
 export function lmStudioProfileTemplate(model = ''): LaunchProfile {
   return {
     id: 'lmstudio',
@@ -198,6 +198,7 @@ export function lmStudioProfileTemplate(model = ''): LaunchProfile {
       ANTHROPIC_BASE_URL: 'http://localhost:1234',
       ANTHROPIC_AUTH_TOKEN: 'lmstudio',
       ...LOCAL_ISOLATION_ENV,
+      [LOCAL_ADAPTER_VAR]: LOCAL_NATIVE,
       ...(model.trim() ? { ANTHROPIC_MODEL: model.trim() } : {}),
     },
     badge: { text: 'LM', shape: 'rounded' },

@@ -1,5 +1,7 @@
 import path from 'node:path';
+import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { fileURLToPath } from 'node:url';
+import { LEAN_OPTIONS } from '../../lean.js';
 import { openSession, scratchFolder, isResult, sleep, Recorder, type CaseFn } from '../lib.js';
 
 const READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
@@ -10,12 +12,16 @@ const STRIPPED_VARS = new Set([
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
   'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'ANTHROPIC_DEFAULT_SONNET_MODEL',
   'ANTHROPIC_DEFAULT_HAIKU_MODEL',
   'ANTHROPIC_BEDROCK_BASE_URL',
   'ANTHROPIC_VERTEX_BASE_URL',
   'ANTHROPIC_FOUNDRY_BASE_URL',
+  'ANTHROPIC_BEDROCK_MANTLE_BASE_URL',
+  'ANTHROPIC_AWS_BASE_URL',
+  'ANTHROPIC_GOOGLE_CLOUD_BASE_URL',
   'CLAUDE_CODE_API_BASE_URL',
   'CLAUDE_CODE_SUBAGENT_MODEL',
   'CLAUDE_CODE_USE_BEDROCK',
@@ -23,9 +29,9 @@ const STRIPPED_VARS = new Set([
   'CLAUDE_CODE_USE_FOUNDRY',
 ]);
 
-function buildIsolatedEnv(baseUrl: string, model: string): Record<string, string | undefined> {
+function buildIsolatedEnv(baseUrl: string, model: string, inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(inherited)) {
     const upper = k.toUpperCase();
     if (STRIPPED_VARS.has(upper) || upper.startsWith('CLAUDE_CODE_USE_')) continue;
     env[k] = v;
@@ -34,9 +40,10 @@ function buildIsolatedEnv(baseUrl: string, model: string): Record<string, string
     ...env,
     NoDefaultCurrentDirectoryInExePath: '1',
     ANTHROPIC_BASE_URL: baseUrl,
-    ANTHROPIC_AUTH_TOKEN: process.env.LMSTUDIO_AUTH_TOKEN || 'lmstudio',
+    ANTHROPIC_AUTH_TOKEN: inherited.LMSTUDIO_AUTH_TOKEN || 'lmstudio',
     ANTHROPIC_API_KEY: '',
     ANTHROPIC_MODEL: model,
+    ANTHROPIC_DEFAULT_FABLE_MODEL: model,
     ANTHROPIC_DEFAULT_OPUS_MODEL: model,
     ANTHROPIC_DEFAULT_SONNET_MODEL: model,
     ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
@@ -46,6 +53,15 @@ function buildIsolatedEnv(baseUrl: string, model: string): Record<string, string
     DISABLE_ERROR_REPORTING: '1',
     CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
   };
+}
+
+/** Match the SDK context used by local chats. */
+export function localProbeOptions(
+  baseUrl: string,
+  model: string,
+  inherited: NodeJS.ProcessEnv = process.env,
+): Partial<Options> {
+  return { ...LEAN_OPTIONS, model, env: buildIsolatedEnv(baseUrl, model, inherited) };
 }
 
 const allowReadOnly = async (name: string, input: Record<string, unknown>) => {
@@ -81,7 +97,7 @@ export function interruptStoppedGeneration(
 }
 
 export const run: CaseFn = async ({ rec }) => {
-  const baseUrl = (process.env.LMSTUDIO_BASE_URL || 'http://localhost:1234').trim();
+  const baseUrl = process.env.LMSTUDIO_BASE_URL?.trim() || 'http://localhost:1234';
   const model = (process.env.LMSTUDIO_MODEL || '').trim();
   if (!model) {
     return {
@@ -91,24 +107,19 @@ export const run: CaseFn = async ({ rec }) => {
   }
 
   const cwd = await scratchFolder('p15');
-  const env = buildIsolatedEnv(baseUrl, model);
   const s = await openSession({
     cwd,
     rec,
     permissionMode: 'default',
     canUseTool: allowReadOnly,
-    extra: {
-      model,
-      settingSources: ['project'],
-      env,
-    },
+    extra: localProbeOptions(baseUrl, model),
   });
 
   try {
-    // 1. Streaming response check (allow 180s for cold first-turn prefill of Claude Code's system prompt on local hardware)
+    // 1. Streaming response check (a CPU-offloaded cold prefill can take several minutes)
     const before1 = s.messages.length;
     s.send('Reply with the single word PONG.');
-    const res1 = await s.waitFor((m) => s.messages.indexOf(m) >= before1 && isResult(m), 180_000);
+    const res1 = await s.waitFor((m) => s.messages.indexOf(m) >= before1 && isResult(m), 600_000);
     const sawStream1 = s.messages.slice(before1).some((m: any) => m.type === 'stream_event');
 
     // 2. Read-only tool call check
@@ -151,7 +162,9 @@ export const run: CaseFn = async ({ rec }) => {
     const generatingAtInterrupt = isGenerating(s.messages.slice(before3));
     let interruptError: string | null = null;
     try {
+      rec.rec('in', { __interrupt: true });
       await s.q.interrupt();
+      rec.rec('out', { __interruptAck: true });
     } catch (e) {
       interruptError = String(e);
     }

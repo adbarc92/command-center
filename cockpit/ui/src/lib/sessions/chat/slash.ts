@@ -37,6 +37,11 @@ export const APP_COMMANDS: readonly SdkCommand[] = [
     aliases: ['spawn'],
     description: 'Split off a task into a queued spinoff or a background tab',
   },
+  {
+    name: 'wrap',
+    aliases: ['roll'],
+    description: 'Close out session: update STATUS.md, work-graph, and optional handoff',
+  },
 ];
 const APP_NAMES = new Set(APP_COMMANDS.flatMap((c) => [c.name, ...(c.aliases ?? [])]).map((n) => `/${n}`));
 
@@ -70,12 +75,20 @@ function activeAppCommands(base: readonly SdkCommand[], extra: readonly SdkComma
     .map((c) => ({ ...c, aliases: c.aliases?.filter((a) => !taken.has(a.toLowerCase())) }));
 }
 
+/**
+ * The app-level command that `name` (with slash) is or is an alias of, by its own name without the
+ * slash. `null` for any other name, and for one shadowed by a loaded skill.
+ */
+export function appCommandOf(commands: SdkCommand[] | null, name: string): string | null {
+  const lower = name.toLowerCase();
+  if (!APP_NAMES.has(lower)) return null;
+  const active = activeAppCommands(commands ?? KNOWN, APP_COMMANDS);
+  return active.find((c) => [c.name, ...(c.aliases ?? [])].some((n) => `/${n.toLowerCase()}` === lower))?.name ?? null;
+}
+
 /** True when `name` (with slash) is an app-level command not shadowed by a loaded skill. */
 export function isAppCommand(commands: SdkCommand[] | null, name: string): boolean {
-  const lower = name.toLowerCase();
-  if (!APP_NAMES.has(lower)) return false;
-  const active = activeAppCommands(commands ?? KNOWN, APP_COMMANDS);
-  return active.some((c) => [c.name, ...(c.aliases ?? [])].some((n) => `/${n.toLowerCase()}` === lower));
+  return appCommandOf(commands, name) !== null;
 }
 
 /** The commands matching what was typed, with or without its slash. `null`: none have been loaded. */
