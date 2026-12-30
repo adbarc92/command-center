@@ -670,6 +670,7 @@ describe('Settings: keyboard', () => {
         id === 'recentBack' ||
         id === 'newNeonSession' ||
         id === 'toggleGraph' ||
+        id === 'launchRadar' ||
         id === 'dailyBrief' ||
         id === 'toggleView';
       expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);

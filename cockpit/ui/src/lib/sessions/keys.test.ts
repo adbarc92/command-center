@@ -23,6 +23,7 @@ describe('the default keys', () => {
       id === 'recentBack' ||
       id === 'newNeonSession' ||
       id === 'toggleGraph' ||
+      id === 'launchRadar' ||
       id === 'dailyBrief' ||
       (id === 'toggleView' && platform === 'other');
     for (const b of map) expect(b.parsed === null, b.command.id).toBe(none(b.command.id));

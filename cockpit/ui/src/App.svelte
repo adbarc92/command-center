@@ -29,6 +29,7 @@
   import { tellOfCrossing } from './lib/usage/alert';
   import { planUsage } from './lib/usage/store.svelte';
   import DailyBrief from './views/DailyBrief.svelte';
+  import LaunchRadar from './views/LaunchRadar.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
 
@@ -74,6 +75,10 @@
     const unwatch = theme.watch();
     const unregister = workbench.register({
       settings: { run: ({ pointer }) => workbench.show('settings', { pointer }) },
+      launchRadar: {
+        run: ({ pointer }) =>
+          workbench.show(workbench.view === 'radar' ? 'sessions' : 'radar', { pointer }),
+      },
       dailyBrief: {
         run: ({ pointer }) =>
           workbench.show(workbench.view === 'brief' ? 'sessions' : 'brief', { pointer }),
@@ -208,6 +213,22 @@
     <div class="view" hidden={view !== 'sessions'} data-testid="view-sessions">
       <Sessions active={view === 'sessions'} />
     </div>
+
+    {#if view === 'radar'}
+      <div class="view" data-testid="view-launch-radar">
+        <svelte:boundary>
+          <LaunchRadar />
+          {#snippet failed(error, reset)}
+            <div class="ui-empty" role="alert" data-testid="launch-radar-failed">
+              <h2>Launch Radar could not be shown</h2>
+              <p>{errorText(error)}</p>
+              <p>Your sessions keep running.</p>
+              <Button onclick={reset}>Try again</Button>
+            </div>
+          {/snippet}
+        </svelte:boundary>
+      </div>
+    {/if}
 
     {#if view === 'brief'}
       <div class="view" data-testid="view-daily-brief">

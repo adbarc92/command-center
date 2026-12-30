@@ -44,6 +44,7 @@ export type CommandId =
   | 'toggleExplorer'
   | 'toggleGraph'
   | 'filter'
+  | 'launchRadar'
   | 'dailyBrief'
   | 'settings';
 
@@ -133,6 +134,14 @@ export const COMMANDS: readonly Command[] = [
     note: 'In a terminal, it finds text in the terminal instead.',
     scope: 'sessions',
     chord: shifted('F'),
+  },
+  {
+    id: 'launchRadar',
+    label: 'Launch Radar',
+    alias: 'Portfolio Radar',
+    note: 'Zero-token portfolio launch readiness, distance-to-launch, blockers, and ADR 0040 queue.',
+    scope: 'app',
+    chord: both(''),
   },
   {
     id: 'dailyBrief',
