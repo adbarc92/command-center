@@ -481,6 +481,26 @@ pub fn run_worker_dispatch(
     req: WorkerDispatchRequest,
     worker_cmd_override: Option<&str>,
 ) -> Result<WorkerReport, String> {
+    run_worker_dispatch_with_gate(req, worker_cmd_override, None)
+}
+
+pub fn runtime_admission_gate() -> &'static admission::WorkerAdmissionGate {
+    static GATE: OnceLock<admission::WorkerAdmissionGate> = OnceLock::new();
+    GATE.get_or_init(admission::WorkerAdmissionGate::default)
+}
+
+/// Runs `claude-worker` / `codex-worker` after enforcing [`admission::WorkerAdmissionGate`] when supplied.
+pub fn run_worker_dispatch_with_gate(
+    req: WorkerDispatchRequest,
+    worker_cmd_override: Option<&str>,
+    gate: Option<&admission::WorkerAdmissionGate>,
+) -> Result<WorkerReport, String> {
+    let _lease = match gate {
+        Some(g) => Some(g.try_acquire_lease().map_err(|decision| {
+            format!("worker dispatch deferred by admission gate: {decision:?}")
+        })?),
+        None => None,
+    };
     let provider = WorkerProvider::parse(req.provider.as_deref())?;
     // Every provider `parse` accepts is a cloud one ("local" is refused), so every dispatch is
     // checked. Before anything else: later errors quote what they refuse, and nothing may be
@@ -1349,9 +1369,11 @@ pub async fn worker_quota(
 /// `worker_dispatch { req } -> WorkerReport`.
 #[tauri::command]
 pub async fn worker_dispatch(req: WorkerDispatchRequest) -> Result<WorkerReport, String> {
-    tauri::async_runtime::spawn_blocking(move || run_worker_dispatch(req, None))
-        .await
-        .map_err(|e| format!("the worker dispatch failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        run_worker_dispatch_with_gate(req, None, Some(runtime_admission_gate()))
+    })
+    .await
+    .map_err(|e| format!("the worker dispatch failed: {e}"))?
 }
 
 #[cfg(test)]

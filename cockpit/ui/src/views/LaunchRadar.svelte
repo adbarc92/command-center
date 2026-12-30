@@ -60,8 +60,10 @@
     void radar.savePaths(pillarsValue, docsValue);
   }
 
-  function formatBurn(usd = 0, tokens = 0): string {
-    return `$${usd.toFixed(2)} · ${tokens.toLocaleString('en-US')} tokens`;
+  function formatBurn(usd: number | null | undefined = 0, tokens: number | null | undefined = 0): string {
+    const safeUsd = typeof usd === 'number' && Number.isFinite(usd) ? usd : 0;
+    const safeTokens = typeof tokens === 'number' && Number.isFinite(tokens) ? tokens : 0;
+    return `$${safeUsd.toFixed(2)} · ${safeTokens.toLocaleString('en-US')} tokens`;
   }
 
   function gitChips(project: RadarProject): string[] {
@@ -169,7 +171,7 @@
   {:else}
     <div class="strip" data-testid="radar-burn-framing">
       <strong>
-        {radar.regime === 'runway'
+        {(snapshot.regime ?? radar.regime) === 'runway'
           ? 'Burn -> Launch Readiness / Cash Gate'
           : 'Burn -> Shipped Milestones'}
       </strong>

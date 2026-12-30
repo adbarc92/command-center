@@ -152,6 +152,13 @@ describe('LaunchRadar Two-Regime Toggle & Skopos Burn Framing', () => {
     const framingRunway = document.querySelector('[data-testid="radar-burn-framing"]')!;
     expect(framingRunway.textContent).toContain('Burn -> Launch Readiness / Cash Gate');
     expect(document.body.textContent).toContain('$1.65');
+    expect(document.body.textContent).toContain('ownground');
+    expect(document.body.textContent).not.toContain('primamateria');
+    const initialCalls = mocks.invoke.mock.calls.filter(([cmd]) => cmd === 'launch_radar_scan');
+    expect(initialCalls.length).toBe(1);
+    expect((initialCalls[0][1] as Record<string, unknown>)?.regime ?? 'runway').toBe('runway');
+
+    const scanCallsBeforeToggle = initialCalls.length;
 
     const toggle = document.querySelector<HTMLButtonElement>('[data-testid="radar-regime-toggle"]');
     expect(toggle).not.toBeNull();
@@ -161,7 +168,15 @@ describe('LaunchRadar Two-Regime Toggle & Skopos Burn Framing', () => {
       flushSync();
       const framingSov = document.querySelector('[data-testid="radar-burn-framing"]')!;
       expect(framingSov.textContent).toContain('Burn -> Shipped Milestones');
+      expect(document.body.textContent).toContain('primamateria');
     });
+    const scanCallsAfterToggle = mocks.invoke.mock.calls.filter(
+      ([cmd]) => cmd === 'launch_radar_scan',
+    );
+    expect(scanCallsAfterToggle.length).toBe(scanCallsBeforeToggle + 1);
+    expect(scanCallsAfterToggle[scanCallsAfterToggle.length - 1][1]).toEqual(
+      expect.objectContaining({ regime: 'sovereign' }),
+    );
     expect(store.regime).toBe('sovereign');
   });
 });
