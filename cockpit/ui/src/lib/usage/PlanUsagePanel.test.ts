@@ -139,6 +139,36 @@ describe('PlanUsagePanel.svelte', () => {
     await fireEvent.pointerDown(document.body);
     expect(onclose).toHaveBeenCalledTimes(2);
   });
+
+  it('closes on Escape from wherever the focus has gone, and keeps that Escape to itself', async () => {
+    const elsewhere = document.createElement('button');
+    document.body.append(elsewhere);
+    // What Settings does with an Escape nobody took: back to Sessions.
+    const outer = vi.fn((event: KeyboardEvent) => event.defaultPrevented);
+    document.body.addEventListener('keydown', outer);
+    try {
+      const { onclose } = show(usageOf([win('fiveHour', 10, null)]));
+      // Tabbed out of the panel, which holds no focus trap.
+      elsewhere.focus();
+      await fireEvent.keyDown(elsewhere, { key: 'a' });
+      expect(onclose).not.toHaveBeenCalled();
+      await fireEvent.keyDown(elsewhere, { key: 'Escape', isComposing: true });
+      expect(onclose).not.toHaveBeenCalled();
+      const before = outer.mock.calls.length;
+      await fireEvent.keyDown(elsewhere, { key: 'Escape' });
+      expect(onclose).toHaveBeenCalledTimes(1);
+      // The view under it does not act on the same key.
+      expect(outer.mock.calls.length).toBe(before);
+      cleanup();
+      // Closed, it takes no more keys.
+      await fireEvent.keyDown(elsewhere, { key: 'Escape' });
+      expect(onclose).toHaveBeenCalledTimes(1);
+      expect(outer.mock.calls.length).toBe(before + 1);
+    } finally {
+      document.body.removeEventListener('keydown', outer);
+      elsewhere.remove();
+    }
+  });
 });
 
 describe('the setting', () => {
@@ -175,6 +205,13 @@ describe('telling of a crossing', () => {
     expect(tellOfCrossing(rows, p, { enabled: true, onlyInBackground: true }, false)).toBe(true);
     expect(p.notify).toHaveBeenCalledExactlyOnceWith('5-hour plan window is 80%+ used', '84% used, resets in 1 h 10 m');
     expect(p.flash).toHaveBeenCalledOnce();
+  });
+
+  it('does not flash a window that has the focus, as a waiting session does not', () => {
+    const p = port();
+    expect(tellOfCrossing(rows, p, { enabled: true, onlyInBackground: false }, true)).toBe(true);
+    expect(p.notify).toHaveBeenCalledOnce();
+    expect(p.flash).not.toHaveBeenCalled();
   });
 
   it('keeps to the notification settings', () => {

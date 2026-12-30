@@ -87,6 +87,16 @@ impl UnixProcessGroup {
         let sent = unsafe { libc::kill(-self.pgid, 0) } == 0;
         sent || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
+
+    /// Sends `signal` to every process in the group. For an owner that ends the group itself, in
+    /// its own order (`usage::end_group`), instead of by dropping this.
+    fn signal(&self, signal: libc::c_int) {
+        // SAFETY: `self.pgid > 1` was verified in `UnixProcessGroup::new`; `-pgid` targets only
+        // the helper's process group created via `process_group(0)`.
+        unsafe {
+            let _ = libc::kill(-self.pgid, signal);
+        }
+    }
 }
 
 #[cfg(unix)]

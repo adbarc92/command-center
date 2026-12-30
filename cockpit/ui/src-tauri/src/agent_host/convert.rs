@@ -126,8 +126,12 @@ const RATE_LIMIT_WINDOW_MAX_CHARS: usize = 40;
 
 fn rate_limit(msg: &Value) -> Converted {
     let info = &msg["rate_limit_info"];
-    let Some(status) = info.get("status").and_then(Value::as_str) else {
-        return Converted::Ignore;
+    // Only a status this knows says whether the window refuses requests. Another is not read as
+    // "allowed", which would take the mark off a window that still refuses them.
+    let rejected = match info.get("status").and_then(Value::as_str) {
+        Some("rejected") => true,
+        Some("allowed" | "allowed_warning") => false,
+        _ => return Converted::Ignore,
     };
     let window = info
         .get("rateLimitType")
@@ -141,11 +145,12 @@ fn rate_limit(msg: &Value) -> Converted {
     let resets_at_s = info
         .get("resetsAt")
         .and_then(Value::as_f64)
-        .filter(|at| at.is_finite() && *at > 0.0 && *at < 1e11)
+        // From the first whole second: a fraction of one would be cut to 0, which is no time.
+        .filter(|at| at.is_finite() && *at >= 1.0 && *at < 1e11)
         .map(|at| at as u64);
     Converted::RateLimit(RateLimitNote {
         window,
-        rejected: status == "rejected",
+        rejected,
         resets_at_s,
     })
 }
@@ -693,11 +698,34 @@ mod tests {
                 resets_at_s: None,
             })
         );
+        // A time under one second is not cut to 0.
+        let early =
+            event(json!({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 0.5}));
+        assert_eq!(
+            convert(&early),
+            Converted::RateLimit(RateLimitNote {
+                window: Some("five_hour".into()),
+                rejected: true,
+                resets_at_s: None,
+            })
+        );
         // Without a status it says nothing.
         assert_eq!(
             convert(&event(json!({"rateLimitType": "five_hour"}))),
             Converted::Ignore
         );
+        // Nor with one this does not know: it is not taken for "allowed", which would unmark a
+        // window that refuses requests.
+        for status in [
+            json!(""),
+            json!("throttled"),
+            json!("REJECTED"),
+            json!(1),
+            json!(null),
+        ] {
+            let odd = event(json!({"status": status, "rateLimitType": "seven_day"}));
+            assert_eq!(convert(&odd), Converted::Ignore, "{status}");
+        }
     }
 
     #[test]

@@ -146,6 +146,18 @@ fn end_chats_on_exit(app: &tauri::AppHandle, event: &tauri::RunEvent) {
     }
 }
 
+/// PLAN USAGE (C7b): the same for a reading of the plan usage that is under way. It is told to
+/// stop and waited for, briefly, while it ends its helper: on macOS and Linux nothing else would,
+/// and `node` and `claude` would outlive the app.
+fn end_plan_usage_on_exit(app: &tauri::AppHandle, event: &tauri::RunEvent) {
+    if matches!(event, tauri::RunEvent::Exit) {
+        if let Some(gate) = app.try_state::<Arc<agent_host::usage::PlanUsageGate>>() {
+            gate.close();
+            gate.idle_within(agent_host::usage::QUIT_GRACE);
+        }
+    }
+}
+
 #[cfg(desktop)]
 fn single_instance_can_start() -> bool {
     if !cfg!(target_os = "linux") {
@@ -207,7 +219,8 @@ pub fn run() {
         .manage(remote::RemoteControl::default())
         .manage(remote::TaskBrainState::default())
         .manage(launch_radar::LaunchRadarState::default())
-        // PLAN USAGE (C7b): lets one reading run at a time. Nothing runs while the setting is off.
+        // PLAN USAGE (C7b): lets one reading run at a time, and ends it when the app closes.
+        // Nothing runs while the setting is off.
         .manage(Arc::new(agent_host::usage::PlanUsageGate::default()))
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
         // tray icon instead of ending them.
@@ -395,6 +408,7 @@ pub fn run() {
                 end_sessions_on_exit(&terminals, &event);
             }
             end_chats_on_exit(app_handle, &event);
+            end_plan_usage_on_exit(app_handle, &event);
             // The Dock icon of an app whose window is hidden.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
@@ -410,6 +424,12 @@ pub fn run() {
                 }
                 api.prevent_exit();
                 recovery::stop(app_handle);
+                // PLAN USAGE (C7b): a reading under way is told to stop now, so that its helper
+                // is ended while the rest is torn down. `end_plan_usage_on_exit` waits for it.
+                if let Some(gate) = app_handle.try_state::<Arc<agent_host::usage::PlanUsageGate>>()
+                {
+                    gate.close();
+                }
                 // REMOTE CONTROL: stop the listener after notifying about daemon sessions.
                 let remote_stopping = app_handle.clone();
                 // CHAT VIEW: the chat helper is told to close its chats and given up to
