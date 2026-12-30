@@ -531,8 +531,18 @@ fn stop_watch<'a>(
 /// now. It may have waited its turn for as long as another reading took, and the setting may have
 /// gone off meanwhile: what was saved when it was asked for does not count. `read` is also handed
 /// what says that it is to stop ([`stop_watch`]).
+#[cfg(test)]
 fn read_as_saved(
     saved: &dyn Fn() -> Result<AppConfig, String>,
+    stop: &AtomicBool,
+    read: impl FnOnce(&AppConfig, &dyn Fn() -> bool) -> PlanUsageReading,
+) -> PlanUsageReading {
+    read_as_saved_for(saved, None, stop, read)
+}
+
+fn read_as_saved_for(
+    saved: &dyn Fn() -> Result<AppConfig, String>,
+    expected_key: Option<&str>,
     stop: &AtomicBool,
     read: impl FnOnce(&AppConfig, &dyn Fn() -> bool) -> PlanUsageReading,
 ) -> PlanUsageReading {
@@ -543,11 +553,23 @@ fn read_as_saved(
     if !plan_usage_enabled(&config) {
         return PlanUsageReading::Off;
     }
+    let current_key = eligible_profile_key(&config);
+    if let Some(expected) = expected_key {
+        if current_key.as_deref() != Some(expected) {
+            return settle_for_config(
+                &config,
+                expected,
+                PlanUsageReading::unavailable(
+                    "Plan usage profile changed while reading; try again.",
+                ),
+                now_ms(),
+            );
+        }
+    }
     // Turned off or switched profile while it runs: nothing more is asked on the operator's account.
-    let initial_key = eligible_profile_key(&config);
     let setting_on = || {
         saved().is_ok_and(|latest| {
-            eligible_profile_key(&latest).is_some() && eligible_profile_key(&latest) == initial_key
+            eligible_profile_key(&latest).is_some() && eligible_profile_key(&latest) == current_key
         })
     };
     let answer = read(&config, &stop_watch(stop, SETTING_POLL, setting_on));
@@ -725,7 +747,7 @@ pub async fn plan_usage_read(
     let read = tauri::async_runtime::spawn_blocking(move || {
         let saved = || config::load(&app_for_read, &app_for_read.state::<ConfigStore>());
         gate.read_for(&key, |stop| {
-            read_as_saved(&saved, stop, |config, stopped| {
+            read_as_saved_for(&saved, Some(&key), stop, |config, stopped| {
                 read_with_helper(config, data_dir, &helper_dir, stopped)
             })
         })
@@ -1649,5 +1671,18 @@ mod tests {
             settle_for_config(&same, "claude", hosted.clone(), NOW_MS + 5),
             hosted
         );
+
+        // Switching A -> B before the flight starts must refuse to launch B's helper.
+        let stop = AtomicBool::new(false);
+        let launched = Cell::new(false);
+        let res = read_as_saved_for(&|| Ok(other.clone()), Some("claude"), &stop, |_, _| {
+            launched.set(true);
+            hosted.clone()
+        });
+        assert!(
+            !launched.get(),
+            "helper must not run for a different profile"
+        );
+        assert!(matches!(res, PlanUsageReading::Unavailable { .. }));
     }
 }
