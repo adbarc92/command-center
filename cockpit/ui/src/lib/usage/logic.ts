@@ -12,7 +12,7 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Two reset times this close are the same reset period: the server's time may shift a little. */
+/** Two reset times no further apart than this are of one period: the server's time may shift a little. */
 const SAME_PERIOD_MS = 30 * MINUTE_MS;
 /** Readings kept for the burn: the last hour of one reset period. */
 const BURN_KEEP_MS = HOUR_MS;
@@ -131,10 +131,10 @@ export interface UsageSample {
   resetsAtMs: number | null;
 }
 
-/** Whether two reset times are of the same reset period. */
+/** Whether two reset times are of the same reset period. The one place that is decided. */
 export function samePeriod(a: number | null, b: number | null): boolean {
   if (a === null || b === null) return a === b;
-  return Math.abs(a - b) < SAME_PERIOD_MS;
+  return Math.abs(a - b) <= SAME_PERIOD_MS;
 }
 
 /**
@@ -155,12 +155,15 @@ export function burnPerHour(samples: readonly UsageSample[]): number | null {
   return Math.max(0, ((last.utilization - first.utilization) * HOUR_MS) / (last.atMs - first.atMs));
 }
 
-/** "using 12% an hour, full in 2 h 30 m". The second half only when it fills before it resets. */
-export function burnText(rate: number | null, at: { utilization: number; resetsAtMs: number | null; nowMs: number }): string {
+/**
+ * "using 12% an hour, full in 2 h 30 m". The second half only when it fills before it resets, and
+ * not for a window already at its limit, by its figure or because it refuses requests (`atLimit`).
+ */
+export function burnText(rate: number | null, at: { utilization: number; resetsAtMs: number | null; nowMs: number; atLimit?: boolean }): string {
   if (rate === null) return '';
   if (rate < BURN_FLAT_PER_HOUR) return 'not rising';
   const said = `using ${rate >= 10 ? Math.round(rate) : figure(rate)}% an hour`;
-  if (at.utilization >= LIMIT_AT_PERCENT || at.resetsAtMs === null) return said;
+  if (at.atLimit || at.utilization >= LIMIT_AT_PERCENT || at.resetsAtMs === null) return said;
   const untilFullMs = Math.round(((LIMIT_AT_PERCENT - at.utilization) / rate) * 60) * MINUTE_MS;
   return at.nowMs + untilFullMs < at.resetsAtMs ? `${said}, full in ${span(untilFullMs)}` : said;
 }
@@ -221,7 +224,7 @@ export function rowsOf(windows: readonly PlanWindow[], ctx: RowContext): UsageRo
       rejected,
       note,
       title: at === null ? '' : capital(resetsAt(at, ctx.nowMs)),
-      burn: burnText(ctx.burn.get(id) ?? null, { utilization: w.utilization, resetsAtMs: at, nowMs: ctx.nowMs }),
+      burn: burnText(ctx.burn.get(id) ?? null, { utilization: w.utilization, resetsAtMs: at, nowMs: ctx.nowMs, atLimit: level === 'limit' }),
     });
   }
   return [...rows.values()];
@@ -241,26 +244,63 @@ export function highestRow(rows: readonly UsageRow[]): UsageRow | null {
 
 /** A rate-limit event said a window refuses requests. */
 export interface RejectionMark {
-  /** When the event said the window resets. */
+  /**
+   * When the mark ends: the reset time its event gave, else the window's own at the time (see
+   * `settleMarks`). Null while neither is known.
+   */
   untilMs: number | null;
   /** When the event came. */
   atMs: number;
 }
 
 /**
- * The windows still marked. A mark lasts until the reset time its event gave, else until the
- * window's own; with neither known, until the next reading (taken at `readAtMs`).
+ * Gives each mark that has no end the reset time of its window in `windows`, if that is still to
+ * come. An end, once given, is never moved: the window's next reading may be of its next reset
+ * period, whose reset time is not when this refusal ends. Returns `marks` itself when nothing
+ * changed.
  */
-export function liveRejections(
+export function settleMarks(
   marks: ReadonlyMap<string, RejectionMark>,
   windows: readonly PlanWindow[],
   nowMs: number,
-  readAtMs: number | null,
-): Set<string> {
+): ReadonlyMap<string, RejectionMark> {
+  let settled: Map<string, RejectionMark> | null = null;
+  for (const [id, mark] of marks) {
+    if (mark.untilMs !== null) continue;
+    const own = windows.find((w) => windowId(w) === id)?.resetsAtMs ?? null;
+    if (own === null || own <= nowMs) continue;
+    (settled ??= new Map(marks)).set(id, { ...mark, untilMs: own });
+  }
+  return settled ?? marks;
+}
+
+/**
+ * Drops each mark whose window in `windows` is already in a later reset period than the one the
+ * mark ends with: the refusal was of a period that is over, even if its end is still to come by
+ * this clock. Returns `marks` itself when nothing changed.
+ */
+export function dropRolledMarks(
+  marks: ReadonlyMap<string, RejectionMark>,
+  windows: readonly PlanWindow[],
+): ReadonlyMap<string, RejectionMark> {
+  let kept: Map<string, RejectionMark> | null = null;
+  for (const [id, mark] of marks) {
+    if (mark.untilMs === null) continue;
+    const own = windows.find((w) => windowId(w) === id)?.resetsAtMs ?? null;
+    if (own !== null && own > mark.untilMs && !samePeriod(own, mark.untilMs)) (kept ??= new Map(marks)).delete(id);
+  }
+  return kept ?? marks;
+}
+
+/**
+ * The windows still marked. A mark lasts until its end (the reset time its event gave, else the
+ * window's own when it was marked); with neither known, until the next reading (taken at
+ * `readAtMs`).
+ */
+export function liveRejections(marks: ReadonlyMap<string, RejectionMark>, nowMs: number, readAtMs: number | null): Set<string> {
   const live = new Set<string>();
   for (const [id, mark] of marks) {
-    const until = mark.untilMs ?? windows.find((w) => windowId(w) === id)?.resetsAtMs ?? null;
-    if (until !== null ? nowMs < until : readAtMs === null || readAtMs <= mark.atMs) live.add(id);
+    if (mark.untilMs !== null ? nowMs < mark.untilMs : readAtMs === null || readAtMs <= mark.atMs) live.add(id);
   }
   return live;
 }

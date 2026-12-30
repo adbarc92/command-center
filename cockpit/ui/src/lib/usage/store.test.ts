@@ -230,6 +230,36 @@ describe('PlanUsageStore', () => {
     store.stop();
   });
 
+  it('unmarks a window at its reset when the event that marked it gave no reset time', async () => {
+    const resetAt = NOW + 2 * HOUR;
+    const api = fakeApi(reading(win('fiveHour', 60, resetAt), win('sevenDay', 20, NOW + 72 * HOUR)));
+    const store = new PlanUsageStore(api);
+    const told: UsageRow[][] = [];
+    store.start((rows) => told.push(rows));
+    await settle();
+    // An open chat is told the window refuses requests, and not when it resets.
+    api.nudge({ window: 'five_hour', rejected: true, resetsAtMs: null });
+    flushSync();
+    expect(store.rows[0]).toMatchObject({ id: 'fiveHour', level: 'limit', rejected: true });
+    await vi.advanceTimersByTimeAsync(NUDGE_GAP_MS);
+    expect(told.map((rows) => rows.map((r) => [r.id, r.level]))).toEqual([[['fiveHour', 'limit']]]);
+    // Still marked through the readings of this period.
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(store.rows[0].level).toBe('limit');
+    // The window resets. Its readings are now of the next period, with the next reset time.
+    api.next = reading(win('fiveHour', 1, resetAt + 5 * HOUR), win('sevenDay', 20, NOW + 72 * HOUR));
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(api.reads).toBeGreaterThan(3);
+    expect(store.rows.map((r) => [r.id, r.percentText, r.level, r.rejected])).toEqual([
+      ['fiveHour', '1%', 'neutral', false],
+      ['sevenDay', '20%', 'neutral', false],
+    ]);
+    expect(store.highest?.id).toBe('sevenDay');
+    // And the new period at 1% is nothing to tell of.
+    expect(told).toHaveLength(1);
+    store.stop();
+  });
+
   it('says a window reached 80% once per reset period, and not for what was over at the start', async () => {
     const api = fakeApi(reading(win('fiveHour', 60), win('sevenDay', 91)));
     const store = new PlanUsageStore(api);
@@ -277,9 +307,9 @@ describe('PlanUsageStore', () => {
     await settle();
     expect(store.reading).toEqual({ state: 'unavailable', reason: 'The usage answer has a shape this version does not know.' });
     expect([store.rows, store.highest]).toEqual([[], null]);
-    api.next = new Error('A plan usage reading is already under way.');
+    api.next = new Error('The saved settings could not be read.');
     await vi.advanceTimersByTimeAsync(POLL_MS);
-    expect(store.reading).toEqual({ state: 'unavailable', reason: 'A plan usage reading is already under way.' });
+    expect(store.reading).toEqual({ state: 'unavailable', reason: 'The saved settings could not be read.' });
     api.next = { state: 'noPlanLimits', readAtMs: NOW };
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(store.reading?.state).toBe('noPlanLimits');

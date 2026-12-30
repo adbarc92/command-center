@@ -144,6 +144,15 @@ export class WaitingAlerts {
     void this.#port.notify(alert.title, alert.body).catch(() => undefined);
   }
 
+  /**
+   * Flashes for something other than a waiting session (a plan window reaching its warning). It is
+   * stopped as any flashing is: when the window gets the focus.
+   */
+  flash(): void {
+    this.#flashing = true;
+    this.#port.flash();
+  }
+
   /** The operator chose the tray's "waiting for you": to what was told of just now, or else the next. */
   #goBack(): void {
     const told = this.#told && this.#now() - this.#told.atMs <= RETURN_MS ? this.#told.ids : null;

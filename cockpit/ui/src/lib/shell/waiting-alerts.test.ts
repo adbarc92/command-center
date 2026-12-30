@@ -131,6 +131,15 @@ describe('waiting alerts', () => {
     expect(calls.filter((c) => c === 'stop flash')).toHaveLength(1);
   });
 
+  it('stop a flash raised for something other than a session, too, once the window has the focus', () => {
+    const { alerts, calls } = make();
+    alerts.flash();
+    expect(calls).toEqual(['flash']);
+    win.dispatchEvent(new Event('focus'));
+    win.dispatchEvent(new Event('focus'));
+    expect(calls).toEqual(['flash', 'stop flash']);
+  });
+
   it('stop listening and timing once stopped', () => {
     const { alerts, calls, stop } = make();
     alerts.update(now([]), ON);

@@ -75,22 +75,38 @@ test.describe('Plan usage (ST-6, C7b)', () => {
     const now = Date.now();
     Object.assign(vantage.state.config.ui, { workbench: { planUsage: true, notifyOnlyInBackground: false } });
     vantage.state.planUsage = windowsReading(now, 60, 20);
+    await page.addInitScript(() => {
+      const sent: Array<{ title: string; body?: string }> = [];
+      (window as unknown as { __sentNotifications: typeof sent }).__sentNotifications = sent;
+      class FakeNotification {
+        static permission = 'granted';
+        static requestPermission = async () => 'granted';
+        constructor(title: string, options?: { body?: string }) {
+          sent.push({ title, body: options?.body });
+        }
+      }
+      Object.defineProperty(window, 'Notification', { value: FakeNotification, configurable: true });
+    });
+    const notices = () =>
+      page.evaluate(() => (window as unknown as { __sentNotifications: Array<{ title: string; body?: string }> }).__sentNotifications.length);
     const flashes = () => vantage.ipcCalls('plugin:window|request_user_attention').filter((c) => (c.args.value as { type?: string } | null)?.type === 'Informational').length;
 
     await vantage.boot();
     const button = page.getByTestId('status-plan-usage');
     await expect(button).toContainText('60%');
     await expect(button).toHaveAttribute('data-level', 'neutral');
-    const before = flashes();
+    const noticesBefore = await notices();
+    const flashesBefore = flashes();
 
-    // The 5-hour window reaches 80%: read again, and the attention signal is raised.
+    // The 5-hour window reaches 80% while focused: notifies, and does not flash the taskbar.
     vantage.state.planUsage = windowsReading(now, 81, 20);
     await button.click();
     const panel = page.getByTestId('plan-usage-panel');
     await panel.getByTestId('plan-usage-refresh').click();
     await expect(button).toHaveAttribute('data-level', 'warning');
     await expect(panel.locator('[data-window="fiveHour"]').getByTestId('plan-usage-warning')).toHaveText('80%+');
-    await expect.poll(flashes).toBe(before + 1);
+    await expect.poll(notices).toBe(noticesBefore + 1);
+    expect(flashes()).toBe(flashesBefore);
 
     // An open chat is told the weekly window refuses requests: marked at once, whatever its figure.
     await vantage.emit('plan-usage://rate-limit', { window: 'seven_day', rejected: true, resetsAtMs: now + 72 * HOUR });
@@ -110,5 +126,33 @@ test.describe('Plan usage (ST-6, C7b)', () => {
     vantage.state.planUsage = { state: 'noPlanLimits', readAtMs: now };
     await panel.getByTestId('plan-usage-refresh').click();
     await expect(panel.getByTestId('plan-usage-none')).toHaveText('No plan limits for this login');
+  });
+
+  test('flashes the taskbar when crossing 80% while unfocused', async ({ page, vantage }) => {
+    const now = Date.now();
+    Object.assign(vantage.state.config.ui, { workbench: { planUsage: true, notifyOnlyInBackground: true } });
+    vantage.state.planUsage = windowsReading(now, 60, 20);
+    await page.addInitScript(() => {
+      Object.defineProperty(document, 'hasFocus', { value: () => false, configurable: true });
+      class FakeNotification {
+        static permission = 'granted';
+        static requestPermission = async () => 'granted';
+        constructor() {}
+      }
+      Object.defineProperty(window, 'Notification', { value: FakeNotification, configurable: true });
+    });
+    const flashes = () => vantage.ipcCalls('plugin:window|request_user_attention').filter((c) => (c.args.value as { type?: string } | null)?.type === 'Informational').length;
+
+    await vantage.boot();
+    const button = page.getByTestId('status-plan-usage');
+    await expect(button).toContainText('60%');
+    const before = flashes();
+
+    vantage.state.planUsage = windowsReading(now, 81, 20);
+    await button.click();
+    const panel = page.getByTestId('plan-usage-panel');
+    await panel.getByTestId('plan-usage-refresh').click();
+    await expect(panel.locator('[data-window="fiveHour"]').getByTestId('plan-usage-warning')).toHaveText('80%+');
+    await expect.poll(flashes).toBe(before + 1);
   });
 });
