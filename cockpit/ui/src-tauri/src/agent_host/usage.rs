@@ -216,7 +216,7 @@ fn is_claude(profile: &LaunchProfile) -> bool {
 
 /// A local default has no plan. Never fall back to a hosted account for it, even when the
 /// operator previously enabled plan usage. A shell default can still use a hosted profile.
-fn usage_profile(config: &AppConfig) -> Option<&LaunchProfile> {
+pub(crate) fn usage_profile(config: &AppConfig) -> Option<&LaunchProfile> {
     let default = config
         .profiles
         .iter()
@@ -230,6 +230,42 @@ fn usage_profile(config: &AppConfig) -> Option<&LaunchProfile> {
             .iter()
             .find(|p| is_claude(p) && !is_local_or_custom_endpoint(p))
     })
+}
+
+/// The profile id a plan-usage reading may run for under `config`, or `None` when disabled or
+/// ineligible (local/custom endpoint or no Claude Code profile).
+pub(crate) fn eligible_profile_key(config: &AppConfig) -> Option<String> {
+    if !plan_usage_enabled(config) {
+        return None;
+    }
+    usage_profile(config).map(|p| p.id.clone())
+}
+
+fn no_eligible_reading(config: &AppConfig, now_ms: u64) -> PlanUsageReading {
+    if !plan_usage_enabled(config) {
+        return PlanUsageReading::Off;
+    }
+    if config.profiles.iter().any(is_claude) {
+        PlanUsageReading::NoPlanLimits { read_at_ms: now_ms }
+    } else {
+        PlanUsageReading::unavailable(NO_PROFILE)
+    }
+}
+
+/// Ensures a reading returned after waiting or sharing still matches the currently saved config.
+fn settle_for_config(
+    after: &AppConfig,
+    expected_key: &str,
+    answer: PlanUsageReading,
+    now_ms: u64,
+) -> PlanUsageReading {
+    match eligible_profile_key(after) {
+        None => no_eligible_reading(after, now_ms),
+        Some(key) if key == expected_key => answer,
+        Some(_) => {
+            PlanUsageReading::unavailable("Plan usage profile changed while reading; try again.")
+        }
+    }
 }
 
 /// One reading. With the setting off, or every Claude Code profile on a local or custom endpoint,
@@ -507,9 +543,15 @@ fn read_as_saved(
     if !plan_usage_enabled(&config) {
         return PlanUsageReading::Off;
     }
-    // Turned off while it runs: nothing more is asked on the operator's account.
-    let setting_on = || saved().is_ok_and(|config| plan_usage_enabled(&config));
-    read(&config, &stop_watch(stop, SETTING_POLL, setting_on))
+    // Turned off or switched profile while it runs: nothing more is asked on the operator's account.
+    let initial_key = eligible_profile_key(&config);
+    let setting_on = || {
+        saved().is_ok_and(|latest| {
+            eligible_profile_key(&latest).is_some() && eligible_profile_key(&latest) == initial_key
+        })
+    };
+    let answer = read(&config, &stop_watch(stop, SETTING_POLL, setting_on));
+    answer
 }
 
 /// One reading at a time. A second asked for while the first runs waits for the first and is
@@ -526,6 +568,8 @@ pub struct PlanUsageGate {
 struct GateState {
     under_way: Option<Arc<Flight>>,
     closed: bool,
+    /// Incremented on every `stop()` so a rapid off→on transition never shares a pre-disable flight.
+    generation: u64,
 }
 
 /// One reading under way.
@@ -533,6 +577,10 @@ struct GateState {
 struct Flight {
     /// It has been told to stop. Its answer is then nobody else's.
     stop: AtomicBool,
+    /// Eligible profile id this flight reads for.
+    key: String,
+    /// Gate generation when this flight began.
+    generation: u64,
     /// Its answer, from when it has one.
     answer: Mutex<Option<PlanUsageReading>>,
 }
@@ -563,14 +611,30 @@ impl PlanUsageGate {
     /// One reading, made by `read`, unless one is under way: then the answer of that one, once it
     /// has it. `read` is handed the flag that tells it to stop. This waits; call it off the
     /// event loop.
+    #[cfg(test)]
     pub fn read(&self, read: impl FnOnce(&AtomicBool) -> PlanUsageReading) -> PlanUsageReading {
+        self.read_for("", read)
+    }
+
+    /// Like [`read`](Self::read), but shares an in-flight reading only when its profile `key` and
+    /// stop `generation` still match.
+    pub fn read_for(
+        &self,
+        key: &str,
+        read: impl FnOnce(&AtomicBool) -> PlanUsageReading,
+    ) -> PlanUsageReading {
         let mut state = self.lock();
         let flight = loop {
             if state.closed {
                 return PlanUsageReading::unavailable(CLOSING);
             }
             let Some(first) = state.under_way.clone() else {
-                let flight = Arc::new(Flight::default());
+                let flight = Arc::new(Flight {
+                    stop: AtomicBool::new(false),
+                    key: key.to_owned(),
+                    generation: state.generation,
+                    answer: Mutex::new(None),
+                });
                 state.under_way = Some(Arc::clone(&flight));
                 break flight;
             };
@@ -590,8 +654,11 @@ impl PlanUsageGate {
                     SHARE_DEADLINE.as_secs()
                 ));
             }
-            // One that was stopped has no answer to share: this reading is made anew.
-            if !first.stop.load(Ordering::SeqCst) {
+            // Share only when un-stopped, from the current generation, and for the same profile.
+            if !first.stop.load(Ordering::SeqCst)
+                && first.generation == state.generation
+                && first.key == key
+            {
                 let answer = first.answer.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(answer) = answer.clone() {
                     return answer;
@@ -606,9 +673,12 @@ impl PlanUsageGate {
         answer
     }
 
-    /// Tells the reading under way, if there is one, to stop. Does not wait for it.
+    /// Tells the reading under way, if there is one, to stop, and advances the generation so no
+    /// caller can share its answer even if settings toggle rapidly back on. Does not wait for it.
     pub fn stop(&self) {
-        if let Some(flight) = &self.lock().under_way {
+        let mut state = self.lock();
+        state.generation = state.generation.wrapping_add(1);
+        if let Some(flight) = &state.under_way {
             flight.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -638,10 +708,10 @@ pub async fn plan_usage_read(
     store: tauri::State<'_, ConfigStore>,
     gate: tauri::State<'_, Arc<PlanUsageGate>>,
 ) -> Result<PlanUsageReading, String> {
-    // Off: answered without waiting for a turn. On, it is asked again when the turn has come.
-    if !plan_usage_enabled(&config::load(&app, &store)?) {
-        return Ok(PlanUsageReading::Off);
-    }
+    let initial = config::load(&app, &store)?;
+    let Some(key) = eligible_profile_key(&initial) else {
+        return Ok(no_eligible_reading(&initial, now_ms()));
+    };
     let gate = Arc::clone(gate.inner());
     let data_dir = app
         .path()
@@ -649,17 +719,22 @@ pub async fn plan_usage_read(
         .map(|dir| dir.join(DATA_FOLDER))
         .map_err(|e| format!("The app's data folder could not be found: {e}"));
     let helper_dir = super::helper_dir(app.path().resource_dir().ok().as_deref());
+    let expected_key = key.clone();
+    let app_for_read = app.clone();
     // It starts a process and waits for it, or waits for the reading that is under way.
     let read = tauri::async_runtime::spawn_blocking(move || {
-        let saved = || config::load(&app, &app.state::<ConfigStore>());
-        gate.read(|stop| {
+        let saved = || config::load(&app_for_read, &app_for_read.state::<ConfigStore>());
+        gate.read_for(&key, |stop| {
             read_as_saved(&saved, stop, |config, stopped| {
                 read_with_helper(config, data_dir, &helper_dir, stopped)
             })
         })
     })
     .await;
-    Ok(read.unwrap_or_else(|e| PlanUsageReading::unavailable(format!("The reading failed: {e}"))))
+    let answer =
+        read.unwrap_or_else(|e| PlanUsageReading::unavailable(format!("The reading failed: {e}")));
+    let after = config::load(&app, &store)?;
+    Ok(settle_for_config(&after, &expected_key, answer, now_ms()))
 }
 
 /// What the page is told when a chat's `rate_limit_event` arrives: read again, and whether the
@@ -1458,5 +1533,121 @@ mod tests {
         assert_eq!(answer, Err(STOPPED.to_owned()));
         assert!(!dir.join("started").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flight_is_not_shared_across_different_profiles_or_stop_generations() {
+        use std::sync::mpsc;
+
+        // Different profile key starts its own flight after the first lands.
+        let gate = PlanUsageGate::default();
+        let gate_ref = &gate;
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            let first = s.spawn(move || {
+                gate_ref.read_for("hosted-a", |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    PlanUsageReading::Windows {
+                        windows: vec![],
+                        read_at_ms: NOW_MS,
+                    }
+                })
+            });
+            started_rx.recv().unwrap();
+            let second = s.spawn(move || {
+                gate_ref.read_for("hosted-b", |_| PlanUsageReading::NoPlanLimits {
+                    read_at_ms: NOW_MS + 1,
+                })
+            });
+            release_tx.send(()).unwrap();
+            assert!(matches!(
+                first.join().unwrap(),
+                PlanUsageReading::Windows { .. }
+            ));
+            assert_eq!(
+                second.join().unwrap(),
+                PlanUsageReading::NoPlanLimits {
+                    read_at_ms: NOW_MS + 1
+                }
+            );
+        });
+
+        // Rapid off->on (stop advances generation) prevents sharing the pre-disable flight.
+        let gate = PlanUsageGate::default();
+        let gate_ref = &gate;
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            let first = s.spawn(move || {
+                gate_ref.read_for("hosted-a", |_| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    PlanUsageReading::Windows {
+                        windows: vec![],
+                        read_at_ms: NOW_MS,
+                    }
+                })
+            });
+            started_rx.recv().unwrap();
+            gate_ref.stop();
+            let second = s.spawn(move || {
+                gate_ref.read_for("hosted-a", |_| PlanUsageReading::NoPlanLimits {
+                    read_at_ms: NOW_MS + 2,
+                })
+            });
+            release_tx.send(()).unwrap();
+            let _ = first.join().unwrap();
+            assert_eq!(
+                second.join().unwrap(),
+                PlanUsageReading::NoPlanLimits {
+                    read_at_ms: NOW_MS + 2
+                }
+            );
+        });
+    }
+
+    #[test]
+    fn settle_for_config_rejects_hosted_answer_after_switch_to_local_or_other_profile() {
+        let hosted = PlanUsageReading::Windows {
+            windows: vec![],
+            read_at_ms: NOW_MS,
+        };
+        let mut off = AppConfig::default();
+        off.ui.clear();
+        assert_eq!(
+            settle_for_config(&off, "claude", hosted.clone(), NOW_MS + 5),
+            PlanUsageReading::Off
+        );
+
+        let mut local = on();
+        let mut local_profile = local.profiles[0].clone();
+        local_profile.id = "local".into();
+        local_profile.provider = Some("lmstudio".into());
+        local.default_profile_id = "local".into();
+        local.profiles.push(local_profile);
+        assert_eq!(
+            settle_for_config(&local, "claude", hosted.clone(), NOW_MS + 5),
+            PlanUsageReading::NoPlanLimits {
+                read_at_ms: NOW_MS + 5
+            }
+        );
+
+        let mut other = on();
+        let mut hosted_b = other.profiles[0].clone();
+        hosted_b.id = "claude-b".into();
+        other.default_profile_id = "claude-b".into();
+        other.profiles.push(hosted_b);
+        assert!(matches!(
+            settle_for_config(&other, "claude", hosted.clone(), NOW_MS + 5),
+            PlanUsageReading::Unavailable { .. }
+        ));
+
+        let same = on();
+        assert_eq!(
+            settle_for_config(&same, "claude", hosted.clone(), NOW_MS + 5),
+            hosted
+        );
     }
 }

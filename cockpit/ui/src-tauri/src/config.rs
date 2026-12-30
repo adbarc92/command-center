@@ -312,10 +312,22 @@ pub async fn config_set(
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     let dir = config_dir(&app)?;
-    let (saved, deleted) = {
+    let (before_key, saved, deleted) = {
         let _writing = store.write_lock.lock().unwrap();
-        save_from_ui(&dir, config)?
+        let before_key = load_from(&dir)
+            .ok()
+            .and_then(|c| crate::agent_host::usage::eligible_profile_key(&c));
+        let (saved, deleted) = save_from_ui(&dir, config)?;
+        (before_key, saved, deleted)
     };
+    let after_key = crate::agent_host::usage::eligible_profile_key(&saved);
+    if after_key.is_none() || before_key != after_key {
+        if let Some(gate) =
+            app.try_state::<std::sync::Arc<crate::agent_host::usage::PlanUsageGate>>()
+        {
+            gate.stop();
+        }
+    }
     // A deleted keyed profile's keys go with it.
     for id in deleted {
         if let Err(e) = providers.keys.delete(&id) {
