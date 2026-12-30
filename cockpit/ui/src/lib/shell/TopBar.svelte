@@ -4,9 +4,11 @@
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import PanelLeft from '@lucide/svelte/icons/panel-left';
+  import Radar from '@lucide/svelte/icons/radar';
   import Search from '@lucide/svelte/icons/search';
   import Sunrise from '@lucide/svelte/icons/sunrise';
   import { dailyBrief } from '../brief/store.svelte';
+  import { launchRadar } from '../radar/store.svelte';
   import { byPointer } from '../sessions/guard';
   import type { CommandId } from '../sessions/keys';
   import { workbench } from './workbench.svelte';
@@ -15,7 +17,9 @@
   const aria = (id: CommandId) => workbench.store?.prefs.binding(id).aria || undefined;
   const hint = (label: string, id: CommandId) => (chord(id) ? `${label} (${chord(id)})` : label);
   const inSessions = $derived(workbench.view === 'sessions');
+  const inRadar = $derived(workbench.view === 'radar');
   const inBrief = $derived(workbench.view === 'brief');
+  const radarAttention = $derived(launchRadar.attentionDot());
   const briefAttention = $derived(dailyBrief.attentionCount(workbench.store));
 </script>
 
@@ -72,6 +76,22 @@
     {#if chord('switcher')}<kbd class="ui-kbd" aria-hidden="true">{chord('switcher')}</kbd>{/if}
   </button>
   <div class="side end">
+    <button
+      type="button"
+      class="brief-btn"
+      class:active={inRadar}
+      data-testid="nav-launch-radar"
+      aria-pressed={inRadar}
+      aria-keyshortcuts={aria('launchRadar')}
+      title={hint('Launch Radar — zero-token portfolio readiness and queue', 'launchRadar')}
+      onclick={(e) => workbench.run('launchRadar', { pointer: byPointer(e) })}
+    >
+      <Radar size={14} aria-hidden="true" />
+      <span>Radar</span>
+      {#if radarAttention}
+        <span class="dot" data-testid="launch-radar-dot" aria-label="Launch Radar items need attention"></span>
+      {/if}
+    </button>
     <button
       type="button"
       class="brief-btn"

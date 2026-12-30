@@ -7,7 +7,7 @@ param(
     # run only: opens the WebView2 DevTools port for tools/perf/monitor.mjs. While open, any local
     # process can drive the app; leave it off unless measuring.
     [int]$DebugPort = 0,
-    [string]$Source = 'D:\MajorProjects\INFRASTRUCTURE\command-center-wt\daily-driver'
+    [string]$Source = (Split-Path $PSScriptRoot -Parent)
 )
 $ErrorActionPreference = 'Stop'
 
@@ -52,7 +52,13 @@ $ui = Join-Path $Source 'cockpit\ui'
 $hostSource = Join-Path $ui 'agent-host'
 if (-not (Test-Path (Join-Path $hostSource 'package.json'))) { throw "No agent-host in $Source. Pass -Source <worktree>." }
 
-$env:CARGO_TARGET_DIR = Join-Path $base 'target'
+$env:CARGO_TARGET_DIR = if ($env:VANTAGE_DAILY_TARGET_DIR) {
+    $env:VANTAGE_DAILY_TARGET_DIR
+} elseif ($env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR
+} else {
+    Join-Path $base 'target'
+}
 Invoke-Step $ui npm ci
 Invoke-Step $ui npx tauri, build, --debug, --no-bundle
 Invoke-Step $hostSource npm ci

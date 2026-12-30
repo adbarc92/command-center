@@ -61,6 +61,8 @@ mod graph;
 mod handoffs;
 // Claude Code session hook health inspection (O10).
 mod hooks_health;
+// Zero-token portfolio Launch Radar indexer (pillars, work-graph, docs-hub, cached git/PRs).
+mod launch_radar;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 // What a session used, in tokens per model, read from its saved transcripts (the metrics view).
@@ -204,6 +206,7 @@ pub fn run() {
         .manage(tray::TrayState::default())
         .manage(remote::RemoteControl::default())
         .manage(remote::TaskBrainState::default())
+        .manage(launch_radar::LaunchRadarState::default())
         // PLAN USAGE (C7b): lets one reading run at a time. Nothing runs while the setting is off.
         .manage(Arc::new(agent_host::usage::PlanUsageGate::default()))
         // SESSION ORGANIZER: closing the main window while sessions are live hides it behind a
@@ -231,6 +234,8 @@ pub fn run() {
             daily_brief::daily_brief_record_decisions,
             daily_brief::daily_brief_ack_provisional,
             daily_brief::daily_brief_mark_viewed,
+            launch_radar::launch_radar_scan,
+            launch_radar::launch_radar_refresh_prs,
             graph::work_graph_read,
             pty::pty_spawn,
             pty::pty_write,

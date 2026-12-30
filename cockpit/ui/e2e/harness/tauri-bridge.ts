@@ -106,6 +106,11 @@ export interface BackendState {
     spinoffs: Array<Record<string, unknown>>;
     remote: { status: string; repos: Array<Record<string, unknown>> };
   };
+  /** Zero-token Launch Radar mock state. */
+  launchRadar: {
+    snapshot: Record<string, unknown>;
+    refreshedSnapshot?: Record<string, unknown>;
+  };
   chats: Record<string, ChatState>;
   ptys: Record<string, PtyState>;
   windowShown: boolean;
@@ -218,6 +223,134 @@ export function createInitialBackendState(now = Date.now()): BackendState {
       stderrTail: '',
     },
     workerDispatchQueue: [],
+    launchRadar: {
+      snapshot: {
+        configured: true,
+        pillarsPath: '/work/pillars.json',
+        docsHubDir: '/work/docs-hub',
+        generatedAtMs: now,
+        elapsedMs: 12,
+        cacheStats: { hits: 8, misses: 1, gitSkipped: 2, gitRan: 0 },
+        weights: { P1: 45, P2: 25, 'low-burn': 3 },
+        backpressure: {
+          maxOpenDeskP1: 10,
+          openDeskP1: 12,
+          throttled: true,
+          quarantinedRepos: 1,
+          quarantinedItems: 1,
+        },
+        prCacheUpdatedAtMs: now - 600_000,
+        projects: [
+          {
+            repoKey: 'acme/alpha',
+            name: 'alpha',
+            path: PROJECT_ALPHA,
+            exists: true,
+            pillarClass: 'P1',
+            weight: 45,
+            program: 'core',
+            freeze: null,
+            quarantined: false,
+            launchReadinessPct: 75,
+            doneNodes: 9,
+            totalNodes: 12,
+            doingNodes: 1,
+            readyNodes: 2,
+            openGates: 1,
+            distanceToLaunch: 5,
+            branch: 'main',
+            ahead: 1,
+            behind: 0,
+            dirtyCount: 2,
+            untrackedCount: 1,
+            stagedCount: 0,
+            gitError: null,
+            openPrs: [
+              { number: 42, title: 'Fix billing retry', url: 'https://github.com/acme/alpha/pull/42', isDraft: false, checksState: 'failing', headRefName: 'fix/retry' },
+            ],
+            prError: null,
+            openDeskCount: 1,
+            openRemoteCount: 0,
+            openOvernightCount: 0,
+            nextBlocker: { kind: 'pr-ci', id: '#42', title: 'Fix billing retry', sourcePath: null },
+            leverageScore: 100.5,
+          },
+          {
+            repoKey: 'acme/beta',
+            name: 'beta',
+            path: PROJECT_BETA,
+            exists: true,
+            pillarClass: 'low-burn',
+            weight: 3,
+            program: 'sandbox',
+            freeze: null,
+            quarantined: true,
+            launchReadinessPct: 20,
+            doneNodes: 1,
+            totalNodes: 5,
+            doingNodes: 0,
+            readyNodes: 1,
+            openGates: 0,
+            distanceToLaunch: 4,
+            branch: 'main',
+            ahead: 0,
+            behind: 0,
+            dirtyCount: 0,
+            untrackedCount: 0,
+            stagedCount: 0,
+            gitError: null,
+            openPrs: [],
+            prError: null,
+            openDeskCount: 0,
+            openRemoteCount: 0,
+            openOvernightCount: 0,
+            nextBlocker: { kind: 'work-node', id: 'B1', title: 'Polish demo', sourcePath: 'docs/work-graph.json' },
+            leverageScore: 13.0,
+          },
+        ],
+        queue: [
+          {
+            id: 'desk-alpha-launch',
+            source: 'desk',
+            title: 'Verify live checkout webhook',
+            repoKey: 'acme/alpha',
+            folder: PROJECT_ALPHA,
+            pillarClass: 'P1',
+            weight: 45,
+            status: 'open',
+            kind: 'desk',
+            gates: ['tier2-owner'],
+            estMin: 15,
+            priority: 'P1',
+            quarantined: false,
+            leverageScore: 65,
+            sourcePath: 'desk/desk-alpha-launch.json',
+            url: null,
+            summary: 'Check live webhook signature validation',
+          },
+          {
+            id: 'desk-beta-post10k',
+            source: 'desk',
+            title: 'Add theme picker',
+            repoKey: 'acme/beta',
+            folder: PROJECT_BETA,
+            pillarClass: 'low-burn',
+            weight: 3,
+            status: 'open',
+            kind: 'desk',
+            gates: [],
+            estMin: 30,
+            priority: 'P3',
+            quarantined: true,
+            leverageScore: 13,
+            sourcePath: 'desk/desk-beta-post10k.json',
+            url: null,
+            summary: 'Deferred behind POST-10K',
+          },
+        ],
+        warnings: [],
+      },
+    },
     dailyBrief: {
       lastViewedMs: now - 12 * 3600_000,
       overnightRuns: [
@@ -673,6 +806,17 @@ export class VantageHarness {
         const ts = typeof args.viewedAtMs === 'number' ? args.viewedAtMs : Date.now();
         this.state.dailyBrief.lastViewedMs = ts;
         return ok(null);
+      }
+      case 'launch_radar_scan': {
+        return ok(structuredClone(this.state.launchRadar.snapshot));
+      }
+      case 'launch_radar_refresh_prs': {
+        const snap = this.state.launchRadar.refreshedSnapshot ?? {
+          ...this.state.launchRadar.snapshot,
+          prCacheUpdatedAtMs: Date.now(),
+        };
+        this.state.launchRadar.snapshot = snap;
+        return ok(structuredClone(snap));
       }
       case 'work_graph_read': {
         const folder = norm(args.folder);
