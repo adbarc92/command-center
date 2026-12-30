@@ -62,7 +62,7 @@ mod handoffs;
 // Claude Code session hook health inspection (O10).
 mod hooks_health;
 // Zero-token portfolio Launch Radar indexer (pillars, work-graph, docs-hub, cached git/PRs).
-mod launch_radar;
+pub mod launch_radar;
 // Which sessions are running right now, read from the agents' own per-process records.
 mod live;
 // What a session used, in tokens per model, read from its saved transcripts (the metrics view).

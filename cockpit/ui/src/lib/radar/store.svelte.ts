@@ -8,6 +8,7 @@ import type {
   LaunchRadarApi,
   LaunchRadarPrefs,
   LaunchRadarSnapshot,
+  OperatingRegime,
   RadarPaths,
   RadarSpinoffPayload,
 } from './types';
@@ -54,6 +55,7 @@ export class LaunchRadarStore {
   error = $state<string | null>(null);
 
   #hideOverride = $state<boolean | null>(null);
+  #regimeOverride = $state<OperatingRegime | null>(null);
   #generation = 0;
   #api: LaunchRadarApi;
 
@@ -63,6 +65,21 @@ export class LaunchRadarStore {
 
   get prefs(): LaunchRadarPrefs {
     return readPrefs();
+  }
+
+  get regime(): OperatingRegime {
+    return this.#regimeOverride ?? (this.prefs.regime === 'sovereign' ? 'sovereign' : 'runway');
+  }
+
+  toggleRegime(): Promise<void> {
+    return this.setRegime(this.regime === 'runway' ? 'sovereign' : 'runway');
+  }
+
+  async setRegime(next: OperatingRegime): Promise<void> {
+    if (next === this.regime || !(await this.#persist({ regime: next }))) return;
+    this.#regimeOverride = next;
+    // A change in ranking supersedes any in-flight scan, but can reuse cached files.
+    await this.#run('scan', () => this.#api.scan(this.#paths(), false));
   }
 
   /** Quarantined work stays hidden unless the user opts in (ADR 0040). */
@@ -97,9 +114,7 @@ export class LaunchRadarStore {
     });
     if (!saved) return;
     // Bypasses the busy guard: new paths supersede any request still in flight.
-    await this.#run('scan', () =>
-      this.#api.scan({ pillarsPath: pillars || null, docsHubDir: docs || null }, true),
-    );
+    await this.#run('scan', () => this.#api.scan(this.#paths(), true));
   }
 
   /** Jump to an open session for this folder, or start the new-session flow there. */
@@ -130,7 +145,9 @@ export class LaunchRadarStore {
 
   #paths(): RadarPaths {
     const { pillarsPath, docsHubDir } = readPrefs();
-    return { pillarsPath: pillarsPath || null, docsHubDir: docsHubDir || null };
+    const paths: RadarPaths = { pillarsPath: pillarsPath || null, docsHubDir: docsHubDir || null };
+    if (this.#regimeOverride || this.prefs.regime) paths.regime = this.regime;
+    return paths;
   }
 
   async #run(kind: 'scan' | 'prs', request: () => Promise<LaunchRadarSnapshot>): Promise<void> {

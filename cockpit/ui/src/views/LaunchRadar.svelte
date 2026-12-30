@@ -60,6 +60,10 @@
     void radar.savePaths(pillarsValue, docsValue);
   }
 
+  function formatBurn(usd = 0, tokens = 0): string {
+    return `$${usd.toFixed(2)} · ${tokens.toLocaleString('en-US')} tokens`;
+  }
+
   function gitChips(project: RadarProject): string[] {
     const chips: string[] = [];
     if (project.branch) chips.push(project.branch);
@@ -109,6 +113,15 @@
     <button type="button" data-testid="radar-back" onclick={back}>Back</button>
     <h1>Launch Radar</h1>
     <span class="chip good">Zero-token</span>
+    <button
+      type="button"
+      data-testid="radar-regime-toggle"
+      title="Switch to {radar.regime === 'runway' ? 'Sovereign' : 'Runway'} ranking"
+      disabled={radar.activity !== null}
+      onclick={() => void radar.toggleRegime()}
+    >
+      {radar.regime === 'runway' ? 'Runway' : 'Sovereign'}
+    </button>
     <span class="muted" data-testid="radar-elapsed">
       {#if snapshot}
         {formatElapsed(snapshot.elapsedMs)} · cache {snapshot.cacheStats.hits} hit / {snapshot
@@ -154,6 +167,14 @@
       {@render configForm()}
     </div>
   {:else}
+    <div class="strip" data-testid="radar-burn-framing">
+      <strong>
+        {radar.regime === 'runway'
+          ? 'Burn -> Launch Readiness / Cash Gate'
+          : 'Burn -> Shipped Milestones'}
+      </strong>
+      <span class="chip">{formatBurn(snapshot.totalBurnUsd, snapshot.totalBurnTokens)}</span>
+    </div>
     <div class="strip" data-testid="radar-backpressure">
       <strong>
         Desk P1: {snapshot.backpressure.openDeskP1} / {snapshot.backpressure.maxOpenDeskP1}
@@ -219,6 +240,11 @@
           <div class="line">
             <span class="chip">{project.pillarClass} ×{project.weight}</span>
             <strong title={project.repoKey}>{project.name}</strong>
+            {#if (project.burnRuns ?? 0) > 0 || (project.burnUsd ?? 0) > 0}
+              <span class="chip" data-testid="radar-project-burn">
+                {formatBurn(project.burnUsd, project.burnTokens)}
+              </span>
+            {/if}
             {#if project.quarantined}<span class="chip">POST-10K</span>{/if}
             {#if project.freeze}<span class="chip">Freeze: {project.freeze}</span>{/if}
             {#if project.launchReadinessPct === null}

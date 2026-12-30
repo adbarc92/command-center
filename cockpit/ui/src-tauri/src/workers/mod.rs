@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::reach;
 
+pub mod admission;
 pub mod firewall;
 
 /// The model a worker runs when the request names none.

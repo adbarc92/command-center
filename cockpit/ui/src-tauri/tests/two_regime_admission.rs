@@ -3,9 +3,9 @@
 
 use app_lib::launch_radar::{scan_with_options, ScanOptions};
 use app_lib::workers::admission::{
-    admit_submission, rank_admission_queue, AdmissionDecision, AdmissionState, HumanQueueDisposition,
-    OperatingRegime, QueuedJob, SubmissionKind, EXPEDITE_SLOTS, MAX_ACTIVE_LEASES,
-    MAX_PENDING_TIER2_DECISIONS,
+    admit_submission, rank_admission_queue, AdmissionDecision, AdmissionState,
+    HumanQueueDisposition, OperatingRegime, QueuedJob, SubmissionKind, EXPEDITE_SLOTS,
+    MAX_ACTIVE_LEASES, MAX_PENDING_TIER2_DECISIONS,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -71,12 +71,18 @@ fn enforces_five_lease_cap_and_ten_tier2_decision_cap_plus_one_expedite_slot() {
 
     // 10th Tier-2 decision admitted; 11th standard Tier-2 blocked
     assert_eq!(
-        admit_submission(&state, &SubmissionKind::Tier2OwnerDecision { expedite: false }),
+        admit_submission(
+            &state,
+            &SubmissionKind::Tier2OwnerDecision { expedite: false }
+        ),
         AdmissionDecision::Admitted
     );
     state.pending_tier2_decisions = 10;
     assert_eq!(
-        admit_submission(&state, &SubmissionKind::Tier2OwnerDecision { expedite: false }),
+        admit_submission(
+            &state,
+            &SubmissionKind::Tier2OwnerDecision { expedite: false }
+        ),
         AdmissionDecision::DeferredTier2Cap {
             pending: 10,
             max: MAX_PENDING_TIER2_DECISIONS,
@@ -85,12 +91,18 @@ fn enforces_five_lease_cap_and_ten_tier2_decision_cap_plus_one_expedite_slot() {
 
     // Single expedite slot still admits 1 urgent Tier-2 decision, then blocks the 2nd expedite
     assert_eq!(
-        admit_submission(&state, &SubmissionKind::Tier2OwnerDecision { expedite: true }),
+        admit_submission(
+            &state,
+            &SubmissionKind::Tier2OwnerDecision { expedite: true }
+        ),
         AdmissionDecision::AdmittedExpedite
     );
     state.active_expedite_decisions = 1;
     assert_eq!(
-        admit_submission(&state, &SubmissionKind::Tier2OwnerDecision { expedite: true }),
+        admit_submission(
+            &state,
+            &SubmissionKind::Tier2OwnerDecision { expedite: true }
+        ),
         AdmissionDecision::DeferredTier2Cap {
             pending: 10,
             max: MAX_PENDING_TIER2_DECISIONS,
@@ -180,7 +192,11 @@ fn launch_radar_joins_skopos_worker_ledger_burn_across_repo_and_worktrees_in_bot
             }
         }
     });
-    fs::write(&pillars_path, serde_json::to_string_pretty(&pillars_json).unwrap()).unwrap();
+    fs::write(
+        &pillars_path,
+        serde_json::to_string_pretty(&pillars_json).unwrap(),
+    )
+    .unwrap();
 
     let docs_hub = dir.join("docs-hub");
     fs::create_dir_all(&docs_hub).unwrap();
@@ -239,7 +255,10 @@ fn launch_radar_joins_skopos_worker_ledger_burn_across_repo_and_worktrees_in_bot
         .iter()
         .find(|p| p.repo_key == "adbarc92/primamateria")
         .expect("primamateria present");
-    assert!(prima_runway.quarantined, "low-burn game repo quarantined in runway mode");
+    assert!(
+        prima_runway.quarantined,
+        "low-burn game repo quarantined in runway mode"
+    );
     assert_eq!(prima_runway.burn_tokens, 6_000);
 
     // Flipping to `sovereign` unquarantines creative/game repos so Burn -> Shipped Milestones governs
