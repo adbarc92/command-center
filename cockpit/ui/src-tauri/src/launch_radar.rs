@@ -826,14 +826,23 @@ fn git_fingerprint(repo: &Path) -> Result<String, String> {
         common.join("packed-refs"),
     ];
     let remotes_dir = common.join("refs").join("remotes");
-    if guard(&remotes_dir).is_ok() && remotes_dir.is_dir() {
+    if guard(&remotes_dir).is_ok()
+        && std::fs::symlink_metadata(&remotes_dir).is_ok_and(|m| m.is_dir())
+    {
         if let Ok(entries) = std::fs::read_dir(&remotes_dir) {
             for remote in entries.flatten().take(8) {
                 let rpath = remote.path();
-                if rpath.is_dir() {
+                if guard(&rpath).is_ok()
+                    && std::fs::symlink_metadata(&rpath).is_ok_and(|m| m.is_dir())
+                {
                     if let Ok(refs) = std::fs::read_dir(&rpath) {
                         for r in refs.flatten().take(16) {
-                            files.push(r.path());
+                            let ref_path = r.path();
+                            if guard(&ref_path).is_ok()
+                                && std::fs::symlink_metadata(&ref_path).is_ok_and(|m| m.is_file())
+                            {
+                                files.push(ref_path);
+                            }
                         }
                     }
                 }
