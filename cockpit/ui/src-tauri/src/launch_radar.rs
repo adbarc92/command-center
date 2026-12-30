@@ -23,6 +23,7 @@ const MAX_STDOUT_BYTES: u64 = 512 * 1024;
 const MAX_FILES_PER_DIR: usize = 1000;
 const MAX_THREADS: usize = 4;
 const MAX_OPEN_DESK_P1: usize = 10;
+const GIT_CACHE_TTL_MS: i64 = 15_000;
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
 const UNCLASSIFIED: &str = "unclassified";
@@ -214,6 +215,7 @@ records! {
         total: usize,
         doing: usize,
         ready: usize,
+        standalone_open_gates: usize,
         gates: Vec<Task>,
         next: Vec<Task>,
     }
@@ -236,6 +238,8 @@ records! {
 
     pub struct GitEntry {
         fingerprint: String,
+        #[serde(default)]
+        checked_at_ms: i64,
         branch: Option<String>,
         ahead: usize,
         behind: usize,
@@ -653,6 +657,7 @@ fn parse_graph(root: &Value) -> Result<Graph, String> {
     for gate in members(root.get("gates")).into_iter().map(parse) {
         let known = nodes.iter().any(|(t, _)| t.id.is_some() && t.id == gate.id);
         if !known && !passed(&gate) {
+            graph.standalone_open_gates += 1;
             graph.gates.push(gate);
         }
     }
@@ -680,6 +685,33 @@ fn match_repo(repos: &[Repo], name: &str) -> Option<usize> {
 
 // ---- Processes ----
 
+/// Terminates `child` and any descendants it spawned.
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(pgid) = i32::try_from(pid) {
+            unsafe {
+                let _ = libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// What `cmd` printed, unless it fails, prints too much or takes longer than `timeout`.
 fn run_capped(cmd: &mut Command, what: &str, timeout: Duration) -> Result<String, String> {
     #[cfg(windows)]
@@ -687,6 +719,11 @@ fn run_capped(cmd: &mut Command, what: &str, timeout: Duration) -> Result<String
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
     }
     let deadline = Instant::now() + timeout;
     let mut child = cmd
@@ -725,8 +762,7 @@ fn run_capped(cmd: &mut Command, what: &str, timeout: Duration) -> Result<String
         Err(_) => Err(format!("{what}: timed out")),
     };
     if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_process_tree(&mut child);
     }
     result
 }
@@ -785,8 +821,25 @@ fn git_fingerprint(repo: &Path) -> Result<String, String> {
     let mut files = vec![
         git_dir.join("HEAD"),
         git_dir.join("index"),
+        git_dir.join("FETCH_HEAD"),
+        common.join("config"),
         common.join("packed-refs"),
     ];
+    let remotes_dir = common.join("refs").join("remotes");
+    if guard(&remotes_dir).is_ok() && remotes_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&remotes_dir) {
+            for remote in entries.flatten().take(8) {
+                let rpath = remote.path();
+                if rpath.is_dir() {
+                    if let Ok(refs) = std::fs::read_dir(&rpath) {
+                        for r in refs.flatten().take(16) {
+                            files.push(r.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut tip = String::new();
     if let Some(name) = head.trim().strip_prefix("ref:") {
         let file = lexical(&common.join(name.trim()));
@@ -827,7 +880,7 @@ fn parse_status(out: &str) -> GitEntry {
 }
 
 /// The state of `repo`, and whether git had to run for it.
-fn git_state(repo: &Path, old: Option<&GitEntry>, force: bool) -> (GitEntry, bool) {
+fn git_state(repo: &Path, old: Option<&GitEntry>, force: bool, now_ms: i64) -> (GitEntry, bool) {
     let failed = |error| GitEntry {
         error: Some(error),
         ..GitEntry::default()
@@ -836,7 +889,12 @@ fn git_state(repo: &Path, old: Option<&GitEntry>, force: bool) -> (GitEntry, boo
         Ok(f) => f,
         Err(e) => return (failed(e), false),
     };
-    if let Some(hit) = old.filter(|o| !force && o.fingerprint == fingerprint) {
+    if let Some(hit) = old.filter(|o| {
+        !force
+            && o.fingerprint == fingerprint
+            && now_ms >= o.checked_at_ms
+            && now_ms.saturating_sub(o.checked_at_ms) < GIT_CACHE_TTL_MS
+    }) {
         return (hit.clone(), false);
     }
     let mut cmd = Command::new("git");
@@ -856,6 +914,7 @@ fn git_state(repo: &Path, old: Option<&GitEntry>, force: bool) -> (GitEntry, boo
     let git = match run_capped(&mut cmd, "git status", GIT_TIMEOUT) {
         Ok(out) => GitEntry {
             fingerprint,
+            checked_at_ms: now_ms,
             ..parse_status(&out)
         },
         Err(e) => failed(e),
@@ -863,11 +922,30 @@ fn git_state(repo: &Path, old: Option<&GitEntry>, force: bool) -> (GitEntry, boo
     (git, true)
 }
 
-fn gh_pr_list(_repo_key: &str, dir: &Path) -> Result<Vec<RadarPr>, String> {
+fn valid_repo_slug(key: &str) -> bool {
+    let mut parts = key.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let ok_seg = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    ok_seg(owner) && ok_seg(repo)
+}
+
+fn gh_pr_list(repo_key: &str, dir: &Path) -> Result<Vec<RadarPr>, String> {
     let mut cmd = Command::new("gh");
-    cmd.args(["pr", "list", "--state", "open", "--limit", "50", "--json"])
+    cmd.args(["pr", "list", "--state", "open", "--limit", "50"]);
+    if valid_repo_slug(repo_key) {
+        cmd.args(["--repo", repo_key]);
+    }
+    cmd.arg("--json")
         .arg("number,title,url,isDraft,headRefName,statusCheckRollup")
         .env("GH_PROMPT_DISABLED", "1")
+        .env_remove("GH_REPO")
         .current_dir(dir);
     parse_prs(&run_capped(&mut cmd, "gh pr list", GH_TIMEOUT)?)
 }
@@ -1167,10 +1245,11 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
     let git_states = par_map(&sites, |site| {
         let key = site.dir.to_string_lossy();
         (site.exists && !site.quarantined)
-            .then(|| git_state(&site.dir, old_git.get(&*key), opts.force))
+            .then(|| git_state(&site.dir, old_git.get(&*key), opts.force, opts.now_ms))
     });
 
     let old_graphs = std::mem::take(&mut cache.graphs);
+    let mut standalone_gates = Vec::with_capacity(sites.len());
     let mut queue = Vec::new();
     let mut projects = Vec::new();
     for (site, git) in sites.iter().zip(git_states) {
@@ -1236,6 +1315,7 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
             item.source_path = None;
             queue.push(item);
         }
+        standalone_gates.push(graph.standalone_open_gates);
         let base = repo.key.rsplit('/').next().unwrap_or(&repo.key);
         projects.push(RadarProject {
             repo_key: repo.key.clone(),
@@ -1328,9 +1408,16 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
             .total_cmp(&a.leverage_score)
             .then_with(|| (&a.repo_key, &a.id).cmp(&(&b.repo_key, &b.id)))
     });
+    let standalone_by_repo: BTreeMap<String, usize> = sites
+        .iter()
+        .zip(standalone_gates)
+        .map(|(s, count)| (s.repo.key.clone(), count))
+        .collect();
     for p in &mut projects {
         p.next_blocker = next_blocker(p, &queue);
+        let extra_gates = standalone_by_repo.get(&p.repo_key).copied().unwrap_or(0);
         p.distance_to_launch = (p.total_nodes - p.done_nodes)
+            + extra_gates
             + p.open_prs.len()
             + p.open_desk_count
             + p.open_remote_count
@@ -1738,5 +1825,44 @@ mod tests {
         };
         let s = scan_with(&mut LaunchRadarCache::default(), &opts);
         assert!(s.projects.is_empty() && s.warnings[0].contains("refused"));
+    }
+
+    #[test]
+    fn standalone_gates_count_toward_distance_and_git_refreshes_after_ttl() {
+        let f = Fixture::portfolio();
+        f.write(
+            "alpha/docs/work-graph.json",
+            &json!({
+                "nodes": [{ "id": "n1", "status": "done" }],
+                "gates": [{ "id": "ext-g1", "status": "open", "title": "Legal check" }]
+            }),
+        );
+        let mut cache = LaunchRadarCache::default();
+        let first = scan_with(&mut cache, &f.opts());
+        let alpha = project(&first, "acme/alpha");
+        assert_eq!(alpha.launch_readiness_pct, Some(100));
+        assert_eq!(alpha.open_gates, 1);
+        assert!(alpha.distance_to_launch >= 1);
+
+        // Within TTL, unchanged git metadata skips git.
+        let same = scan_with(&mut cache, &f.opts());
+        assert_eq!(same.cache_stats.git_ran, 0);
+
+        // After TTL, working-tree edits are picked up even without git metadata changes.
+        let later = ScanOptions {
+            now_ms: 1_000 + GIT_CACHE_TTL_MS,
+            ..f.opts()
+        };
+        let refreshed = scan_with(&mut cache, &later);
+        assert!(refreshed.cache_stats.git_ran >= 2);
+    }
+
+    #[test]
+    fn valid_repo_slug_filters_unsafe_keys() {
+        assert!(valid_repo_slug("acme/alpha"));
+        assert!(valid_repo_slug("org-1/repo_2.js"));
+        assert!(!valid_repo_slug("alpha"));
+        assert!(!valid_repo_slug("-bad/repo"));
+        assert!(!valid_repo_slug("acme/a/b"));
     }
 }

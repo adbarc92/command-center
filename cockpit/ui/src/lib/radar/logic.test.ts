@@ -185,6 +185,7 @@ describe('spinoff payloads', () => {
   it('uses the item folder, then the project folder, then gives up', () => {
     expect(spinoffPayloadForItem(item({ folder: '/work/other' }))?.folder).toBe('/work/other');
     expect(spinoffPayloadForItem(item({ folder: null }), [project()])?.folder).toBe('/work/alpha');
+    expect(spinoffPayloadForItem(item({ folder: null }), [project({ exists: false })])).toBeNull();
     expect(spinoffPayloadForItem(item({ folder: null }))).toBeNull();
   });
 

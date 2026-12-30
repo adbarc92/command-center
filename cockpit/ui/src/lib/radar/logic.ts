@@ -123,7 +123,7 @@ export function spinoffPayloadForProject(project: RadarProject): RadarSpinoffPay
 export function folderForItem(item: RadarQueueItem, projects: RadarProject[]): string | null {
   if (item.folder) return item.folder;
   if (!item.repoKey) return null;
-  return projects.find((p) => p.repoKey === item.repoKey)?.path || null;
+  return projects.find((p) => p.repoKey === item.repoKey && p.exists)?.path || null;
 }
 
 /** Null when no local folder is known, because a spinoff needs somewhere to run. */
