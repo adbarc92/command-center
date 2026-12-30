@@ -29,13 +29,13 @@ export function emptySnapshot(): LaunchRadarSnapshot {
 
 export function defaultLaunchRadarApi(): LaunchRadarApi {
   return {
-    async scan({ pillarsPath, docsHubDir }, force) {
+    async scan(paths, force) {
       if (!inTauri()) return emptySnapshot();
-      return invoke<LaunchRadarSnapshot>('launch_radar_scan', { pillarsPath, docsHubDir, force });
+      return invoke<LaunchRadarSnapshot>('launch_radar_scan', { ...paths, force });
     },
-    async refreshPrs({ pillarsPath, docsHubDir }) {
+    async refreshPrs(paths) {
       if (!inTauri()) return emptySnapshot();
-      return invoke<LaunchRadarSnapshot>('launch_radar_refresh_prs', { pillarsPath, docsHubDir });
+      return invoke<LaunchRadarSnapshot>('launch_radar_refresh_prs', { ...paths });
     },
   };
 }

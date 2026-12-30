@@ -1,5 +1,7 @@
 // Launch Radar IPC contract. Mirrors `launch_radar.rs` (serde camelCase).
 
+export type OperatingRegime = 'runway' | 'sovereign';
+
 export interface RadarCacheStats {
   hits: number;
   misses: number;
@@ -32,6 +34,9 @@ export interface RadarBlocker {
 }
 
 export interface RadarProject {
+  burnTokens?: number;
+  burnUsd?: number;
+  burnRuns?: number;
   repoKey: string;
   name: string;
   path: string;
@@ -85,6 +90,9 @@ export interface RadarQueueItem {
 }
 
 export interface LaunchRadarSnapshot {
+  regime?: OperatingRegime;
+  totalBurnTokens?: number;
+  totalBurnUsd?: number;
   configured: boolean;
   pillarsPath: string | null;
   docsHubDir: string | null;
@@ -101,12 +109,14 @@ export interface LaunchRadarSnapshot {
 
 /** Persisted under `appConfig.value.ui.launchRadar`. */
 export interface LaunchRadarPrefs {
+  regime?: OperatingRegime;
   pillarsPath?: string;
   docsHubDir?: string;
   hideQuarantined?: boolean;
 }
 
 export interface RadarPaths {
+  regime?: OperatingRegime;
   pillarsPath: string | null;
   docsHubDir: string | null;
 }

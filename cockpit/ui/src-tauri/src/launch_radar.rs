@@ -1,10 +1,11 @@
 //! Launch Radar: how far each project is from launch, and what to do next.
 //!
 //! A scan reads local files and runs `git status`, nothing else. Only `launch_radar_refresh_prs`
-//! reaches the network, through `gh pr list`. Files are parsed again only when their modification
-//! time or size changes, and git runs again only when the repository's own files do.
+//! reaches the network, through `gh pr list`. Portfolio files and git results are cached.
+//! Burn is recomputed from the local worker ledger on each scan.
 
 use crate::reach::{lexical, stays_here};
+use crate::workers::admission::OperatingRegime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,6 +20,7 @@ use tauri::Manager;
 const CACHE_VERSION: u32 = 1;
 const MAX_TASK_BYTES: u64 = 256 * 1024;
 const MAX_GRAPH_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_LEDGER_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_STDOUT_BYTES: u64 = 512 * 1024;
 const MAX_FILES_PER_DIR: usize = 1000;
 const MAX_THREADS: usize = 4;
@@ -59,22 +61,49 @@ macro_rules! records {
     };
 }
 
-records! {
-    pub struct LaunchRadarSnapshot {
-        configured: bool,
-        pillars_path: Option<String>,
-        docs_hub_dir: Option<String>,
-        generated_at_ms: i64,
-        elapsed_ms: u64,
-        cache_stats: RadarCacheStats,
-        weights: BTreeMap<String, f64>,
-        backpressure: BackpressureStatus,
-        pr_cache_updated_at_ms: Option<i64>,
-        projects: Vec<RadarProject>,
-        queue: Vec<RadarQueueItem>,
-        warnings: Vec<String>,
-    }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LaunchRadarSnapshot {
+    pub regime: String,
+    pub total_burn_tokens: u64,
+    pub total_burn_usd: f64,
+    pub configured: bool,
+    pub pillars_path: Option<String>,
+    pub docs_hub_dir: Option<String>,
+    pub generated_at_ms: i64,
+    pub elapsed_ms: u64,
+    pub cache_stats: RadarCacheStats,
+    pub weights: BTreeMap<String, f64>,
+    pub backpressure: BackpressureStatus,
+    pub pr_cache_updated_at_ms: Option<i64>,
+    pub projects: Vec<RadarProject>,
+    pub queue: Vec<RadarQueueItem>,
+    pub warnings: Vec<String>,
+}
 
+impl Default for LaunchRadarSnapshot {
+    fn default() -> Self {
+        Self {
+            regime: OperatingRegime::default().as_str().to_owned(),
+            total_burn_tokens: 0,
+            total_burn_usd: 0.0,
+            configured: false,
+            pillars_path: None,
+            docs_hub_dir: None,
+            generated_at_ms: 0,
+            elapsed_ms: 0,
+            cache_stats: RadarCacheStats::default(),
+            weights: BTreeMap::new(),
+            backpressure: BackpressureStatus::default(),
+            pr_cache_updated_at_ms: None,
+            projects: Vec::new(),
+            queue: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+}
+
+records! {
     pub struct RadarCacheStats {
         hits: usize,
         misses: usize,
@@ -107,6 +136,12 @@ records! {
     }
 
     pub struct RadarProject {
+        #[serde(default)]
+        burn_tokens: u64,
+        #[serde(default)]
+        burn_usd: f64,
+        #[serde(default)]
+        burn_runs: usize,
         repo_key: String,
         name: String,
         path: String,
@@ -160,6 +195,10 @@ records! {
     }
 
     pub struct ScanOptions {
+        #[serde(default)]
+        ledger_path: Option<PathBuf>,
+        #[serde(default)]
+        regime: Option<String>,
         pillars_path: Option<PathBuf>,
         docs_hub_dir: Option<PathBuf>,
         pr_cache_path: Option<PathBuf>,
@@ -261,6 +300,12 @@ pub struct Cached<T> {
 #[derive(Default)]
 pub struct LaunchRadarState(pub std::sync::Mutex<LaunchRadarCache>);
 
+impl ScanOptions {
+    fn operating_regime(&self) -> OperatingRegime {
+        OperatingRegime::from_str_lossy(self.regime.as_deref().unwrap_or_default())
+    }
+}
+
 // ---- Commands ----
 
 #[tauri::command]
@@ -270,8 +315,9 @@ pub async fn launch_radar_scan(
     pillars_path: Option<String>,
     docs_hub_dir: Option<String>,
     force: Option<bool>,
+    regime: Option<String>,
 ) -> Result<LaunchRadarSnapshot, String> {
-    let (dir, mut opts) = options(&app, pillars_path, docs_hub_dir)?;
+    let (dir, mut opts) = options(&app, pillars_path, docs_hub_dir, regime)?;
     opts.force = force.unwrap_or(false);
     run_job(&state, dir, move |cache| scan_with(cache, &opts)).await
 }
@@ -282,8 +328,9 @@ pub async fn launch_radar_refresh_prs(
     state: tauri::State<'_, LaunchRadarState>,
     pillars_path: Option<String>,
     docs_hub_dir: Option<String>,
+    regime: Option<String>,
 ) -> Result<LaunchRadarSnapshot, String> {
-    let (dir, opts) = options(&app, pillars_path, docs_hub_dir)?;
+    let (dir, opts) = options(&app, pillars_path, docs_hub_dir, regime)?;
     run_job(&state, dir, move |cache| {
         refresh_prs_with(cache, &opts, gh_pr_list)
     })
@@ -294,6 +341,7 @@ fn options(
     app: &tauri::AppHandle,
     pillars_path: Option<String>,
     docs_hub_dir: Option<String>,
+    regime: Option<String>,
 ) -> Result<(PathBuf, ScanOptions), String> {
     let setting = |param: Option<String>, var: &str| {
         param
@@ -308,6 +356,8 @@ fn options(
         pillars_path: setting(pillars_path, "VANTAGE_PILLARS_PATH"),
         docs_hub_dir: setting(docs_hub_dir, "VANTAGE_DOCS_HUB_DIR"),
         pr_cache_path: Some(dir.join("pr-cache.json")),
+        ledger_path: None,
+        regime,
         force: false,
         now_ms: epoch_ms(now),
     };
@@ -1057,9 +1107,17 @@ struct Portfolio {
 }
 
 impl Pillars {
-    fn quarantines(&self, class: &str) -> bool {
+    fn quarantines(&self, regime: OperatingRegime, class: &str, held: bool) -> bool {
         let class = norm(class);
-        QUARANTINED_CLASSES.contains(&class.as_str()) || self.excluded.contains(&class)
+        match regime {
+            OperatingRegime::Runway => {
+                held || QUARANTINED_CLASSES.contains(&class.as_str())
+                    || self.excluded.contains(&class)
+            }
+            OperatingRegime::Sovereign => {
+                matches!(class.as_str(), "paused" | "archived" | "retired")
+            }
+        }
     }
 }
 
@@ -1099,6 +1157,7 @@ fn load_portfolio(
         .as_deref()
         .and_then(Path::parent)
         .unwrap_or(Path::new(""));
+    let regime = opts.operating_regime();
     let sites = pillars.repos.iter().map(|repo| {
         let dir = repo
             .path
@@ -1108,8 +1167,11 @@ fn load_portfolio(
         let refused = guard(&dir).err();
         Site {
             exists: repo.path.is_some() && refused.is_none() && dir.is_dir(),
-            quarantined: pillars.quarantines(&repo.class)
-                || repo.freeze.as_deref().is_some_and(is_held),
+            quarantined: pillars.quarantines(
+                regime,
+                &repo.class,
+                repo.freeze.as_deref().is_some_and(is_held),
+            ),
             repo: repo.clone(),
             dir,
             refused,
@@ -1170,6 +1232,7 @@ fn queue_item(
     path: &Path,
     site: Option<&Site>,
     pillars: &Pillars,
+    regime: OperatingRegime,
 ) -> RadarQueueItem {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let id = task.id.unwrap_or_else(|| stem.into_owned());
@@ -1194,9 +1257,8 @@ fn queue_item(
         gates: task.gates,
         est_min: task.est_min,
         priority: task.priority,
-        quarantined: task.held
-            || site.is_some_and(|s| s.quarantined)
-            || pillars.quarantines(&class),
+        quarantined: site.is_some_and(|s| s.quarantined)
+            || pillars.quarantines(regime, &class, task.held),
         pillar_class: class,
         leverage_score: 0.0,
         source_path: Some(path.to_string_lossy().into_owned()),
@@ -1238,8 +1300,103 @@ fn next_blocker(project: &RadarProject, queue: &[RadarQueueItem]) -> RadarBlocke
     }
 }
 
+fn ledger_path(opts: &ScanOptions) -> Option<PathBuf> {
+    opts.ledger_path
+        .clone()
+        .or_else(|| {
+            ["LLM_WORKER_LEDGER_PATH", "SKOPOS_LEDGER_PATH"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .find(|p| !p.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+            Some(PathBuf::from(home).join(".local/state/llm-suite/worker-ledger.jsonl"))
+        })
+}
+
+fn ledger_key(path: &str) -> String {
+    let path = path.trim_end_matches(['/', '\\']).replace('\\', "/");
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path
+    }
+}
+
+fn usage_tokens(usage: &Value) -> u64 {
+    [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .filter_map(|key| usage[*key].as_u64())
+    .reduce(u64::saturating_add)
+    .or_else(|| usage["total_tokens"].as_u64())
+    .unwrap_or_default()
+}
+
+fn join_burn(opts: &ScanOptions, projects: &mut [RadarProject], warnings: &mut Vec<String>) {
+    let Some(path) = ledger_path(opts) else {
+        return;
+    };
+    if projects.is_empty() || guard(&path).is_err() || stamp_of(&path).is_none() {
+        return;
+    }
+    let ledger = match read_text(&path, MAX_LEDGER_BYTES) {
+        Ok(text) => text,
+        Err(error) => {
+            warnings.push(error);
+            return;
+        }
+    };
+    // First match owns the run, including when one repo is nested inside another.
+    let mut roots: Vec<_> = projects
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (ledger_key(&p.path), i))
+        .filter(|(root, _)| !root.is_empty())
+        .collect();
+    roots.sort_by_key(|(root, _)| std::cmp::Reverse(root.len()));
+    for line in ledger.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if row["schema"] != "llm-worker.ledger.v1" || !row["usage"].is_object() {
+            continue;
+        }
+        let Some(cwd) = row["cwd"].as_str().map(ledger_key) else {
+            continue;
+        };
+        let Some((_, index)) = roots.iter().find(|(root, _)| {
+            cwd.strip_prefix(root.as_str()).is_some_and(|suffix| {
+                let rest = suffix.strip_prefix("-wt").unwrap_or(suffix);
+                rest.is_empty() || rest.starts_with('/')
+            })
+        }) else {
+            continue;
+        };
+        let project = &mut projects[*index];
+        let usage = &row["usage"];
+        project.burn_tokens = project.burn_tokens.saturating_add(usage_tokens(usage));
+        project.burn_usd += ["cost_usd", "total_cost_usd", "usd"]
+            .iter()
+            .find_map(|key| usage[*key].as_f64())
+            .unwrap_or_default();
+        project.burn_runs += 1;
+    }
+}
+
+pub fn scan_with_options(opts: ScanOptions) -> LaunchRadarSnapshot {
+    scan_with(&mut LaunchRadarCache::default(), &opts)
+}
+
 pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRadarSnapshot {
     let started = Instant::now();
+    let regime = opts.operating_regime();
     let mut stats = RadarCacheStats::default();
     let mut warnings = Vec::new();
     cache.version = CACHE_VERSION;
@@ -1302,7 +1459,14 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
             }
             for (tasks, kind) in [(&graph.gates, "gate"), (&graph.next, "work-node")] {
                 queue.extend(tasks.iter().map(|t| {
-                    queue_item(t.clone(), ("work-graph", kind), &path, Some(site), &pillars)
+                    queue_item(
+                        t.clone(),
+                        ("work-graph", kind),
+                        &path,
+                        Some(site),
+                        &pillars,
+                        regime,
+                    )
                 }));
             }
         }
@@ -1320,7 +1484,7 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
             } else {
                 "pr"
             };
-            let mut item = queue_item(task, ("pr", kind), &site.dir, Some(site), &pillars);
+            let mut item = queue_item(task, ("pr", kind), &site.dir, Some(site), &pillars, regime);
             item.source_path = None;
             queue.push(item);
         }
@@ -1399,12 +1563,23 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
                     }
                 }
                 let site = index.map(|i| &sites[i]);
-                queue.push(queue_item(task, (lane, kind), &path, site, &pillars));
+                queue.push(queue_item(
+                    task,
+                    (lane, kind),
+                    &path,
+                    site,
+                    &pillars,
+                    regime,
+                ));
             }
         }
     }
 
     for item in &mut queue {
+        if regime == OperatingRegime::Sovereign {
+            item.leverage_score = item.weight;
+            continue;
+        }
         let boost = if is_top_priority(item.priority.as_deref()) {
             10.0
         } else {
@@ -1432,6 +1607,10 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
             + p.open_remote_count
             + p.open_overnight_count
             + usize::from(p.dirty_count > 0);
+        if regime == OperatingRegime::Sovereign {
+            p.leverage_score = p.weight;
+            continue;
+        }
         let factor = if p.next_blocker.kind == "none" {
             1.0
         } else {
@@ -1441,9 +1620,10 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
         let urgency = urgency_bonus(&p.next_blocker.kind);
         p.leverage_score = round1(p.weight * factor + readiness * 0.2 + urgency);
     }
+    let suppressed = |p: &RadarProject| regime == OperatingRegime::Runway && p.quarantined;
     projects.sort_by(|a, b| {
-        a.quarantined
-            .cmp(&b.quarantined)
+        suppressed(a)
+            .cmp(&suppressed(b))
             .then_with(|| b.leverage_score.total_cmp(&a.leverage_score))
             .then_with(|| a.repo_key.cmp(&b.repo_key))
     });
@@ -1454,8 +1634,14 @@ pub fn scan_with(cache: &mut LaunchRadarCache, opts: &ScanOptions) -> LaunchRada
             && (norm(&i.pillar_class).starts_with("p1") || is_top_priority(i.priority.as_deref()))
     };
     let open_desk_p1 = queue.iter().filter(is_p1).count();
+    join_burn(opts, &mut projects, &mut warnings);
     let shown = |p: &Path| p.to_string_lossy().into_owned();
     LaunchRadarSnapshot {
+        regime: regime.as_str().to_owned(),
+        total_burn_tokens: projects
+            .iter()
+            .fold(0_u64, |sum, p| sum.saturating_add(p.burn_tokens)),
+        total_burn_usd: projects.iter().map(|p| p.burn_usd).sum(),
         configured: opts.pillars_path.is_some() || opts.docs_hub_dir.is_some(),
         pillars_path: file.as_deref().or(opts.pillars_path.as_deref()).map(shown),
         docs_hub_dir: opts.docs_hub_dir.as_deref().map(shown),
@@ -1610,8 +1796,9 @@ mod tests {
                 pillars_path: Some(self.0.clone()),
                 docs_hub_dir: Some(self.0.join("hub")),
                 pr_cache_path: Some(self.0.join("pr-cache.json")),
-                force: false,
+                ledger_path: Some(self.0.join("worker-ledger.jsonl")),
                 now_ms: 1_000,
+                ..ScanOptions::default()
             }
         }
     }
@@ -1627,6 +1814,74 @@ mod tests {
         assert!(s.projects.is_empty() && s.queue.is_empty() && s.warnings.is_empty());
         assert_eq!(s.weights["P1"], 45.0);
         assert_eq!(s.backpressure.max_open_desk_p1, 10);
+    }
+
+    #[test]
+    fn burn_uses_the_longest_root_and_counts_each_token_once() {
+        let f = Fixture::empty();
+        let mut projects = ["repo", "repo/nested"].map(|path| RadarProject {
+            path: path.to_owned(),
+            ..RadarProject::default()
+        });
+        let entry = |cwd: &str, usage: Value| {
+            json!({"schema": "llm-worker.ledger.v1", "cwd": cwd, "usage": usage}).to_string()
+        };
+        let lines = [
+            entry("repo-wt", json!({"total_tokens": 7, "usd": 0.5})),
+            entry(
+                "repo/nested-wt/lane",
+                json!({
+                    "input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 3,
+                    "cache_creation_input_tokens": 4, "total_tokens": 99,
+                }),
+            ),
+            entry(
+                "repo/nested/src",
+                json!({"input_tokens": 0, "total_tokens": 99}),
+            ),
+            entry("repo-wt-other", json!({"total_tokens": 99})),
+            "partial".to_owned(),
+        ];
+        std::fs::write(f.0.join("worker-ledger.jsonl"), lines.join("\n")).unwrap();
+        join_burn(&f.opts(), &mut projects, &mut Vec::new());
+        assert_eq!((projects[0].burn_runs, projects[0].burn_tokens), (1, 7));
+        assert_eq!(projects[0].burn_usd, 0.5);
+        assert_eq!((projects[1].burn_runs, projects[1].burn_tokens), (2, 10));
+    }
+
+    #[test]
+    fn sovereign_reuses_pillars_but_ranks_by_weight_alone() {
+        let f = Fixture::empty();
+        f.write(
+            "pillars.json",
+            &json!({
+                "excluded_classes": ["low-burn"],
+                "repos": {
+                    "art": {"class": "low-burn", "weight": 46, "freeze": "POST-10K"},
+                    "cash": {"class": "P1", "weight": 45},
+                    "past": {"class": "paused"},
+                }
+            }),
+        );
+        f.write("hub/desk/a.json", &json!({"repo": "art"}));
+        f.write(
+            "hub/desk/b.json",
+            &json!({"repo": "cash", "priority": "P1"}),
+        );
+        let mut opts = f.opts();
+        let mut cache = LaunchRadarCache::default();
+        let runway = scan_with(&mut cache, &opts);
+        assert_eq!(runway.regime, "runway");
+        assert!(project(&runway, "art").quarantined);
+        assert_eq!(runway.queue[0].repo_key, "cash");
+        opts.regime = Some("sovereign".to_owned());
+        let sovereign = scan_with(&mut cache, &opts);
+        assert_eq!(sovereign.projects[0].repo_key, "art");
+        assert_eq!(sovereign.projects[0].leverage_score, 46.0);
+        assert!(!sovereign.projects[0].quarantined);
+        assert!(project(&sovereign, "past").quarantined);
+        assert_eq!(sovereign.queue[0].repo_key, "art");
+        assert!(!sovereign.queue[0].quarantined);
     }
 
     #[test]
