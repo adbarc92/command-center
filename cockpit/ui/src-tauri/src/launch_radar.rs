@@ -2176,7 +2176,10 @@ mod tests {
     #[test]
     fn sibling_auto_detect_finds_local_paths_and_ignores_missing_or_remote() {
         let empty = Fixture::empty();
-        assert_eq!(detect_sibling_paths(&[empty.0.clone()]), (None, None));
+        assert_eq!(
+            detect_sibling_paths(std::slice::from_ref(&empty.0)),
+            (None, None)
+        );
 
         let found = Fixture::empty();
         found.write("NEXUS/portfolio/pillars.json", &json!({ "repos": {} }));
@@ -2191,7 +2194,7 @@ mod tests {
         let partial = Fixture::empty();
         std::fs::create_dir_all(partial.0.join("docs-hub")).unwrap();
         assert_eq!(
-            detect_sibling_paths(&[partial.0.clone()]),
+            detect_sibling_paths(std::slice::from_ref(&partial.0)),
             (None, Some(partial.0.join("docs-hub")))
         );
 
