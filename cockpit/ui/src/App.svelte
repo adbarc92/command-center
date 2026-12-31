@@ -29,6 +29,7 @@
   import { tellOfCrossing } from './lib/usage/alert';
   import { planUsage } from './lib/usage/store.svelte';
   import DailyBrief from './views/DailyBrief.svelte';
+  import IntelView from './views/IntelView.svelte';
   import LaunchRadar from './views/LaunchRadar.svelte';
   import Sessions from './views/Sessions.svelte';
   import Settings from './views/Settings.svelte';
@@ -78,6 +79,10 @@
       launchRadar: {
         run: ({ pointer }) =>
           workbench.show(workbench.view === 'radar' ? 'sessions' : 'radar', { pointer }),
+      },
+      intelView: {
+        run: ({ pointer }) =>
+          workbench.show(workbench.view === 'intel' ? 'sessions' : 'intel', { pointer }),
       },
       dailyBrief: {
         run: ({ pointer }) =>
@@ -221,6 +226,22 @@
           {#snippet failed(error, reset)}
             <div class="ui-empty" role="alert" data-testid="launch-radar-failed">
               <h2>Launch Radar could not be shown</h2>
+              <p>{errorText(error)}</p>
+              <p>Your sessions keep running.</p>
+              <Button onclick={reset}>Try again</Button>
+            </div>
+          {/snippet}
+        </svelte:boundary>
+      </div>
+    {/if}
+
+    {#if view === 'intel'}
+      <div class="view" data-testid="view-intel">
+        <svelte:boundary>
+          <IntelView />
+          {#snippet failed(error, reset)}
+            <div class="ui-empty" role="alert" data-testid="intel-view-failed">
+              <h2>Strategy &amp; Intel could not be shown</h2>
               <p>{errorText(error)}</p>
               <p>Your sessions keep running.</p>
               <Button onclick={reset}>Try again</Button>

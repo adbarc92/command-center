@@ -14,6 +14,7 @@
   import ExternalSourceSettings from './settings/ExternalSourceSettings.svelte';
   import GuardSettings from './settings/GuardSettings.svelte';
   import HooksHealthSection from './settings/HooksHealthSection.svelte';
+  import IntelSettings from './settings/IntelSettings.svelte';
   import KeyboardSettings from './settings/KeyboardSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
   import OpenSettings from './settings/OpenSettings.svelte';
@@ -132,6 +133,7 @@
           <div class="group"><RemoteSettings /></div>
           <div class="group"><ExternalSourceSettings {prefs} /></div>
           <div class="group"><HooksHealthSection /></div>
+          <div class="group"><IntelSettings /></div>
         {/if}
       </div>
     </div>
