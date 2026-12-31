@@ -6,10 +6,12 @@ import {
   formatBlockerLabel,
   formatDistance,
   formatElapsed,
+  groupProjectsByTier,
   isRedCi,
   samePath,
   spinoffPayloadForItem,
   spinoffPayloadForProject,
+  tierIdForProject,
 } from './logic';
 import type { LaunchRadarSnapshot, RadarProject, RadarQueueItem } from './types';
 
@@ -224,5 +226,38 @@ describe('samePath', () => {
   it('ignores separators and trailing slashes, and case only on Windows paths', () => {
     expect(samePath('C:\\Work\\Alpha\\', 'c:/work/alpha')).toBe(true);
     expect(samePath('/work/Alpha', '/work/alpha')).toBe(false);
+  });
+});
+
+describe('tierIdForProject & groupProjectsByTier', () => {
+  it('classifies pillar classes and quarantined projects into the four tiers', () => {
+    expect(tierIdForProject({ pillarClass: 'P1', quarantined: false })).toBe('p1');
+    expect(tierIdForProject({ pillarClass: 'p1-growth', quarantined: false })).toBe('p1');
+    expect(tierIdForProject({ pillarClass: 'P2', quarantined: false })).toBe('p2-p4');
+    expect(tierIdForProject({ pillarClass: 'P3', quarantined: false })).toBe('p2-p4');
+    expect(tierIdForProject({ pillarClass: 'P4', quarantined: false })).toBe('p2-p4');
+    expect(tierIdForProject({ pillarClass: 'runway-bridge', quarantined: false })).toBe('p2-p4');
+    expect(tierIdForProject({ pillarClass: 'force-multiplier', quarantined: false })).toBe('force-internal');
+    expect(tierIdForProject({ pillarClass: 'internal', quarantined: false })).toBe('force-internal');
+    expect(tierIdForProject({ pillarClass: 'core', quarantined: false })).toBe('force-internal');
+    expect(tierIdForProject({ pillarClass: 'low-burn', quarantined: false })).toBe('low-burn');
+    expect(tierIdForProject({ pillarClass: 'P1', quarantined: true })).toBe('low-burn');
+  });
+
+  it('groups in canonical tier order, omits empty tiers, preserves within-tier order, and totals stats', () => {
+    const p1a = project({ repoKey: 'a/p1-first', pillarClass: 'P1', openGates: 2, burnUsd: 1.5, burnTokens: 1000, openPrs: [redPr] });
+    const p1b = project({ repoKey: 'a/p1-second', pillarClass: 'P1', openGates: 1, burnUsd: Number.NaN, burnTokens: 500 });
+    const p2 = project({ repoKey: 'a/p2', pillarClass: 'P2', openGates: 0, burnUsd: 0.25, burnTokens: 200 });
+    const lb = project({ repoKey: 'a/lb', pillarClass: 'low-burn', quarantined: false, openGates: 1, openPrs: [redPr, redPr] });
+
+    const tiers = groupProjectsByTier([lb, p2, p1a, p1b]);
+    expect(tiers.map((t) => t.id)).toEqual(['p1', 'p2-p4', 'low-burn']);
+    expect(tiers[0].projects.map((p) => p.repoKey)).toEqual(['a/p1-first', 'a/p1-second']);
+    expect(tiers[0].openGates).toBe(3);
+    expect(tiers[0].redCiCount).toBe(1);
+    expect(tiers[0].burnUsd).toBeCloseTo(1.5, 5);
+    expect(tiers[0].burnTokens).toBe(1500);
+    expect(tiers[2].redCiCount).toBe(2);
+    expect(groupProjectsByTier([])).toEqual([]);
   });
 });

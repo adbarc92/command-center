@@ -337,6 +337,51 @@ pub async fn launch_radar_refresh_prs(
     .await
 }
 
+fn detect_sibling_paths(roots: &[PathBuf]) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut pillars = None;
+    let mut docs_hub = None;
+    for root in roots {
+        if pillars.is_none() {
+            let candidate = root.join("NEXUS").join("portfolio").join("pillars.json");
+            if guard(&candidate).is_ok() && stamp_of(&candidate).is_some() {
+                pillars = Some(candidate);
+            }
+        }
+        if docs_hub.is_none() {
+            let candidate = root.join("docs-hub");
+            if guard(&candidate).is_ok() && candidate.is_dir() {
+                docs_hub = Some(candidate);
+            }
+        }
+        if pillars.is_some() && docs_hub.is_some() {
+            break;
+        }
+    }
+    (pillars, docs_hub)
+}
+
+fn sibling_search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !roots.contains(&p) {
+            roots.push(p);
+        }
+    };
+    for seed in [std::env::current_dir().ok(), std::env::current_exe().ok()]
+        .into_iter()
+        .flatten()
+    {
+        for anc in seed.ancestors().take(6) {
+            push_unique(anc.to_path_buf());
+            let major = anc.join("MajorProjects");
+            if guard(&major).is_ok() && major.is_dir() {
+                push_unique(major);
+            }
+        }
+    }
+    roots
+}
+
 fn options(
     app: &tauri::AppHandle,
     pillars_path: Option<String>,
@@ -349,12 +394,19 @@ fn options(
             .or_else(|| std::env::var(var).ok().filter(|s| !s.trim().is_empty()))
             .map(|s| PathBuf::from(s.trim()))
     };
+    let mut pillars_path = setting(pillars_path, "VANTAGE_PILLARS_PATH");
+    let mut docs_hub_dir = setting(docs_hub_dir, "VANTAGE_DOCS_HUB_DIR");
+    if pillars_path.is_none() && docs_hub_dir.is_none() {
+        let (detected_pillars, detected_docs) = detect_sibling_paths(&sibling_search_roots());
+        pillars_path = detected_pillars;
+        docs_hub_dir = detected_docs;
+    }
     let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let dir = config.join("launch-radar");
     let now = std::time::SystemTime::now();
     let opts = ScanOptions {
-        pillars_path: setting(pillars_path, "VANTAGE_PILLARS_PATH"),
-        docs_hub_dir: setting(docs_hub_dir, "VANTAGE_DOCS_HUB_DIR"),
+        pillars_path,
+        docs_hub_dir,
         pr_cache_path: Some(dir.join("pr-cache.json")),
         ledger_path: None,
         regime,
@@ -2119,6 +2171,35 @@ mod tests {
         };
         let refreshed = scan_with(&mut cache, &later);
         assert!(refreshed.cache_stats.git_ran >= 2);
+    }
+
+    #[test]
+    fn sibling_auto_detect_finds_local_paths_and_ignores_missing_or_remote() {
+        let empty = Fixture::empty();
+        assert_eq!(detect_sibling_paths(&[empty.0.clone()]), (None, None));
+
+        let found = Fixture::empty();
+        found.write("NEXUS/portfolio/pillars.json", &json!({ "repos": {} }));
+        std::fs::create_dir_all(found.0.join("docs-hub")).unwrap();
+        let (pillars, docs) = detect_sibling_paths(&[empty.0.clone(), found.0.clone()]);
+        assert_eq!(
+            pillars,
+            Some(found.0.join("NEXUS").join("portfolio").join("pillars.json"))
+        );
+        assert_eq!(docs, Some(found.0.join("docs-hub")));
+
+        let partial = Fixture::empty();
+        std::fs::create_dir_all(partial.0.join("docs-hub")).unwrap();
+        assert_eq!(
+            detect_sibling_paths(&[partial.0.clone()]),
+            (None, Some(partial.0.join("docs-hub")))
+        );
+
+        #[cfg(windows)]
+        {
+            let remote = PathBuf::from(r"\\attacker.invalid\share");
+            assert_eq!(detect_sibling_paths(&[remote]), (None, None));
+        }
     }
 
     #[test]

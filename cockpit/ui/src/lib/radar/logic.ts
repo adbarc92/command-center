@@ -167,6 +167,75 @@ function normalizePath(path: string): string {
   return /^([a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
+export type RadarTierId = 'p1' | 'p2-p4' | 'force-internal' | 'low-burn';
+
+export interface RadarProjectTier {
+  id: RadarTierId;
+  label: string;
+  projects: RadarProject[];
+  openGates: number;
+  redCiCount: number;
+  burnUsd: number;
+  burnTokens: number;
+}
+
+const TIER_META: readonly { id: RadarTierId; label: string }[] = [
+  { id: 'p1', label: 'P1 · Launch & Cash Gate' },
+  { id: 'p2-p4', label: 'P2–P4 & Bridge' },
+  { id: 'force-internal', label: 'Force-Multiplier & Internal' },
+  { id: 'low-burn', label: 'Low-Burn & Quarantined' },
+];
+
+export function tierIdForProject(
+  project: Pick<RadarProject, 'pillarClass' | 'quarantined'>,
+): RadarTierId {
+  const cls = project.pillarClass.trim().toLowerCase().replace(/[_\s]+/g, '-');
+  if (
+    project.quarantined ||
+    cls === 'low-burn' ||
+    cls === 'paused' ||
+    cls === 'archived' ||
+    cls === 'retired'
+  ) {
+    return 'low-burn';
+  }
+  if (cls === 'p1' || cls.startsWith('p1-') || cls.startsWith('p1:')) return 'p1';
+  if (/^p[234]($|[-:])/.test(cls) || cls === 'runway-bridge') return 'p2-p4';
+  return 'force-internal';
+}
+
+/** Groups projects into canonical pillar tiers while preserving within-tier order. */
+export function groupProjectsByTier(projects: RadarProject[]): RadarProjectTier[] {
+  const buckets = new Map<RadarTierId, RadarProjectTier>();
+  for (const project of projects) {
+    const id = tierIdForProject(project);
+    let tier = buckets.get(id);
+    if (!tier) {
+      const meta = TIER_META.find((m) => m.id === id)!;
+      tier = {
+        id,
+        label: meta.label,
+        projects: [],
+        openGates: 0,
+        redCiCount: 0,
+        burnUsd: 0,
+        burnTokens: 0,
+      };
+      buckets.set(id, tier);
+    }
+    tier.projects.push(project);
+    tier.openGates += Number.isFinite(project.openGates) ? project.openGates : 0;
+    tier.redCiCount += project.openPrs.filter(isRedCi).length;
+    if (typeof project.burnUsd === 'number' && Number.isFinite(project.burnUsd)) {
+      tier.burnUsd += project.burnUsd;
+    }
+    if (typeof project.burnTokens === 'number' && Number.isFinite(project.burnTokens)) {
+      tier.burnTokens += project.burnTokens;
+    }
+  }
+  return TIER_META.map((m) => buckets.get(m.id)).filter((t): t is RadarProjectTier => Boolean(t));
+}
+
 export function samePath(a: string, b: string): boolean {
   return normalizePath(a) === normalizePath(b);
 }
