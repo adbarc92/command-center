@@ -669,6 +669,7 @@
 
 <style>
   .radar {
+    container-type: inline-size;
     height: 100%;
     overflow: auto;
     background: var(--surface-0);
@@ -1372,7 +1373,7 @@
     }
   }
 
-  @media (max-width: 960px) {
+  @container (max-width: 1080px) {
     .sheet {
       padding: var(--sp-3);
     }
