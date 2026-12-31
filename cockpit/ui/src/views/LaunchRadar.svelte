@@ -26,6 +26,7 @@
   let query = $state('');
   let pillarClass = $state('');
   let source = $state('');
+  let showPaths = $state(false);
   let collapsedTiers = $state<Record<string, boolean>>({});
   // Null until edited, so saved or detected paths show through.
   let pillarsDraft = $state<string | null>(null);
@@ -272,7 +273,8 @@
             aria-label="Desk P1 capacity"
             aria-valuemin="0"
             aria-valuemax={snapshot.backpressure.maxOpenDeskP1}
-            aria-valuenow={snapshot.backpressure.openDeskP1}
+            aria-valuenow={Math.min(snapshot.backpressure.openDeskP1, snapshot.backpressure.maxOpenDeskP1)}
+            aria-valuetext="{snapshot.backpressure.openDeskP1} of {snapshot.backpressure.maxOpenDeskP1}{snapshot.backpressure.throttled ? ' (throttled)' : ''}"
           >
             <div
               class="capacity-fill"
@@ -352,13 +354,22 @@
             : `PRs cached ${new Date(snapshot.prCacheUpdatedAtMs).toLocaleString()}`}
         </span>
 
-        <details class="paths-details">
-          <summary class="ui-btn small ghost">Paths</summary>
-          <div class="paths-pop ui-pop">
-            {@render configForm()}
-          </div>
-        </details>
+        <button
+          type="button"
+          class="ui-btn small ghost paths-toggle"
+          class:shown={showPaths}
+          aria-expanded={showPaths}
+          onclick={() => (showPaths = !showPaths)}
+        >
+          Paths
+        </button>
       </div>
+
+      {#if showPaths}
+        <div class="paths-panel">
+          {@render configForm()}
+        </div>
+      {/if}
 
       {#if snapshot.warnings.length > 0}
         <ul class="ui-notice warnings" data-tone="waiting" data-testid="radar-warnings">
@@ -473,7 +484,7 @@
                               aria-label="{project.name} launch readiness"
                               aria-valuemin="0"
                               aria-valuemax="100"
-                              aria-valuenow={Math.round(project.launchReadinessPct)}
+                              aria-valuenow={Math.min(100, Math.max(0, Math.round(project.launchReadinessPct)))}
                             >
                               <div
                                 class="readiness-fill"
@@ -949,11 +960,13 @@
     border-radius: var(--radius-sm);
   }
 
-  .quarantine-toggle {
+  .quarantine-toggle,
+  .paths-toggle {
     border-color: var(--border);
   }
 
-  .quarantine-toggle.shown {
+  .quarantine-toggle.shown,
+  .paths-toggle.shown {
     background: var(--surface-3);
     border-color: var(--border-strong);
     color: var(--fg);
@@ -969,32 +982,11 @@
     white-space: nowrap;
   }
 
-  .paths-details {
-    position: relative;
-  }
-
-  .paths-details summary {
-    list-style: none;
-    border-color: var(--border);
-  }
-
-  .paths-details[open] summary {
-    background: var(--surface-3);
-    border-color: var(--border-strong);
-    color: var(--fg);
-  }
-
-  .paths-details summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .paths-pop {
-    position: absolute;
-    right: 0;
-    top: calc(100% + var(--sp-2));
-    width: min(560px, calc(100vw - 48px));
+  .paths-panel {
     padding: var(--sp-3);
-    z-index: var(--z-pop);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
   }
 
   .warnings {

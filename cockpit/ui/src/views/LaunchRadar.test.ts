@@ -294,6 +294,24 @@ describe('LaunchRadar', () => {
     await click(one('radar-refresh'));
     expect(one('radar-backpressure').textContent).toContain('Desk P1: 11 / 10');
     expect(one('radar-throttled').textContent).toBe('THROTTLED');
+    const bar = one('radar-backpressure').querySelector('[role="progressbar"]');
+    expect(bar?.getAttribute('aria-valuenow')).toBe('10');
+    expect(bar?.getAttribute('aria-valuemax')).toBe('10');
+    expect(bar?.getAttribute('aria-valuetext')).toBe('11 of 10 (throttled)');
+  });
+
+  it('toggles the inline Paths panel without popping outside the container', async () => {
+    await render();
+    expect(all('radar-pillars-path')).toHaveLength(0);
+    const pathsBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Paths',
+    );
+    if (!pathsBtn) throw new Error('Missing Paths button');
+    expect(pathsBtn.getAttribute('aria-expanded')).toBe('false');
+    await click(pathsBtn);
+    expect(pathsBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(all('radar-pillars-path')).toHaveLength(1);
+    expect(all('radar-docs-hub-dir')).toHaveLength(1);
   });
 
   it('jumps to an existing session, or starts a new one in the folder', async () => {
