@@ -45,6 +45,7 @@ export type CommandId =
   | 'toggleGraph'
   | 'filter'
   | 'launchRadar'
+  | 'intelView'
   | 'dailyBrief'
   | 'settings';
 
@@ -140,6 +141,13 @@ export const COMMANDS: readonly Command[] = [
     label: 'Launch Radar',
     alias: 'Portfolio Radar',
     note: 'Zero-token portfolio launch readiness, distance-to-launch, blockers, and ADR 0040 queue.',
+    scope: 'app',
+    chord: both(''),
+  },
+  {
+    id: 'intelView',
+    label: 'Strategy & Intel',
+    note: 'Zero-token view of your charter, drift checks, scorecards and digests.',
     scope: 'app',
     chord: both(''),
   },

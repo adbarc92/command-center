@@ -3,6 +3,7 @@
   // system's. Settings is at the bottom left (StatusBarView.svelte).
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import Compass from '@lucide/svelte/icons/compass';
   import PanelLeft from '@lucide/svelte/icons/panel-left';
   import Radar from '@lucide/svelte/icons/radar';
   import Search from '@lucide/svelte/icons/search';
@@ -18,6 +19,7 @@
   const hint = (label: string, id: CommandId) => (chord(id) ? `${label} (${chord(id)})` : label);
   const inSessions = $derived(workbench.view === 'sessions');
   const inRadar = $derived(workbench.view === 'radar');
+  const inIntel = $derived(workbench.view === 'intel');
   const inBrief = $derived(workbench.view === 'brief');
   const radarAttention = $derived(launchRadar.attentionDot());
   const briefAttention = $derived(dailyBrief.attentionCount(workbench.store));
@@ -91,6 +93,19 @@
       {#if radarAttention}
         <span class="dot" data-testid="launch-radar-dot" aria-label="Launch Radar items need attention"></span>
       {/if}
+    </button>
+    <button
+      type="button"
+      class="brief-btn"
+      class:active={inIntel}
+      data-testid="nav-intel-view"
+      aria-pressed={inIntel}
+      aria-keyshortcuts={aria('intelView')}
+      title={hint('Strategy & Intel — zero-token charter, scorecards and digests', 'intelView')}
+      onclick={(e) => workbench.run('intelView', { pointer: byPointer(e) })}
+    >
+      <Compass size={14} aria-hidden="true" />
+      <span>Intel</span>
     </button>
     <button
       type="button"

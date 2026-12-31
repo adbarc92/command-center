@@ -90,8 +90,29 @@ describe('Settings: loading and errors', () => {
       'Remote Control',
       'External sources',
       'Claude session hooks',
+      'Strategy & Intel Paths',
     ]);
     expect(getByTestId('settings-hooks-health')).toBeTruthy();
+  });
+
+  it('saves the Strategy & Intel paths as each field is left', async () => {
+    const { getByTestId } = render(Settings);
+    await openTab(getByTestId, 'Advanced');
+    const section = within(getByTestId('settings-intel'));
+    await type(section.getByLabelText('Charter file'), ' /local/charter.md ');
+    await type(section.getByLabelText('Scorecards folder'), '/local/cards');
+    await type(section.getByLabelText('Other files drift rules may read'), '/local/a.md\n\n  /local/b.md\n');
+    expect(appConfig.value.ui.intelView).toEqual({
+      charterPath: '/local/charter.md',
+      scorecardsDir: '/local/cards',
+      driftWatchPaths: ['/local/a.md', '/local/b.md'],
+    });
+
+    await type(section.getByLabelText('Scorecards folder'), '');
+    expect(appConfig.value.ui.intelView).toEqual({
+      charterPath: '/local/charter.md',
+      driftWatchPaths: ['/local/a.md', '/local/b.md'],
+    });
   });
 });
 
@@ -671,6 +692,7 @@ describe('Settings: keyboard', () => {
         id === 'newNeonSession' ||
         id === 'toggleGraph' ||
         id === 'launchRadar' ||
+        id === 'intelView' ||
         id === 'dailyBrief' ||
         id === 'toggleView';
       expect(keyRow(id).querySelector('kbd')?.textContent ?? 'None', id).toMatch(none ? /^None$/ : /./);
