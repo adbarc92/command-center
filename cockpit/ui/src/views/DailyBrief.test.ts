@@ -471,6 +471,16 @@ describe('DailyBrief view', () => {
     });
   });
 
+  it('has the Learning Pulse when there is one', async () => {
+    const without = await mounted(fixtureLocal());
+    expect(without.queryByTestId('brief-learning-pulse')).toBeNull();
+    without.unmount();
+
+    const learningPulse = { regime: 'sovereign', regimeLabel: 'Sovereign', weeklyRepsDone: 1, weeklyRunGoal: 3, weeklyBudgetMinutes: null, slots: [], sourceDir: 'C:/work/LEARNING' };
+    const { getByTestId } = await mounted({ ...fixtureLocal(), learningPulse });
+    expect(getByTestId('brief-learning-pulse').textContent).toContain('Sovereign');
+  });
+
   it('says whose PRs could not be read, so that none shown does not pass for none open', async () => {
     const failed = { repoKey: 'Owner/docs-site', folder: 'C:/work/docs-site', prs: [], error: 'gh pr list timed out or failed' };
     const read = { repoKey: 'owner/vantage', folder: 'C:/work/vantage', prs: [], error: null };

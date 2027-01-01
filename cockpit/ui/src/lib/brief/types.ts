@@ -10,6 +10,25 @@ export interface DailyBriefLocal {
   overnightRuns: OvernightRunSummary[];
   projects: ProjectStatusSummary[];
   spinoffs: SpinoffDecisionCard[];
+  learningPulse?: LearningPulse | null;
+}
+
+export interface LearningPulse {
+  regime: 'runway' | 'sovereign' | string;
+  regimeLabel: string;
+  weeklyRepsDone: number;
+  weeklyRunGoal: number;
+  weeklyBudgetMinutes: number | null;
+  slots: LearningPulseSlot[];
+  sourceDir: string;
+}
+
+export interface LearningPulseSlot {
+  slotId: string;
+  label: string;
+  bundleId: string;
+  role: string;
+  nextRep: string | null;
 }
 
 export interface OvernightRunSummary {
