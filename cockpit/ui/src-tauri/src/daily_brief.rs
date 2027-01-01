@@ -75,7 +75,7 @@ const RESTRUCTURING_ONLY: &str = "**Type:** Restructuring only";
 pub const WIDGET_FEED_SCHEMA: &str = "vantage.widget.v1";
 const FEEDS_DIR_VAR: &str = "VANTAGE_FEEDS_DIR";
 const FEEDS_DIR: &str = "state/vantage-feeds";
-const MAX_WIDGET_DIR_ENTRIES: usize = 200;
+const MAX_WIDGET_DIR_ENTRIES: usize = 4096;
 const MAX_WIDGET_FILES: usize = 16;
 const MAX_WIDGET_BYTES: u64 = 128 * 1024;
 const MAX_WIDGET_METRICS: usize = 8;
@@ -927,7 +927,7 @@ pub fn load_widget_feeds(
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         })
         .collect();
-    // So that it is always the same ones that are left out when there are too many.
+    // Sort deterministically by filename before capping to MAX_WIDGET_FILES.
     files.sort();
     let mut cards: Vec<WidgetFeedCard> = files
         .iter()
@@ -968,25 +968,41 @@ fn is_feeds_dir(home: &Path, dir: &Path) -> bool {
 }
 
 fn read_widget_feed(dir: &Path, path: &Path, now: i64) -> Option<WidgetFeedCard> {
-    // Of the file itself: a link is refused wherever it leads.
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.is_symlink() || !meta.is_file() {
+    if !reach::stays_here(dir, path) {
         return None;
     }
-    let text = read_capped_file(dir, path, MAX_WIDGET_BYTES)?;
-    let feed: Value = serde_json::from_str(&text).ok()?;
+    // Open with no-follow + post-open handle verification per docs/SECURITY.md external-feed trust boundary.
+    let file = crate::external_sources::open_no_follow(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if crate::external_sources::is_link(&meta)
+        || !meta.is_file()
+        || meta.len() > MAX_WIDGET_BYTES
+        || !crate::external_sources::opened_here(&file, path)
+    {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_WIDGET_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_WIDGET_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(buf).ok()?;
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let feed: Value = serde_json::from_str(text).ok()?;
     if feed.get("schema").and_then(Value::as_str) != Some(WIDGET_FEED_SCHEMA) {
         return None;
     }
-    let generated_at_ms = feed
-        .get("generatedAtMs")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let raw_generated = feed.get("generatedAtMs").and_then(Value::as_i64);
+    let generated_at_ms = raw_generated.unwrap_or(0);
     let stale_after_sec = feed
         .get("staleAfterSec")
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_WIDGET_STALE_SEC);
     let age_sec = (now.saturating_sub(generated_at_ms).max(0) / 1000) as u64;
+    let stale = match raw_generated {
+        Some(ts) if ts > 0 => age_sec > stale_after_sec,
+        _ => true,
+    };
     Some(WidgetFeedCard {
         schema: WIDGET_FEED_SCHEMA.to_string(),
         id: widget_text(&feed, "id")?,
@@ -994,7 +1010,7 @@ fn read_widget_feed(dir: &Path, path: &Path, now: i64) -> Option<WidgetFeedCard>
         title: widget_text(&feed, "title")?,
         generated_at_ms,
         stale_after_sec,
-        stale: age_sec > stale_after_sec,
+        stale,
         status: widget_text(&feed, "status").unwrap_or_else(|| "unknown".to_string()),
         summary: widget_text(&feed, "summary"),
         primary: feed.get("primary").and_then(|primary| {
@@ -3591,6 +3607,24 @@ provisional_decisions:
         let missing = root.join("missing");
         assert!(load_widget_feeds(&folders, missing.to_str(), PULSE_NOW).is_empty());
 
+        let stale_ttl_missing = serde_json::json!({
+            "schema": WIDGET_FEED_SCHEMA,
+            "id": "no-ts-long-ttl",
+            "title": "Missing Timestamp",
+            "staleAfterSec": 2_000_000_000_u64
+        });
+        write("no-ts.json", stale_ttl_missing);
+        let with_missing = load_widget_feeds(&folders, None, PULSE_NOW);
+        let missing_card = with_missing
+            .iter()
+            .find(|c| c.id == "no-ts-long-ttl")
+            .expect("missing-ts card present");
+        assert!(
+            missing_card.stale,
+            "missing generatedAtMs must always be stale regardless of staleAfterSec"
+        );
+        let _ = fs::remove_file(feeds.join("no-ts.json"));
+
         for i in 0..20 {
             write(
                 &format!("more-{i:02}.json"),
@@ -3602,17 +3636,19 @@ provisional_decisions:
             MAX_WIDGET_FILES
         );
 
-        let brief = build_local_with(
-            &root.join("config"),
-            &folders,
-            &[],
-            None,
-            PULSE_NOW,
-            false,
-            OperatingRegime::Runway,
-        )
-        .unwrap();
-        assert_eq!(brief.widget_feeds.len(), MAX_WIDGET_FILES);
+        if std::env::var(FEEDS_DIR_VAR).is_err() {
+            let brief = build_local_with(
+                &root.join("config"),
+                &folders,
+                &[],
+                None,
+                PULSE_NOW,
+                false,
+                OperatingRegime::Runway,
+            )
+            .unwrap();
+            assert_eq!(brief.widget_feeds.len(), MAX_WIDGET_FILES);
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
