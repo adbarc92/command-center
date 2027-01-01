@@ -75,8 +75,10 @@ fn parses_valid_widget_skips_unrelated_and_malformed_and_caps_collections() {
         card.primary.as_ref().map(|p| p.title.as_str()),
         Some("Ask Sam for figures")
     );
-    assert!(card.metrics.len() <= 8, "metrics must be capped at 8");
-    assert!(card.items.len() <= 10, "items must be capped at 10");
+    assert_eq!(card.metrics.len(), 8, "metrics must retain exactly 8 entries");
+    assert_eq!(card.metrics[0].label, "M0");
+    assert_eq!(card.items.len(), 10, "items must retain exactly 10 entries");
+    assert_eq!(card.items[0].title, "Item 0");
 
     // Verify camelCase wire serialization
     let wire = serde_json::to_value(card).unwrap();

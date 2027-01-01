@@ -26,7 +26,7 @@ const bearingsCard: WidgetFeedCard = {
     { label: 'Fleet probes', value: '1' },
   ],
   items: [
-    { title: '#fleet-probe Shopify landed-COGS', tag: 'fleet-probe', detail: 'Business' },
+    { title: '#fleet-probe Shopify\u202eland-COGS', tag: 'fleet-probe', detail: 'Business' },
   ],
   sourceFile: 'E:/MajorProjects/state/vantage-feeds/bearings.json',
 };
@@ -61,12 +61,14 @@ describe('WidgetFeedsBand', () => {
     expect(cards[0].getAttribute('data-stale')).toBe('false');
     expect(textOf(cards[0])).toContain('Bearings Focus');
     expect(textOf(cards[0])).toContain('Ask Sam for figures');
-    expect(textOf(cards[0])).toContain('#fleet-probe Shopify landed-COGS');
+    expect(textOf(cards[0])).toContain('#fleet-probe Shopify\\u{202e}land-COGS');
 
     expect(cards[1].getAttribute('data-widget-id')).toBe('hermes-morning');
     expect(cards[1].getAttribute('data-stale')).toBe('true');
     expect(textOf(cards[1])?.toLowerCase()).toContain('stale');
 
-    expect(container.querySelector('button, input, a')).toBeNull();
+    expect(
+      container.querySelector('button, input, a, select, textarea, summary, [contenteditable], [tabindex], [role="button"], [role="link"]'),
+    ).toBeNull();
   });
 });
