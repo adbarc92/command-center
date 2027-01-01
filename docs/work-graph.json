@@ -2718,13 +2718,7 @@
       "kind": "gate",
       "source": "ROADMAP.md#R",
       "status": "done",
-      "deps": [
-        {
-          "on": "R-build",
-          "hard": true,
-          "why": "phone smoke of R1-R4 validates the existing remote baseline before expanding remote mutations"
-        }
-      ],
+      "deps": [],
       "done_when": "The owner approves the R5 security boundary in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md §4 (decision 0008): /api/ws-only bounded frames, non-rechecked Pause Overnight, and action-bound WebAuthn re-check for all remote mutations",
       "open": [
         "Answered 2026-12-31 (decision 0015, decision 0008): owner approved full R5 (/api/ws-only bounded digest + non-rechecked Pause Overnight + action-bound WebAuthn Passkey re-check on every remote mutation including origin: remote brief creation, queue: overnight, provisional actions, launch, and Broadcast Overnight). Building R5 remains hard-gated by R-build and O14b."

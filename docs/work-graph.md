@@ -185,7 +185,6 @@ flowchart LR
   O2b -.-> O6b
   R4 -.-> O6b
   N1 -.-> O6b
-  R_build --> G_R5
   O11c -.-> O17b
   O2c -.-> O17b
   R4 -.-> O17b
@@ -1168,8 +1167,6 @@ Solid arrow = hard dep (blocks). Dashed = soft dep (preferred order). Hexagon = 
 
 - **Kind / status:** gate · done
 - **Source:** ROADMAP.md#R
-- **Depends on:**
-  - R-build (hard): phone smoke of R1-R4 validates the existing remote baseline before expanding remote mutations
 - **Open:** Answered 2026-12-31 (decision 0015, decision 0008): owner approved full R5 (/api/ws-only bounded digest + non-rechecked Pause Overnight + action-bound WebAuthn Passkey re-check on every remote mutation including origin: remote brief creation, queue: overnight, provisional actions, launch, and Broadcast Overnight). Building R5 remains hard-gated by R-build and O14b.
 
 ### R5 — Remote Control PWA v2: Work-Day Start Summary, Spinoff queue, and Overnight control
