@@ -297,6 +297,7 @@ C6. **Which Hyperagent** the owner meant.
 
 - A1, A3, A4, A5 approved as proposed (owner, 2026-12-05: "The rest are approved"); A3 as amended by A2.
 - A2: agents push and merge; review is automated (owner, 2026-12-05, quoted at A2).
+- B0–B5 answered across 2026-12-11 and 2026-12-31 in [Decision 0015](../../decisions/0015-overnight-work-and-workday-start-summary.md): simultaneous overnight broadcast pulling tagged items plus clean Pre-Flight ready nodes (`B0`), severity rule with `provisional` tagging and Accept / Spin off fix UX (`B1`), subscription plans only with daily-share weekly budget + 15% final-day morning reserve + `O15a` 85% soft / 92% hard 5h ceiling (`B2`), 25-minute wall-clock timeout and 2 bounded repair retries per node (`B3`), two-category Work-Day Start Summary viewer in Vantage (`O24`) + Remote Control PWA v2 (`R5`, `B4`), and 1 morning summary batch = 1 interruption (`B5`).
 
 - Project mode and session mode are distinct (owner, 2026-12-05: "They're not really the same thing to
   me ... The scale seems different.").

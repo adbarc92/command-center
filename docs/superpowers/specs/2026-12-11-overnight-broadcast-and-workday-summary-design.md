@@ -1,14 +1,14 @@
 ---
 type: spec
-status: proposed
-updated: 2026-12-11
+status: approved
+updated: 2026-12-31
 ---
 
 # Overnight Broadcast, Work-Day Start Summary, and Remote Control PWA v2 — Design
 
-**Date:** 2026-12-11 · **Status:** proposed (direction decided 2026-12-11 in [Decision 0015](../../decisions/0015-overnight-work-and-workday-start-summary.md) and [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)) · **Roadmap / Work Graph:** `O14b`, `O22`, plus follow-up coordinator graph additions `O24` (Work-Day Start Summary viewer), `G-R5` (security gate), and `R5` (Remote Control PWA v2).
+**Date:** 2026-12-11 (approved 2026-12-31) · **Status:** approved (direction decided 2026-12-11; remaining Group B, pull-scope, provisional UX, and `G-R5` security-boundary rulings locked 2026-12-31 in [Decision 0015](../../decisions/0015-overnight-work-and-workday-start-summary.md) and [Decision 0010](../../decisions/0010-spinoff-start-now-or-later.md)) · **Roadmap / Work Graph:** `O14b`, `O22`, plus coordinator graph additions `O24` (Work-Day Start Summary viewer, shipped), `G-R5` (security boundary approved 2026-12-31), and `R5` (Remote Control PWA v2).
 
-**Security-sensitive (§4 `R5`):** under [Decision 0008](../../decisions/0008-owner-approves-each-security-design.md), all new Remote Control mutation capabilities in §4 require explicit owner approval at gate `G-R5` before building.
+**Security-sensitive (§4 `R5`):** under [Decision 0008](../../decisions/0008-owner-approves-each-security-design.md), the `R5` Remote Control mutation boundary in §4 was approved by the owner on 2026-12-31 (Decision 0015); building `R5` remains gated on `R-build` (phone smoke of `R1`–`R4`) and `O14b`.
 
 **Builds on:**
 - Provider-agnostic **Spinoff Registry** (`O17b` + `O21`, `docs/handoffs/spinoff-*.md`, `queue: overnight`)
@@ -150,10 +150,10 @@ Vantage already ships a working Remote Control PWA (`R1`–`R4`, merged in PR `#
 
 ---
 
-## Open questions for the owner
+## Owner rulings (decided 2026-12-31, Decision 0015)
 
-1. **What Overnight Broadcast pulls automatically.** Options: only explicitly tagged items (`queue: overnight` spinoffs + tagged work-graph nodes); or all unblocked ready work-graph nodes plus tagged spinoffs. Recommend: explicitly tagged items + ready work-graph nodes that pass Pre-Flight with zero open questions.
-2. **Final-day morning reserve & `O15a` 5-hour ceiling.** Options: reserve 15% weekly headroom on the final day + stop new overnight launches at 85% 5h (`O15a` `pace_at`) with 92% hard stop (`O15a` `stop_at`); or allow spending down to 92% with no morning reserve. Recommend: 15% final-day reserve + 85% soft / 92% hard stop.
-3. **Remaining Project Mode Group B items (`B2`, `B3`, `B5`).** Options: subscription plans only for overnight, 25 min / 2-retry per-node cap, and counting each morning summary batch as 1 interruption; or custom limits. Recommend: subscription plans only, 25 min / 2-retry cap, 1 interruption per morning batch.
-4. **Provisional-decision reversal UX in the Work-Day Start Summary.** Options: **Accept** + **Spin off fix** (opens a pre-filled spinoff); or one-click automated `git revert`. Recommend: **Accept** + **Spin off fix**.
-5. **Remote Control PWA v2 (`R5`) security boundary (`G-R5`).** Options: approve `/api/ws`-only digest + non-rechecked **Pause Overnight** + action-bound WebAuthn re-check for all remote mutations (brief creation with `origin: remote`, `queue: overnight`, launch, broadcast); or keep `R5` read-only digest + Pause Overnight only. Recommend: full `R5` with WebAuthn re-check on every mutation.
+1. **What Overnight Broadcast pulls automatically:** **Decided —** explicitly tagged items (`queue: overnight` spinoffs + tagged work-graph nodes) **plus** clean ready work-graph nodes that pass Pre-Flight with zero open questions.
+2. **Final-day morning reserve & `O15a` 5-hour ceiling:** **Decided —** reserve **15% weekly headroom** on the final day + stop new overnight launches at **85% 5h** (`O15a` `pace_at`) with **92% hard stop** (`O15a` `stop_at`).
+3. **Remaining Project Mode Group B items (`B2`, `B3`, `B5`):** **Decided —** **subscription plans only** overnight (`B2`), **25 min / 2-retry** per-node cap (`B3`), and **1 interruption per morning summary batch** (`B5`).
+4. **Provisional-decision reversal UX in the Work-Day Start Summary (`O24`):** **Decided —** **Accept** + **Spin off fix** (opens a pre-filled `SpinoffDialog`).
+5. **Remote Control PWA v2 (`R5`) security boundary (`G-R5`):** **Decided —** approved full `R5` (`/api/ws`-only bounded digest + non-rechecked **Pause Overnight** + action-bound **WebAuthn Passkey re-check** on every remote mutation including `origin: remote` brief creation, `queue: overnight`, provisional actions, session launch, and Broadcast Overnight). Building `R5` remains gated on `R-build` and `O14b`.

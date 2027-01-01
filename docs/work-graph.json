@@ -2,7 +2,7 @@
   "repo": "vantage",
   "roadmap": "docs/ROADMAP.md",
   "built_from": "8cea20e",
-  "updated": "2026-12-22",
+  "updated": "2026-12-31",
   "constraints": [
     {
       "id": "K1",
@@ -801,12 +801,11 @@
       "title": "Project mode: answer the design's group B questions",
       "kind": "decision",
       "source": "ROADMAP.md#O14",
-      "status": "todo",
+      "status": "done",
       "deps": [],
       "done_when": "Questions B0-B5 of the project-mode design are marked answered by the owner",
       "open": [
-        "Before the first overnight run: how many agents at once (B0); a question nobody asked up front (B1); subscription or API key and what to do at a limit (B2); per-node failure limits and where the orchestrator runs (B3); the morning hand-off and its channel (B4); what counts as an interruption (B5)",
-        "Partially answered 2026-12-11 (decision 0015, PR #195): simultaneous overnight broadcast (B0 direction), severity rule with provisional tagging for non-critical questions (B1), daily-share weekly usage budget default (B2 budget), and two-category Work-Day Start Summary viewer in Vantage + Remote Control PWA expansion (B4). Remaining open: B2 (subscription vs API key), B3 (per-node failure/retry/time limits), B5 (interruption counting), plus 5 spec questions in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md."
+        "Answered 2026-12-11 and 2026-12-31 (decision 0015): simultaneous overnight broadcast pulling tagged queue: overnight items + clean Pre-Flight ready nodes (B0); severity rule with provisional tagging + Accept / Spin off fix UX (B1); subscription plans only with daily-share weekly budget + 15% final-day morning reserve + O15a 85% soft / 92% hard 5h stop (B2); 25-min timeout and 2 bounded repair retries per node (B3); two-category Work-Day Start Summary viewer O24 + Remote Control PWA v2 R5 (B4); 1 morning summary batch = 1 interruption (B5)."
       ],
       "exec_class": "remote-decision",
       "decision_card": {
@@ -2718,7 +2717,7 @@
       "title": "Owner's go-ahead for Remote Control PWA v2 (R5) security boundary",
       "kind": "gate",
       "source": "ROADMAP.md#R",
-      "status": "todo",
+      "status": "done",
       "deps": [
         {
           "on": "R-build",
@@ -2728,7 +2727,7 @@
       ],
       "done_when": "The owner approves the R5 security boundary in docs/superpowers/specs/2026-12-11-overnight-broadcast-and-workday-summary-design.md §4 (decision 0008): /api/ws-only bounded frames, non-rechecked Pause Overnight, and action-bound WebAuthn re-check for all remote mutations",
       "open": [
-        "Approve full R5 (/api/ws-only summary + non-rechecked Pause Overnight + WebAuthn re-check on brief creation with origin: remote, queue: overnight, launch, and broadcast) or keep R5 read-only digest + Pause Overnight only? (decision 0008)"
+        "Answered 2026-12-31 (decision 0015, decision 0008): owner approved full R5 (/api/ws-only bounded digest + non-rechecked Pause Overnight + action-bound WebAuthn Passkey re-check on every remote mutation including origin: remote brief creation, queue: overnight, provisional actions, launch, and Broadcast Overnight). Building R5 remains hard-gated by R-build and O14b."
       ],
       "exec_class": "remote-decision",
       "decision_card": {
