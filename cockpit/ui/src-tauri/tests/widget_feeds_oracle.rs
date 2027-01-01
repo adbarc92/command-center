@@ -62,8 +62,7 @@ fn parses_valid_widget_skips_unrelated_and_malformed_and_caps_collections() {
     );
     write_file(&feeds.join("huge.json"), &huge);
 
-    let cards: Vec<WidgetFeedCard> =
-        load_widget_feeds(&[], Some(&feeds.to_string_lossy()), NOW_MS);
+    let cards: Vec<WidgetFeedCard> = load_widget_feeds(&[], Some(&feeds.to_string_lossy()), NOW_MS);
     assert_eq!(cards.len(), 1);
     let card = &cards[0];
     assert_eq!(card.schema, "vantage.widget.v1");
@@ -75,7 +74,11 @@ fn parses_valid_widget_skips_unrelated_and_malformed_and_caps_collections() {
         card.primary.as_ref().map(|p| p.title.as_str()),
         Some("Ask Sam for figures")
     );
-    assert_eq!(card.metrics.len(), 8, "metrics must retain exactly 8 entries");
+    assert_eq!(
+        card.metrics.len(),
+        8,
+        "metrics must retain exactly 8 entries"
+    );
     assert_eq!(card.metrics[0].label, "M0");
     assert_eq!(card.items.len(), 10, "items must retain exactly 10 entries");
     assert_eq!(card.items[0].title, "Item 0");
