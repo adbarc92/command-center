@@ -100,6 +100,8 @@ export class IntelViewStore {
       driftRulesPath: prefs.driftRulesPath || undefined,
       driftWatchPaths: Array.isArray(prefs.driftWatchPaths) ? [...prefs.driftWatchPaths] : [],
       triggerHeadingPattern: prefs.triggerHeadingPattern || undefined,
+      weeklyFocusBudgetMinutes: prefs.weeklyFocusBudgetMinutes ?? undefined,
+      focusReserveMinutes: prefs.focusReserveMinutes ?? undefined,
       pillarsPath: launchRadar?.pillarsPath || null,
       docsHubDir: launchRadar?.docsHubDir || null,
       force,

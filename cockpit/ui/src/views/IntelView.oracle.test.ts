@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IntelViewSnapshot } from '../lib/intel/types';
+import type { FunnelHealthSummary, IntelViewSnapshot } from '../lib/intel/types';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -113,6 +113,7 @@ function makeSnapshot(overrides: Partial<IntelViewSnapshot> = {}): IntelViewSnap
         stale: true,
       },
     ],
+    funnelSummary: null,
     digests: [
       {
         filename: '2027-01-05-trends.md',
@@ -138,6 +139,21 @@ function makeSnapshot(overrides: Partial<IntelViewSnapshot> = {}): IntelViewSnap
   };
 }
 
+const funnel: FunnelHealthSummary = {
+  totalCards: 2,
+  goCount: 1,
+  watchCount: 0,
+  killCount: 1,
+  stageCounts: { 'stage-0': 2 },
+  vaultFedCount: 1,
+  loggedMinutesTotal: 210,
+  activeLoggedMinutes: 180,
+  budgetMinutes: 195,
+  reserveMinutes: 180,
+  budgetWarning: true,
+  budgetExceeded: false,
+};
+
 beforeEach(() => {
   mocks.invoke.mockReset();
   mocks.workbench.spinoff = null;
@@ -149,9 +165,54 @@ afterEach(() => {
 });
 
 describe('IntelView zero-token oracle', () => {
+  it('shows the full funnel and reserve warning even when the cards are filtered', async () => {
+    mocks.invoke.mockResolvedValueOnce(makeSnapshot({ funnelSummary: funnel }));
+    const { findByTestId, getByTestId } = render(IntelView, { props: { intel: new IntelViewStore() } });
+    const strip = await findByTestId('intel-funnel-summary');
+    expect(getByTestId('intel-scorecards').contains(strip)).toBe(true);
+    await fireEvent.click(getByTestId('intel-filter-WATCH'));
+    for (const label of ['GO 1', 'WATCH 0', 'KILL 1', 'stage-0: 2', 'Vault-fed 1', 'Weekly focus budget']) {
+      expect(strip.textContent).toContain(label);
+    }
+    const budget = getByTestId('intel-focus-budget');
+    expect(budget.textContent).toContain('180/195 min/wk');
+    expect(budget.dataset.tone).toBe('waiting');
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('prioritizes exceeded over warning and hides a zero vault count', async () => {
+    mocks.invoke.mockResolvedValueOnce(
+      makeSnapshot({
+        funnelSummary: { ...funnel, activeLoggedMinutes: 196, budgetExceeded: true, vaultFedCount: 0 },
+      }),
+    );
+    const { findByTestId, getByTestId } = render(IntelView, { props: { intel: new IntelViewStore() } });
+    const budget = await findByTestId('intel-focus-budget');
+    expect(budget.textContent).toContain('196/195 min/wk');
+    expect(budget.dataset.tone).toBe('error');
+    expect(getByTestId('intel-funnel-summary').textContent).not.toContain('Vault-fed');
+  });
+
+  it('keeps scorecards usable when an older snapshot omits the summary', async () => {
+    const { funnelSummary: _, ...legacy } = makeSnapshot();
+    mocks.invoke.mockResolvedValueOnce(legacy);
+    const { findByTestId, queryByTestId } = render(IntelView, { props: { intel: new IntelViewStore() } });
+    await findByTestId('intel-scorecards');
+    expect(queryByTestId('intel-funnel-summary')).toBeNull();
+  });
+
+  it('hides the strip when there are no scorecards', async () => {
+    mocks.invoke.mockResolvedValueOnce(makeSnapshot({ cards: [], funnelSummary: funnel }));
+    const { findByTestId, queryByTestId } = render(IntelView, { props: { intel: new IntelViewStore() } });
+    await findByTestId('intel-charter-strip');
+    expect(queryByTestId('intel-funnel-summary')).toBeNull();
+  });
+
   it('performs zero HTTP/LLM calls and renders all four bands', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    mocks.invoke.mockResolvedValueOnce(makeSnapshot());
+    mocks.invoke.mockResolvedValueOnce(
+      makeSnapshot({ funnelSummary: { ...funnel, activeLoggedMinutes: 179, budgetWarning: false } }),
+    );
     const store = new IntelViewStore();
     const { getByTestId, container } = render(IntelView, { props: { intel: store } });
 
@@ -162,6 +223,7 @@ describe('IntelView zero-token oracle', () => {
 
     expect(getByTestId('intel-drift-badge').textContent).toContain('0 drift');
     expect(getByTestId('intel-scorecards')).toBeTruthy();
+    expect(getByTestId('intel-focus-budget').dataset.tone).toBeUndefined();
     expect(getByTestId('intel-digests')).toBeTruthy();
     expect(getByTestId('intel-triggers')).toBeTruthy();
     expect(getByTestId('intel-triggers').textContent).toContain('Runway shock');

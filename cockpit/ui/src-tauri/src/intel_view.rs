@@ -25,6 +25,8 @@ const MAX_FILES_PER_DIR: usize = 1000;
 const MAX_DIGEST_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const DIGEST_STALE_HOURS: i64 = 48;
 const CARD_STALE_DAYS: i64 = 30;
+const DEFAULT_WEEKLY_FOCUS_BUDGET: u32 = 195;
+const DEFAULT_FOCUS_RESERVE: u32 = 180;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 /// A file changed this recently can change again without its time changing (FAT keeps two seconds).
@@ -40,6 +42,10 @@ pub struct IntelViewConfig {
     #[serde(default)]
     pub drift_watch_paths: Vec<String>,
     pub trigger_heading_pattern: Option<String>,
+    #[serde(default)]
+    pub weekly_focus_budget_minutes: Option<u32>,
+    #[serde(default)]
+    pub focus_reserve_minutes: Option<u32>,
     pub pillars_path: Option<String>,
     pub docs_hub_dir: Option<String>,
     pub force: Option<bool>,
@@ -123,6 +129,23 @@ pub struct IntelCard {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FunnelHealthSummary {
+    pub total_cards: usize,
+    pub go_count: usize,
+    pub watch_count: usize,
+    pub kill_count: usize,
+    pub stage_counts: BTreeMap<String, usize>,
+    pub vault_fed_count: usize,
+    pub logged_minutes_total: u64,
+    pub active_logged_minutes: u64,
+    pub budget_minutes: u32,
+    pub reserve_minutes: u32,
+    pub budget_warning: bool,
+    pub budget_exceeded: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IntelDigest {
     pub filename: String,
     pub path: String,
@@ -143,6 +166,7 @@ pub struct IntelViewSnapshot {
     pub charter: Option<IntelCharter>,
     pub drift: Option<DriftSummary>,
     pub cards: Vec<IntelCard>,
+    pub funnel_summary: Option<FunnelHealthSummary>,
     pub digests: Vec<IntelDigest>,
     pub warnings: Vec<String>,
 }
@@ -186,6 +210,16 @@ pub fn scan_with(
         generated_at_ms: now_ms,
         ..Default::default()
     };
+    let budget = match config.weekly_focus_budget_minutes {
+        None => DEFAULT_WEEKLY_FOCUS_BUDGET,
+        Some(minutes @ 1..=10_080) => minutes,
+        Some(_) => {
+            snapshot.warnings.push(format!(
+                "Weekly focus budget must be 1–10080 minutes. Using {DEFAULT_WEEKLY_FOCUS_BUDGET} minutes."
+            ));
+            DEFAULT_WEEKLY_FOCUS_BUDGET
+        }
+    };
     if !snapshot.configured {
         return snapshot;
     }
@@ -196,12 +230,19 @@ pub fn scan_with(
         force: config.force == Some(true),
         now_ms,
         stats: IntelCacheStats::default(),
-        warnings: Vec::new(),
+        warnings: snapshot.warnings,
     };
     snapshot.charter =
         charter_path.and_then(|path| scan.charter(path, config.trigger_heading_pattern.as_deref()));
     snapshot.drift = rules_path.map(|path| scan.drift(path, config));
     snapshot.cards = scorecards_dir.map_or_else(Vec::new, |dir| scan.cards(dir));
+    if !snapshot.cards.is_empty() {
+        let reserve = config
+            .focus_reserve_minutes
+            .unwrap_or(DEFAULT_FOCUS_RESERVE)
+            .min(budget);
+        snapshot.funnel_summary = Some(summarize_funnel(&snapshot.cards, budget, reserve));
+    }
     snapshot.digests = digests_dir.map_or_else(Vec::new, |dir| scan.digests(dir));
     snapshot.cache_stats = scan.stats;
     snapshot.warnings = scan.warnings;
@@ -210,6 +251,55 @@ pub fn scan_with(
     cache.files.retain(|_, file| file.generation == generation);
     snapshot.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     snapshot
+}
+
+fn summarize_funnel(cards: &[IntelCard], budget: u32, reserve: u32) -> FunnelHealthSummary {
+    let mut summary = FunnelHealthSummary {
+        total_cards: cards.len(),
+        budget_minutes: budget,
+        reserve_minutes: reserve,
+        ..Default::default()
+    };
+    for card in cards {
+        let verdict = card.verdict.trim().to_ascii_uppercase();
+        match verdict.as_str() {
+            "GO" => summary.go_count += 1,
+            "WATCH" => summary.watch_count += 1,
+            "KILL" => summary.kill_count += 1,
+            _ => {}
+        }
+        if let Some(stage) = &card.stage {
+            let label = stage
+                .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_lowercase();
+            if !label.is_empty() {
+                *summary.stage_counts.entry(label).or_default() += 1;
+            }
+        }
+        if card.metrics.get("vault_fed") == Some(&Value::Bool(true)) {
+            summary.vault_fed_count += 1;
+        }
+        if let Some(value) = card.metrics.get("founder_minutes_logged") {
+            // Preserve integer precision. The float cast truncates and saturates at u64::MAX.
+            let minutes = value.as_u64().unwrap_or_else(|| {
+                value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .unwrap_or(0.0) as u64
+            });
+            summary.logged_minutes_total = summary.logged_minutes_total.saturating_add(minutes);
+            if verdict != "KILL" {
+                summary.active_logged_minutes =
+                    summary.active_logged_minutes.saturating_add(minutes);
+            }
+        }
+    }
+    summary.budget_warning = summary.active_logged_minutes >= u64::from(reserve);
+    summary.budget_exceeded = summary.active_logged_minutes > u64::from(budget);
+    summary
 }
 
 /// A configured path; blank is not configured.

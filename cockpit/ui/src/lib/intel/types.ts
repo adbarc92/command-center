@@ -8,6 +8,8 @@ export interface IntelViewPrefs {
   driftRulesPath?: string;
   driftWatchPaths?: string[];
   triggerHeadingPattern?: string;
+  weeklyFocusBudgetMinutes?: number;
+  focusReserveMinutes?: number;
 }
 
 /** What a scan is given: the view's own paths, and two that Launch Radar keeps. */
@@ -77,6 +79,21 @@ export interface IntelCard {
   stale: boolean;
 }
 
+export interface FunnelHealthSummary {
+  totalCards: number;
+  goCount: number;
+  watchCount: number;
+  killCount: number;
+  stageCounts: Record<string, number>;
+  vaultFedCount: number;
+  loggedMinutesTotal: number;
+  activeLoggedMinutes: number;
+  budgetMinutes: number;
+  reserveMinutes: number;
+  budgetWarning: boolean;
+  budgetExceeded: boolean;
+}
+
 export interface IntelDigest {
   filename: string;
   path: string;
@@ -97,6 +114,8 @@ export interface IntelViewSnapshot {
   drift: DriftSummary | null;
   /** Most recently updated first. */
   cards: IntelCard[];
+  /** Local scans return null for no cards. Older snapshots may omit this field. */
+  funnelSummary?: FunnelHealthSummary | null;
   /** Newest first. */
   digests: IntelDigest[];
   warnings: string[];
