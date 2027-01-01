@@ -15,6 +15,8 @@
 //!    back idempotently via atomic temp-file replacement.
 //! 4. **Learning Pulse:** Reads `ALIGNMENT.json` and `PROGRESS.md` from the operator's `LEARNING`
 //!    folder, for the slots of the current operating regime and the reps done this week.
+//! 5. **Widget Feeds:** Reads the `vantage.widget.v1` JSON cards that programs outside Vantage leave
+//!    in `state/vantage-feeds`. They are only shown: nothing in them is run, opened or written back.
 //!
 //! Every path is checked with `reach::stays_here` so UNC/SMB shares are never contacted, every
 //! write rejects symlinks/junctions, and every subprocess uses fixed argv with bounded timeouts
@@ -69,6 +71,17 @@ const ALIGNMENT_FILE: &str = "ALIGNMENT.json";
 const PROGRESS_FILE: &str = "PROGRESS.md";
 const MAX_LEARNING_BYTES: u64 = 256 * 1024;
 const RESTRUCTURING_ONLY: &str = "**Type:** Restructuring only";
+/// The `schema` of a widget feed. A file with any other is not one.
+pub const WIDGET_FEED_SCHEMA: &str = "vantage.widget.v1";
+const FEEDS_DIR_VAR: &str = "VANTAGE_FEEDS_DIR";
+const FEEDS_DIR: &str = "state/vantage-feeds";
+const MAX_WIDGET_DIR_ENTRIES: usize = 4096;
+const MAX_WIDGET_READ_FILES: usize = 64;
+const MAX_WIDGET_FILES: usize = 16;
+const MAX_WIDGET_BYTES: u64 = 128 * 1024;
+const MAX_WIDGET_METRICS: usize = 8;
+const MAX_WIDGET_ITEMS: usize = 10;
+const DEFAULT_WIDGET_STALE_SEC: u64 = 86_400;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[cfg(windows)]
@@ -94,6 +107,51 @@ pub struct DailyBriefLocal {
     pub spinoffs: Vec<SpinoffDecisionCard>,
     #[serde(default)]
     pub learning_pulse: Option<LearningPulse>,
+    #[serde(default)]
+    pub widget_feeds: Vec<WidgetFeedCard>,
+}
+
+/// One file of `state/vantage-feeds`. All of its text is from outside Vantage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetFeedCard {
+    pub schema: String,
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    /// 0 when the file does not say, which makes it stale.
+    pub generated_at_ms: i64,
+    pub stale_after_sec: u64,
+    pub stale: bool,
+    pub status: String,
+    pub summary: Option<String>,
+    pub primary: Option<WidgetFeedPrimary>,
+    pub metrics: Vec<WidgetFeedMetric>,
+    pub items: Vec<WidgetFeedItem>,
+    pub source_file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetFeedPrimary {
+    pub label: Option<String>,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetFeedMetric {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetFeedItem {
+    pub title: String,
+    pub tag: Option<String>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -587,6 +645,10 @@ pub fn build_local_with(
     let chosen = std::env::var(LEARNING_DIR_VAR).ok();
     let learning_pulse = load_learning_pulse(project_folders, chosen.as_deref(), regime, now);
 
+    // 6. Widget feeds: none when there is no feeds folder, never an error.
+    let chosen = std::env::var(FEEDS_DIR_VAR).ok();
+    let widget_feeds = load_widget_feeds(project_folders, chosen.as_deref(), now);
+
     Ok(DailyBriefLocal {
         generated_at_ms: now,
         window_start_ms,
@@ -595,6 +657,7 @@ pub fn build_local_with(
         projects,
         spinoffs,
         learning_pulse,
+        widget_feeds,
     })
 }
 
@@ -720,20 +783,23 @@ fn has_alignment(home: &Path, dir: &Path) -> bool {
 }
 
 fn read_learning_file(dir: &Path, name: &str) -> Option<String> {
-    let path = dir.join(name);
-    if !reach::stays_here(dir, &path) {
+    read_capped_file(dir, &dir.join(name), MAX_LEARNING_BYTES)
+}
+
+/// The text of the file `path`, found from the folder `home`, without its byte order mark. None when
+/// it is on another computer, is not a file or is over `max_bytes`.
+fn read_capped_file(home: &Path, path: &Path, max_bytes: u64) -> Option<String> {
+    if !reach::stays_here(home, path) {
         return None;
     }
-    let file = fs::File::open(&path).ok()?;
+    let file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_LEARNING_BYTES {
+    if !meta.is_file() || meta.len() > max_bytes {
         return None;
     }
     let mut buf = Vec::new();
-    file.take(MAX_LEARNING_BYTES + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() as u64 > MAX_LEARNING_BYTES {
+    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
         return None;
     }
     let text = String::from_utf8(buf).ok()?;
@@ -835,6 +901,168 @@ fn leading_date_day(text: &str) -> Option<i64> {
     let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some(era * 146_097 + doe - 719_468)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Widget feeds (<ancestor>/state/vantage-feeds/*.json)
+// ---------------------------------------------------------------------------------------------
+
+/// The cards of the feeds folder, by id. A file that is not a widget feed is passed over.
+pub fn load_widget_feeds(
+    project_folders: &[String],
+    chosen_dir: Option<&str>,
+    now: i64,
+) -> Vec<WidgetFeedCard> {
+    let Some(dir) = find_feeds_dir(project_folders, chosen_dir) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .take(MAX_WIDGET_DIR_ENTRIES)
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    // Sort deterministically by filename before capping reads and accepted cards.
+    files.sort();
+    let mut cards: Vec<WidgetFeedCard> = files
+        .iter()
+        .take(MAX_WIDGET_READ_FILES)
+        .filter_map(|path| read_widget_feed(&dir, path, now))
+        .take(MAX_WIDGET_FILES)
+        .collect();
+    cards.sort_by_cached_key(|card| (card.id.to_lowercase(), card.source_file.clone()));
+    cards
+}
+
+/// The feeds folder. As with `LEARNING`, one that the operator chose is the only one looked at.
+fn find_feeds_dir(project_folders: &[String], chosen_dir: Option<&str>) -> Option<PathBuf> {
+    if let Some(chosen) = chosen_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(chosen);
+        return is_feeds_dir(&dir, &dir).then_some(dir);
+    }
+    project_folders
+        .iter()
+        .map(|folder| Path::new(folder.trim()))
+        .take(MAX_PROJECT_FOLDERS)
+        .find_map(|folder| {
+            folder
+                .ancestors()
+                .skip(1)
+                .take(LEARNING_ANCESTORS)
+                .map(|above| above.join(FEEDS_DIR))
+                .find(|dir| is_feeds_dir(folder, dir))
+        })
+}
+
+/// Whether `dir`, found from the operator's folder `home`, is a folder on this machine, and not a
+/// link to one.
+fn is_feeds_dir(home: &Path, dir: &Path) -> bool {
+    dir.is_absolute()
+        && !matches!(reach::root_of(dir), reach::Root::Remote)
+        && reach::stays_here(home, dir)
+        && fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_symlink() && meta.is_dir())
+}
+
+fn read_widget_feed(dir: &Path, path: &Path, now: i64) -> Option<WidgetFeedCard> {
+    if !reach::stays_here(dir, path) {
+        return None;
+    }
+    // Open with no-follow + post-open handle verification per docs/SECURITY.md external-feed trust boundary.
+    let file = crate::external_sources::open_no_follow(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if crate::external_sources::is_link(&meta)
+        || !meta.is_file()
+        || meta.len() > MAX_WIDGET_BYTES
+        || !crate::external_sources::opened_here(&file, path)
+    {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_WIDGET_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_WIDGET_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(buf).ok()?;
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let feed: Value = serde_json::from_str(text).ok()?;
+    if feed.get("schema").and_then(Value::as_str) != Some(WIDGET_FEED_SCHEMA) {
+        return None;
+    }
+    let raw_generated = feed.get("generatedAtMs").and_then(Value::as_i64);
+    let generated_at_ms = raw_generated.unwrap_or(0);
+    let stale_after_sec = feed
+        .get("staleAfterSec")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_WIDGET_STALE_SEC);
+    let age_sec = (now.saturating_sub(generated_at_ms).max(0) / 1000) as u64;
+    let stale = match raw_generated {
+        Some(ts) if ts > 0 => age_sec > stale_after_sec,
+        _ => true,
+    };
+    Some(WidgetFeedCard {
+        schema: WIDGET_FEED_SCHEMA.to_string(),
+        id: widget_text(&feed, "id")?,
+        source: widget_text(&feed, "source").unwrap_or_default(),
+        title: widget_text(&feed, "title")?,
+        generated_at_ms,
+        stale_after_sec,
+        stale,
+        status: widget_text(&feed, "status").unwrap_or_else(|| "unknown".to_string()),
+        summary: widget_text(&feed, "summary"),
+        primary: feed.get("primary").and_then(|primary| {
+            Some(WidgetFeedPrimary {
+                label: widget_text(primary, "label"),
+                title: widget_text(primary, "title")?,
+                detail: widget_text(primary, "detail"),
+            })
+        }),
+        metrics: widget_list(&feed, "metrics", MAX_WIDGET_METRICS, |metric| {
+            let value = match metric.get("value")? {
+                Value::Number(number) => number.to_string(),
+                _ => widget_text(metric, "value")?,
+            };
+            Some(WidgetFeedMetric {
+                label: widget_text(metric, "label")?,
+                value,
+            })
+        }),
+        items: widget_list(&feed, "items", MAX_WIDGET_ITEMS, |item| {
+            Some(WidgetFeedItem {
+                title: widget_text(item, "title")?,
+                tag: widget_text(item, "tag"),
+                detail: widget_text(item, "detail"),
+            })
+        }),
+        source_file: path.to_string_lossy().into_owned(),
+    })
+}
+
+/// The text under `key`, trimmed. None when it is empty or not text.
+fn widget_text(from: &Value, key: &str) -> Option<String> {
+    from.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The first `max` entries of the list under `key` that `read` can make something of.
+fn widget_list<T>(
+    feed: &Value,
+    key: &str,
+    max: usize,
+    read: impl Fn(&Value) -> Option<T>,
+) -> Vec<T> {
+    feed.get(key)
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(read).take(max).collect())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3317,6 +3545,112 @@ provisional_decisions:
         fs::remove_file(&alignment).unwrap();
         assert_eq!(found(&folders, None), None);
         assert_eq!(found(&[], None), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn widget_feeds_take_numbers_cap_the_files_and_are_part_of_the_brief() {
+        let root = temp_dir("widget-feeds");
+        let project = root.join("INFRASTRUCTURE/vantage");
+        let feeds = root.join(FEEDS_DIR);
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&feeds).unwrap();
+        let folders = vec![project.to_string_lossy().into_owned()];
+        let write = |name: &str, feed: Value| {
+            fs::write(feeds.join(name), feed.to_string()).unwrap();
+        };
+        write(
+            "a.json",
+            serde_json::json!({
+                "schema": WIDGET_FEED_SCHEMA, "id": "Zeta", "title": "Z",
+                "metrics": [
+                    { "label": "Whole", "value": 3 },
+                    { "label": "Part", "value": 1.5 },
+                    { "label": "Text", "value": "4h" },
+                    { "label": "Neither", "value": true },
+                    { "value": "no label" }
+                ]
+            }),
+        );
+        write(
+            "b.json",
+            serde_json::json!({
+                "schema": WIDGET_FEED_SCHEMA, "id": "alpha", "title": "A",
+                "generatedAtMs": PULSE_NOW - 86_400_000
+            }),
+        );
+        for (name, schema, id, title) in [
+            ("c.json", "vantage.widget.v2", "c", "C"),
+            ("d.json", WIDGET_FEED_SCHEMA, " ", "D"),
+            ("e.json", WIDGET_FEED_SCHEMA, "e", ""),
+            ("f.txt", WIDGET_FEED_SCHEMA, "f", "F"),
+        ] {
+            write(
+                name,
+                serde_json::json!({ "schema": schema, "id": id, "title": title }),
+            );
+        }
+
+        let cards = load_widget_feeds(&folders, None, PULSE_NOW);
+        let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "Zeta"]);
+        // Exactly as old as it may be, and one that does not say how old it is.
+        assert!(!cards[0].stale);
+        assert!(cards[1].stale);
+        let metrics: Vec<(&str, &str)> = cards[1]
+            .metrics
+            .iter()
+            .map(|m| (m.label.as_str(), m.value.as_str()))
+            .collect();
+        assert_eq!(metrics, [("Whole", "3"), ("Part", "1.5"), ("Text", "4h")]);
+
+        // A chosen folder is the only one looked at.
+        let missing = root.join("missing");
+        assert!(load_widget_feeds(&folders, missing.to_str(), PULSE_NOW).is_empty());
+
+        let stale_ttl_missing = serde_json::json!({
+            "schema": WIDGET_FEED_SCHEMA,
+            "id": "no-ts-long-ttl",
+            "title": "Missing Timestamp",
+            "staleAfterSec": 2_000_000_000_u64
+        });
+        write("no-ts.json", stale_ttl_missing);
+        let with_missing = load_widget_feeds(&folders, None, PULSE_NOW);
+        let missing_card = with_missing
+            .iter()
+            .find(|c| c.id == "no-ts-long-ttl")
+            .expect("missing-ts card present");
+        assert!(
+            missing_card.stale,
+            "missing generatedAtMs must always be stale regardless of staleAfterSec"
+        );
+        let _ = fs::remove_file(feeds.join("no-ts.json"));
+
+        for i in 0..20 {
+            write(
+                &format!("more-{i:02}.json"),
+                serde_json::json!({ "schema": WIDGET_FEED_SCHEMA, "id": format!("m{i}"), "title": "M" }),
+            );
+        }
+        assert_eq!(
+            load_widget_feeds(&folders, Some(" "), PULSE_NOW).len(),
+            MAX_WIDGET_FILES
+        );
+
+        if std::env::var(FEEDS_DIR_VAR).is_err() {
+            let brief = build_local_with(
+                &root.join("config"),
+                &folders,
+                &[],
+                None,
+                PULSE_NOW,
+                false,
+                OperatingRegime::Runway,
+            )
+            .unwrap();
+            assert_eq!(brief.widget_feeds.len(), MAX_WIDGET_FILES);
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

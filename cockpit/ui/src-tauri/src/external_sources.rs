@@ -336,7 +336,7 @@ pub fn read_feed_bytes(path: &Path, reach: Reach) -> Result<Vec<u8>, Problem> {
 }
 
 #[cfg(windows)]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     // The default sharing lets the source rename a new feed over this one while it is open.
@@ -347,7 +347,7 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(unix)]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     // Non-blocking, so a FIFO put in its place cannot hold the open (and the lock) forever; it is
     // then refused as not a file.
@@ -358,19 +358,19 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
 #[cfg(windows)]
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
@@ -500,7 +500,7 @@ fn same_opened_target(opened: &Path, expected_canonical: &Path) -> bool {
 /// Where the open file really is, by its handle or descriptor: on a local filesystem on this
 /// computer and at the path we expected to open, not on a share or swapped target.
 #[cfg(windows)]
-fn opened_here(file: &std::fs::File, _expected: &Path) -> bool {
+pub(crate) fn opened_here(file: &std::fs::File, _expected: &Path) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
     let mut buf = vec![0u16; 1024];
@@ -526,7 +526,7 @@ fn opened_here(file: &std::fs::File, _expected: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
+pub(crate) fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::AsRawFd;
@@ -559,7 +559,7 @@ fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
+pub(crate) fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
@@ -601,7 +601,7 @@ fn opened_here(file: &std::fs::File, expected: &Path) -> bool {
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn opened_here(_: &std::fs::File, _: &Path) -> bool {
+pub(crate) fn opened_here(_: &std::fs::File, _: &Path) -> bool {
     true
 }
 

@@ -44,7 +44,7 @@ mod benchmark;
 mod changes;
 mod config;
 // Daily Brief (O24): local-first morning digest, optional provisional audit, and decision-consolidated Spinoff cards.
-mod daily_brief;
+pub mod daily_brief;
 // Opening a file named in a terminal or a conversation in the operator's editor.
 mod editor;
 // Opening web and mail links from transcripts in the operator's own browser.

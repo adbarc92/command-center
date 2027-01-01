@@ -13,6 +13,7 @@
   import OvernightBand from '../lib/brief/OvernightBand.svelte';
   import ProjectStatusBand from '../lib/brief/ProjectStatusBand.svelte';
   import SpinoffDecisionCard from '../lib/brief/SpinoffDecisionCard.svelte';
+  import WidgetFeedsBand from '../lib/brief/WidgetFeedsBand.svelte';
   import {
     dailyBrief as defaultBriefStore,
     folderOfLane,
@@ -355,6 +356,8 @@
       </div>
 
       <LearningPulseBand pulse={brief.local.learningPulse} />
+
+      <WidgetFeedsBand feeds={brief.local.widgetFeeds ?? []} />
 
       <section class="ready-section" data-testid="brief-ready-section" aria-label="Ready to loose">
         <header class="section-head">

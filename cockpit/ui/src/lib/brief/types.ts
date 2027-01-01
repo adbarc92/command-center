@@ -11,6 +11,41 @@ export interface DailyBriefLocal {
   projects: ProjectStatusSummary[];
   spinoffs: SpinoffDecisionCard[];
   learningPulse?: LearningPulse | null;
+  widgetFeeds?: WidgetFeedCard[];
+}
+
+/** A `vantage.widget.v1` card left by a program outside Vantage: all of its text is untrusted. */
+export interface WidgetFeedCard {
+  schema: 'vantage.widget.v1' | string;
+  id: string;
+  source: string;
+  title: string;
+  generatedAtMs: number;
+  staleAfterSec: number;
+  stale: boolean;
+  status: string;
+  summary: string | null;
+  primary: WidgetFeedPrimary | null;
+  metrics: WidgetFeedMetric[];
+  items: WidgetFeedItem[];
+  sourceFile: string;
+}
+
+export interface WidgetFeedPrimary {
+  label: string | null;
+  title: string;
+  detail: string | null;
+}
+
+export interface WidgetFeedMetric {
+  label: string;
+  value: string;
+}
+
+export interface WidgetFeedItem {
+  title: string;
+  tag: string | null;
+  detail: string | null;
 }
 
 export interface LearningPulse {
