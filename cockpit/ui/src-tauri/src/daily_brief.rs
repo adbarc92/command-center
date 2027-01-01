@@ -13,6 +13,8 @@
 //!    worktrees, extracts `## Open questions` / `## Decisions needed` (with `*(Rec: ...)*`
 //!    defaults), reconciles existing `## Decisions` answers by label, and writes recorded answers
 //!    back idempotently via atomic temp-file replacement.
+//! 4. **Learning Pulse:** Reads `ALIGNMENT.json` and `PROGRESS.md` from the operator's `LEARNING`
+//!    folder, for the slots of the current operating regime and the reps done this week.
 //!
 //! Every path is checked with `reach::stays_here` so UNC/SMB shares are never contacted, every
 //! write rejects symlinks/junctions, and every subprocess uses fixed argv with bounded timeouts
@@ -31,7 +33,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
+use crate::config;
 use crate::reach;
+use crate::workers::admission::OperatingRegime;
 
 const MAX_PROJECT_FOLDERS: usize = 50;
 const MAX_HANDOFF_FOLDERS: usize = 400;
@@ -56,6 +60,16 @@ const MAX_WINDOW_MS: i64 = 8 * 24 * 60 * 60 * 1000;
 const HANDOFFS_DIR: &str = "docs/handoffs";
 const RUNS_DIR: &str = "docs/runs";
 const GRAPH_FILE: &str = "docs/work-graph.json";
+const LEARNING_DIR_VAR: &str = "VANTAGE_LEARNING_DIR";
+const LEARNING_DIR: &str = "LEARNING";
+/// How far above a project folder `LEARNING` is looked for. The third is for a worktree, which is
+/// one folder deeper than its main checkout (`<group>/<repo>-wt/<lane>`).
+const LEARNING_ANCESTORS: usize = 3;
+const ALIGNMENT_FILE: &str = "ALIGNMENT.json";
+const PROGRESS_FILE: &str = "PROGRESS.md";
+const MAX_LEARNING_BYTES: u64 = 256 * 1024;
+const RESTRUCTURING_ONLY: &str = "**Type:** Restructuring only";
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -78,6 +92,31 @@ pub struct DailyBriefLocal {
     pub overnight_runs: Vec<OvernightRunSummary>,
     pub projects: Vec<ProjectStatusSummary>,
     pub spinoffs: Vec<SpinoffDecisionCard>,
+    #[serde(default)]
+    pub learning_pulse: Option<LearningPulse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningPulse {
+    /// `"runway"` or `"sovereign"`.
+    pub regime: String,
+    pub regime_label: String,
+    pub weekly_reps_done: usize,
+    pub weekly_run_goal: usize,
+    pub weekly_budget_minutes: Option<usize>,
+    pub slots: Vec<LearningPulseSlot>,
+    pub source_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningPulseSlot {
+    pub slot_id: String,
+    pub label: String,
+    pub bundle_id: String,
+    pub role: String,
+    pub next_rep: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -341,6 +380,9 @@ pub async fn daily_brief_local(
         .app_config_dir()
         .map_err(|e| format!("could not resolve app config dir: {e}"))?;
     tokio::task::spawn_blocking(move || {
+        let regime = config::load(&app, &app.state::<config::ConfigStore>())
+            .map(|saved| operating_regime(&saved))
+            .unwrap_or_default();
         build_local_with(
             &config_dir,
             &project_folders,
@@ -348,6 +390,7 @@ pub async fn daily_brief_local(
             since_ms,
             now_ms(),
             true,
+            regime,
         )
     })
     .await
@@ -482,6 +525,7 @@ pub fn build_local_with(
     since_ms: Option<i64>,
     now: i64,
     run_git: bool,
+    regime: OperatingRegime,
 ) -> Result<DailyBriefLocal, String> {
     let state = {
         let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -539,6 +583,10 @@ pub fn build_local_with(
     overnight_runs.extend(md_runs);
     overnight_runs.sort_by_key(|a| std::cmp::Reverse(a.started_at_ms));
 
+    // 5. Learning Pulse: absent when there is no readable LEARNING folder, never an error.
+    let chosen = std::env::var(LEARNING_DIR_VAR).ok();
+    let learning_pulse = load_learning_pulse(project_folders, chosen.as_deref(), regime, now);
+
     Ok(DailyBriefLocal {
         generated_at_ms: now,
         window_start_ms,
@@ -546,7 +594,247 @@ pub fn build_local_with(
         overnight_runs,
         projects,
         spinoffs,
+        learning_pulse,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Learning Pulse (<LEARNING>/ALIGNMENT.json + PROGRESS.md)
+// ---------------------------------------------------------------------------------------------
+
+/// The regime chosen with Launch Radar's switch, which saves it in the config. The admission gate
+/// in `workers` is not told of it, so it is not asked.
+fn operating_regime(saved: &config::AppConfig) -> OperatingRegime {
+    let regime = saved
+        .ui
+        .get("launchRadar")
+        .and_then(|radar| radar.get("regime"))
+        .and_then(Value::as_str);
+    OperatingRegime::from_str_lossy(regime.unwrap_or_default())
+}
+
+fn load_learning_pulse(
+    project_folders: &[String],
+    chosen_dir: Option<&str>,
+    regime: OperatingRegime,
+    now: i64,
+) -> Option<LearningPulse> {
+    let dir = find_learning_dir(project_folders, chosen_dir)?;
+    let alignment: Value = serde_json::from_str(&read_learning_file(&dir, ALIGNMENT_FILE)?).ok()?;
+    let loadout = alignment
+        .get("regimeLoadouts")
+        .and_then(|loadouts| loadouts.get(regime.as_str()))
+        .filter(|loadout| loadout.is_object())
+        .or_else(|| {
+            alignment
+                .get("activeLoadout")
+                .filter(|loadout| loadout.is_object())
+        })?;
+    // The weekly figures may be given once for every loadout.
+    let weekly = |key: &str| {
+        [loadout, &alignment]
+            .into_iter()
+            .find_map(|from| from.get(key)?.as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    let slots = loadout
+        .get("slots")
+        .and_then(Value::as_array)
+        .map(|slots| slots.iter().filter_map(learning_slot).collect())
+        .unwrap_or_default();
+    let weekly_reps_done = read_learning_file(&dir, PROGRESS_FILE)
+        .map_or(0, |progress| count_weekly_reps(&progress, now));
+    let regime_label = match regime {
+        OperatingRegime::Runway => "Runway",
+        OperatingRegime::Sovereign => "Sovereign",
+    };
+    Some(LearningPulse {
+        regime: regime.as_str().to_string(),
+        regime_label: regime_label.to_string(),
+        weekly_reps_done,
+        weekly_run_goal: weekly("weeklyRunGoal").unwrap_or(0),
+        weekly_budget_minutes: weekly("weeklyBudgetMinutes"),
+        slots,
+        source_dir: dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// A slot of a loadout. None for one that names neither itself nor its bundle.
+fn learning_slot(slot: &Value) -> Option<LearningPulseSlot> {
+    let text = |key: &str| {
+        slot.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let slot_id = text("slotId").or_else(|| text("id"));
+    let bundle_id = text("bundleId");
+    let label = text("label")
+        .or_else(|| slot_id.clone())
+        .or_else(|| bundle_id.clone())?;
+    Some(LearningPulseSlot {
+        slot_id: slot_id.unwrap_or_default(),
+        label,
+        bundle_id: bundle_id.unwrap_or_default(),
+        role: text("role").unwrap_or_default(),
+        next_rep: text("nextRep"),
+    })
+}
+
+/// The `LEARNING` folder. One that the operator chose is the only one looked at, so that a mistake
+/// in it does not show another folder's figures as its own.
+fn find_learning_dir(project_folders: &[String], chosen_dir: Option<&str>) -> Option<PathBuf> {
+    if let Some(chosen) = chosen_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(chosen);
+        return has_alignment(&dir, &dir).then_some(dir);
+    }
+    let folders = || {
+        project_folders
+            .iter()
+            .map(|folder| Path::new(folder.trim()))
+            .take(MAX_PROJECT_FOLDERS)
+    };
+    folders()
+        .find(|folder| has_alignment(folder, folder))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            folders().find_map(|folder| {
+                folder
+                    .ancestors()
+                    .skip(1)
+                    .take(LEARNING_ANCESTORS)
+                    .map(|above| above.join(LEARNING_DIR))
+                    .find(|dir| has_alignment(folder, dir))
+            })
+        })
+}
+
+/// Whether `dir`, found from the operator's folder `home`, is on this machine with the file in it.
+fn has_alignment(home: &Path, dir: &Path) -> bool {
+    if !dir.is_absolute() || matches!(reach::root_of(dir), reach::Root::Remote) {
+        return false;
+    }
+    let file = dir.join(ALIGNMENT_FILE);
+    reach::stays_here(home, &file) && file.is_file()
+}
+
+fn read_learning_file(dir: &Path, name: &str) -> Option<String> {
+    let path = dir.join(name);
+    if !reach::stays_here(dir, &path) {
+        return None;
+    }
+    let file = fs::File::open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_LEARNING_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_LEARNING_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_LEARNING_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
+    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+/// The entries of `## Session Log` dated today (UTC) or in the 6 days before, without those that
+/// only restructured the plan.
+fn count_weekly_reps(progress: &str, now: i64) -> usize {
+    let today = now.div_euclid(DAY_MS);
+    let mut reps = 0;
+    let mut in_log = false;
+    let mut open_fence: Option<(u8, usize)> = None;
+    // Whether the entry being read is a rep of this week, as far as it has been read.
+    let mut counts = false;
+    for line in progress.lines().map(str::trim) {
+        if let Some((fence_ch, fence_len)) = fence_marker(line) {
+            match open_fence {
+                None => {
+                    open_fence = Some((fence_ch, fence_len));
+                    continue;
+                }
+                Some((open_ch, open_len))
+                    if fence_ch == open_ch
+                        && fence_len >= open_len
+                        && line[fence_len..].trim().is_empty() =>
+                {
+                    open_fence = None;
+                    continue;
+                }
+                Some(_) => continue,
+            }
+        }
+        if open_fence.is_some() {
+            continue;
+        }
+        if line.starts_with("# ") || line.starts_with("## ") {
+            reps += usize::from(counts);
+            counts = false;
+            in_log = line
+                .strip_prefix("## ")
+                .is_some_and(|h| h.trim().to_ascii_lowercase().starts_with("session log"));
+        } else if in_log {
+            if let Some(heading) = line.strip_prefix("### ") {
+                reps += usize::from(counts);
+                let day = leading_date_day(heading);
+                counts = day.is_some_and(|day| (today - 6..=today).contains(&day));
+            } else if line.contains(RESTRUCTURING_ONLY) {
+                counts = false;
+            }
+        }
+    }
+    reps + usize::from(counts)
+}
+
+fn fence_marker(line: &str) -> Option<(u8, usize)> {
+    let first = *line.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let len = line.bytes().take_while(|&b| b == first).count();
+    (len >= 3).then_some((first, len))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The `YYYY-MM-DD` that `text` starts with, in days since 1970-01-01.
+fn leading_date_day(text: &str) -> Option<i64> {
+    let mut parts = text.trim_start().get(..10)?.split('-');
+    let mut number = |digits: usize| {
+        parts
+            .next()
+            .filter(|p| p.len() == digits && p.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|p| p.parse::<i64>().ok())
+    };
+    let (year, month, day) = (number(4)?, number(2)?, number(2)?);
+    let max_day = days_in_month(year, month);
+    if max_day == 0 || !(1..=max_day).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's days-from-civil algorithm, the reverse of the one in `today_utc`.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2735,7 +3023,16 @@ provisional_decisions:
             active_repo.to_string_lossy().into_owned(),
             quiet_repo.to_string_lossy().into_owned(),
         ];
-        let local = build_local_with(&cfg, &p_folders, &p_folders, None, now, false).unwrap();
+        let local = build_local_with(
+            &cfg,
+            &p_folders,
+            &p_folders,
+            None,
+            now,
+            false,
+            OperatingRegime::Runway,
+        )
+        .unwrap();
 
         assert_eq!(local.overnight_runs.len(), 1);
         assert!(local.overnight_runs[0].lanes[0].provisional_decisions[0].acknowledged);
@@ -2779,7 +3076,16 @@ provisional_decisions:
         )
         .unwrap();
         let brief = |since_ms: Option<i64>, now: i64| {
-            build_local_with(&cfg, &[], &[], since_ms, now, false).unwrap()
+            build_local_with(
+                &cfg,
+                &[],
+                &[],
+                since_ms,
+                now,
+                false,
+                OperatingRegime::Runway,
+            )
+            .unwrap()
         };
 
         // The view asks for it again for 8 hours (`WINDOW_KEEP_MS`), and each call takes a moment.
@@ -2798,6 +3104,219 @@ provisional_decisions:
         assert_eq!(brief(None, counted_at).window_start_ms, start);
         let now = counted_at + 1;
         assert_eq!(brief(None, now).window_start_ms, now - 24 * HOUR);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 2027-01-15 08:00 UTC.
+    const PULSE_NOW: i64 = 1_800_000_000_000;
+
+    /// `<root>/LEARNING` with `alignment` in it, and the project `<root>/INFRASTRUCTURE/vantage`.
+    fn learning_fixture(name: &str, alignment: &Value) -> (PathBuf, PathBuf, Vec<String>) {
+        let root = temp_dir(name);
+        let learning = root.join("LEARNING");
+        let project = root.join("INFRASTRUCTURE/vantage");
+        fs::create_dir_all(&learning).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(learning.join(ALIGNMENT_FILE), alignment.to_string()).unwrap();
+        (root, learning, vec![project.to_string_lossy().into_owned()])
+    }
+
+    fn two_regimes() -> Value {
+        serde_json::json!({
+            "activeLoadout": { "weeklyRunGoal": 9, "slots": [{ "slotId": "active", "label": "Active" }] },
+            "regimeLoadouts": {
+                "runway": {
+                    "weeklyRunGoal": 3,
+                    "weeklyBudgetMinutes": 150,
+                    "slots": [{
+                        "slotId": "primary",
+                        "label": "Primary",
+                        "bundleId": "sales-calls",
+                        "role": "cash",
+                        "nextRep": "Run one discovery call"
+                    }]
+                },
+                "sovereign": {
+                    "weeklyRunGoal": 5,
+                    "slots": [
+                        { "slotId": "primary", "label": "Primary", "bundleId": "rust-depth", "role": "craft" },
+                        { "slotId": "second", "label": "Second", "bundleId": "drawing", "role": "art", "nextRep": " " }
+                    ]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn learning_pulse_follows_the_operating_regime() {
+        let (root, learning, folders) = learning_fixture("pulse-regimes", &two_regimes());
+
+        let runway =
+            load_learning_pulse(&folders, None, OperatingRegime::Runway, PULSE_NOW).unwrap();
+        assert_eq!(
+            runway,
+            LearningPulse {
+                regime: "runway".into(),
+                regime_label: "Runway".into(),
+                weekly_reps_done: 0,
+                weekly_run_goal: 3,
+                weekly_budget_minutes: Some(150),
+                slots: vec![LearningPulseSlot {
+                    slot_id: "primary".into(),
+                    label: "Primary".into(),
+                    bundle_id: "sales-calls".into(),
+                    role: "cash".into(),
+                    next_rep: Some("Run one discovery call".into()),
+                }],
+                source_dir: learning.to_string_lossy().into_owned(),
+            }
+        );
+
+        let sovereign =
+            load_learning_pulse(&folders, None, OperatingRegime::Sovereign, PULSE_NOW).unwrap();
+        assert_eq!(sovereign.regime, "sovereign");
+        assert_eq!(sovereign.regime_label, "Sovereign");
+        assert_eq!(sovereign.weekly_run_goal, 5);
+        assert_eq!(sovereign.weekly_budget_minutes, None);
+        let bundles: Vec<&str> = sovereign
+            .slots
+            .iter()
+            .map(|s| s.bundle_id.as_str())
+            .collect();
+        assert_eq!(bundles, ["rust-depth", "drawing"]);
+        assert!(sovereign.slots.iter().all(|s| s.next_rep.is_none()));
+
+        // And it is part of the brief.
+        let brief = build_local_with(
+            &root.join("config"),
+            &folders,
+            &[],
+            None,
+            PULSE_NOW,
+            false,
+            OperatingRegime::Sovereign,
+        )
+        .unwrap();
+        assert!(brief.learning_pulse.is_some());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_operating_regime_is_the_one_saved_by_launch_radar() {
+        let saved = |ui: Value| {
+            serde_json::from_value::<config::AppConfig>(serde_json::json!({ "ui": ui })).unwrap()
+        };
+        for (ui, regime) in [
+            (
+                serde_json::json!({ "launchRadar": { "regime": "sovereign" } }),
+                OperatingRegime::Sovereign,
+            ),
+            (
+                serde_json::json!({ "launchRadar": { "regime": "runway" } }),
+                OperatingRegime::Runway,
+            ),
+            (serde_json::json!({}), OperatingRegime::Runway),
+        ] {
+            assert_eq!(operating_regime(&saved(ui)), regime);
+        }
+    }
+
+    #[test]
+    fn learning_pulse_falls_back_to_the_active_loadout() {
+        let alignment = serde_json::json!({
+            "weeklyRunGoal": 4,
+            "activeLoadout": { "slots": [{ "slotId": "a", "label": "Anchor", "bundleId": "b1", "role": "r" }] }
+        });
+        let (root, _, folders) = learning_fixture("pulse-active", &alignment);
+        for regime in [OperatingRegime::Runway, OperatingRegime::Sovereign] {
+            let pulse = load_learning_pulse(&folders, None, regime, PULSE_NOW).unwrap();
+            assert_eq!(pulse.regime, regime.as_str());
+            assert_eq!(pulse.weekly_run_goal, 4);
+            assert_eq!(pulse.slots.len(), 1);
+            assert_eq!(pulse.slots[0].label, "Anchor");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn learning_pulse_counts_the_reps_of_the_last_seven_days() {
+        let (root, learning, folders) = learning_fixture("pulse-reps", &two_regimes());
+        fs::write(
+            learning.join(PROGRESS_FILE),
+            "# Progress\r\n\r\n\
+             ### 2027-01-15 — not in the log\r\n\r\n\
+             ## Session Log\r\n\r\n\
+             ```md\r\n### 2027-01-15 — an example\r\n```\r\n\
+             ### YYYY-MM-DD — template\r\n\
+             ### 2027-01-16 — tomorrow\r\n\
+             ### 2027-01-15 — today\r\n**Type:** Rep\r\n\r\n\
+             ### 2027-01-15 — today, again\r\n\
+             ### 2027-01-14 — moved things\r\n\r\n- **Type:** Restructuring only\r\n\r\n\
+             ### 2027-01-09 — the first day\r\n**Type:** Rep\r\n\r\n\
+             ### 2027-01-08 — too old\r\n**Type:** Rep\r\n\r\n\
+             ## Notes\r\n\r\n\
+             ### 2027-01-15 — not in the log either\r\n",
+        )
+        .unwrap();
+        let pulse =
+            load_learning_pulse(&folders, None, OperatingRegime::Runway, PULSE_NOW).unwrap();
+        assert_eq!(pulse.weekly_reps_done, 3);
+        let _ = fs::remove_dir_all(&root);
+
+        // A week that starts in the year before, and ends with the log.
+        let log = "## Session Log\n### 2026-12-27 — out\n### 2026-12-28 — in\n### 2027-01-03 — in";
+        assert_eq!(count_weekly_reps(log, PULSE_NOW - 12 * DAY_MS), 2);
+
+        // Impossible calendar dates (e.g. non-leap Feb 29) and nested 4-backtick fences are ignored.
+        let march_2_2027 = leading_date_day("2027-03-02").unwrap() * DAY_MS;
+        let bad_date_and_fence = "## Session Log\n\
+            ### 2027-02-29 — impossible date\n\
+            ````markdown\n\
+            ```text\n\
+            ### 2027-03-02 — inside nested fence\n\
+            ```\n\
+            ````\n\
+            ### 2027-03-01 — real rep\n";
+        assert_eq!(count_weekly_reps(bad_date_and_fence, march_2_2027), 1);
+    }
+
+    #[test]
+    fn learning_pulse_is_looked_for_in_order_and_is_none_without_a_usable_alignment() {
+        let (root, learning, mut folders) = learning_fixture("pulse-find", &two_regimes());
+        let found = |folders: &[String], chosen: Option<&str>| {
+            load_learning_pulse(folders, chosen, OperatingRegime::Runway, PULSE_NOW)
+                .map(|pulse| PathBuf::from(pulse.source_dir))
+        };
+        assert_eq!(found(&folders, Some(" ")), Some(learning.clone()));
+
+        // A project folder with the file in it comes before a LEARNING folder nearby, and the
+        // chosen folder before both.
+        let own = root.join("study");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(ALIGNMENT_FILE), two_regimes().to_string()).unwrap();
+        folders.push(own.to_string_lossy().into_owned());
+        assert_eq!(found(&folders, None), Some(own.clone()));
+        assert_eq!(found(&folders, learning.to_str()), Some(learning.clone()));
+        assert_eq!(found(&folders, root.join("missing").to_str()), None);
+        folders.pop();
+
+        let alignment = learning.join(ALIGNMENT_FILE);
+        let too_large = format!("{}{}", two_regimes(), " ".repeat(256 * 1024));
+        for unusable in [
+            "{ broken",
+            "{}",
+            r#"{"activeLoadout":null}"#,
+            r#"{"activeLoadout":"invalid"}"#,
+            too_large.as_str(),
+        ] {
+            fs::write(&alignment, unusable).unwrap();
+            assert_eq!(found(&folders, None), None);
+        }
+        fs::remove_file(&alignment).unwrap();
+        assert_eq!(found(&folders, None), None);
+        assert_eq!(found(&[], None), None);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -9,6 +9,7 @@
   import Play from '@lucide/svelte/icons/play';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { onDestroy, untrack } from 'svelte';
+  import LearningPulseBand from '../lib/brief/LearningPulseBand.svelte';
   import OvernightBand from '../lib/brief/OvernightBand.svelte';
   import ProjectStatusBand from '../lib/brief/ProjectStatusBand.svelte';
   import SpinoffDecisionCard from '../lib/brief/SpinoffDecisionCard.svelte';
@@ -352,6 +353,8 @@
           remoteStatus={brief.remote?.status ?? null}
         />
       </div>
+
+      <LearningPulseBand pulse={brief.local.learningPulse} />
 
       <section class="ready-section" data-testid="brief-ready-section" aria-label="Ready to loose">
         <header class="section-head">
