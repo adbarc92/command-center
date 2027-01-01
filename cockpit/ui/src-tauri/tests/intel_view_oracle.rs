@@ -24,8 +24,141 @@ fn unconfigured_returns_empty_and_quiet() {
     assert!(snap.charter.is_none());
     assert!(snap.drift.is_none());
     assert!(snap.cards.is_empty());
+    assert!(snap.funnel_summary.is_none());
     assert!(snap.digests.is_empty());
     assert!(snap.warnings.is_empty());
+}
+
+fn write_card(
+    dir: &Path,
+    id: &str,
+    verdict: &str,
+    stage: Option<&str>,
+    metrics: serde_json::Value,
+) {
+    write_file(
+        &dir.join(format!("{id}.json")),
+        &json!({
+            "schema": INTEL_CARD_SCHEMA, "id": id, "verdict": verdict,
+            "stage": stage, "metrics": metrics
+        })
+        .to_string(),
+    );
+}
+
+#[test]
+fn intel_view_funnel_counts_stages_and_tracks_active_minutes() {
+    let dir = TempDir::new().unwrap();
+    let cfg = IntelViewConfig {
+        scorecards_dir: Some(dir.path().display().to_string()),
+        ..Default::default()
+    };
+    let mut cache = IntelViewCache::default();
+    assert!(scan_with(&mut cache, &cfg, 0).funnel_summary.is_none());
+    write_card(
+        dir.path(),
+        "a",
+        " go ",
+        Some(" Stage   0 "),
+        json!({"vault_fed": true, "founder_minutes_logged": 120.9}),
+    );
+    write_card(
+        dir.path(),
+        "b",
+        "Watch",
+        Some("STAGE_0"),
+        json!({"vault_fed": "true", "founder_minutes_logged": 60.8}),
+    );
+    write_card(
+        dir.path(),
+        "c",
+        " kill ",
+        Some("stage-1"),
+        json!({"vault_fed": true, "founder_minutes_logged": 25}),
+    );
+    write_card(
+        dir.path(),
+        "d",
+        "Other",
+        None,
+        json!({"founder_minutes_logged": -5}),
+    );
+    write_card(
+        dir.path(),
+        "e",
+        "Other",
+        Some(" "),
+        json!({"founder_minutes_logged": "30"}),
+    );
+
+    let snap = scan_with(&mut cache, &cfg, 0);
+    assert!(snap.warnings.is_empty());
+    assert_eq!(
+        serde_json::to_value(&snap).unwrap()["funnelSummary"],
+        json!({
+            "totalCards": 5, "goCount": 1, "watchCount": 1, "killCount": 1,
+            "stageCounts": {"stage-0": 2, "stage-1": 1}, "vaultFedCount": 2,
+            "loggedMinutesTotal": 205, "activeLoggedMinutes": 180,
+            "budgetMinutes": 195, "reserveMinutes": 180,
+            "budgetWarning": true, "budgetExceeded": false
+        })
+    );
+}
+
+#[test]
+fn intel_view_budget_limits_and_fallback() {
+    let dir = TempDir::new().unwrap();
+    let mut cache = IntelViewCache::default();
+    let mut cfg: IntelViewConfig = serde_json::from_value(json!({
+        "scorecardsDir": dir.path(), "weeklyFocusBudgetMinutes": 195, "focusReserveMinutes": 240
+    }))
+    .unwrap();
+    write_card(
+        dir.path(),
+        "a",
+        "GO",
+        None,
+        json!({"founder_minutes_logged": 195}),
+    );
+    let at_limit = scan_with(&mut cache, &cfg, 0).funnel_summary.unwrap();
+    assert_eq!(at_limit.reserve_minutes, 195);
+    assert!(at_limit.budget_warning);
+    assert!(!at_limit.budget_exceeded);
+
+    write_card(
+        dir.path(),
+        "b",
+        "Other",
+        None,
+        json!({"founder_minutes_logged": 1}),
+    );
+    let over = scan_with(&mut cache, &cfg, 0).funnel_summary.unwrap();
+    assert_eq!(over.active_logged_minutes, 196);
+    assert!(over.budget_warning && over.budget_exceeded);
+    for invalid in [0, 10_081] {
+        cfg.weekly_focus_budget_minutes = Some(invalid);
+        let snap = scan_with(&mut cache, &cfg, 0);
+        assert_eq!(snap.funnel_summary.unwrap().budget_minutes, 195);
+        assert!(snap.warnings.iter().any(|w| w.contains("195")));
+    }
+    cfg.weekly_focus_budget_minutes = Some(10_080);
+    let snap = scan_with(&mut cache, &cfg, 0);
+    assert!(snap.warnings.is_empty());
+    let summary = snap.funnel_summary.unwrap();
+    assert_eq!(summary.budget_minutes, 10_080);
+    assert_eq!(summary.reserve_minutes, 240);
+    assert!(!summary.budget_warning);
+
+    write_card(
+        dir.path(),
+        "c",
+        "GO",
+        None,
+        json!({"founder_minutes_logged": u64::MAX}),
+    );
+    let summary = scan_with(&mut cache, &cfg, 0).funnel_summary.unwrap();
+    assert_eq!(summary.logged_minutes_total, u64::MAX);
+    assert_eq!(summary.active_logged_minutes, u64::MAX);
 }
 
 #[test]

@@ -116,4 +116,23 @@ describe('IntelViewStore and normalized Spinoff action', () => {
     await fireEvent.click(spinoffBtn);
     expect(mocks.workbench.spinoff).toBeTruthy();
   });
+
+  it('forwards weeklyFocusBudgetMinutes (including 0) and focusReserveMinutes to scan', async () => {
+    mocks.config.ui.intelView = {
+      charterPath: '/local/charter.md',
+      scorecardsDir: '/local/cards',
+      weeklyFocusBudgetMinutes: 0,
+      focusReserveMinutes: 150,
+    };
+    const scan = vi.fn<IntelViewApi['scan']>().mockResolvedValue(snapshotFixture());
+    const store = new IntelViewStore({ scan });
+
+    await store.load();
+    expect(scan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        weeklyFocusBudgetMinutes: 0,
+        focusReserveMinutes: 150,
+      }),
+    );
+  });
 });

@@ -44,6 +44,7 @@
   const charter = $derived(snapshot?.charter ?? null);
   const drift = $derived(snapshot?.drift ?? null);
   const cards = $derived(snapshot?.cards ?? []);
+  const funnel = $derived(snapshot?.funnelSummary);
   const digests = $derived(snapshot?.digests ?? []);
   const shownCards = $derived(sortCards(cards.filter((card) => matches(card, filter)), sortKey));
   const digestIndex = $derived(Math.max(0, digests.findIndex((digest) => digest.path === digestPath)));
@@ -76,7 +77,7 @@
   function matches(card: IntelCard, by: Filter): boolean {
     if (by === 'ALL') return true;
     if (by === 'stage-0' || by === 'stage-1') {
-      return (card.stage ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-') === by;
+      return (card.stage ?? '').toLowerCase().split(/[\s_-]+/).filter(Boolean).join('-') === by;
     }
     return verdictOf(card) === by;
   }
@@ -367,6 +368,38 @@
             </label>
           </div>
 
+          {#if funnel}
+            {@const stages = Object.entries(funnel.stageCounts)}
+            <div class="line ui-num" role="group" aria-label="Funnel summary" data-testid="intel-funnel-summary">
+              <Badge tone="ok">GO {funnel.goCount}</Badge>
+              <Badge tone="waiting">WATCH {funnel.watchCount}</Badge>
+              <Badge tone="error">KILL {funnel.killCount}</Badge>
+              {#if stages.length}
+                <div class="line" role="group" aria-label="Stage counts">
+                  {#each stages as [stage, count] (stage)}
+                    <Badge><span title={stage}><span class="stage">{stage}</span>: {count}</span></Badge>
+                  {/each}
+                </div>
+              {/if}
+              {#if funnel.vaultFedCount > 0}
+                <Badge>Vault-fed {funnel.vaultFedCount}</Badge>
+              {/if}
+              <div class="line budget">
+                <span class="quiet">Weekly focus budget</span>
+                <Badge
+                  tone={funnel.budgetExceeded ? 'error' : funnel.budgetWarning ? 'waiting' : undefined}
+                  data-testid="intel-focus-budget"
+                  title="Active minutes exclude KILL cards. Warning at {funnel.reserveMinutes} minutes."
+                >
+                  {#if funnel.budgetExceeded || funnel.budgetWarning}
+                    <TriangleAlert size={12} role="img" aria-label={funnel.budgetExceeded ? 'Budget exceeded' : 'Reserve reached'} />
+                  {/if}
+                  {funnel.activeLoggedMinutes}/{funnel.budgetMinutes} min/wk
+                </Badge>
+              </div>
+            </div>
+          {/if}
+
           {#if shownCards.length === 0}
             <p class="quiet banner">No scorecards match this filter.</p>
           {:else}
@@ -499,6 +532,18 @@
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
+  }
+
+  .budget {
+    margin-left: auto;
+  }
+
+  .stage {
+    display: inline-block;
+    vertical-align: bottom;
+    max-width: 20ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .title-stack {
