@@ -76,6 +76,7 @@ pub const WIDGET_FEED_SCHEMA: &str = "vantage.widget.v1";
 const FEEDS_DIR_VAR: &str = "VANTAGE_FEEDS_DIR";
 const FEEDS_DIR: &str = "state/vantage-feeds";
 const MAX_WIDGET_DIR_ENTRIES: usize = 4096;
+const MAX_WIDGET_READ_FILES: usize = 64;
 const MAX_WIDGET_FILES: usize = 16;
 const MAX_WIDGET_BYTES: u64 = 128 * 1024;
 const MAX_WIDGET_METRICS: usize = 8;
@@ -927,10 +928,11 @@ pub fn load_widget_feeds(
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         })
         .collect();
-    // Sort deterministically by filename before capping to MAX_WIDGET_FILES.
+    // Sort deterministically by filename before capping reads and accepted cards.
     files.sort();
     let mut cards: Vec<WidgetFeedCard> = files
         .iter()
+        .take(MAX_WIDGET_READ_FILES)
         .filter_map(|path| read_widget_feed(&dir, path, now))
         .take(MAX_WIDGET_FILES)
         .collect();
