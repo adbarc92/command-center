@@ -104,6 +104,11 @@ describe('casemate-widget-feed (vantage.widget.v1)', () => {
               ok: false,
               detail: { error: 'permissive ACL leaked sk-proj-9876543210abcdef and sk_live_1234567890abcdef' },
             },
+            {
+              name: 'sk_live_1234567890abcdef',
+              ok: false,
+              detail: {},
+            },
             { name: 'vault_killswitch', ok: true, detail: { effective_level: 0 } },
           ],
         },
@@ -112,6 +117,7 @@ describe('casemate-widget-feed (vantage.widget.v1)', () => {
     });
     assert.equal(errCard.status, 'error');
     assert.doesNotMatch(JSON.stringify(errCard), /sk_live_|sk-proj-/);
+    assert.ok(errCard.items.some((it) => it.title === 'Check failed: unrecognized_check'));
 
     // Missing kill-switch evidence or empty checks MUST fail closed as `status: "error"`, never `ok`.
     const emptyCard = buildCasemateWidgetCard({

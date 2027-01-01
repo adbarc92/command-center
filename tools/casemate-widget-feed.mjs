@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -30,7 +30,22 @@ const MAX_DOCTOR_STDOUT = 512 * 1024;
 const MAX_SCAN_ENTRIES = 512;
 const MAX_RECEIPT_FILE_BYTES = 4 * 1024 * 1024;
 const APPROVAL_FILE_RE = /^[a-f0-9]{64}\.approval\.json$/;
-const SAFE_CHECK_NAME_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const KNOWN_DOCTOR_CHECKS = new Map([
+  ['key:master.key', 'key:master.key'],
+  ['key:token_pepper.key', 'key:token_pepper.key'],
+  ['key:approver.ed25519', 'key:approver.ed25519'],
+  ['key:killswitch.ed25519', 'key:killswitch.ed25519'],
+  ['pubkey:approver.pub', 'pubkey:approver.pub'],
+  ['pubkey:killswitch.pub', 'pubkey:killswitch.pub'],
+  ['runtime_vault_keyring', 'runtime_vault_keyring'],
+  ['runtime_token_pepper_ring', 'runtime_token_pepper_ring'],
+  ['runtime_approver_ring', 'runtime_approver_ring'],
+  ['vault_db', 'vault_db'],
+  ['vault_audit_chain', 'vault_audit_chain'],
+  ['vault_killswitch', 'vault_killswitch'],
+  ['lease', 'lease'],
+  ['receipts', 'receipts'],
+]);
 const ALLOWED_ASSURANCE = new Set(['SameUidFallback', 'WindowsService', 'UnixDedicatedUser', 'DedicatedUser']);
 
 const ALLOWED_CHILD_ENV = new Set([
@@ -71,7 +86,7 @@ export function assertNoSymlinkAncestors(targetPath, label) {
   const full = assertSafeLocalPath(targetPath, label);
   const { root } = parse(full);
   const rel = full.slice(root.length);
-  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  const parts = rel.split(sep).filter(Boolean);
   let cur = root;
   let leafStat = null;
   for (let i = 0; i < parts.length; i += 1) {
@@ -104,10 +119,13 @@ function scrubbedEnv() {
 }
 
 function safeCheckName(raw) {
-  if (typeof raw === 'string' && SAFE_CHECK_NAME_RE.test(raw)) {
-    return raw;
-  }
-  return 'unknown_check';
+  if (typeof raw !== 'string') return 'unrecognized_check';
+  const exact = KNOWN_DOCTOR_CHECKS.get(raw);
+  if (exact) return exact;
+  if (raw.startsWith('pack:')) return 'pack_validation';
+  if (raw.startsWith('secret_meta:')) return 'secret_metadata';
+  if (raw.startsWith('secret_origin_pin:')) return 'secret_origin_pin';
+  return 'unrecognized_check';
 }
 
 function safeAssurance(raw) {
