@@ -94,7 +94,7 @@ describe('casemate-widget-feed (vantage.widget.v1)', () => {
       doctorResult: {
         executed: true,
         exitCode: 1,
-        error: null,
+        errorCode: null,
         report: {
           ok: false,
           platform: { active_assurance: 'SameUidFallback' },
@@ -102,15 +102,48 @@ describe('casemate-widget-feed (vantage.widget.v1)', () => {
             {
               name: 'key:master.key',
               ok: false,
-              detail: { error: 'permissive ACL leaked sk_live_1234567890abcdef' },
+              detail: { error: 'permissive ACL leaked sk-proj-9876543210abcdef and sk_live_1234567890abcdef' },
             },
+            { name: 'vault_killswitch', ok: true, detail: { effective_level: 0 } },
           ],
         },
       },
       nowMs: 1_798_824_000_000,
     });
     assert.equal(errCard.status, 'error');
-    assert.doesNotMatch(JSON.stringify(errCard), /sk_live_/);
+    assert.doesNotMatch(JSON.stringify(errCard), /sk_live_|sk-proj-/);
+
+    // Missing kill-switch evidence or empty checks MUST fail closed as `status: "error"`, never `ok`.
+    const emptyCard = buildCasemateWidgetCard({
+      doctorResult: {
+        executed: true,
+        exitCode: 0,
+        errorCode: null,
+        report: { ok: true, platform: { active_assurance: 'SameUidFallback' }, checks: [] },
+      },
+      nowMs: 1_798_824_000_000,
+    });
+    assert.equal(emptyCard.status, 'error');
+    assert.match(emptyCard.primary.title, /missing kill-switch evidence/i);
+
+    // Truncated receipt/approval scans surface lower-bound/truncated indicators rather than exact zeros.
+    const truncCard = buildCasemateWidgetCard({
+      doctorResult: {
+        executed: true,
+        exitCode: 0,
+        errorCode: null,
+        report: {
+          ok: true,
+          platform: { active_assurance: 'SameUidFallback' },
+          checks: [{ name: 'vault_killswitch', ok: true, detail: { effective_level: 0 } }],
+        },
+      },
+      approvals: { exists: true, pending: 12, truncated: true },
+      receipts: { exists: true, journals: 1, entries: 0, truncated: true },
+      nowMs: 1_798_824_000_000,
+    });
+    assert.equal(truncCard.metrics.find((m) => m.label === 'Step-Up Queue')?.value, '12+');
+    assert.equal(truncCard.metrics.find((m) => m.label === 'Receipts')?.value, 'TRUNCATED');
   });
 
   const casemateBin = findCasemateBin();

@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -28,9 +28,10 @@ const DEFAULT_STALE_AFTER_SEC = 86_400;
 const DOCTOR_TIMEOUT_MS = 10_000;
 const MAX_DOCTOR_STDOUT = 512 * 1024;
 const MAX_SCAN_ENTRIES = 512;
+const MAX_RECEIPT_FILE_BYTES = 4 * 1024 * 1024;
 const APPROVAL_FILE_RE = /^[a-f0-9]{64}\.approval\.json$/;
-const SECRET_PATTERN_RE =
-  /\b(?:sk_(?:live|test)_[A-Za-z0-9]{12,}|rk_(?:live|test)_[A-Za-z0-9]{12,}|re_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16})\b/;
+const SAFE_CHECK_NAME_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const ALLOWED_ASSURANCE = new Set(['SameUidFallback', 'WindowsService', 'UnixDedicatedUser', 'DedicatedUser']);
 
 const ALLOWED_CHILD_ENV = new Set([
   'PATH',
@@ -65,17 +66,33 @@ export function assertSafeLocalPath(value, label) {
   return full;
 }
 
-function assertNotSymlinkIfPresent(path, label) {
-  try {
-    const st = lstatSync(path);
-    if (st.isSymbolicLink()) {
-      throw new Error(`${label} must not be a symlink: ${path}`);
+/** Verify no existing component along `targetPath` (from volume root to target) is a symlink. */
+export function assertNoSymlinkAncestors(targetPath, label) {
+  const full = assertSafeLocalPath(targetPath, label);
+  const { root } = parse(full);
+  const rel = full.slice(root.length);
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = root;
+  let leafStat = null;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = join(cur, parts[i]);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
     }
-    return st;
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
+    if (st.isSymbolicLink()) {
+      throw new Error(`${label} traverses a symlink at ${cur}`);
+    }
+    if (i === parts.length - 1) {
+      leafStat = st;
+    }
   }
+  return leafStat;
 }
 
 function scrubbedEnv() {
@@ -86,59 +103,72 @@ function scrubbedEnv() {
   );
 }
 
-function sanitizeText(raw, maxLen = 160) {
-  const clean = String(raw ?? '')
-    .replace(/[\x00-\x1f\x7f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const redacted = clean.replace(new RegExp(SECRET_PATTERN_RE.source, 'g'), '[REDACTED]');
-  return redacted.length > maxLen ? `${redacted.slice(0, maxLen - 1).trimEnd()}…` : redacted;
+function safeCheckName(raw) {
+  if (typeof raw === 'string' && SAFE_CHECK_NAME_RE.test(raw)) {
+    return raw;
+  }
+  return 'unknown_check';
+}
+
+function safeAssurance(raw) {
+  return typeof raw === 'string' && ALLOWED_ASSURANCE.has(raw) ? raw : 'Unknown';
 }
 
 export function scanApprovalsDir(dirPath) {
   const safeDir = assertSafeLocalPath(dirPath, 'approvalsDir');
-  const st = assertNotSymlinkIfPresent(safeDir, 'approvalsDir');
-  if (!st || !st.isDirectory()) return { exists: false, pending: 0 };
+  const st = assertNoSymlinkAncestors(safeDir, 'approvalsDir');
+  if (!st || !st.isDirectory()) return { exists: false, pending: 0, truncated: false };
+  const allEntries = readdirSync(safeDir, { withFileTypes: true });
+  const truncated = allEntries.length > MAX_SCAN_ENTRIES;
   let pending = 0;
-  for (const entry of readdirSync(safeDir, { withFileTypes: true }).slice(0, MAX_SCAN_ENTRIES)) {
+  for (const entry of allEntries.slice(0, MAX_SCAN_ENTRIES)) {
     if (entry.isFile() && !entry.isSymbolicLink() && APPROVAL_FILE_RE.test(entry.name)) {
       pending += 1;
     }
   }
-  return { exists: true, pending };
+  return { exists: true, pending, truncated };
 }
 
 export function scanReceiptsDir(dirPath) {
   const safeDir = assertSafeLocalPath(dirPath, 'receiptsDir');
-  const st = assertNotSymlinkIfPresent(safeDir, 'receiptsDir');
-  if (!st || !st.isDirectory()) return { exists: false, journals: 0, entries: 0 };
+  const st = assertNoSymlinkAncestors(safeDir, 'receiptsDir');
+  if (!st || !st.isDirectory()) return { exists: false, journals: 0, entries: 0, truncated: false };
+  const allEntries = readdirSync(safeDir, { withFileTypes: true });
+  let truncated = allEntries.length > MAX_SCAN_ENTRIES;
   let journals = 0;
   let entries = 0;
-  for (const entry of readdirSync(safeDir, { withFileTypes: true }).slice(0, MAX_SCAN_ENTRIES)) {
+  for (const entry of allEntries.slice(0, MAX_SCAN_ENTRIES)) {
     if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.jsonl')) continue;
     const full = join(safeDir, entry.name);
-    const fst = assertNotSymlinkIfPresent(full, entry.name);
-    if (!fst || !fst.isFile() || fst.size > 4 * 1024 * 1024) continue;
+    const fst = assertNoSymlinkAncestors(full, entry.name);
+    if (!fst || !fst.isFile()) continue;
+    if (fst.size > MAX_RECEIPT_FILE_BYTES) {
+      truncated = true;
+      journals += 1;
+      continue;
+    }
     journals += 1;
     const lines = readFileSync(full, 'utf8')
       .split(/\r?\n/)
       .filter((l) => l.trim() !== '');
     entries += lines.length;
   }
-  return { exists: true, journals, entries };
+  return { exists: true, journals, entries, truncated };
 }
 
-/** Run `casemate doctor` read-only and parse its structured JSON report (even on non-zero exit). */
+/** Run `casemate doctor` read-only and parse its structured JSON report (never echoes raw exception/stderr strings). */
 export function runCasemateDoctor({ casemateBin, dbPath, keysDir }) {
   const bin = assertSafeLocalPath(casemateBin, 'casemateBin');
   const db = assertSafeLocalPath(dbPath, 'dbPath');
   const keys = assertSafeLocalPath(keysDir, 'keysDir');
-  assertNotSymlinkIfPresent(bin, 'casemateBin');
+  assertNoSymlinkAncestors(bin, 'casemateBin');
+  assertNoSymlinkAncestors(db, 'dbPath');
+  assertNoSymlinkAncestors(keys, 'keysDir');
   if (!existsSync(bin)) {
     return {
       executed: false,
       exitCode: -1,
-      error: 'casemate executable not found',
+      errorCode: 'binary_not_found',
       report: null,
     };
   }
@@ -153,7 +183,7 @@ export function runCasemateDoctor({ casemateBin, dbPath, keysDir }) {
     return {
       executed: true,
       exitCode: 0,
-      error: null,
+      errorCode: null,
       report: JSON.parse(stdout),
     };
   } catch (err) {
@@ -163,23 +193,30 @@ export function runCasemateDoctor({ casemateBin, dbPath, keysDir }) {
         return {
           executed: true,
           exitCode: typeof err.status === 'number' ? err.status : 1,
-          error: null,
+          errorCode: null,
           report: JSON.parse(stdout),
         };
       } catch {
-        // Fall through to generic failure.
+        // Fall through to allowlisted error code.
       }
     }
+    const errorCode = err?.code === 'ETIMEDOUT' ? 'doctor_timeout' : 'doctor_failed';
     return {
       executed: false,
       exitCode: typeof err?.status === 'number' ? err.status : 1,
-      error: sanitizeText(err?.message || 'casemate doctor failed'),
+      errorCode,
       report: null,
     };
   }
 }
 
-/** Build a schema-valid `vantage.widget.v1` card from a Casemate doctor result and optional folder scans. */
+const ERROR_CODE_SUMMARY = {
+  binary_not_found: 'Casemate executable not found',
+  doctor_timeout: 'Casemate doctor timed out',
+  doctor_failed: 'Casemate doctor could not run',
+};
+
+/** Build a schema-valid, strictly zero-secret `vantage.widget.v1` card from allowlisted Casemate doctor fields only. */
 export function buildCasemateWidgetCard({
   doctorResult,
   approvals = null,
@@ -196,6 +233,7 @@ export function buildCasemateWidgetCard({
 
   const report = doctorResult?.report;
   if (!doctorResult?.executed || !report || typeof report !== 'object' || !Array.isArray(report.checks)) {
+    const summary = ERROR_CODE_SUMMARY[doctorResult?.errorCode] ?? ERROR_CODE_SUMMARY.doctor_failed;
     return {
       schema: WIDGET_SCHEMA,
       id: 'casemate',
@@ -204,11 +242,11 @@ export function buildCasemateWidgetCard({
       generatedAtMs: nowMs,
       staleAfterSec,
       status: 'error',
-      summary: sanitizeText(doctorResult?.error || 'Vault doctor check could not run'),
+      summary,
       primary: {
         label: 'Custody',
         title: 'Casemate doctor unavailable',
-        detail: sanitizeText(doctorResult?.error || 'Verify casemate binary, vault DB, and keys directory.'),
+        detail: 'Verify local casemate binary, vault DB, and keys directory.',
       },
       metrics: [{ label: 'Doctor', value: 'ERROR' }],
       items: [],
@@ -220,59 +258,85 @@ export function buildCasemateWidgetCard({
   const failed = checks.filter((c) => c.ok !== true);
   const ksCheck = checks.find((c) => c.name === 'vault_killswitch');
   const ksLevel =
-    ksCheck && ksCheck.detail && typeof ksCheck.detail.effective_level === 'number'
+    ksCheck &&
+    ksCheck.detail &&
+    typeof ksCheck.detail.effective_level === 'number' &&
+    Number.isInteger(ksCheck.detail.effective_level) &&
+    ksCheck.detail.effective_level >= 0 &&
+    ksCheck.detail.effective_level <= 9
       ? ksCheck.detail.effective_level
       : null;
   const auditCheck = checks.find((c) => c.name === 'vault_audit_chain');
   const auditEntries =
-    auditCheck && auditCheck.detail && typeof auditCheck.detail.entries_checked === 'number'
+    auditCheck &&
+    auditCheck.detail &&
+    typeof auditCheck.detail.entries_checked === 'number' &&
+    Number.isSafeInteger(auditCheck.detail.entries_checked) &&
+    auditCheck.detail.entries_checked >= 0
       ? auditCheck.detail.entries_checked
       : null;
-  const assurance =
-    report.platform && typeof report.platform.active_assurance === 'string'
-      ? sanitizeText(report.platform.active_assurance, 40)
-      : 'Unknown';
+  const assurance = safeAssurance(report.platform?.active_assurance);
 
+  // Fail closed when checks are empty or kill-switch evidence is absent.
+  const hasKillSwitchEvidence = checks.length > 0 && ksLevel !== null;
   const onlyKillSwitchElevated =
+    hasKillSwitchEvidence &&
     failed.length > 0 &&
     failed.every((c) => c.name === 'vault_killswitch') &&
-    ksLevel !== null &&
     ksLevel > 0;
-  const nonKillSwitchFailures = failed.filter((c) => !(c.name === 'vault_killswitch' && ksLevel !== null && ksLevel > 0));
+  const nonKillSwitchFailures = failed.filter(
+    (c) => !(c.name === 'vault_killswitch' && ksLevel !== null && ksLevel > 0)
+  );
 
   const status =
-    nonKillSwitchFailures.length > 0 || (report.ok !== true && !onlyKillSwitchElevated)
+    !hasKillSwitchEvidence || nonKillSwitchFailures.length > 0 || (report.ok !== true && !onlyKillSwitchElevated)
       ? 'error'
-      : ksLevel !== null && ksLevel > 0
+      : ksLevel > 0
         ? 'warn'
         : 'ok';
 
+  const approvalsLabel = approvals?.exists
+    ? `${approvals.pending}${approvals.truncated ? '+' : ''} step-up pending`
+    : null;
   const summaryParts = [
     `${passed}/${checks.length} doctor checks green`,
-    ksLevel !== null ? `kill switch L${ksLevel}` : 'kill switch unknown',
+    ksLevel !== null ? `kill switch L${ksLevel}` : 'kill switch evidence missing',
     auditEntries !== null ? `${auditEntries} audit entries` : null,
-    approvals?.exists ? `${approvals.pending} step-up pending` : null,
+    approvalsLabel,
   ].filter(Boolean);
 
   const metrics = [
     { label: 'Doctor', value: `${passed}/${checks.length}` },
-    { label: 'Kill Switch', value: ksLevel !== null ? `L${ksLevel}` : '?' },
-    { label: 'Audit Chain', value: auditEntries !== null ? String(auditEntries) : '?' },
+    { label: 'Kill Switch', value: ksLevel !== null ? `L${ksLevel}` : 'MISSING' },
+    { label: 'Audit Chain', value: auditEntries !== null ? String(auditEntries) : 'MISSING' },
     { label: 'Assurance', value: assurance },
   ];
   if (approvals?.exists) {
-    metrics.push({ label: 'Step-Up Queue', value: String(approvals.pending) });
+    metrics.push({
+      label: 'Step-Up Queue',
+      value: `${approvals.pending}${approvals.truncated ? '+' : ''}`,
+    });
   }
   if (receipts?.exists) {
-    metrics.push({ label: 'Receipts', value: String(receipts.entries) });
+    metrics.push({
+      label: 'Receipts',
+      value: receipts.truncated && receipts.entries === 0 ? 'TRUNCATED' : `${receipts.entries}${receipts.truncated ? '+' : ''}`,
+    });
   }
 
   const items = [];
-  for (const f of failed.slice(0, 6)) {
+  if (!hasKillSwitchEvidence) {
     items.push({
-      title: sanitizeText(`Check failed: ${f.name || 'unknown'}`),
+      title: 'Incomplete doctor report: missing vault kill-switch evidence',
       tag: 'fail',
-      detail: f.detail?.error ? sanitizeText(f.detail.error) : null,
+      detail: 'Run casemate doctor locally to inspect vault initialization.',
+    });
+  }
+  for (const f of nonKillSwitchFailures.slice(0, 6)) {
+    items.push({
+      title: `Check failed: ${safeCheckName(f.name)}`,
+      tag: 'fail',
+      detail: 'Run casemate doctor locally for full diagnostics.',
     });
   }
   if (items.length === 0) {
@@ -286,7 +350,7 @@ export function buildCasemateWidgetCard({
     });
   }
 
-  const card = {
+  return {
     schema: WIDGET_SCHEMA,
     id: 'casemate',
     source: 'casemate',
@@ -294,7 +358,7 @@ export function buildCasemateWidgetCard({
     generatedAtMs: nowMs,
     staleAfterSec,
     status,
-    summary: sanitizeText(summaryParts.join(' · '), 200),
+    summary: summaryParts.join(' · '),
     primary: {
       label: status === 'ok' ? 'Vault Healthy' : status === 'warn' ? 'Kill Switch Active' : 'Custody Attention',
       title:
@@ -302,27 +366,23 @@ export function buildCasemateWidgetCard({
           ? `${passed}/${checks.length} custody invariants verified (L0)`
           : status === 'warn'
             ? `Kill switch elevated to L${ksLevel} (${passed}/${checks.length} checks ok)`
-            : `${failed.length} of ${checks.length} doctor checks failed`,
-      detail: sanitizeText(`Assurance: ${assurance}`, 120),
+            : !hasKillSwitchEvidence
+              ? 'Incomplete doctor report (missing kill-switch evidence)'
+              : `${nonKillSwitchFailures.length} of ${checks.length} doctor checks failed`,
+      detail: `Assurance: ${assurance}`,
     },
     metrics: metrics.slice(0, 8),
     items: items.slice(0, 10),
   };
-
-  const serialized = JSON.stringify(card);
-  if (SECRET_PATTERN_RE.test(serialized)) {
-    throw new Error('Refused to emit widget card containing a secret pattern');
-  }
-  return card;
 }
 
-/** Atomically write a `vantage.widget.v1` JSON file without overwriting non-widget files or symlinks. */
+/** Atomically write a `vantage.widget.v1` JSON file without traversing symlinks or overwriting non-widget files. */
 export function writeWidgetFeedAtomic(outPath, card) {
   const safeOut = assertSafeLocalPath(outPath, 'outPath');
   if (card?.schema !== WIDGET_SCHEMA) {
     throw new Error(`Expected card.schema === "${WIDGET_SCHEMA}"`);
   }
-  const existingStat = assertNotSymlinkIfPresent(safeOut, 'outPath');
+  const existingStat = assertNoSymlinkAncestors(safeOut, 'outPath');
   if (existingStat) {
     if (!existingStat.isFile()) {
       throw new Error(`Refusing to overwrite non-file destination: ${safeOut}`);
@@ -338,8 +398,9 @@ export function writeWidgetFeedAtomic(outPath, card) {
     }
   }
   const dir = dirname(safeOut);
+  assertNoSymlinkAncestors(dir, 'outDir');
   mkdirSync(dir, { recursive: true });
-  const dirStat = assertNotSymlinkIfPresent(dir, 'outDir');
+  const dirStat = assertNoSymlinkAncestors(dir, 'outDir');
   if (!dirStat || !dirStat.isDirectory()) {
     throw new Error(`Output parent is not a real directory: ${dir}`);
   }
