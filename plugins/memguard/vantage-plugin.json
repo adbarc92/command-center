@@ -1,0 +1,42 @@
+{
+  "name": "memguard",
+  "version": "0.1.0",
+  "description": "Windows RAM + GPU VRAM inspector, watchdog, and 1-click LLM Mode",
+  "platform": "windows",
+  "executable": "memguard.exe",
+  "widget_feed": {
+    "schema": "vantage.widget.v1",
+    "id": "memguard",
+    "publisher": "tools/memguard-widget-feed.mjs"
+  },
+  "commands": [
+    {
+      "id": "status",
+      "title": "Memory status",
+      "args": ["status", "--json"],
+      "output": "json",
+      "destructive": false
+    },
+    {
+      "id": "llm-mode-preview",
+      "title": "LLM Mode (preview)",
+      "args": ["llm-mode", "--dry-run", "--json"],
+      "output": "json",
+      "destructive": false
+    },
+    {
+      "id": "llm-mode-apply",
+      "title": "LLM Mode (apply)",
+      "args": ["llm-mode", "--apply", "--json"],
+      "output": "json",
+      "destructive": true
+    },
+    {
+      "id": "watch",
+      "title": "Memory watchdog",
+      "args": ["watch", "--json"],
+      "output": "ndjson",
+      "destructive": false
+    }
+  ]
+}

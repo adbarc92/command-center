@@ -289,8 +289,8 @@ jobs:
       - name: Lint proposed specs for owner questions
         run: node tools/owner-inbox.mjs lint
 
-      - name: Run owner-inbox and ledger tests
-        run: node --test tools/owner-inbox.test.mjs tools/ledger.test.mjs
+      - name: Run owner-inbox, ledger, and widget feed tests
+        run: node --test tools/owner-inbox.test.mjs tools/ledger.test.mjs tools/casemate-widget-feed.test.mjs tools/memguard-widget-feed.test.mjs
 
   # ---------------------------------------------------------------------------
   # Agent-host TypeScript unit tests (cockpit/ui/agent-host).
