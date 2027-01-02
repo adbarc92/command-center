@@ -28,7 +28,7 @@ repository reads the front-matter since the Projects board was removed on 2026-1
 - **Open PRs:** `feat/oikos-widget-feeds` (Oikos `vantage.widget.v1` feeds + status sync).
 - **Next steps:**
   - Rebuild `vantage-wt/daily` from `origin/main` post-merge (`pwsh scripts/vantage-daily.ps1 build -Source .`).
-  - Run end-to-end Oikos loop smoke (`Bearings -> Kiln -> Vantage + SafePull/Assay`).
+  - Run end-to-end external widget feed smoke (`vantage.widget.v1` producers -> Vantage Daily Brief).
   - Merges keep the two-stage review gate (`0005`/`0011`).
 
 ## Session log
