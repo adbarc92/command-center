@@ -95,17 +95,18 @@ const KNOWN_FINDING_KINDS = new Map([
   ['vpn_gui_vram', { label: 'VPN GUI VRAM bloat', tag: 'vram' }],
 ]);
 
-const ALLOWED_CHILD_ENV = new Set([
-  'PATH',
-  'Path',
-  'SYSTEMROOT',
-  'SystemRoot',
-  'COMSPEC',
-  'ComSpec',
-  'TEMP',
-  'TMP',
-  'HOME',
-  'USERPROFILE',
+const ALLOWED_CHILD_ENV_LOWER = new Set([
+  'path',
+  'systemroot',
+  'systemdrive',
+  'windir',
+  'comspec',
+  'programfiles',
+  'programdata',
+  'temp',
+  'tmp',
+  'home',
+  'userprofile',
 ]);
 
 export function assertSafeLocalPath(value, label) {
@@ -159,7 +160,7 @@ export function assertNoSymlinkAncestors(targetPath, label) {
 
 function scrubbedEnv() {
   return Object.fromEntries(
-    Object.entries(process.env).filter(([k]) => ALLOWED_CHILD_ENV.has(k))
+    Object.entries(process.env).filter(([k]) => ALLOWED_CHILD_ENV_LOWER.has(k.toLowerCase()))
   );
 }
 
